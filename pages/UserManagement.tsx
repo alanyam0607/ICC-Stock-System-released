@@ -1,0 +1,332 @@
+
+import React, { useState, useMemo } from 'react';
+import { 
+  UserPlus, 
+  Building2, 
+  UserCircle2, 
+  ShieldCheck, 
+  ShieldAlert, 
+  GraduationCap, 
+  MapPin, 
+  Trash2, 
+  Key,
+  PlusCircle,
+  Hash,
+  Search,
+  Users as UsersIcon,
+  ChevronRight
+} from 'lucide-react';
+import { User, UserRole, Branch, BranchType } from '../types';
+import { supabase, handleSupabaseError } from '../supabase';
+
+interface UserManagementProps {
+  user: User;
+  users: User[];
+  setUsers: React.Dispatch<React.SetStateAction<User[]>>;
+  branches: Branch[];
+  setBranches: React.Dispatch<React.SetStateAction<Branch[]>>;
+  branch: Branch;
+  notify: (msg: string, type?: 'success' | 'error' | 'info') => void;
+  showModal: (config: any) => void;
+}
+
+const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, branches, setBranches, branch, notify, showModal }) => {
+  const [activeTab, setActiveTab] = useState<'users' | 'branches'>('users');
+  const [searchTerm, setSearchTerm] = useState('');
+
+  const isMaster = user.role === UserRole.MASTER;
+
+  // 根據角色過濾與分組用戶
+  const groupedUsers = useMemo(() => {
+    // 1. 先根據搜尋詞過濾出匹配的用戶
+    const filtered = users.filter(u => 
+      u.username.toLowerCase().includes(searchTerm.toLowerCase())
+    );
+
+    // 2. 確定要顯示的校區範圍
+    // 如果是 Master，顯示所有有匹配用戶的校區（或所有校區）
+    // 如果是 Admin/Tutor，只顯示目前視角的校區
+    const targetBranches = isMaster 
+      ? branches 
+      : branches.filter(b => b.id === branch.id);
+
+    // 3. 進行分組
+    const groups = targetBranches.map(b => ({
+      branch: b,
+      members: filtered.filter(u => u.branchId === b.id)
+    }));
+
+    // 如果是搜尋狀態，過濾掉沒有成員的校區
+    if (searchTerm) {
+      return groups.filter(g => g.members.length > 0);
+    }
+
+    return groups;
+  }, [users, branches, branch.id, searchTerm, isMaster]);
+
+  const handleAddUser = () => {
+    const roleOptions = [
+      { value: UserRole.TUTOR, label: '導師 (Tutor)' },
+      { value: UserRole.ADMIN, label: '管理員 (Admin)' }
+    ];
+
+    if (isMaster) {
+      roleOptions.push({ value: UserRole.MASTER, label: '校長 (Master)' });
+    }
+
+    showModal({
+      title: "新增成員",
+      message: `請設定新成員資訊（預設將加入到「${branch.name}」）：`,
+      fields: [
+        { id: 'username', label: '用戶名稱', type: 'text', placeholder: '輸入名稱' },
+        { 
+          id: 'role', 
+          label: '身份組權限', 
+          type: 'select', 
+          placeholder: '選擇身份',
+          options: roleOptions
+        }
+      ],
+      confirmLabel: '確認創建',
+      onConfirm: (vals: Record<string, string>) => {
+        const { username, role } = vals;
+        if (!username?.trim() || !role) { notify("資料不完整", "error"); return; }
+        
+        const newUser: User = { 
+          id: `u-${Date.now()}`, 
+          username: username.trim(), 
+          password: 'icancode', 
+          role: role as UserRole, 
+          branchId: branch.id 
+        };
+
+        const persistUser = async () => {
+          const { error } = await supabase.from('users').insert([newUser]);
+          if (!handleSupabaseError(error, notify)) {
+            setUsers(prev => [...prev, newUser]);
+            notify(`成員「${username}」已成功加入 ${branch.name}。`, "success");
+          }
+        };
+        persistUser();
+      }
+    });
+  };
+
+  const handleResetUserPassword = (targetUser: User) => {
+    if (user.role === UserRole.ADMIN && targetUser.role === UserRole.MASTER) {
+      notify("權限不足：無法修改 Master 帳號密碼", "error");
+      return;
+    }
+
+    showModal({
+      title: `重置密碼 - ${targetUser.username}`,
+      message: `請為成員「${targetUser.username}」設定新密碼：`,
+      fields: [
+        { id: 'newPassword', label: '新密碼', type: 'password', placeholder: '最少 4 位數' },
+        { id: 'confirmPassword', label: '確認新密碼', type: 'password', placeholder: '再次輸入新密碼' },
+      ],
+      confirmLabel: '確認重置',
+      onConfirm: async (vals: Record<string, string>) => {
+        const { newPassword, confirmPassword } = vals;
+        if (!newPassword || newPassword.trim().length < 4) { notify("新密碼太短", "error"); return; }
+        if (newPassword !== confirmPassword) { notify("兩次輸入的新密碼不一致", "error"); return; }
+        const { error } = await supabase.from('users').update({ password: newPassword }).eq('id', targetUser.id);
+        if (!handleSupabaseError(error, notify)) {
+          setUsers(prev => prev.map(u => u.id === targetUser.id ? { ...u, password: newPassword } : u));
+          notify(`成員「${targetUser.username}」的密碼已更新`, "success");
+        }
+      }
+    });
+  };
+
+  const handleAddBranch = () => {
+    showModal({
+      title: "新增分校",
+      message: "請輸入新分校的全稱：",
+      inputType: 'text',
+      confirmLabel: '確認新增',
+      onConfirm: (name: string) => {
+        if (!name?.trim()) return;
+        const newId = name.toLowerCase().replace(/\s+/g, '-');
+        const newBranch: Branch = { id: newId, name: name.trim(), type: BranchType.BRANCH };
+        const persistBranch = async () => {
+          const { error } = await supabase.from('branches').insert([newBranch]);
+          if (!handleSupabaseError(error, notify)) {
+            setBranches(prev => [...prev, newBranch]);
+            notify(`分校 ${name} 已成功加入網絡。`, "success");
+          }
+        };
+        persistBranch();
+      }
+    });
+  };
+
+  const roleStyles = { 
+    [UserRole.MASTER]: "bg-brand-blue text-white", 
+    [UserRole.ADMIN]: "bg-brand-teal text-white", 
+    [UserRole.TUTOR]: "bg-brand-pink text-white" 
+  };
+  
+  const roleIcons = { 
+    [UserRole.MASTER]: <ShieldAlert className="w-3 h-3" />, 
+    [UserRole.ADMIN]: <ShieldCheck className="w-3 h-3" />, 
+    [UserRole.TUTOR]: <GraduationCap className="w-3 h-3" /> 
+  };
+
+  return (
+    <div className="bg-white dark:bg-dark-card rounded-[3rem] border-2 dark:border-dark-border shadow-2xl animate-in fade-in duration-700 relative">
+      <div className="flex bg-gray-50/50 dark:bg-dark-bg/40 border-b-2 dark:border-dark-border rounded-t-[2.8rem]">
+        <button onClick={() => setActiveTab('users')} className={`flex-1 py-4 font-black text-xs flex items-center justify-center space-x-2 transition-all rounded-tl-[2.8rem] ${activeTab === 'users' ? 'bg-white dark:bg-dark-card text-brand-blue border-b-4 border-brand-blue' : 'text-gray-400 dark:text-gray-500 hover:bg-gray-100 dark:hover:bg-dark-bg'}`}>
+          <UserCircle2 className="w-4 h-4" /><span className="uppercase tracking-widest">成員權限管理</span>
+        </button>
+        {isMaster && (
+          <button onClick={() => setActiveTab('branches')} className={`flex-1 py-4 font-black text-xs flex items-center justify-center space-x-2 transition-all rounded-tr-[2.8rem] ${activeTab === 'branches' ? 'bg-white dark:bg-dark-card text-brand-teal border-b-4 border-brand-teal' : 'text-gray-400 dark:text-gray-500 hover:bg-gray-100 dark:hover:bg-dark-bg'}`}>
+            <Building2 className="w-4 h-4" /><span className="uppercase tracking-widest">校區網絡設置</span>
+          </button>
+        )}
+      </div>
+
+      <div className="p-8 lg:p-10">
+        {activeTab === 'users' ? (
+          <div className="space-y-12">
+            <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-6 bg-gray-50 dark:bg-dark-bg/20 p-6 rounded-[2.5rem] border dark:border-dark-border shadow-inner">
+              <div className="flex items-center space-x-4">
+                <div className="p-3 bg-brand-blue/10 rounded-2xl text-brand-blue shadow-inner"><UsersIcon className="w-7 h-7" /></div>
+                <div>
+                  <h3 className="text-lg font-black text-gray-900 dark:text-gray-100 leading-none tracking-tight">後台成員列表</h3>
+                  <p className="text-[10px] text-gray-400 dark:text-gray-500 font-black uppercase tracking-[0.2em] mt-2">
+                    {isMaster ? '全港校區數據總覽' : `「${branch.name}」分校成員`}
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center space-x-3 w-full sm:w-auto">
+                <div className="relative flex-1 sm:w-64">
+                   <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
+                   <input type="text" placeholder="跨校區搜尋成員姓名..." className="w-full pl-10 pr-4 py-3 bg-white dark:bg-dark-bg border dark:border-dark-border rounded-xl text-xs font-bold outline-none focus:ring-4 focus:ring-brand-blue/5 transition-all dark:text-gray-100" value={searchTerm} onChange={(e)=>setSearchTerm(e.target.value)} />
+                </div>
+                <button onClick={handleAddUser} className="px-5 py-3.5 bg-gray-900 dark:bg-gray-100 dark:text-gray-900 text-white rounded-xl text-xs font-black hover:bg-brand-blue hover:text-white transition-all flex items-center shadow-lg active:scale-95 whitespace-nowrap"><UserPlus className="w-4 h-4 mr-2" />新增成員</button>
+              </div>
+            </div>
+            
+            <div className="space-y-10">
+              {groupedUsers.map(({ branch: groupBranch, members }) => (
+                <div key={groupBranch.id} className="animate-in slide-in-from-bottom-4 duration-500">
+                  <div className="flex items-center justify-between mb-6 px-4">
+                    <div className="flex items-center space-x-3">
+                      <div className="w-8 h-8 rounded-xl bg-gray-900 dark:bg-gray-100 text-white dark:text-gray-900 flex items-center justify-center"><MapPin className="w-4 h-4" /></div>
+                      <h4 className="font-black text-sm text-gray-900 dark:text-gray-100 uppercase tracking-widest">{groupBranch.name}</h4>
+                      <div className="h-px w-24 bg-gray-100 dark:bg-dark-border mx-2" />
+                      <span className="text-[10px] font-black text-gray-400 uppercase tracking-tighter bg-gray-100 dark:bg-dark-bg px-2 py-0.5 rounded-lg border dark:border-dark-border">{members.length} 位成員</span>
+                    </div>
+                  </div>
+
+                  {members.length > 0 ? (
+                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+                      {members.map((u) => (
+                        <div key={u.id} className="p-6 bg-white dark:bg-dark-bg/20 border-2 border-gray-100 dark:border-dark-border rounded-[2.5rem] hover:bg-gray-50/30 dark:hover:bg-dark-card transition-all group shadow-sm hover:shadow-xl hover:-translate-y-1 relative overflow-hidden">
+                          <div className="absolute top-0 right-0 p-4 opacity-10 group-hover:opacity-20 transition-opacity">
+                            <UsersIcon className="w-12 h-12" />
+                          </div>
+                          
+                          <div className="flex items-start justify-between mb-5">
+                            <div className="w-12 h-12 bg-gray-50 dark:bg-dark-bg rounded-2xl flex items-center justify-center border dark:border-dark-border shadow-inner text-brand-blue transition-transform group-hover:scale-110">
+                              <UserCircle2 className="w-6 h-6" />
+                            </div>
+                            <div className={`px-2.5 py-1 rounded-xl text-[8px] font-black uppercase tracking-[0.1em] flex items-center space-x-1 shadow-sm ${roleStyles[u.role]}`}>
+                              {roleIcons[u.role]}<span>{u.role}</span>
+                            </div>
+                          </div>
+                          
+                          <div className="space-y-1">
+                            <p className="font-black text-lg text-gray-900 dark:text-gray-100 tracking-tight">{u.username}</p>
+                            <p className="text-[9px] font-bold text-gray-400 dark:text-gray-500 uppercase tracking-widest">{groupBranch.name} • 管理組員</p>
+                          </div>
+
+                          <div className="pt-5 mt-5 border-t dark:border-dark-border flex justify-end space-x-3">
+                            <button 
+                              onClick={() => handleResetUserPassword(u)}
+                              className="p-2.5 bg-gray-50 dark:bg-dark-bg text-gray-400 dark:text-gray-500 hover:text-brand-blue hover:bg-brand-blue/10 rounded-xl transition-all"
+                              title="重置成員密碼"
+                            >
+                              <Key className="w-4 h-4" />
+                            </button>
+                            {/* 校長或同校 Admin 且不是刪除自己 */}
+                            {(isMaster || (user.role === UserRole.ADMIN && u.branchId === user.branchId)) && (
+                              <button 
+                                onClick={() => { 
+                                  if (u.id === user.id) return notify("不可刪除自己", "error"); 
+                                  showModal({ 
+                                    title: "安全刪除確認", 
+                                    message: `您確定要從「${groupBranch.name}」中移除成員「${u.username}」嗎？此操作不可逆，該帳號將無法登入系統。`, 
+                                    confirmLabel: '徹底移除', 
+                                    onConfirm: async () => { 
+                                      const { error } = await supabase.from('users').delete().eq('id', u.id); 
+                                      if (!handleSupabaseError(error, notify)) { 
+                                        setUsers(prev => prev.filter(usr => usr.id !== u.id)); 
+                                        notify("成員已成功移除", "info"); 
+                                      } 
+                                    } 
+                                  }); 
+                                }} 
+                                className="p-2.5 bg-red-50 dark:bg-red-900/10 text-gray-400 dark:text-gray-500 hover:text-red-500 hover:bg-red-500/10 rounded-xl transition-all"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="mx-4 py-12 bg-gray-50/50 dark:bg-dark-bg/10 rounded-[2rem] border-2 border-dashed border-gray-100 dark:border-dark-border flex flex-col items-center justify-center text-gray-300 dark:text-gray-700">
+                      <UsersIcon className="w-10 h-10 mb-2 opacity-20" />
+                      <p className="font-black italic text-xs uppercase tracking-[0.2em]">該校區目前暫無成員帳號</p>
+                    </div>
+                  )}
+                </div>
+              ))}
+              {groupedUsers.length === 0 && (
+                <div className="py-24 text-center">
+                  <Search className="w-16 h-16 mx-auto mb-4 text-gray-100 dark:text-gray-800" />
+                  <p className="font-black italic text-gray-300 dark:text-gray-700 uppercase tracking-widest">未找到符合條件的成員紀錄</p>
+                </div>
+              )}
+            </div>
+          </div>
+        ) : (
+          <div className="space-y-8">
+            <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 bg-gray-900 dark:bg-gray-100 p-8 rounded-[2.5rem] text-white dark:text-gray-900 shadow-xl">
+              <div>
+                <h3 className="text-xl font-black leading-none tracking-tight">校區網絡設置</h3>
+                <p className="text-[10px] opacity-60 font-black uppercase tracking-[0.2em] mt-3">連線校區總數：{branches.length}</p>
+              </div>
+              <button onClick={handleAddBranch} className="px-6 py-4 bg-brand-teal text-white rounded-2xl text-xs font-black hover:scale-105 transition-all flex items-center shadow-lg active:scale-95"><PlusCircle className="w-5 h-5 mr-3" />新增加盟校區</button>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+              {branches.map(b => (
+                <div key={b.id} className="p-6 bg-white dark:bg-dark-bg/20 border-2 border-gray-100 dark:border-dark-border rounded-[2.5rem] flex items-center justify-between group hover:border-brand-teal transition-all shadow-sm hover:shadow-xl">
+                  <div className="flex items-center space-x-4">
+                    <div className={`w-12 h-12 rounded-2xl flex items-center justify-center shadow-inner ${b.type === BranchType.WAREHOUSE ? 'bg-brand-pink/10 text-brand-pink' : b.type === BranchType.MAIN ? 'bg-brand-blue/10 text-brand-blue' : 'bg-brand-teal/10 text-brand-teal'}`}>
+                      <Building2 className="w-6 h-6" />
+                    </div>
+                    <div>
+                      <p className="font-black text-base text-gray-900 dark:text-gray-100 leading-none mb-2 tracking-tight">{b.name}</p>
+                      <p className="text-[10px] font-black uppercase text-gray-400 dark:text-gray-500 tracking-[0.15em] flex items-center">
+                        <Hash className="w-3 h-3 mr-1 text-brand-teal" />{b.id}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="px-3 py-1 rounded-xl bg-gray-50 dark:bg-dark-bg text-[9px] font-black uppercase text-gray-400 tracking-widest border dark:border-dark-border group-hover:bg-brand-teal group-hover:text-white group-hover:border-brand-teal transition-all">
+                    {b.type}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};
+
+export default UserManagement;

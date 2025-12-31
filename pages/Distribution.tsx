@@ -1,0 +1,389 @@
+
+import React, { useState, useMemo, useRef, useEffect } from 'react';
+import { 
+  Send, 
+  Search,
+  CheckCircle2,
+  History,
+  ClipboardList,
+  User,
+  Calendar,
+  Box,
+  Trash2,
+  Clock,
+  Award,
+  Smartphone,
+  BookOpen,
+  HelpCircle,
+  ChevronRight,
+  ArrowRight
+} from 'lucide-react';
+import { DistributionRecord, Branch, User as UserType, InventoryItem, ApplicationRequest, UserRole } from '../types';
+import { supabase, handleSupabaseError } from '../supabase';
+
+// 滑動確認組件
+interface SlideToConfirmProps {
+  onConfirm: () => void;
+  colorClass: string;
+  label: string;
+}
+
+const SlideToConfirm: React.FC<SlideToConfirmProps> = ({ onConfirm, colorClass, label }) => {
+  const [sliderPos, setSliderPos] = useState(0);
+  const [isDragging, setIsDragging] = useState(false);
+  const [isComplete, setIsComplete] = useState(false);
+  const trackRef = useRef<HTMLDivElement>(null);
+
+  const handleStart = (clientX: number) => {
+    if (isComplete) return;
+    setIsDragging(true);
+  };
+
+  const handleMove = (clientX: number) => {
+    if (!isDragging || !trackRef.current || isComplete) return;
+    const rect = trackRef.current.getBoundingClientRect();
+    const knobWidth = 56;
+    const maxPath = rect.width - knobWidth - 8; // 8 is padding
+    const x = clientX - rect.left - knobWidth / 2;
+    const pos = Math.min(Math.max(0, x), maxPath);
+    setSliderPos(pos);
+
+    if (pos >= maxPath * 0.95) {
+      setIsComplete(true);
+      setIsDragging(false);
+      setSliderPos(maxPath);
+      onConfirm();
+    }
+  };
+
+  const handleEnd = () => {
+    if (isComplete) return;
+    setIsDragging(false);
+    if (sliderPos < (trackRef.current?.getBoundingClientRect().width || 0) * 0.8) {
+      setSliderPos(0);
+    }
+  };
+
+  // 桌面端事件
+  const onMouseDown = (e: React.MouseEvent) => handleStart(e.clientX);
+  const onMouseMove = (e: MouseEvent) => handleMove(e.clientX);
+  const onMouseUp = () => handleEnd();
+
+  // 移動端事件
+  const onTouchStart = (e: React.TouchEvent) => handleStart(e.touches[0].clientX);
+  const onTouchMove = (e: React.TouchEvent) => handleMove(e.touches[0].clientX);
+  const onTouchEnd = () => handleEnd();
+
+  useEffect(() => {
+    if (isDragging) {
+      window.addEventListener('mousemove', onMouseMove);
+      window.addEventListener('mouseup', onMouseUp);
+    }
+    return () => {
+      window.removeEventListener('mousemove', onMouseMove);
+      window.removeEventListener('mouseup', onMouseUp);
+    };
+  }, [isDragging]);
+
+  return (
+    <div 
+      ref={trackRef}
+      className="relative w-full h-14 bg-gray-100 dark:bg-dark-bg rounded-2xl border-2 border-gray-100 dark:border-dark-border p-1 flex items-center overflow-hidden select-none"
+      onTouchStart={onTouchStart}
+      onTouchMove={onTouchMove}
+      onTouchEnd={onTouchEnd}
+    >
+      <div 
+        className="absolute inset-0 flex items-center justify-center pointer-events-none"
+        style={{ opacity: 1 - sliderPos / 100 }}
+      >
+        <span className="text-[10px] font-black text-gray-400 uppercase tracking-widest flex items-center">
+          向右滑動確認派發 <ChevronRight className="w-3 h-3 ml-1 animate-pulse" />
+        </span>
+      </div>
+
+      <div 
+        className={`absolute left-1 h-12 w-14 rounded-xl flex items-center justify-center text-white shadow-lg transition-transform ${isDragging ? '' : 'duration-300'} ${isComplete ? 'opacity-0 scale-90' : 'opacity-100'} ${colorClass}`}
+        style={{ transform: `translateX(${sliderPos}px)`, cursor: isDragging ? 'grabbing' : 'grab' }}
+        onMouseDown={onMouseDown}
+      >
+        <ArrowRight className="w-6 h-6" />
+      </div>
+
+      {isComplete && (
+        <div className="absolute inset-0 bg-brand-teal flex items-center justify-center animate-in fade-in duration-300">
+          <CheckCircle2 className="w-6 h-6 text-white animate-bounce" />
+        </div>
+      )}
+    </div>
+  );
+};
+
+interface DistributionProps {
+  distributionRecords: DistributionRecord[];
+  setDistributionRecords: React.Dispatch<React.SetStateAction<DistributionRecord[]>>;
+  branch: Branch;
+  items: InventoryItem[];
+  notify: (msg: string, type?: 'success' | 'error' | 'info') => void;
+  user: UserType;
+  applications: ApplicationRequest[];
+  setApplications: React.Dispatch<React.SetStateAction<ApplicationRequest[]>>;
+  showModal: (config: any) => void;
+}
+
+const parseDateString = (str: string) => {
+  if (!str || str === '未確定派發日期') return new Date(0);
+  const [datePart] = str.split(' ');
+  const parts = datePart.split('/');
+  if (parts.length === 3) {
+    const [d, m, y] = parts.map(Number);
+    return new Date(y, m - 1, d);
+  }
+  return new Date(0);
+};
+
+const Distribution: React.FC<DistributionProps> = ({ 
+  distributionRecords, setDistributionRecords, branch, items, notify, user, applications, setApplications, showModal
+}) => {
+  const [searchTerm, setSearchTerm] = useState('');
+  const [activeTab, setActiveTab] = useState<'pending' | 'history'>('pending');
+  // 用於在取消二次確認時重置對應 ID 的滑動條狀態
+  const [sliderResets, setSliderResets] = useState<Record<string, number>>({});
+
+  const isMaster = user.role === UserRole.MASTER;
+
+  const filteredRecords = useMemo(() => {
+    return distributionRecords
+      .filter(r => r.branchId === branch.id)
+      .filter(r => {
+        const item = items.find(i => i.id === r.itemId);
+        const matchesSearch = r.studentName.toLowerCase().includes(searchTerm.toLowerCase()) || 
+          r.orderId.toLowerCase().includes(searchTerm.toLowerCase()) ||
+          item?.name.toLowerCase().includes(searchTerm.toLowerCase());
+        const matchesStatus = activeTab === 'pending' ? r.status === 'Pending' : r.status === 'Distributed';
+        return matchesSearch && matchesStatus;
+      });
+  }, [distributionRecords, branch.id, items, searchTerm, activeTab]);
+
+  const groupedRecords = useMemo(() => {
+    const groups: Record<string, DistributionRecord[]> = {};
+    const UNSET_LABEL = '未確定派發日期';
+
+    filteredRecords.forEach(record => {
+      const dateKey = record.expectedDate || UNSET_LABEL;
+      if (!groups[dateKey]) groups[dateKey] = [];
+      groups[dateKey].push(record);
+    });
+
+    const sortedKeys = Object.keys(groups).sort((a, b) => {
+      if (a === UNSET_LABEL) return 1;
+      if (b === UNSET_LABEL) return -1;
+      const dateA = parseDateString(a).getTime();
+      const dateB = parseDateString(b).getTime();
+      return activeTab === 'pending' ? dateA - dateB : dateB - dateA;
+    });
+
+    return sortedKeys.map(key => ({
+      date: key,
+      isUnset: key === UNSET_LABEL,
+      records: groups[key].sort((a, b) => parseDateString(b.createdAt).getTime() - parseDateString(a.createdAt).getTime())
+    }));
+  }, [filteredRecords, activeTab]);
+
+  const handleConfirmDistribution = (id: string) => {
+    const record = distributionRecords.find(r => r.id === id);
+    if (!record) return;
+
+    const itemName = items.find(i => i.id === record.itemId)?.name || '物資';
+
+    // 彈出視窗再三確認
+    showModal({
+      title: "再三確認派發",
+      message: `請確認是否已將「${itemName}」派發給學生「${record.studentName}」？此動作將紀錄為已完成。`,
+      confirmLabel: "確認完成派發",
+      onCancel: () => {
+        // 取消時，透過變更 key 來強制重置該行的 SlideToConfirm 組件
+        setSliderResets(prev => ({ ...prev, [id]: (prev[id] || 0) + 1 }));
+      },
+      onConfirm: async () => {
+        const distributedAt = `${new Date().toLocaleDateString('en-GB')} ${new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}`;
+        const operator = user.username;
+
+        const { error } = await supabase.from('distribution_records').update({ status: 'Distributed', distributedAt, operator }).eq('id', id);
+        
+        if (!handleSupabaseError(error, notify)) {
+          setDistributionRecords(prev => prev.map(r => r.id === id ? { ...r, status: 'Distributed', distributedAt, operator } : r));
+          notify(`學生 ${record.studentName} 教材派發成功。`, "success");
+
+          if (record.application_id) {
+            const relatedRecords = distributionRecords.map(r => r.id === id ? { ...r, status: 'Distributed' } : r).filter(r => r.application_id === record.application_id);
+            const allCompleted = relatedRecords.every(r => r.status === 'Distributed');
+            
+            if (allCompleted) {
+              const { error: appError } = await supabase.from('applications').update({ status: 'Completed' }).eq('id', record.application_id);
+              if (!appError) {
+                setApplications(prev => prev.map(a => a.id === record.application_id ? { ...a, status: 'Completed' } : a));
+              }
+            }
+          }
+        }
+      }
+    });
+  };
+
+  const handleDeleteRecord = (id: string) => {
+    const record = distributionRecords.find(r => r.id === id);
+    if (!record) return;
+
+    showModal({
+      title: "刪除派發紀錄",
+      message: `您確定要永久移除學生「${record.studentName}」的這筆派發任務嗎？`,
+      confirmLabel: "確認刪除",
+      onConfirm: async () => {
+        const { error } = await supabase.from('distribution_records').delete().eq('id', id);
+        if (!handleSupabaseError(error, notify)) {
+          setDistributionRecords(prev => prev.filter(r => r.id !== id));
+          notify("紀錄已從清單中移除。", "info");
+        }
+      }
+    });
+  };
+
+  const getItemInfo = (itemId: string) => {
+    const item = items.find(i => i.id === itemId);
+    if (!item) return { label: '未知', icon: Box, border: 'border-gray-200', text: 'text-gray-400', badge: 'bg-gray-100', btn: 'bg-gray-800' };
+
+    if (item.category === 'Certificate') {
+      return { label: '證書', icon: Award, border: 'border-brand-pink/60 shadow-brand-pink/5', text: 'text-brand-pink', badge: 'bg-brand-pink text-white', btn: 'bg-brand-pink' };
+    }
+    if (item.category === 'Account') {
+      return { label: '帳號', icon: Smartphone, border: 'border-brand-blue/60 shadow-brand-blue/5', text: 'text-brand-blue', badge: 'bg-brand-blue text-white', btn: 'bg-brand-blue' };
+    }
+    return { label: '教材', icon: BookOpen, border: 'border-brand-yellow/80 shadow-brand-yellow/5', text: 'text-gray-900', badge: 'bg-brand-yellow text-gray-900', btn: 'bg-gray-900' };
+  };
+
+  return (
+    <div className="space-y-6 animate-in fade-in duration-700">
+      <div className="bg-white/70 dark:bg-dark-card/70 backdrop-blur-xl p-6 rounded-[2.5rem] border-2 dark:border-dark-border shadow-md flex flex-col lg:flex-row lg:items-center justify-between gap-6">
+        <div className="flex items-center space-x-4">
+          <div className="p-4 bg-brand-teal/10 rounded-2xl text-brand-teal shadow-inner"><Send className="w-7 h-7" /></div>
+          <div>
+            <h2 className="text-xl font-black text-gray-900 dark:text-gray-100 leading-none tracking-tight">派發任務中心</h2>
+            <p className="text-xs text-gray-500 dark:text-gray-400 font-black uppercase tracking-[0.15em] mt-2">{branch.name}</p>
+          </div>
+        </div>
+        <div className="relative flex-1 max-w-md">
+          <Search className="absolute left-4 top-1/2 -translate-y-1/2 w-5 h-5 text-gray-400" />
+          <input type="text" placeholder="搜尋姓名、項目或單號..." className="w-full pl-12 pr-5 py-3 bg-gray-50 dark:bg-dark-bg border-2 dark:border-dark-border rounded-2xl text-base font-bold outline-none dark:text-gray-100" value={searchTerm} onChange={(e) => setSearchTerm(e.target.value)} />
+        </div>
+      </div>
+
+      <div className="bg-white dark:bg-dark-card rounded-[3rem] border-2 dark:border-dark-border shadow-2xl overflow-hidden flex flex-col">
+        <div className="flex border-b-2 dark:border-dark-border bg-gray-50/30 dark:bg-dark-bg/20">
+          <button onClick={() => setActiveTab('pending')} className={`flex-1 py-5 font-black text-xs flex items-center justify-center space-x-2.5 relative transition-all ${activeTab === 'pending' ? 'text-brand-teal' : 'text-gray-400 hover:bg-gray-50 dark:hover:bg-dark-bg'}`}>
+            <ClipboardList className="w-4 h-4" />
+            <span className="uppercase tracking-widest">待派發任務</span>
+            {activeTab === 'pending' && <div className="absolute bottom-0 left-0 right-0 h-1 bg-brand-teal animate-in fade-in" />}
+          </button>
+          <button onClick={() => setActiveTab('history')} className={`flex-1 py-5 font-black text-xs flex items-center justify-center space-x-2.5 relative transition-all ${activeTab === 'history' ? 'text-brand-blue' : 'text-gray-400 hover:bg-gray-50 dark:hover:bg-dark-bg'}`}>
+            <History className="w-4 h-4" />
+            <span className="uppercase tracking-widest">歷史領取紀錄</span>
+            {activeTab === 'history' && <div className="absolute bottom-0 left-0 right-0 h-1 bg-brand-blue animate-in fade-in" />}
+          </button>
+        </div>
+        
+        <div className="p-8 space-y-10">
+          {groupedRecords.map((group) => (
+            <div key={group.date} className="animate-in slide-in-from-bottom-4 duration-500">
+              <div className="flex items-center space-x-3 mb-6">
+                {group.isUnset ? <HelpCircle className="w-4 h-4 text-gray-400" /> : <Calendar className="w-4 h-4 text-brand-blue" />}
+                <h3 className={`text-sm font-black uppercase tracking-widest ${group.isUnset ? 'text-gray-400 italic' : 'text-gray-900 dark:text-gray-100'}`}>
+                  {group.date}
+                </h3>
+                <div className="h-px flex-1 bg-gray-100 dark:bg-dark-border ml-2" />
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
+                {group.records.map((r) => {
+                  const info = getItemInfo(r.itemId);
+                  const Icon = info.icon;
+                  return (
+                    <div key={r.id} className={`p-6 rounded-[2.5rem] border-[3px] transition-all shadow-xl flex flex-col h-full relative group hover:scale-[1.02] ${info.border} ${activeTab === 'pending' ? 'bg-white dark:bg-dark-card' : 'bg-gray-50 dark:bg-dark-bg/40 grayscale-[0.3]'}`}>
+                      <div className={`absolute top-0 right-0 px-5 py-2 rounded-bl-3xl rounded-tr-[2.35rem] text-[10px] font-black uppercase tracking-widest shadow-sm z-10 ${info.badge}`}>
+                        {info.label}
+                      </div>
+
+                      <div className="flex justify-between items-start mb-6 pr-12">
+                        <div className="space-y-1 min-w-0 flex-1">
+                          <div className="flex items-center space-x-2">
+                             <User className="w-4 h-4 text-brand-blue shrink-0" />
+                             <span className="font-black text-gray-900 dark:text-gray-100 text-base truncate">{r.studentName}</span>
+                          </div>
+                          <p className="text-[10px] font-black text-gray-400 uppercase tracking-widest truncate">單號: {r.orderId}</p>
+                        </div>
+                        <div className="shrink-0 text-right">
+                          <span className={`text-2xl font-black ${info.text}`}>x{r.qty}</span>
+                        </div>
+                      </div>
+
+                      <div className="flex-1 bg-gray-50/80 dark:bg-dark-bg/80 rounded-2xl p-4 border border-white/50 dark:border-dark-border/50 mb-6 flex items-center space-x-4 shadow-inner">
+                        <div className={`p-2.5 rounded-xl bg-white dark:bg-dark-card shadow-sm shrink-0 ${info.text}`}>
+                          <Icon className="w-5 h-5" />
+                        </div>
+                        <span className="text-xs font-black text-gray-800 dark:text-gray-200 leading-snug line-clamp-2">
+                          {items.find(i => i.id === r.itemId)?.name}
+                        </span>
+                      </div>
+
+                      <div className="flex flex-col space-y-4">
+                        <div className="flex items-center justify-between px-1">
+                           <div className="flex items-center text-[9px] font-black text-gray-400">
+                             <Clock className="w-3.5 h-3.5 mr-1.5" />
+                             {r.createdAt.split(' ')[0]}
+                           </div>
+                           {isMaster && (
+                             <button 
+                               onClick={() => handleDeleteRecord(r.id)}
+                               className="p-1.5 text-gray-300 hover:text-red-500 transition-colors"
+                             >
+                               <Trash2 className="w-4 h-4" />
+                             </button>
+                           )}
+                        </div>
+
+                        {activeTab === 'pending' ? (
+                          <SlideToConfirm 
+                            key={r.id + (sliderResets[r.id] || 0)}
+                            onConfirm={() => handleConfirmDistribution(r.id)}
+                            colorClass={info.btn}
+                            label="確認領取"
+                          />
+                        ) : (
+                          <div className="flex items-center justify-between p-3 bg-brand-teal/5 rounded-2xl border border-brand-teal/20">
+                             <span className="text-[10px] font-black text-brand-teal uppercase flex items-center">
+                               <CheckCircle2 className="w-4 h-4 mr-2" /> 已於 {r.distributedAt?.split(' ')[0]} 領取
+                             </span>
+                             <span className="text-[9px] text-gray-400 font-bold">{r.operator}</span>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
+
+          {groupedRecords.length === 0 && (
+            <div className="py-32 text-center text-gray-300 dark:text-gray-700">
+              <ClipboardList className="w-16 h-16 mx-auto mb-4 opacity-10" />
+              <p className="font-black italic text-base uppercase tracking-widest">目前此分頁下暫無紀錄</p>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};
+
+export default Distribution;

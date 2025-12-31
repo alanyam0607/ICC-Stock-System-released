@@ -1,0 +1,286 @@
+
+import React, { useState, useMemo } from 'react';
+import { 
+  History, Search, Download, Calendar, ArrowUpRight, ArrowDownRight, 
+  User as UserIcon, Tag, MapPin, ClipboardList, XCircle, Trash2, AlertTriangle,
+  Clock, MessageSquare
+} from 'lucide-react';
+import { StockMovement, InventoryItem, User, UserRole } from '../types';
+import { BRANCHES } from '../constants';
+import { CustomSelect, CustomDatePicker } from '../components/UI';
+import { supabase, handleSupabaseError } from '../supabase';
+
+interface MovementsProps {
+  movements: StockMovement[];
+  setMovements?: React.Dispatch<React.SetStateAction<StockMovement[]>>;
+  items: InventoryItem[];
+  user: User;
+  notify: (msg: string, type?: 'success' | 'error' | 'info') => void;
+  showModal: (config: any) => void;
+}
+
+const parseDateString = (str: string) => {
+  if (!str) return new Date(0);
+  const parts = str.split(' ')[0].split('/');
+  if (parts.length === 3) {
+    const d = parseInt(parts[0]);
+    const m = parseInt(parts[1]);
+    const y = parseInt(parts[2]);
+    return new Date(y, m - 1, d);
+  }
+  return new Date(0);
+};
+
+const Movements: React.FC<MovementsProps> = ({ movements, setMovements, items, user, notify, showModal }) => {
+  const [searchTerm, setSearchTerm] = useState('');
+  const [typeFilter, setTypeFilter] = useState('All');
+  const [startDate, setStartDate] = useState('');
+  const [endDate, setEndDate] = useState('');
+  const [branchFilter, setBranchFilter] = useState(user.role === UserRole.MASTER ? 'All' : user.branchId);
+
+  const isMaster = user.role === UserRole.MASTER;
+
+  const filteredMovements = useMemo(() => {
+    return movements
+      .filter(m => {
+        const targetBranch = user.role === UserRole.MASTER ? branchFilter : user.branchId;
+        if (targetBranch !== 'All' && m.branchId !== targetBranch) return false;
+        const mDate = parseDateString(m.date);
+        if (startDate) { const sDate = parseDateString(startDate); if (mDate < sDate) return false; }
+        if (endDate) { const eDate = parseDateString(endDate); if (mDate > eDate) return false; }
+        if (typeFilter !== 'All' && m.type !== typeFilter) return false;
+        const item = items.find(i => i.id === m.itemId);
+        return item?.name.toLowerCase().includes(searchTerm.toLowerCase()) || 
+               m.note?.toLowerCase().includes(searchTerm.toLowerCase()) ||
+               m.operator.toLowerCase().includes(searchTerm.toLowerCase());
+      })
+      .sort((a, b) => {
+        const timeA = parseDateString(a.date).getTime();
+        const timeB = parseDateString(b.date).getTime();
+        return timeB - timeA;
+      });
+  }, [movements, items, user, searchTerm, typeFilter, branchFilter, startDate, endDate]);
+
+  const handleDeleteRecord = (mId: string) => {
+    if (!isMaster) return;
+    showModal({
+      title: "確認刪除紀錄",
+      message: "此操作將永久移除該條異動紀錄，且無法撤銷。確定繼續？",
+      confirmLabel: "確認移除",
+      onConfirm: async () => {
+        const { error } = await supabase.from('stock_movements').delete().eq('id', mId);
+        if (!handleSupabaseError(error, notify)) {
+          if (setMovements) setMovements(prev => prev.filter(m => m.id !== mId));
+          notify("紀錄已刪除", "success");
+        }
+      }
+    });
+  };
+
+  const handleClearAllRecords = () => {
+    if (!isMaster) return;
+    showModal({
+      title: "⚠️ 危險操作：清空所有紀錄",
+      message: "您即將清空整個系統的所有歷史異動紀錄。這通常用於新學期重置。請輸入 Master 密碼以確認：",
+      inputType: 'password',
+      confirmLabel: "徹底清空",
+      onConfirm: async (password: string) => {
+        if (password !== user.password) {
+          notify("驗證失敗，操作已取消", "error");
+          return;
+        }
+        const { error } = await supabase.from('stock_movements').delete().neq('id', '0');
+        if (!handleSupabaseError(error, notify)) {
+          if (setMovements) setMovements([]);
+          notify("所有歷史紀錄已徹底清空", "success");
+        }
+      }
+    });
+  };
+
+  const handleExportCSV = () => {
+    if (filteredMovements.length === 0) return;
+    const headers = ["日期", "項目", "分校", "類型", "變動量", "操作人", "備註"];
+    const rows = filteredMovements.map(m => [
+      m.date, items.find(i => i.id === m.itemId)?.name || "未知", 
+      BRANCHES.find(b => b.id === m.branchId)?.name || "未知", m.type, m.change, m.operator, `"${m.note || ''}"`
+    ].join(","));
+    const blob = new Blob(["\uFEFF" + [headers.join(","), ...rows].join("\n")], { type: 'text/csv;charset=utf-8;' });
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(blob);
+    link.download = `ICanCode_Movements_${new Date().getTime()}.csv`;
+    link.click();
+    notify("異動流水帳匯出成功", "success");
+  };
+
+  const getTypeStyle = (type: string) => {
+    switch(type) {
+      case 'Restock': return 'bg-brand-teal/10 text-brand-teal border-brand-teal/20';
+      case 'Sale': return 'bg-brand-blue/10 text-brand-blue border-brand-blue/20';
+      case 'Stocktake': return 'bg-brand-yellow/10 text-brand-yellow border-brand-yellow/20';
+      default: return 'bg-gray-100 text-gray-500 border-gray-200';
+    }
+  };
+
+  return (
+    <div className="space-y-6 animate-in fade-in duration-700 pb-20">
+      <div className="bg-white dark:bg-dark-card p-6 md:p-8 rounded-[2.5rem] border-2 dark:border-dark-border shadow-xl space-y-6">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-6">
+          <div className="flex items-center space-x-4">
+            <div className="p-3 bg-brand-blue/10 rounded-2xl text-brand-blue shadow-inner"><History className="w-7 h-7" /></div>
+            <div>
+              <h2 className="text-lg font-black text-gray-900 dark:text-gray-100 leading-none tracking-tight">變動流水帳</h2>
+              <p className="text-[10px] text-gray-500 dark:text-gray-400 font-black uppercase tracking-[0.15em] mt-1.5">追蹤所有物資進出紀錄</p>
+            </div>
+          </div>
+          <div className="flex items-center space-x-2 w-full sm:w-auto">
+            {isMaster && (
+              <button onClick={handleClearAllRecords} className="flex-1 sm:flex-none px-4 py-2.5 bg-brand-pink/10 text-brand-pink rounded-xl text-[10px] font-black hover:bg-brand-pink hover:text-white transition-all flex items-center justify-center space-x-2 shadow-sm border border-brand-pink/20">
+                <AlertTriangle className="w-3.5 h-3.5" />
+                <span className="uppercase tracking-widest">清空</span>
+              </button>
+            )}
+            <button onClick={handleExportCSV} className="flex-1 sm:flex-none px-4 py-2.5 bg-gray-900 dark:bg-gray-100 dark:text-gray-900 text-white rounded-xl text-[10px] font-black hover:bg-brand-teal hover:text-white transition-all flex items-center justify-center space-x-2 shadow-lg active:scale-95 uppercase tracking-widest">
+              <Download className="w-3.5 h-3.5" />
+              <span>匯出</span>
+            </button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4 pt-6 border-t-2 dark:border-dark-border">
+          <div className="relative space-y-1.5">
+            <label className="text-[9px] font-black uppercase text-gray-400 dark:text-gray-500 tracking-widest ml-1">搜尋項目/備註</label>
+            <div className="relative">
+              <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-300 dark:text-gray-600" />
+              <input type="text" placeholder="關鍵字..." className="w-full pl-10 pr-3 py-2.5 bg-gray-50 dark:bg-dark-bg border-2 border-gray-100 dark:border-dark-border rounded-xl text-xs font-bold outline-none focus:ring-2 focus:ring-brand-blue/10 dark:text-gray-100 transition-all" value={searchTerm} onChange={(e) => setSearchTerm(e.target.value)} />
+            </div>
+          </div>
+          <CustomSelect label="變動類型" className="text-xs" options={[{ value: 'All', label: '全部類型' }, { value: 'Restock', label: '進貨' }, { value: 'Transfer In', label: '轉入' }, { value: 'Transfer Out', label: '轉出' }, { value: 'Sale', label: '銷售' }, { value: 'Stocktake', label: '盤點修正' }]} value={typeFilter} onChange={setTypeFilter} />
+          {user.role === UserRole.MASTER && <CustomSelect label="篩選校區" options={[{ value: 'All', label: '全港校區' }, ...BRANCHES.map(b => ({ value: b.id, label: b.name }))]} value={branchFilter} onChange={setBranchFilter} />}
+          <CustomDatePicker label="起始日期" value={startDate} onChange={setStartDate} />
+          <CustomDatePicker label="結束日期" value={endDate} onChange={setEndDate} />
+        </div>
+      </div>
+
+      {/* Desktop Table View - lg 以上顯示 */}
+      <div className="hidden lg:block bg-white dark:bg-dark-card rounded-[3rem] border-2 dark:border-dark-border shadow-2xl overflow-hidden">
+        <div className="overflow-x-auto">
+          <table className="w-full text-left">
+            <thead className="bg-gray-50/50 dark:bg-dark-bg/40 text-gray-500 dark:text-gray-400 text-[10px] uppercase tracking-widest border-b-2 dark:border-dark-border">
+              <tr>
+                <th className="px-8 py-3 font-black">時間</th>
+                <th className="px-8 py-3 font-black">品項描述</th>
+                {user.role === UserRole.MASTER && <th className="px-8 py-3 font-black">所屬分校</th>}
+                <th className="px-8 py-3 font-black text-center">變動量</th>
+                <th className="px-8 py-3 font-black text-right">操作人 / 管理</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y-2 divide-gray-100 dark:divide-dark-border">
+              {filteredMovements.map((m) => (
+                <tr key={m.id} className="hover:bg-gray-50/30 dark:hover:bg-dark-bg/30 transition-colors group">
+                  <td className="px-8 py-4 text-[10px] text-gray-500 dark:text-gray-400 font-bold tabular-nums leading-snug">
+                    {m.date.split(' ')[0]} <br/> 
+                    <span className="opacity-50">{m.date.split(' ')[1]}</span>
+                  </td>
+                  <td className="px-8 py-4">
+                    <p className="font-black text-gray-900 dark:text-gray-100 text-sm leading-tight">{items.find(i => i.id === m.itemId)?.name || "已刪除品項"}</p>
+                    <p className={`text-[9px] font-black uppercase mt-1 tracking-wider px-2 py-0.5 rounded border inline-block ${getTypeStyle(m.type)}`}>{m.type}</p>
+                  </td>
+                  {user.role === UserRole.MASTER && (
+                    <td className="px-8 py-4 text-xs font-bold text-gray-600 dark:text-gray-400">
+                      {BRANCHES.find(b => b.id === m.branchId)?.name}
+                    </td>
+                  )}
+                  <td className="px-8 py-4 text-center">
+                    <span className={`text-xl font-black tabular-nums ${m.change > 0 ? 'text-brand-teal' : 'text-brand-pink'}`}>
+                      {m.change > 0 ? `+${m.change}` : m.change}
+                    </span>
+                  </td>
+                  <td className="px-8 py-4 text-right leading-tight">
+                    <div className="flex items-center justify-end space-x-4">
+                      <div className="flex flex-col items-end">
+                        <p className="text-xs font-black text-gray-800 dark:text-gray-200 uppercase">{m.operator}</p>
+                        {m.note && <p className="text-[9px] text-gray-400 font-bold italic truncate max-w-[150px] mt-0.5">「{m.note}」</p>}
+                      </div>
+                      {isMaster && (
+                        <button onClick={() => handleDeleteRecord(m.id)} className="p-2 text-gray-300 hover:text-red-500 transition-colors opacity-0 group-hover:opacity-100">
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      )}
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {/* Mobile Card View - lg 以下顯示 */}
+      <div className="lg:hidden space-y-4">
+        {filteredMovements.map((m) => (
+          <div key={m.id} className="bg-white dark:bg-dark-card rounded-[2rem] border-2 dark:border-dark-border shadow-lg p-5 animate-in slide-in-from-bottom-4 duration-300">
+            <div className="flex justify-between items-start mb-4">
+              <span className={`px-2.5 py-1 rounded-lg text-[9px] font-black uppercase tracking-widest border ${getTypeStyle(m.type)}`}>
+                {m.type === 'Restock' ? '進貨' : m.type === 'Sale' ? '銷售' : m.type === 'Stocktake' ? '修正' : m.type}
+              </span>
+              <div className="flex items-center space-x-1.5 text-gray-400">
+                <Clock className="w-3.5 h-3.5" />
+                <span className="text-[10px] font-black tabular-nums">{m.date}</span>
+              </div>
+            </div>
+
+            <div className="flex justify-between items-center mb-4">
+              <div className="flex-1 mr-4">
+                <h3 className="font-black text-gray-900 dark:text-gray-100 text-base leading-tight">
+                  {items.find(i => i.id === m.itemId)?.name || "已刪除品項"}
+                </h3>
+                {isMaster && (
+                  <div className="flex items-center space-x-1 text-brand-teal mt-1">
+                    <MapPin className="w-3 h-3" />
+                    <span className="text-[10px] font-black uppercase tracking-tighter">{BRANCHES.find(b => b.id === m.branchId)?.name}</span>
+                  </div>
+                )}
+              </div>
+              <div className={`text-3xl font-black tabular-nums tracking-tighter ${m.change > 0 ? 'text-brand-teal' : 'text-brand-pink'}`}>
+                {m.change > 0 ? `+${m.change}` : m.change}
+              </div>
+            </div>
+
+            <div className="pt-4 border-t dark:border-dark-border flex items-center justify-between">
+              <div className="flex items-center space-x-4">
+                <div className="flex items-center space-x-1.5 text-gray-500">
+                  <UserIcon className="w-3.5 h-3.5" />
+                  <span className="text-[10px] font-black uppercase">{m.operator}</span>
+                </div>
+                {m.note && (
+                  <div className="flex items-center space-x-1.5 text-gray-400 max-w-[120px]">
+                    <MessageSquare className="w-3.5 h-3.5" />
+                    <span className="text-[10px] font-bold italic truncate">{m.note}</span>
+                  </div>
+                )}
+              </div>
+              {isMaster && (
+                <button 
+                  onClick={() => handleDeleteRecord(m.id)} 
+                  className="p-2.5 bg-red-50 dark:bg-red-900/20 text-red-500 rounded-xl active:scale-90 transition-all"
+                >
+                  <Trash2 className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+          </div>
+        ))}
+      </div>
+
+      {filteredMovements.length === 0 && (
+        <div className="py-24 text-center bg-white dark:bg-dark-card rounded-[3rem] border-2 border-dashed border-gray-100 dark:border-dark-border">
+          <ClipboardList className="w-16 h-16 mx-auto mb-4 text-gray-100 dark:text-gray-800" />
+          <p className="font-black italic text-gray-300 dark:text-gray-700 uppercase tracking-[0.2em] text-sm">目前的篩選條件下暫無異動紀錄</p>
+        </div>
+      )}
+    </div>
+  );
+};
+
+export default Movements;
