@@ -12,7 +12,11 @@ import {
   BellOff,
   Download,
   Filter,
-  ChevronDown
+  ChevronDown,
+  Plus,
+  Minus,
+  BookOpen,
+  LayoutGrid
 } from 'lucide-react';
 import { Stock, Branch, User, InventoryItem, UserRole, StockMovement } from '../types';
 
@@ -85,6 +89,10 @@ const Inventory: React.FC<InventoryProps> = ({
       setTempEnabled(currentEnabled);
     }
     setIsThresholdMode(!isThresholdMode);
+  };
+
+  const updateTempValue = (itemId: string, val: number) => {
+    setTempValues(prev => ({ ...prev, [itemId]: Math.max(0, val) }));
   };
 
   const handleInitSubmit = () => {
@@ -178,22 +186,22 @@ const Inventory: React.FC<InventoryProps> = ({
 
   return (
     <div className="space-y-6 animate-in fade-in duration-700">
-      <div className="bg-white dark:bg-dark-card p-8 rounded-[3rem] border-2 dark:border-dark-border shadow-2xl space-y-8">
+      <div className="bg-white dark:bg-dark-card p-6 md:p-8 rounded-[2.5rem] md:rounded-[3rem] border-2 dark:border-dark-border shadow-2xl space-y-6 md:space-y-8">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-6">
           <div className="flex items-center space-x-4">
             <div className="p-3 bg-brand-blue/10 rounded-2xl text-brand-blue shadow-inner"><Package className="w-7 h-7" /></div>
             <div>
-              <h2 className="text-xl font-black text-gray-900 dark:text-gray-100 leading-none">實時庫存清單</h2>
+              <h2 className="text-lg md:text-xl font-black text-gray-900 dark:text-gray-100 leading-none">實時庫存清單</h2>
               <p className="text-[10px] text-gray-500 dark:text-gray-400 font-black uppercase tracking-widest mt-2">{branch.name} • 現量監控</p>
             </div>
           </div>
           
-          <div className="flex flex-wrap items-center gap-3">
+          <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 md:gap-3">
             <button 
               onClick={handleExportCSV}
-              className="px-5 py-3 bg-gray-900 dark:bg-gray-100 dark:text-gray-900 text-white rounded-2xl font-black text-xs flex items-center space-x-2 shadow-lg hover:bg-brand-teal hover:text-white transition-all active:scale-95"
+              className="px-4 py-3 bg-gray-900 dark:bg-gray-100 dark:text-gray-900 text-white rounded-2xl font-black text-[10px] md:text-xs flex items-center justify-center space-x-2 shadow-lg hover:bg-brand-teal hover:text-white transition-all active:scale-95"
             >
-              <Download className="w-4 h-4" />
+              <Download className="w-3.5 h-3.5" />
               <span>匯出報告</span>
             </button>
             
@@ -201,16 +209,16 @@ const Inventory: React.FC<InventoryProps> = ({
               <>
                 <button 
                   onClick={toggleThresholdMode}
-                  className={`px-5 py-3 rounded-2xl font-black text-xs flex items-center space-x-2 transition-all active:scale-95 ${isThresholdMode ? 'bg-brand-pink text-white shadow-lg' : 'bg-white dark:bg-dark-bg border-2 dark:border-dark-border text-gray-500 hover:border-brand-pink hover:text-brand-pink'}`}
+                  className={`px-4 py-3 rounded-2xl font-black text-[10px] md:text-xs flex items-center justify-center space-x-2 transition-all active:scale-95 ${isThresholdMode ? 'bg-brand-pink text-white shadow-lg' : 'bg-white dark:bg-dark-bg border-2 dark:border-dark-border text-gray-500 hover:border-brand-pink hover:text-brand-pink'}`}
                 >
-                  <Bell className="w-4 h-4" />
+                  <Bell className="w-3.5 h-3.5" />
                   <span>預警設定</span>
                 </button>
                 <button 
                   onClick={toggleInitMode}
-                  className={`px-5 py-3 rounded-2xl font-black text-xs flex items-center space-x-2 transition-all active:scale-95 ${isInitMode ? 'bg-brand-yellow text-gray-900 shadow-lg' : 'bg-white dark:bg-dark-bg border-2 dark:border-dark-border text-gray-500 hover:border-brand-yellow hover:text-brand-yellow'}`}
+                  className={`col-span-2 sm:col-auto px-4 py-3 rounded-2xl font-black text-[10px] md:text-xs flex items-center justify-center space-x-2 transition-all active:scale-95 ${isInitMode ? 'bg-brand-yellow text-gray-900 shadow-lg' : 'bg-white dark:bg-dark-bg border-2 dark:border-dark-border text-gray-500 hover:border-brand-yellow hover:text-brand-yellow'}`}
                 >
-                  <RotateCcw className="w-4 h-4" />
+                  <RotateCcw className="w-3.5 h-3.5" />
                   <span>基準修訂</span>
                 </button>
               </>
@@ -243,7 +251,8 @@ const Inventory: React.FC<InventoryProps> = ({
         </div>
       </div>
 
-      <div className="bg-white dark:bg-dark-card rounded-[3rem] border-2 dark:border-dark-border shadow-2xl overflow-hidden animate-in slide-in-from-bottom-6 duration-700">
+      {/* Desktop Table View */}
+      <div className="hidden lg:block bg-white dark:bg-dark-card rounded-[3rem] border-2 dark:border-dark-border shadow-2xl overflow-hidden animate-in slide-in-from-bottom-6 duration-700">
         <div className="overflow-x-auto">
           <table className="w-full text-left">
             <thead className="bg-gray-50/50 dark:bg-dark-bg/40 text-gray-500 dark:text-gray-400 text-[10px] font-black uppercase tracking-[0.2em] border-b-2 dark:border-dark-border">
@@ -287,7 +296,7 @@ const Inventory: React.FC<InventoryProps> = ({
                             type="number" 
                             className="w-16 bg-transparent text-center font-black text-lg outline-none dark:text-gray-100"
                             value={tempValues[item.id] ?? 0}
-                            onChange={(e) => setTempValues({...tempValues, [item.id]: parseInt(e.target.value) || 0})}
+                            onChange={(e) => updateTempValue(item.id, parseInt(e.target.value) || 0)}
                           />
                         </div>
                       ) : (
@@ -307,7 +316,7 @@ const Inventory: React.FC<InventoryProps> = ({
                             type="number" 
                             className="w-16 p-2 bg-gray-50 dark:bg-dark-bg border-2 border-brand-pink/20 rounded-xl text-center font-black text-sm outline-none dark:text-gray-100"
                             value={tempValues[item.id] ?? 10}
-                            onChange={(e) => setTempValues({...tempValues, [item.id]: parseInt(e.target.value) || 0})}
+                            onChange={(e) => updateTempValue(item.id, parseInt(e.target.value) || 0)}
                            />
                         </div>
                       ) : (
@@ -328,38 +337,132 @@ const Inventory: React.FC<InventoryProps> = ({
               })}
             </tbody>
           </table>
-          {filteredItems.length === 0 && (
-            <div className="py-32 text-center text-gray-300 italic font-black text-sm uppercase tracking-widest border-t-2 dark:border-dark-border">
-              目前清單下暫無符合項目的紀錄
-            </div>
-          )}
         </div>
       </div>
 
+      {/* Mobile Card View (優化觸控與資訊密度) */}
+      <div className="lg:hidden space-y-4 px-1">
+        {filteredItems.map((item) => {
+          const s = stocks.find(s => s.branchId === branch.id && s.itemId === item.id);
+          const qty = s?.quantity || 0;
+          const threshold = s?.minThreshold ?? 10;
+          const isEnabled = s?.isThresholdEnabled ?? true;
+          const isLow = isEnabled && qty < threshold;
+          const isEditing = isInitMode || isThresholdMode;
+          const currentEditValue = tempValues[item.id] ?? (isInitMode ? qty : threshold);
+
+          return (
+            <div key={item.id} className={`bg-white dark:bg-dark-card rounded-[2.5rem] border-2 shadow-xl p-5 transition-all relative overflow-hidden group ${isLow && !isEditing ? 'border-brand-pink ring-4 ring-brand-pink/5' : isEditing ? 'border-brand-blue ring-4 ring-brand-blue/5' : 'dark:border-dark-border'}`}>
+              <div className="flex justify-between items-start mb-4">
+                <div className="flex items-center space-x-3">
+                  <div className={`p-3 rounded-2xl shadow-inner ${isLow ? 'bg-brand-pink/10 text-brand-pink' : 'bg-gray-100 dark:bg-dark-bg text-gray-400'}`}>
+                    {item.category === 'Equipment' ? <Package className="w-5 h-5" /> : <BookOpen className="w-5 h-5" />}
+                  </div>
+                  <div className="min-w-0">
+                    <h3 className="font-black text-gray-900 dark:text-gray-100 text-sm leading-tight truncate pr-4">{item.name}</h3>
+                    <p className="text-[9px] font-black text-gray-400 uppercase tracking-widest mt-0.5">{item.sku}</p>
+                  </div>
+                </div>
+                {!isEditing && (
+                  <span className={`px-2.5 py-1 rounded-lg text-[8px] font-black uppercase tracking-widest whitespace-nowrap shadow-sm ${isLow ? 'bg-brand-pink text-white' : 'bg-brand-teal text-white'}`}>
+                    {isLow ? '低庫存' : '正常'}
+                  </span>
+                )}
+                {isThresholdMode && (
+                  <button 
+                    onClick={() => setTempEnabled({...tempEnabled, [item.id]: !tempEnabled[item.id]})}
+                    className={`p-2 rounded-xl shadow-md transition-all ${tempEnabled[item.id] ? 'bg-brand-blue text-white' : 'bg-gray-100 dark:bg-dark-bg text-gray-400'}`}
+                  >
+                    {tempEnabled[item.id] ? <Bell className="w-4 h-4" /> : <BellOff className="w-4 h-4" />}
+                  </button>
+                )}
+              </div>
+
+              {!isEditing ? (
+                <div className="flex items-end justify-between mt-6">
+                  <div className="space-y-1">
+                    <p className="text-[9px] font-black text-gray-400 uppercase tracking-widest flex items-center">
+                      <LayoutGrid className="w-2.5 h-2.5 mr-1" /> {item.category}
+                    </p>
+                    {isEnabled ? (
+                      <p className={`text-[10px] font-black uppercase ${isLow ? 'text-brand-pink' : 'text-gray-400'}`}>
+                        預警閾值: {threshold}
+                      </p>
+                    ) : (
+                      <p className="text-[10px] font-black text-gray-300 uppercase italic">預警已關閉</p>
+                    )}
+                  </div>
+                  <div className="text-right">
+                    <p className="text-[9px] font-black text-gray-400 uppercase tracking-widest mb-1">目前存量</p>
+                    <p className={`text-4xl font-black tabular-nums tracking-tighter ${isLow ? 'text-brand-pink' : 'text-gray-900 dark:text-gray-100'}`}>{qty}</p>
+                  </div>
+                </div>
+              ) : (
+                <div className="mt-4 space-y-3">
+                   <p className="text-[10px] font-black text-gray-400 uppercase tracking-widest text-center">
+                     {isInitMode ? '修訂基準現量' : '調整預警閾值'}
+                   </p>
+                   <div className="flex items-center justify-between bg-gray-50 dark:bg-dark-bg/50 p-2 rounded-3xl border-2 dark:border-dark-border">
+                    <button 
+                      onClick={() => updateTempValue(item.id, currentEditValue - 1)}
+                      className="w-14 h-14 flex items-center justify-center bg-white dark:bg-dark-card text-gray-900 dark:text-gray-100 rounded-2xl shadow-md active:scale-90 transition-all border dark:border-dark-border"
+                    >
+                      <Minus className="w-6 h-6" />
+                    </button>
+                    
+                    <div className="flex-1 px-4 text-center">
+                      <input 
+                        type="number" 
+                        className="w-full bg-transparent text-center font-black text-3xl outline-none text-brand-blue"
+                        value={currentEditValue} 
+                        onChange={(e) => updateTempValue(item.id, parseInt(e.target.value) || 0)} 
+                      />
+                    </div>
+
+                    <button 
+                      onClick={() => updateTempValue(item.id, currentEditValue + 1)}
+                      className="w-14 h-14 flex items-center justify-center bg-brand-blue text-white rounded-2xl shadow-lg active:scale-90 transition-all"
+                    >
+                      <Plus className="w-6 h-6" />
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          );
+        })}
+        {filteredItems.length === 0 && (
+          <div className="py-24 text-center text-gray-300 italic font-black text-sm uppercase tracking-widest border-2 border-dashed border-gray-100 dark:border-dark-border rounded-[2.5rem]">
+            未找到符合的教材物資
+          </div>
+        )}
+      </div>
+
       {(isInitMode || isThresholdMode) && (
-        <div className="fixed bottom-10 left-1/2 -translate-x-1/2 z-[100] animate-in slide-in-from-bottom-10 duration-500">
-          <div className="bg-gray-900 dark:bg-gray-100 text-white dark:text-gray-900 px-8 py-5 rounded-[2.5rem] shadow-2xl flex items-center space-x-8 border-4 border-white dark:border-dark-bg">
+        <div className="fixed bottom-10 left-1/2 -translate-x-1/2 z-[100] animate-in slide-in-from-bottom-10 duration-500 w-[90%] max-w-md">
+          <div className="bg-gray-900 dark:bg-gray-100 text-white dark:text-gray-900 px-6 md:px-8 py-4 md:py-5 rounded-[2rem] md:rounded-[2.5rem] shadow-2xl flex flex-col md:flex-row items-center justify-between gap-4 border-4 border-white dark:border-dark-bg">
             <div className="flex items-center space-x-3">
               <div className={`p-2 rounded-xl ${isInitMode ? 'bg-brand-yellow text-gray-900' : 'bg-brand-pink text-white'}`}>
                 {isInitMode ? <ShieldCheck className="w-5 h-5" /> : <Bell className="w-5 h-5" />}
               </div>
-              <div>
+              <div className="hidden sm:block">
                 <p className="text-xs font-black uppercase tracking-widest leading-none">正在編輯模式中</p>
-                <p className="text-[10px] font-bold opacity-60 mt-1">變更僅在點擊確認後生效並同步雲端</p>
+                <p className="text-[10px] font-bold opacity-60 mt-1">請點擊按鈕保存變更</p>
               </div>
+              <p className="sm:hidden text-[10px] font-black uppercase tracking-widest">正在修訂模式</p>
             </div>
-            <div className="flex items-center space-x-3">
+            <div className="flex items-center space-x-2 w-full md:w-auto">
               <button 
                 onClick={() => { setIsInitMode(false); setIsThresholdMode(false); }}
-                className="px-6 py-2.5 rounded-xl font-black text-xs uppercase tracking-widest hover:bg-white/10 dark:hover:bg-black/5 transition-all"
+                className="flex-1 md:flex-none px-4 py-2.5 rounded-xl font-black text-[10px] uppercase tracking-widest hover:bg-white/10 dark:hover:bg-black/5 transition-all text-center"
               >
-                放棄修改
+                放棄
               </button>
               <button 
                 onClick={isInitMode ? handleInitSubmit : handleThresholdSubmit}
-                className={`px-8 py-2.5 rounded-xl font-black text-xs uppercase tracking-widest shadow-lg hover:scale-105 active:scale-95 transition-all ${isInitMode ? 'bg-brand-yellow text-gray-900' : 'bg-brand-pink text-white'}`}
+                className={`flex-1 md:flex-none px-6 py-2.5 rounded-xl font-black text-[10px] uppercase tracking-widest shadow-lg hover:scale-105 active:scale-95 transition-all text-center ${isInitMode ? 'bg-brand-yellow text-gray-900' : 'bg-brand-pink text-white'}`}
               >
-                確認並保存變更
+                保存變更
               </button>
             </div>
           </div>
