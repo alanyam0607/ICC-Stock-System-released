@@ -38,25 +38,19 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
 
   // 根據角色過濾與分組用戶
   const groupedUsers = useMemo(() => {
-    // 1. 先根據搜尋詞過濾出匹配的用戶
     const filtered = users.filter(u => 
       u.username.toLowerCase().includes(searchTerm.toLowerCase())
     );
 
-    // 2. 確定要顯示的校區範圍
-    // 如果是 Master，顯示所有有匹配用戶的校區（或所有校區）
-    // 如果是 Admin/Tutor，只顯示目前視角的校區
     const targetBranches = isMaster 
       ? branches 
       : branches.filter(b => b.id === branch.id);
 
-    // 3. 進行分組
     const groups = targetBranches.map(b => ({
       branch: b,
       members: filtered.filter(u => u.branchId === b.id)
     }));
 
-    // 如果是搜尋狀態，過濾掉沒有成員的校區
     if (searchTerm) {
       return groups.filter(g => g.members.length > 0);
     }
@@ -70,41 +64,61 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
       { value: UserRole.ADMIN, label: '管理員 (Admin)' }
     ];
 
+    // Master 權限：可以新增另一個 Master
     if (isMaster) {
       roleOptions.push({ value: UserRole.MASTER, label: '校長 (Master)' });
     }
 
+    const fields: any[] = [
+      { id: 'username', label: '用戶名稱', type: 'text', placeholder: '輸入名稱' },
+      { 
+        id: 'role', 
+        label: '身份組權限', 
+        type: 'select', 
+        placeholder: '選擇身份',
+        options: roleOptions
+      }
+    ];
+
+    // 如果是 Master，允許選擇分校，而不僅限於目前視角的分校
+    if (isMaster) {
+      fields.push({
+        id: 'targetBranchId',
+        label: '指派所屬分校',
+        type: 'select',
+        placeholder: '選擇分校...',
+        options: branches.map(b => ({ value: b.id, label: b.name }))
+      });
+    }
+
     showModal({
-      title: "新增成員",
-      message: `請設定新成員資訊（預設將加入到「${branch.name}」）：`,
-      fields: [
-        { id: 'username', label: '用戶名稱', type: 'text', placeholder: '輸入名稱' },
-        { 
-          id: 'role', 
-          label: '身份組權限', 
-          type: 'select', 
-          placeholder: '選擇身份',
-          options: roleOptions
-        }
-      ],
+      title: "新增成員帳號",
+      message: isMaster 
+        ? "請設定新成員資訊及所屬校區（初始密碼預設為 icancode）：" 
+        : `請設定新成員資訊（將加入到「${branch.name}」）：`,
+      fields: fields,
       confirmLabel: '確認創建',
       onConfirm: (vals: Record<string, string>) => {
-        const { username, role } = vals;
+        const { username, role, targetBranchId } = vals;
         if (!username?.trim() || !role) { notify("資料不完整", "error"); return; }
         
+        // 確定最終的 branchId
+        const finalBranchId = isMaster ? (targetBranchId || branch.id) : branch.id;
+        const targetBranchName = branches.find(b => b.id === finalBranchId)?.name || "未知校區";
+
         const newUser: User = { 
           id: `u-${Date.now()}`, 
           username: username.trim(), 
           password: 'icancode', 
           role: role as UserRole, 
-          branchId: branch.id 
+          branchId: finalBranchId 
         };
 
         const persistUser = async () => {
           const { error } = await supabase.from('users').insert([newUser]);
           if (!handleSupabaseError(error, notify)) {
             setUsers(prev => [...prev, newUser]);
-            notify(`成員「${username}」已成功加入 ${branch.name}。`, "success");
+            notify(`成員「${username}」已成功加入 ${targetBranchName}。`, "success");
           }
         };
         persistUser();
@@ -250,7 +264,6 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
                             >
                               <Key className="w-4 h-4" />
                             </button>
-                            {/* 校長或同校 Admin 且不是刪除自己 */}
                             {(isMaster || (user.role === UserRole.ADMIN && u.branchId === user.branchId)) && (
                               <button 
                                 onClick={() => { 

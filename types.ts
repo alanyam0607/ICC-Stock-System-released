@@ -66,6 +66,8 @@ export interface ApplicationItem {
   metaDate?: string; // Completion date for cert, Start date for account
   isPhysical?: boolean; // 新增：是否為實體版證書
   expectedDate?: string; // 新增：預計派發日期
+  isNonStock?: boolean; // 新增：是否為非庫存監管項目（如傳單）
+  customName?: string; // 新增：非庫存項目的自定義名稱
 }
 
 export interface ApplicationRequest {

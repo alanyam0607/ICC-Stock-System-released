@@ -16,9 +16,13 @@ import {
   ChevronDown, 
   Archive,
   ArrowRight,
-  AlertTriangle
+  AlertTriangle,
+  FileText,
+  Edit3,
+  X,
+  Layers
 } from 'lucide-react';
-import { Stock, Branch, User, ApplicationRequest, InventoryItem, UserRole } from '../types';
+import { Stock, Branch, User, ApplicationRequest, InventoryItem, UserRole, ApplicationItem } from '../types';
 import { BRANCHES } from '../constants';
 import { CustomSelect } from '../components/UI';
 import { supabase, handleSupabaseError } from '../supabase';
@@ -27,6 +31,7 @@ interface PendingRequestItem {
   itemId: string;
   name: string;
   qty: number;
+  isNonStock?: boolean;
 }
 
 interface ApplicationsProps {
@@ -58,13 +63,21 @@ const Applications: React.FC<ApplicationsProps> = ({
   stocks, setStocks, branch, applications, setApplications, notify, showModal, items, user, branches 
 }) => {
   const appItems = useMemo(() => 
-    items.filter(i => !['Certificate', 'Account'].includes(i.category)),
+    items.filter(i => !['Certificate', 'Account', 'Non-Stock'].includes(i.category)),
+    [items]
+  );
+  
+  const nonStockTemplateItems = useMemo(() => 
+    items.filter(i => i.category === 'Non-Stock'),
     [items]
   );
   
   const [selectedItem, setSelectedItem] = useState(appItems[0]?.id || '');
   const [qty, setQty] = useState(1);
+  const [selectedNonStockItem, setSelectedNonStockItem] = useState(nonStockTemplateItems[0]?.id || '');
+  const [nonStockQty, setNonStockQty] = useState(1);
   const [requestBasket, setRequestBasket] = useState<PendingRequestItem[]>([]);
+  
   const [confirmQty, setConfirmQty] = useState<Record<string, Record<string, number>>>({});
   const [refInput, setRefInput] = useState<Record<string, string>>({});
   
@@ -74,13 +87,28 @@ const Applications: React.FC<ApplicationsProps> = ({
   const isMaster = user.role === UserRole.MASTER;
   const isMain = branch.id === 'main';
 
-  const addToRequestBasket = () => {
-    if (qty <= 0) return;
-    const item = items.find(i => i.id === selectedItem);
-    if (!item) return;
-    setRequestBasket(prev => [...prev, { itemId: selectedItem, name: item.name, qty: qty }]);
-    notify(`加入清單：${item.name}`, "info");
-    setQty(1);
+  const addToRequestBasket = (isNonStock: boolean = false) => {
+    if (isNonStock) {
+      if (!selectedNonStockItem || nonStockQty <= 0) return;
+      const itemTemplate = items.find(i => i.id === selectedNonStockItem);
+      if (!itemTemplate) return;
+      
+      setRequestBasket(prev => [...prev, { 
+        itemId: itemTemplate.id, 
+        name: itemTemplate.name, 
+        qty: nonStockQty, 
+        isNonStock: true 
+      }]);
+      notify(`加入非庫存項目：${itemTemplate.name}`, "info");
+      setNonStockQty(1);
+    } else {
+      if (qty <= 0) return;
+      const item = items.find(i => i.id === selectedItem);
+      if (!item) return;
+      setRequestBasket(prev => [...prev, { itemId: selectedItem, name: item.name, qty: qty, isNonStock: false }]);
+      notify(`加入清單：${item.name}`, "info");
+      setQty(1);
+    }
   };
 
   const removeFromRequestBasket = (index: number) => {
@@ -90,7 +118,7 @@ const Applications: React.FC<ApplicationsProps> = ({
   const handleSubmitApplication = () => {
     if (requestBasket.length === 0) return;
 
-    const summaryList = requestBasket.map(bi => `• ${bi.name} x${bi.qty}`).join('\n');
+    const summaryList = requestBasket.map(bi => `• ${bi.name} x${bi.qty} ${bi.isNonStock ? '[非庫存]' : ''}`).join('\n');
 
     showModal({
       title: "確認遞交補貨申請",
@@ -105,7 +133,13 @@ const Applications: React.FC<ApplicationsProps> = ({
           toBranchId: 'main',
           status: 'Pending',
           type: 'Material',
-          items: requestBasket.map(bi => ({ itemId: bi.itemId, requestedQty: bi.qty, confirmedQty: 0 })),
+          items: requestBasket.map(bi => ({ 
+            itemId: bi.itemId, 
+            requestedQty: bi.qty, 
+            confirmedQty: 0,
+            isNonStock: bi.isNonStock,
+            customName: bi.isNonStock ? bi.name : undefined
+          })),
           createdAt
         };
 
@@ -119,18 +153,61 @@ const Applications: React.FC<ApplicationsProps> = ({
     });
   };
 
+  const handleEditItems = (appId: string) => {
+    const app = applications.find(a => a.id === appId);
+    if (!app || !isMaster) return;
+
+    showModal({
+      title: `追加/修改申請內容 #${appId}`,
+      message: "您可以為此申請單追加非監管項目（從已定義名單中選擇）：",
+      fields: [
+        { 
+          id: 'itemId', 
+          label: '選擇非監管項目', 
+          type: 'select', 
+          options: nonStockTemplateItems.map(i => ({ value: i.id, label: i.name })),
+          placeholder: '選擇項目...'
+        },
+        { id: 'itemQty', label: '追加數量', type: 'number', placeholder: '10' }
+      ],
+      confirmLabel: "確認追加",
+      onConfirm: async (vals: any) => {
+        const { itemId, itemQty } = vals;
+        const qtyNum = parseInt(itemQty);
+        const itemTemplate = items.find(i => i.id === itemId);
+        if (!itemTemplate || isNaN(qtyNum)) return;
+
+        const newItem: ApplicationItem = {
+          itemId: itemTemplate.id,
+          requestedQty: qtyNum,
+          confirmedQty: 0,
+          isNonStock: true,
+          customName: itemTemplate.name
+        };
+
+        const updatedItems = [...app.items, newItem];
+        const { error } = await supabase.from('applications').update({ items: updatedItems }).eq('id', appId);
+        
+        if (!handleSupabaseError(error, notify)) {
+          setApplications(prev => prev.map(a => a.id === appId ? { ...a, items: updatedItems } : a));
+          notify("項目已成功追加", "success");
+        }
+      }
+    });
+  };
+
+  // 修正：新增 handleDeleteApplication 函數
   const handleDeleteApplication = (appId: string) => {
-    // 修正：僅限 Master 可以刪除
     if (!isMaster) return;
     showModal({
       title: "刪除紀錄確認",
-      message: `您正嘗試刪除單號 #${appId}。此操作將從數據庫永久移除該紀錄，無法還原。`,
+      message: `您確定要永久移除單號 #${appId} 的歷史紀錄嗎？`,
       confirmLabel: "確認刪除",
       onConfirm: async () => {
         const { error } = await supabase.from('applications').delete().eq('id', appId);
         if (!handleSupabaseError(error, notify)) {
           setApplications(prev => prev.filter(a => a.id !== appId));
-          notify("紀錄已成功移除", "info");
+          notify("紀錄已刪除", "info");
         }
       }
     });
@@ -143,14 +220,16 @@ const Applications: React.FC<ApplicationsProps> = ({
     if (!currentRefId) { notify("必須輸入參考單號", "error"); return; }
     
     const currentConfirms = confirmQty[appId] || {};
-    const confirmedItems: any[] = [];
-    const remainingItems: any[] = [];
+    const confirmedItems: ApplicationItem[] = [];
+    const remainingItems: ApplicationItem[] = [];
     
     app.items.forEach(item => {
       const cQty = currentConfirms[item.itemId] ?? 0;
-      if (cQty > 0) confirmedItems.push({ ...item, confirmedQty: cQty, requestedQty: cQty });
-      if (item.requestedQty - cQty > 0) {
-        remainingItems.push({ ...item, requestedQty: item.requestedQty - cQty, confirmedQty: 0 });
+      const finalCQty = item.isNonStock ? (currentConfirms[item.itemId] ?? item.requestedQty) : cQty;
+
+      if (finalCQty > 0) confirmedItems.push({ ...item, confirmedQty: finalCQty, requestedQty: finalCQty });
+      if (item.requestedQty - finalCQty > 0) {
+        remainingItems.push({ ...item, requestedQty: item.requestedQty - finalCQty, confirmedQty: 0 });
       }
     });
 
@@ -182,7 +261,7 @@ const Applications: React.FC<ApplicationsProps> = ({
     
     if (!handleSupabaseError(error, notify)) {
       setStocks(prev => prev.map(s => {
-        const itemConfig = app.items.find(i => i.itemId === s.itemId);
+        const itemConfig = app.items.find(i => i.itemId === s.itemId && !i.isNonStock);
         if (itemConfig) {
           if (s.branchId === app.toBranchId) return { ...s, quantity: s.quantity - itemConfig.confirmedQty };
           if (s.branchId === app.fromBranchId) return { ...s, quantity: s.quantity + itemConfig.confirmedQty };
@@ -190,7 +269,7 @@ const Applications: React.FC<ApplicationsProps> = ({
         return s;
       }));
       setApplications(prev => prev.map(a => a.id === app.id ? { ...a, status: 'Shipped', shippedAt } : a));
-      notify("發貨完成", "success");
+      notify("發貨完成（非庫存項目已跳過庫存統計）", "success");
     }
   };
 
@@ -200,6 +279,7 @@ const Applications: React.FC<ApplicationsProps> = ({
 
     const itemsGoingNegative: string[] = [];
     app.items.forEach(item => {
+      if (item.isNonStock) return; 
       const currentStock = stocks.find(s => s.branchId === app.toBranchId && s.itemId === item.itemId)?.quantity || 0;
       if (currentStock < item.confirmedQty) {
         const itemName = items.find(i => i.id === item.itemId)?.name || item.itemId;
@@ -221,19 +301,23 @@ const Applications: React.FC<ApplicationsProps> = ({
 
   const handleExportCSV = () => {
     if (displayApps.length === 0) return;
-    const headers = ["申請日期", "單號", "分校", "項目名稱", "申請數量", "核准數量", "狀態", "參考單號"];
+    const headers = ["申請日期", "單號", "分校", "項目名稱", "類型", "申請數量", "核准數量", "狀態", "參考單號"];
     const rows = displayApps.flatMap(app => {
       const branchName = branches.find(b => b.id === app.fromBranchId)?.name || "未知";
       const statusLabel = app.status === 'Pending' ? '待處理' : app.status === 'Partially Confirmed' ? '已核准' : '已發貨';
       return app.items.map(item => {
-        const itemName = items.find(i => i.id === item.itemId)?.name || "未知";
-        return [app.createdAt, app.id, branchName, itemName, item.requestedQty, item.confirmedQty || 0, statusLabel, app.referenceId || ""].map(val => `"${val}"`).join(",");
+        const itemName = item.isNonStock ? item.customName : (items.find(i => i.id === item.itemId)?.name || "未知");
+        return [
+          app.createdAt, app.id, branchName, itemName, 
+          item.isNonStock ? "非庫存" : "標準教材",
+          item.requestedQty, item.confirmedQty || 0, statusLabel, app.referenceId || ""
+        ].map(val => `"${val}"`).join(",");
       });
     });
     const blob = new Blob(["\uFEFF" + [headers.join(","), ...rows].join("\n")], { type: 'text/csv;charset=utf-8;' });
     const link = document.createElement("a");
     link.href = URL.createObjectURL(blob);
-    link.download = `ICanCode_Replenishment_${activeHistoryStatus === 'completed' ? 'Archive' : 'Ongoing'}_${new Date().getTime()}.csv`;
+    link.download = `ICanCode_Replenishment_${new Date().getTime()}.csv`;
     link.click();
     notify(`CSV 匯出成功`, "success");
   };
@@ -266,24 +350,43 @@ const Applications: React.FC<ApplicationsProps> = ({
               <div className="p-3 bg-brand-blue/10 rounded-2xl text-brand-blue shadow-inner"><Box className="w-6 h-6" /></div>
               <div><h2 className="text-lg font-black text-gray-900 dark:text-gray-100 leading-none">補貨申請</h2><p className="text-[10px] text-gray-500 dark:text-gray-400 font-black uppercase tracking-widest mt-1.5">向總校提交教材需求</p></div>
             </div>
-            <div className="space-y-4">
-              <CustomSelect placeholder="選擇物資項目..." options={appItems.map(i => ({ value: i.id, label: i.name }))} value={selectedItem} onChange={setSelectedItem} />
-              <div className="space-y-1.5"><label className="text-[10px] font-black uppercase tracking-widest text-gray-400 dark:text-gray-500 ml-1 block">申請數量</label><input type="number" className="w-full px-4 py-3 bg-gray-50 dark:bg-dark-bg border-2 border-gray-100 dark:border-dark-border rounded-xl font-black text-xl dark:text-gray-100 outline-none focus:ring-4 focus:ring-brand-blue/10" value={qty} onFocus={(e) => e.target.value = ''} onChange={(e) => setQty(parseInt(e.target.value) || 0)} /></div>
-              <button onClick={addToRequestBasket} className="w-full py-3 bg-gray-900 dark:bg-gray-100 dark:text-gray-900 text-white rounded-xl font-black text-sm flex items-center justify-center space-x-2 transition-all hover:bg-brand-blue hover:text-white shadow-lg active:scale-95"><Plus className="w-4 h-4" /><span>加入清單</span></button>
+            
+            <div className="space-y-6">
+              <div className="p-5 bg-gray-50 dark:bg-dark-bg/50 rounded-2xl border-2 dark:border-dark-border space-y-4">
+                <p className="text-[10px] font-black uppercase text-gray-400 tracking-widest flex items-center"><Layers className="w-3 h-3 mr-2 text-brand-blue" />標準教材選擇</p>
+                <CustomSelect placeholder="選擇物資項目..." options={appItems.map(i => ({ value: i.id, label: i.name }))} value={selectedItem} onChange={setSelectedItem} />
+                <div className="flex items-center gap-3">
+                  <input type="number" className="flex-1 px-4 py-3 bg-white dark:bg-dark-bg border-2 border-gray-100 dark:border-dark-border rounded-xl font-black text-sm outline-none" value={qty} onFocus={(e) => e.target.value = ''} onChange={(e) => setQty(parseInt(e.target.value) || 0)} />
+                  <button onClick={() => addToRequestBasket(false)} className="px-6 py-3 bg-gray-900 dark:bg-gray-100 dark:text-gray-900 text-white rounded-xl font-black text-xs hover:bg-brand-blue hover:text-white transition-all">加入清單</button>
+                </div>
+              </div>
+
+              <div className="p-5 bg-brand-teal/5 rounded-2xl border-2 border-brand-teal/20 space-y-4">
+                <p className="text-[10px] font-black uppercase text-brand-teal tracking-widest flex items-center"><FileText className="w-3 h-3 mr-2" />非監管項目 (由總校維護)</p>
+                <CustomSelect placeholder="選擇非庫存項目..." options={nonStockTemplateItems.map(i => ({ value: i.id, label: i.name }))} value={selectedNonStockItem} onChange={setSelectedNonStockItem} />
+                <div className="flex items-center gap-3">
+                  <input type="number" className="flex-1 px-4 py-3 bg-white dark:bg-dark-bg border-2 border-brand-teal/10 rounded-xl font-black text-sm outline-none" value={nonStockQty} onFocus={(e) => e.target.value = ''} onChange={(e) => setNonStockQty(parseInt(e.target.value) || 0)} />
+                  <button onClick={() => addToRequestBasket(true)} className="px-6 py-3 bg-brand-teal text-white rounded-xl font-black text-xs shadow-md transition-all">追加項目</button>
+                </div>
+              </div>
             </div>
           </div>
+          
           <div className="bg-gray-50/50 dark:bg-dark-bg/20 p-8 rounded-[3rem] border-2 border-dashed border-gray-200 dark:border-dark-border flex flex-col min-h-[300px] shadow-inner">
             <h3 className="text-xs font-black text-gray-900 dark:text-gray-100 mb-6 flex items-center space-x-2.5 uppercase tracking-widest"><PackageCheck className="w-4 h-4 text-brand-teal" /><span>待提交 ({requestBasket.length})</span></h3>
-            <div className="flex-1 space-y-2 mb-6 overflow-y-auto max-h-[180px] pr-1 custom-scrollbar">
+            <div className="flex-1 space-y-2 mb-6 overflow-y-auto max-h-[300px] pr-1 custom-scrollbar">
               {requestBasket.map((bi, idx) => (
-                <div key={idx} className="bg-white dark:bg-dark-card p-3 px-4 rounded-xl border-2 border-gray-100 dark:border-dark-border flex items-center justify-between shadow-sm animate-in slide-in-from-right duration-300">
-                  <span className="text-xs font-black text-gray-700 dark:text-gray-300 truncate">{bi.name} x{bi.qty}</span>
+                <div key={idx} className={`p-4 rounded-xl border-2 flex items-center justify-between shadow-sm animate-in slide-in-from-right duration-300 ${bi.isNonStock ? 'bg-brand-teal/5 border-brand-teal/20' : 'bg-white dark:bg-dark-card border-gray-100 dark:border-dark-border'}`}>
+                  <div>
+                    <span className="text-xs font-black text-gray-700 dark:text-gray-300">{bi.name} x{bi.qty}</span>
+                    {bi.isNonStock && <p className="text-[8px] font-black text-brand-teal uppercase tracking-tighter mt-0.5">非庫存</p>}
+                  </div>
                   <button onClick={() => removeFromRequestBasket(idx)} className="text-gray-300 hover:text-red-500 transition-all p-1"><Trash2 className="w-4 h-4" /></button>
                 </div>
               ))}
-              {requestBasket.length === 0 && <div className="h-full flex flex-col items-center justify-center text-gray-300 dark:text-gray-700 opacity-20"><ShoppingCart className="w-12 h-12 mb-2" /><p className="font-black italic text-sm">空</p></div>}
+              {requestBasket.length === 0 && <div className="h-full flex flex-col items-center justify-center text-gray-300 dark:text-gray-700 opacity-20"><ShoppingCart className="w-12 h-12 mb-2" /><p className="font-black italic text-sm">清單目前為空</p></div>}
             </div>
-            <button onClick={handleSubmitApplication} disabled={requestBasket.length === 0} className="w-full py-4 bg-brand-blue text-white rounded-2xl font-black text-base shadow-xl disabled:opacity-30 flex items-center justify-center space-x-2 transition-all active:scale-95"><Send className="w-5 h-5" /><span>提交申請</span></button>
+            <button onClick={handleSubmitApplication} disabled={requestBasket.length === 0} className="w-full py-4 bg-brand-blue text-white rounded-2xl font-black text-base shadow-xl disabled:opacity-30 flex items-center justify-center space-x-2 transition-all active:scale-95"><Send className="w-5 h-5" /><span>正式提交申請</span></button>
           </div>
         </div>
       )}
@@ -314,28 +417,12 @@ const Applications: React.FC<ApplicationsProps> = ({
              )}
 
              <div className="flex bg-gray-100 dark:bg-dark-bg p-1 rounded-xl border dark:border-dark-border">
-                <button 
-                  onClick={() => setActiveHistoryStatus('ongoing')}
-                  className={`px-4 py-2 rounded-lg text-[10px] font-black uppercase tracking-widest transition-all ${activeHistoryStatus === 'ongoing' ? 'bg-white dark:bg-dark-card text-brand-blue shadow-sm' : 'text-gray-400 hover:text-gray-600'}`}
-                >
-                  處理中
-                </button>
-                <button 
-                  onClick={() => setActiveHistoryStatus('completed')}
-                  className={`px-4 py-2 rounded-lg text-[10px] font-black uppercase tracking-widest transition-all ${activeHistoryStatus === 'completed' ? 'bg-white dark:bg-dark-card text-green-600 shadow-sm' : 'text-gray-400 hover:text-gray-600'}`}
-                >
-                  已完成
-                </button>
+                <button onClick={() => setActiveHistoryStatus('ongoing')} className={`px-4 py-2 rounded-lg text-[10px] font-black uppercase tracking-widest transition-all ${activeHistoryStatus === 'ongoing' ? 'bg-white dark:bg-dark-card text-brand-blue shadow-sm' : 'text-gray-400 hover:text-gray-600'}`}>處理中</button>
+                <button onClick={() => setActiveHistoryStatus('completed')} className={`px-4 py-2 rounded-lg text-[10px] font-black uppercase tracking-widest transition-all ${activeHistoryStatus === 'completed' ? 'bg-white dark:bg-dark-card text-green-600 shadow-sm' : 'text-gray-400 hover:text-gray-600'}`}>已完成</button>
              </div>
              
              {isMain && (
-               <button 
-                 onClick={handleExportCSV}
-                 className="px-5 py-2.5 bg-gray-900 dark:bg-gray-100 dark:text-gray-900 text-white rounded-xl text-xs font-black hover:bg-brand-teal hover:text-white transition-all flex items-center justify-center shadow-lg active:scale-95"
-               >
-                 <Download className="w-4 h-4 mr-2" />
-                 <span>匯出</span>
-               </button>
+               <button onClick={handleExportCSV} className="px-5 py-2.5 bg-gray-900 dark:bg-gray-100 dark:text-gray-900 text-white rounded-xl text-xs font-black hover:bg-brand-teal hover:text-white transition-all flex items-center justify-center shadow-lg active:scale-95"><Download className="w-4 h-4 mr-2" /><span>匯出</span></button>
              )}
           </div>
         </div>
@@ -345,22 +432,20 @@ const Applications: React.FC<ApplicationsProps> = ({
             <div key={app.id} className="border-2 border-gray-100 dark:border-dark-border rounded-[2rem] p-5 hover:bg-gray-50/50 dark:hover:bg-dark-bg/20 transition-all animate-in slide-in-from-bottom-2">
               <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-5 pb-5 border-b-2 dark:border-dark-border">
                 <div className="flex flex-wrap items-center gap-2.5">
-                  <span className={`px-3 py-1 rounded-full text-[9px] font-black uppercase tracking-[0.15em] ${
-                    app.status === 'Shipped' ? 'bg-green-100 text-green-700' : 
-                    'bg-brand-yellow/10 text-brand-yellow'
-                  }`}>
+                  <span className={`px-3 py-1 rounded-full text-[9px] font-black uppercase tracking-[0.15em] ${app.status === 'Shipped' ? 'bg-green-100 text-green-700' : 'bg-brand-yellow/10 text-brand-yellow'}`}>
                     {app.status === 'Pending' ? '待處理' : app.status === 'Partially Confirmed' ? '已核准' : '已發貨'}
                   </span>
                   <span className="text-xs font-black text-gray-400 dark:text-gray-500 tracking-widest uppercase">#{app.id}</span>
                   <span className="text-sm font-black text-gray-600 dark:text-gray-400 ml-1">{branches.find(b => b.id === app.fromBranchId)?.name}</span>
-                  {app.shippedAt && <span className="text-[10px] font-bold text-gray-400 ml-2 italic">發貨於: {app.shippedAt}</span>}
                 </div>
                 <div className="flex items-center space-x-2">
-                  {/* 修正：僅 Master 可見刪除按鈕 */}
-                  {isMaster && (
-                    <button onClick={() => handleDeleteApplication(app.id)} className="p-2 text-gray-300 hover:text-red-500 transition-colors">
-                      <Trash2 className="w-4 h-4" />
+                  {isMaster && app.status === 'Pending' && (
+                    <button onClick={() => handleEditItems(app.id)} className="p-2 text-gray-400 hover:text-brand-blue transition-all" title="追加項目">
+                      <Edit3 className="w-4 h-4" />
                     </button>
+                  )}
+                  {isMaster && (
+                    <button onClick={() => handleDeleteApplication(app.id)} className="p-2 text-gray-300 hover:text-red-500 transition-colors"><Trash2 className="w-4 h-4" /></button>
                   )}
                   {isMain && app.status === 'Pending' && (
                     <div className="flex items-center gap-2">
@@ -369,21 +454,20 @@ const Applications: React.FC<ApplicationsProps> = ({
                     </div>
                   )}
                   {isMain && app.status === 'Partially Confirmed' && (
-                    <button onClick={() => handleShip(app.id)} className="px-5 py-2 bg-brand-teal text-white rounded-lg text-xs font-black hover:opacity-90 shadow-md active:scale-95 transition-all flex items-center space-x-2">
-                      <Send className="w-3.5 h-3.5" />
-                      <span>確認發貨</span>
-                    </button>
+                    <button onClick={() => handleShip(app.id)} className="px-5 py-2 bg-brand-teal text-white rounded-lg text-xs font-black hover:opacity-90 shadow-md active:scale-95 transition-all flex items-center space-x-2"><Send className="w-3.5 h-3.5" /><span>確認發貨</span></button>
                   )}
                 </div>
               </div>
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
-                {app.items.map(item => (
-                  <div key={item.itemId} className="bg-white dark:bg-dark-bg p-4 rounded-xl border-2 border-gray-50 dark:border-dark-border flex items-center justify-between shadow-sm group hover:border-brand-blue/30 transition-all">
-                    <div className="flex flex-col">
-                      <span className="text-xs font-bold text-gray-700 dark:text-gray-300 truncate mr-2">{items.find(i => i.id === item.itemId)?.name}</span>
-                      <span className="text-[9px] font-black text-gray-400 mt-0.5">申請: {item.requestedQty}</span>
+                {app.items.map((item, idx) => (
+                  <div key={idx} className={`p-4 rounded-xl border-2 flex items-center justify-between shadow-sm group transition-all ${item.isNonStock ? 'bg-brand-teal/5 border-brand-teal/10' : 'bg-white dark:bg-dark-bg border-gray-50 dark:border-dark-border hover:border-brand-blue/30'}`}>
+                    <div className="flex flex-col min-w-0">
+                      <span className="text-xs font-bold text-gray-700 dark:text-gray-300 truncate">{item.isNonStock ? item.customName : (items.find(i => i.id === item.itemId)?.name)}</span>
+                      <p className="text-[8px] font-black uppercase mt-0.5 tracking-tighter">
+                        {item.isNonStock ? <span className="text-brand-teal">非庫存項目</span> : <span className="text-gray-400">申請: {item.requestedQty}</span>}
+                      </p>
                     </div>
-                    <span className="text-lg font-black text-brand-blue shrink-0 tabular-nums">
+                    <span className="text-lg font-black text-brand-blue shrink-0 tabular-nums ml-2">
                       {isMain && app.status === 'Pending' ? (
                         <input type="number" className="w-14 p-1 bg-gray-50 dark:bg-dark-card border-2 border-brand-blue rounded-lg text-center text-sm font-black" max={item.requestedQty} min={0} value={confirmQty[app.id]?.[item.itemId] ?? 0} onFocus={(e) => e.target.select()} onChange={(e) => setConfirmQty(prev => ({ ...prev, [app.id]: { ...(prev[app.id] || {}), [item.itemId]: Math.min(item.requestedQty, parseInt(e.target.value) || 0) } }))} />
                       ) : (item.confirmedQty || item.requestedQty)}
@@ -393,6 +477,7 @@ const Applications: React.FC<ApplicationsProps> = ({
               </div>
             </div>
           ))}
+          {displayApps.length === 0 && <div className="py-24 text-center text-gray-300 italic font-black text-sm uppercase tracking-widest border-2 border-dashed border-gray-100 dark:border-dark-border rounded-[2.8rem]">目前暫無申請紀錄</div>}
         </div>
       </div>
     </div>
