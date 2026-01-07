@@ -63,11 +63,12 @@ const Dashboard: React.FC<DashboardProps> = ({ stocks, branch, user, records, mo
   const isMaster = user.role === UserRole.MASTER;
   const isDark = document.documentElement.classList.contains('dark');
 
-  // 過濾掉非實體教材（排除證書、帳號以及 Textbook 類別）
+  // 過濾掉非核心物資（排除證書、帳號、教材 Textbook 類別以及 Non-Stock 非監管項目）
   const currentBranchStocks = useMemo(() => {
     return stocks.filter(s => {
       const item = items.find(i => i.id === s.itemId);
-      return s.branchId === branch.id && item && !['Certificate', 'Account', 'Textbook'].includes(item.category);
+      // 核心邏輯：明確排除 'Non-Stock'
+      return s.branchId === branch.id && item && !['Certificate', 'Account', 'Textbook', 'Non-Stock'].includes(item.category);
     });
   }, [stocks, branch.id, items]);
 
@@ -131,31 +132,22 @@ const Dashboard: React.FC<DashboardProps> = ({ stocks, branch, user, records, mo
       const branchTotal = stocks
         .filter(s => {
           const item = items.find(i => i.id === s.itemId);
-          return s.branchId === bId && item && !['Certificate', 'Account', 'Textbook'].includes(item.category);
+          return s.branchId === bId && item && !['Certificate', 'Account', 'Textbook', 'Non-Stock'].includes(item.category);
         })
         .reduce((sum, s) => sum + s.quantity, 0);
       return { name: bId, total: branchTotal };
     });
   }, [stocks, isMaster, items]);
 
-  const categoryData = useMemo(() => {
-    const categories: Record<string, number> = {};
-    currentBranchStocks.forEach(s => {
-      const item = items.find(i => i.id === s.itemId);
-      if (item) categories[item.category] = (categories[item.category] || 0) + s.quantity;
-    });
-    return Object.entries(categories).map(([name, value]) => ({ name, value }));
-  }, [currentBranchStocks, items]);
-
   const COLORS = ['#01abd5', '#ffda00', '#ee88a2', '#14afad', '#6366f1', '#f97316'];
 
   return (
     <div className="space-y-8 animate-in fade-in duration-700 pb-12">
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
-        <StatsCard title="核心物資總庫存" value={totalQuantity.toLocaleString()} icon={Package} color="text-brand-blue" bgColor="bg-brand-blue" description="排除證書、帳號及教材類別" trend="+5.4%" large />
+        <StatsCard title="核心物資總庫存" value={totalQuantity.toLocaleString()} icon={Package} color="text-brand-blue" bgColor="bg-brand-blue" description="排除證書、帳號及非監管項目" trend="+5.4%" large />
         <StatsCard title="物資低庫存預警" value={lowStockItems.length.toString()} icon={AlertCircle} color={lowStockItems.length > 5 ? "text-brand-pink" : "text-brand-yellow"} bgColor={lowStockItems.length > 5 ? "bg-brand-pink" : "bg-brand-yellow text-gray-900"} description={lowStockItems.length > 0 ? "部分核心物資急需補貨" : "核心存量充足"} trend={lowStockItems.length > 5 ? "警告" : "正常"} large />
         <StatsCard title="今日異動次數" value={totalMovements24h.toString()} icon={Zap} color="text-brand-teal" bgColor="bg-brand-teal" description="24小時內物資流轉次數" trend="熱絡" large />
-        <StatsCard title="供應鏈健康度" value={`${healthScore}%`} icon={ShieldCheck} color={healthScore > 80 ? "text-green-500" : "text-brand-pink"} bgColor={healthScore > 80 ? "bg-green-500" : "bg-brand-pink"} description="全校區核心物資評估" trend={healthScore > 80 ? "優秀" : "關注"} large />
+        <StatsCard title="供應鏈健康度" value={`${healthScore}%`} icon={ShieldCheck} color={healthScore > 80 ? "text-green-500" : "text-brand-pink"} bgColor={healthScore > 80 ? "bg-green-500" : "bg-brand-pink"} description="核心數據不計非監管項目" trend={healthScore > 80 ? "優秀" : "關注"} large />
       </div>
 
       <div className="hidden md:block bg-white dark:bg-dark-card p-8 rounded-[3.5rem] border-2 dark:border-dark-border shadow-2xl transition-all">
@@ -165,7 +157,7 @@ const Dashboard: React.FC<DashboardProps> = ({ stocks, branch, user, records, mo
               <BarChart3 className="w-7 h-7 mr-3 text-brand-blue" />
               核心物資分佈圖
             </h3>
-            <p className="text-xs text-gray-400 font-bold mt-1 uppercase tracking-widest">排除證書、編程帳號與 Textbook 教材</p>
+            <p className="text-xs text-gray-400 font-bold mt-1 uppercase tracking-widest">排除證書、帳號、Textbook 及非監管項目 (Non-Stock)</p>
           </div>
           <div className="flex items-center space-x-2 bg-gray-50 dark:bg-dark-bg px-4 py-2 rounded-2xl border dark:border-dark-border">
             <div className="w-2.5 h-2.5 rounded-full bg-brand-blue animate-pulse" />

@@ -1,5 +1,5 @@
 
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { 
   Search, 
   Package, 
@@ -16,7 +16,11 @@ import {
   Plus,
   Minus,
   BookOpen,
-  LayoutGrid
+  LayoutGrid,
+  Check,
+  Square,
+  CheckSquare,
+  X
 } from 'lucide-react';
 import { Stock, Branch, User, InventoryItem, UserRole, StockMovement } from '../types';
 
@@ -35,23 +39,51 @@ const Inventory: React.FC<InventoryProps> = ({
   stocks, setStocks, branch, user, items, notify, showModal, recordMovement 
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
-  const [categoryFilter, setCategoryFilter] = useState('All');
+  const [selectedCategories, setSelectedCategories] = useState<string[]>([]);
+  const [isCatDropdownOpen, setIsCatDropdownOpen] = useState(false);
   const [isInitMode, setIsInitMode] = useState(false);
   const [isThresholdMode, setIsThresholdMode] = useState(false);
   
   const [tempValues, setTempValues] = useState<Record<string, number>>({});
   const [tempEnabled, setTempEnabled] = useState<Record<string, boolean>>({});
 
+  const dropdownRef = useRef<HTMLDivElement>(null);
   const isMaster = user.role === UserRole.MASTER;
   const canModify = isMaster || user.role === UserRole.ADMIN;
+
+  // 點擊外部關閉下拉選單
+  useEffect(() => {
+    const handleClickOutside = (event: MouseEvent) => {
+      if (dropdownRef.current && !dropdownRef.current.contains(event.target as Node)) {
+        setIsCatDropdownOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, []);
+
+  // 獲取所有可用類別（排除證書、帳戶以及非庫存項目）
+  const categories = useMemo(() => {
+    const cats = new Set(items.map(i => i.category));
+    cats.delete('Certificate');
+    cats.delete('Account');
+    cats.delete('Non-Stock');
+    return Array.from(cats).sort();
+  }, [items]);
+
+  const toggleCategory = (cat: string) => {
+    setSelectedCategories(prev => 
+      prev.includes(cat) ? prev.filter(c => c !== cat) : [...prev, cat]
+    );
+  };
 
   const filteredItems = useMemo(() => {
     return items
       .filter(item => {
-        if (['Certificate', 'Account'].includes(item.category)) return false;
+        if (['Certificate', 'Account', 'Non-Stock'].includes(item.category)) return false;
         const matchesSearch = item.name.toLowerCase().includes(searchTerm.toLowerCase()) || 
                               item.sku.toLowerCase().includes(searchTerm.toLowerCase());
-        const matchesCategory = categoryFilter === 'All' || item.category === categoryFilter;
+        const matchesCategory = selectedCategories.length === 0 || selectedCategories.includes(item.category);
         return matchesSearch && matchesCategory;
       })
       .sort((a, b) => {
@@ -60,7 +92,7 @@ const Inventory: React.FC<InventoryProps> = ({
         if (orderA !== orderB) return orderA - orderB;
         return a.sku.localeCompare(b.sku);
       });
-  }, [items, searchTerm, categoryFilter]);
+  }, [items, searchTerm, selectedCategories]);
 
   const toggleInitMode = () => {
     if (isThresholdMode) setIsThresholdMode(false);
@@ -177,13 +209,6 @@ const Inventory: React.FC<InventoryProps> = ({
     notify(`庫存報告匯出成功`, "success");
   };
 
-  const categories = useMemo(() => {
-    const cats = new Set(items.map(i => i.category));
-    cats.delete('Certificate');
-    cats.delete('Account');
-    return ['All', ...Array.from(cats)];
-  }, [items]);
-
   return (
     <div className="space-y-6 animate-in fade-in duration-700">
       <div className="bg-white dark:bg-dark-card p-6 md:p-8 rounded-[2.5rem] md:rounded-[3rem] border-2 dark:border-dark-border shadow-2xl space-y-6 md:space-y-8">
@@ -226,8 +251,8 @@ const Inventory: React.FC<InventoryProps> = ({
           </div>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-          <div className="relative md:col-span-2">
+        <div className="flex flex-col md:flex-row gap-4">
+          <div className="relative flex-1">
             <Search className="absolute left-4 top-1/2 -translate-y-1/2 w-5 h-5 text-gray-300" />
             <input 
               type="text" 
@@ -237,16 +262,54 @@ const Inventory: React.FC<InventoryProps> = ({
               onChange={(e) => setSearchTerm(e.target.value)}
             />
           </div>
-          <div className="relative">
-            <Filter className="absolute left-4 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-300" />
-            <select 
-              className="w-full pl-11 pr-10 py-3.5 bg-gray-50 dark:bg-dark-bg border-2 border-gray-100 dark:border-dark-border rounded-2xl text-xs font-black uppercase tracking-widest outline-none appearance-none cursor-pointer dark:text-gray-100"
-              value={categoryFilter}
-              onChange={(e) => setCategoryFilter(e.target.value)}
+          
+          {/* 多選類別下拉選單 */}
+          <div className="relative" ref={dropdownRef}>
+            <button 
+              onClick={() => setIsCatDropdownOpen(!isCatDropdownOpen)}
+              className={`h-full min-w-[180px] px-5 py-3.5 bg-white dark:bg-dark-bg border-2 rounded-2xl flex items-center justify-between transition-all group ${selectedCategories.length > 0 ? 'border-brand-blue ring-4 ring-brand-blue/5' : 'border-gray-100 dark:border-dark-border'}`}
             >
-              {categories.map(c => <option key={c} value={c}>{c === 'All' ? '全部類別' : c}</option>)}
-            </select>
-            <ChevronDown className="absolute right-4 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400 pointer-events-none" />
+              <div className="flex items-center space-x-2">
+                <Filter className={`w-4 h-4 ${selectedCategories.length > 0 ? 'text-brand-blue' : 'text-gray-400'}`} />
+                <span className={`text-xs font-black uppercase tracking-widest ${selectedCategories.length > 0 ? 'text-brand-blue' : 'text-gray-500 dark:text-gray-400'}`}>
+                  {selectedCategories.length === 0 ? '全部類別' : `已選 ${selectedCategories.length} 項`}
+                </span>
+              </div>
+              <ChevronDown className={`w-4 h-4 transition-transform duration-300 ${isCatDropdownOpen ? 'rotate-180 text-brand-blue' : 'text-gray-400'}`} />
+            </button>
+
+            {isCatDropdownOpen && (
+              <div className="absolute z-[110] top-full right-0 mt-3 w-64 bg-white/95 dark:bg-slate-900/95 backdrop-blur-xl border dark:border-dark-border shadow-2xl rounded-[2rem] p-4 animate-in fade-in slide-in-from-top-2">
+                <div className="flex items-center justify-between mb-3 px-2">
+                  <span className="text-[10px] font-black text-gray-400 uppercase tracking-widest">篩選項目類別</span>
+                  {selectedCategories.length > 0 && (
+                    <button 
+                      onClick={() => setSelectedCategories([])}
+                      className="text-[10px] font-black text-brand-pink hover:underline"
+                    >
+                      清除全部
+                    </button>
+                  )}
+                </div>
+                <div className="space-y-1 max-h-60 overflow-y-auto custom-scrollbar">
+                  {categories.map(cat => {
+                    const isSelected = selectedCategories.includes(cat);
+                    return (
+                      <button 
+                        key={cat}
+                        onClick={() => toggleCategory(cat)}
+                        className={`w-full flex items-center space-x-3 px-3 py-2.5 rounded-xl transition-all ${isSelected ? 'bg-brand-blue/10 text-brand-blue' : 'hover:bg-gray-50 dark:hover:bg-dark-bg text-gray-600 dark:text-gray-300'}`}
+                      >
+                        <div className={`w-5 h-5 rounded-md border-2 flex items-center justify-center transition-all ${isSelected ? 'bg-brand-blue border-brand-blue text-white' : 'border-gray-200 dark:border-dark-border'}`}>
+                          {isSelected && <Check className="w-3.5 h-3.5 stroke-[3px]" />}
+                        </div>
+                        <span className="text-xs font-black uppercase tracking-wider">{cat}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </div>
         </div>
       </div>
@@ -272,7 +335,7 @@ const Inventory: React.FC<InventoryProps> = ({
                 const isLow = isEnabled && qty < threshold;
 
                 return (
-                  <tr key={item.id} className="hover:bg-gray-50/30 dark:hover:bg-dark-bg/20 transition-all group">
+                  <tr key={item.id} className="hover:bg-gray-50/30 dark:hover:bg-dark-bg/30 transition-all group">
                     <td className="px-10 py-6">
                       <div className="flex items-center space-x-4">
                         <div className={`w-12 h-12 rounded-2xl flex items-center justify-center shadow-inner transition-colors ${isLow ? 'bg-brand-pink/10 text-brand-pink' : 'bg-gray-100 dark:bg-dark-bg text-gray-400 group-hover:bg-brand-blue group-hover:text-white'}`}>
