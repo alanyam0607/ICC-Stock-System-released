@@ -3,7 +3,7 @@
 <html lang="zh-HK">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
   <title>ICanCode Portal</title>
   
   <!-- Favicon / Domain Icon -->
@@ -20,6 +20,14 @@
       font-feature-settings: "cv02", "cv03", "cv04", "cv11";
       scroll-behavior: smooth;
     }
+    
+    /* 防止手機端自動放大頁面 */
+    @media screen and (max-width: 768px) {
+      input, select, textarea {
+        font-size: 16px !important;
+      }
+    }
+
     .theme-transition, .theme-transition *, .theme-transition *:before, .theme-transition *:after {
       transition: background-color 0.4s cubic-bezier(0.4, 0, 0.2, 1), 
                   border-color 0.4s cubic-bezier(0.4, 0, 0.2, 1), 

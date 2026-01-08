@@ -317,6 +317,7 @@ const ItemManagement: React.FC<ItemManagementProps> = ({ items, setItems, branch
         </div>
       </div>
 
+      {/* 新增項目對話框 */}
       {isAddModalOpen && (
         <div className="fixed inset-0 z-[150] flex items-center justify-center p-6 bg-black/60 backdrop-blur-md animate-in fade-in duration-300">
           <div className="bg-white dark:bg-dark-card rounded-[3rem] p-10 w-full max-w-lg shadow-2xl animate-in zoom-in duration-300 border-2 dark:border-dark-border overflow-hidden">
@@ -344,6 +345,73 @@ const ItemManagement: React.FC<ItemManagementProps> = ({ items, setItems, branch
                 </div>
               )}
               <div className="flex space-x-4 pt-4"><button type="button" disabled={isSyncing} onClick={() => setIsAddModalOpen(false)} className="flex-1 py-4 text-gray-400 font-black hover:bg-gray-50 dark:hover:bg-dark-bg rounded-2xl transition-all text-xs uppercase tracking-widest">取消</button><button type="submit" disabled={isSyncing} className="flex-1 py-4 bg-gray-900 dark:bg-gray-100 dark:text-gray-900 text-white font-black rounded-2xl shadow-xl hover:scale-[1.02] active:scale-95 transition-all text-xs uppercase tracking-widest flex items-center justify-center space-x-2">{isSyncing ? (<div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />) : (<><Database className="w-4 h-4" /><span>確認儲存並發佈</span></>)}</button></div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* 編輯項目對話框 */}
+      {isEditModalOpen && (
+        <div className="fixed inset-0 z-[150] flex items-center justify-center p-6 bg-black/60 backdrop-blur-md animate-in fade-in duration-300">
+          <div className="bg-white dark:bg-dark-card rounded-[3rem] p-10 w-full max-w-lg shadow-2xl animate-in zoom-in duration-300 border-2 dark:border-dark-border overflow-hidden">
+            <div className="flex justify-between items-center mb-8">
+              <div className="flex items-center space-x-3">
+                <Edit2 className="w-6 h-6 text-brand-blue" />
+                <h3 className="text-2xl font-black text-gray-900 dark:text-gray-100">編輯項目資料</h3>
+              </div>
+              <button onClick={() => setIsEditModalOpen(false)} className="text-gray-400 hover:text-gray-900 dark:hover:text-gray-100 transition-colors">
+                <X className="w-6 h-6" />
+              </button>
+            </div>
+            
+            <form onSubmit={handleUpdateItemName} className="space-y-6">
+              <div className="space-y-2">
+                <div className="flex justify-between items-center">
+                  <label className="text-[10px] font-black uppercase text-gray-400 dark:text-gray-500 tracking-widest ml-1">項目名稱</label>
+                  <span className="text-[9px] font-black text-brand-blue bg-brand-blue/10 px-2 py-0.5 rounded-full uppercase tracking-widest">{editingItem?.sku}</span>
+                </div>
+                <input 
+                  autoFocus 
+                  type="text" 
+                  disabled={isSyncing} 
+                  className="w-full px-5 py-3.5 bg-gray-50 dark:bg-dark-bg border-2 border-gray-100 dark:border-dark-border rounded-2xl outline-none focus:ring-4 focus:ring-brand-blue/10 focus:border-brand-blue font-bold dark:text-gray-100 shadow-sm disabled:opacity-50" 
+                  placeholder="輸入項目名稱" 
+                  value={editName} 
+                  onChange={(e) => setEditName(e.target.value)} 
+                />
+              </div>
+
+              <div className="p-4 bg-gray-50 dark:bg-dark-bg/30 rounded-2xl border dark:border-dark-border flex items-center space-x-3">
+                <Info className="w-5 h-5 text-brand-blue shrink-0" />
+                <p className="text-[10px] font-bold text-gray-500 dark:text-gray-400 leading-relaxed">
+                  修改名稱將同步更新全港所有分校及倉庫的顯示。項目的 SKU 與分類目前不可直接更改。
+                </p>
+              </div>
+
+              <div className="flex space-x-4 pt-4">
+                <button 
+                  type="button" 
+                  disabled={isSyncing} 
+                  onClick={() => setIsEditModalOpen(false)} 
+                  className="flex-1 py-4 text-gray-400 font-black hover:bg-gray-50 dark:hover:bg-dark-bg rounded-2xl transition-all text-xs uppercase tracking-widest"
+                >
+                  取消
+                </button>
+                <button 
+                  type="submit" 
+                  disabled={isSyncing || editName.trim() === editingItem?.name} 
+                  className="flex-1 py-4 bg-brand-blue text-white font-black rounded-2xl shadow-xl hover:scale-[1.02] active:scale-95 transition-all text-xs uppercase tracking-widest flex items-center justify-center space-x-2 disabled:opacity-30 disabled:hover:scale-100"
+                >
+                  {isSyncing ? (
+                    <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+                  ) : (
+                    <>
+                      <Save className="w-4 h-4" />
+                      <span>保存變更</span>
+                    </>
+                  )}
+                </button>
+              </div>
             </form>
           </div>
         </div>
