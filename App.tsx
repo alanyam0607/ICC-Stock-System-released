@@ -25,7 +25,8 @@ import {
   Lock,
   ShieldAlert,
   Wrench,
-  GraduationCap
+  GraduationCap,
+  Wifi
 } from 'lucide-react';
 import { 
   User, 
@@ -132,6 +133,7 @@ const App: React.FC = () => {
   });
 
   const [isLoading, setIsLoading] = useState(true);
+  const [isRealtimeActive, setIsRealtimeActive] = useState(false);
   const [branches, setBranches] = useState<Branch[]>([]);
   const [users, setUsers] = useState<User[]>([]);
   const [currentUser, setCurrentUser] = useState<User | null>(null);
@@ -151,27 +153,6 @@ const App: React.FC = () => {
 
   const [notifications, setNotifications] = useState<Notification[]>([]);
   const [modalConfig, setModalConfig] = useState<ModalConfig | null>(null);
-
-  // 徽章計數邏輯
-  const pendingCounts = useMemo(() => {
-    if (!currentUser) return { applications: 0, accountApps: 0, tqukApps: 0 };
-    
-    const isMainOrMaster = currentUser.role === UserRole.MASTER || currentUser.branchId === 'main';
-    
-    const countOngoing = (list: ApplicationRequest[], doneStatuses: string[]) => {
-      return list.filter(a => {
-        const isOngoing = !doneStatuses.includes(a.status);
-        const isMine = isMainOrMaster || a.fromBranchId === currentUser.branchId;
-        return isOngoing && isMine;
-      }).length;
-    };
-
-    return {
-      applications: countOngoing(applications, ['Shipped', 'Completed']),
-      accountApps: countOngoing(certAccountApps, ['Completed', 'Confirmed']),
-      tqukApps: countOngoing(tqukApps, ['Completed'])
-    };
-  }, [applications, certAccountApps, tqukApps, currentUser]);
 
   const addNotification = useCallback((message: string, type: Notification['type'] = 'info') => {
     const id = Math.random().toString(36).substr(2, 9);
@@ -193,46 +174,26 @@ const App: React.FC = () => {
     });
   }, []);
 
-  // 修改密碼功能
-  const handleChangePassword = useCallback(() => {
-    if (!currentUser) return;
-    showModal({
-      title: "修改登入密碼",
-      message: "請設定您的新密碼（至少 6 位），修改後下次登入需使用新密碼：",
-      fields: [
-        { id: 'oldPwd', label: '目前密碼', type: 'password', placeholder: '輸入目前密碼' },
-        { id: 'newPwd', label: '新密碼', type: 'password', placeholder: '輸入新密碼' },
-        { id: 'confirmPwd', label: '確認新密碼', type: 'password', placeholder: '再次輸入新密碼' },
-      ],
-      confirmLabel: '確認修改',
-      onConfirm: async (vals: Record<string, string>) => {
-        const { oldPwd, newPwd, confirmPwd } = vals;
-        if (oldPwd !== currentUser.password) return addNotification("目前密碼錯誤", "error");
-        if (!newPwd || newPwd.length < 4) return addNotification("新密碼長度不足", "error");
-        if (newPwd !== confirmPwd) return addNotification("兩次輸入的新密碼不一致", "error");
-        if (newPwd === 'icancode') return addNotification("不可使用預設密碼", "error");
+  // 徽章計數邏輯
+  const pendingCounts = useMemo(() => {
+    if (!currentUser) return { applications: 0, accountApps: 0, tqukApps: 0 };
+    
+    const isMainOrMaster = currentUser.role === UserRole.MASTER || currentUser.branchId === 'main';
+    
+    const countOngoing = (list: ApplicationRequest[], doneStatuses: string[]) => {
+      return list.filter(a => {
+        const isOngoing = !doneStatuses.includes(a.status);
+        const isMine = isMainOrMaster || a.fromBranchId === currentUser.branchId;
+        return isOngoing && isMine;
+      }).length;
+    };
 
-        const { error } = await supabase.from('users').update({ password: newPwd }).eq('id', currentUser.id);
-        if (!handleSupabaseError(error, addNotification)) {
-          setCurrentUser({ ...currentUser, password: newPwd });
-          addNotification("密碼修改成功", "success");
-        }
-      }
-    });
-  }, [currentUser, showModal, addNotification]);
-
-  // 登出確認功能
-  const handleLogoutRequest = useCallback(() => {
-    showModal({
-      title: "確認登出系統",
-      message: "您確定要結束目前的作業並登出嗎？未儲存的輸入可能會遺失。",
-      confirmLabel: "確認登出",
-      onConfirm: () => {
-        setCurrentUser(null);
-        addNotification("已安全登出", "info");
-      }
-    });
-  }, [showModal, addNotification]);
+    return {
+      applications: countOngoing(applications, ['Shipped', 'Completed']),
+      accountApps: countOngoing(certAccountApps, ['Completed', 'Confirmed']),
+      tqukApps: countOngoing(tqukApps, ['Completed'])
+    };
+  }, [applications, certAccountApps, tqukApps, currentUser]);
 
   const loadData = useCallback(async () => {
     setIsLoading(true);
@@ -302,9 +263,118 @@ const App: React.FC = () => {
     }
   }, [addNotification]);
 
+  // 設定 Realtime 實時訂閱
+  useEffect(() => {
+    if (!currentUser) return;
+
+    const channel = supabase
+      .channel('db-realtime-sync')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'distribution_records' }, (payload) => {
+        const newRecord = payload.new as any;
+        const oldRecord = payload.old as any;
+        if (payload.eventType === 'INSERT') {
+          setDistributionRecords(prev => [{ ...newRecord, expectedDate: newRecord.expected_date }, ...prev]);
+          if (newRecord.branchId === currentUser.branchId) {
+            addNotification(`[實時] 收到新的派發任務：${newRecord.studentName}`, "info");
+          }
+        } else if (payload.eventType === 'UPDATE') {
+          setDistributionRecords(prev => prev.map(r => r.id === newRecord.id ? { ...newRecord, expectedDate: newRecord.expected_date } : r));
+        } else if (payload.eventType === 'DELETE') {
+          setDistributionRecords(prev => prev.filter(r => r.id !== oldRecord.id));
+        }
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'applications' }, (payload) => {
+        const newApp = payload.new as ApplicationRequest;
+        const oldApp = payload.old as any;
+        if (payload.eventType === 'INSERT') {
+          if (newApp.type === 'Material') setApplications(prev => [newApp, ...prev]);
+          else if (newApp.type === 'TQUK') setTqukApps(prev => [newApp, ...prev]);
+          else setCertAccountApps(prev => [newApp, ...prev]);
+          if (newApp.toBranchId === currentUser.branchId || currentUser.role === UserRole.MASTER) {
+            addNotification(`[實時] 收到新的申請單：#${newApp.id}`, "info");
+          }
+        } else if (payload.eventType === 'UPDATE') {
+          const updater = (prev: ApplicationRequest[]) => prev.map(a => a.id === newApp.id ? newApp : a);
+          if (newApp.type === 'Material') setApplications(updater);
+          else if (newApp.type === 'TQUK') setTqukApps(updater);
+          else setCertAccountApps(updater);
+        } else if (payload.eventType === 'DELETE') {
+          const filter = (prev: ApplicationRequest[]) => prev.filter(a => a.id !== oldApp.id);
+          setApplications(filter);
+          setTqukApps(filter);
+          setCertAccountApps(filter);
+        }
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'stocks' }, (payload) => {
+        const newStock = payload.new as any;
+        if (payload.eventType === 'UPDATE' || payload.eventType === 'INSERT') {
+          setStocks(prev => {
+            const exists = prev.find(s => s.branchId === newStock.branchId && s.itemId === newStock.itemId);
+            const mapped = {
+              branchId: newStock.branchId,
+              itemId: newStock.itemId,
+              quantity: newStock.quantity,
+              minThreshold: newStock.min_threshold,
+              isThresholdEnabled: newStock.is_threshold_enabled
+            };
+            if (exists) return prev.map(s => (s.branchId === mapped.branchId && s.itemId === mapped.itemId) ? mapped : s);
+            return [...prev, mapped];
+          });
+        }
+      })
+      .subscribe((status) => {
+        setIsRealtimeActive(status === 'SUBSCRIBED');
+      });
+
+    return () => {
+      supabase.removeChannel(channel);
+    };
+  }, [currentUser, addNotification]);
+
   useEffect(() => {
     loadData();
   }, [loadData]);
+
+  // 修改密碼功能
+  const handleChangePassword = useCallback(() => {
+    if (!currentUser) return;
+    showModal({
+      title: "修改登入密碼",
+      message: "請設定您的新密碼（至少 6 位），修改後下次登入需使用新密碼：",
+      fields: [
+        { id: 'oldPwd', label: '目前密碼', type: 'password', placeholder: '輸入目前密碼' },
+        { id: 'newPwd', label: '新密碼', type: 'password', placeholder: '輸入新密碼' },
+        { id: 'confirmPwd', label: '確認新密碼', type: 'password', placeholder: '再次輸入新密碼' },
+      ],
+      confirmLabel: '確認修改',
+      onConfirm: async (vals: Record<string, string>) => {
+        const { oldPwd, newPwd, confirmPwd } = vals;
+        if (oldPwd !== currentUser.password) return addNotification("目前密碼錯誤", "error");
+        if (!newPwd || newPwd.length < 4) return addNotification("新密碼長度不足", "error");
+        if (newPwd !== confirmPwd) return addNotification("兩次輸入的新密碼不一致", "error");
+        if (newPwd === 'icancode') return addNotification("不可使用預設密碼", "error");
+
+        const { error } = await supabase.from('users').update({ password: newPwd }).eq('id', currentUser.id);
+        if (!handleSupabaseError(error, addNotification)) {
+          setCurrentUser({ ...currentUser, password: newPwd });
+          addNotification("密碼修改成功", "success");
+        }
+      }
+    });
+  }, [currentUser, showModal, addNotification]);
+
+  // 登出確認功能
+  const handleLogoutRequest = useCallback(() => {
+    showModal({
+      title: "確認登出系統",
+      message: "您確定要結束目前的作業並登出嗎？未儲存的輸入可能會遺失。",
+      confirmLabel: "確認登出",
+      onConfirm: () => {
+        setCurrentUser(null);
+        addNotification("已安全登出", "info");
+      }
+    });
+  }, [showModal, addNotification]);
 
   // 強制修改預設密碼監聽
   useEffect(() => {
@@ -690,8 +760,10 @@ const App: React.FC = () => {
                   ${isBranchMenuOpen ? 'bg-brand-blue/10 ring-1 ring-brand-blue/30' : ''}
                 `}
               >
-                <div className="w-2 h-2 rounded-full bg-green-500 animate-pulse shadow-[0_0_8px_rgba(34,197,94,0.6)]" />
-                <span className="text-[10px] font-black uppercase tracking-[0.2em] whitespace-nowrap">系統正常運作中</span>
+                <div className={`w-2 h-2 rounded-full ${isRealtimeActive ? 'bg-green-500 animate-pulse shadow-[0_0_8px_rgba(34,197,94,0.6)]' : 'bg-brand-pink animate-pulse'}`} />
+                <span className="text-[10px] font-black uppercase tracking-[0.2em] whitespace-nowrap">
+                  {isRealtimeActive ? '系統實時同步中' : '系統正在連線'}
+                </span>
                 {currentUser.role === UserRole.MASTER && (
                   <ChevronDown className={`w-3 h-3 text-gray-400 transition-transform duration-300 ${isBranchMenuOpen ? 'rotate-180 text-brand-blue' : 'group-hover:text-brand-blue'}`} />
                 )}
