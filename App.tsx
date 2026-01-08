@@ -548,7 +548,10 @@ const App: React.FC = () => {
       )}
 
       <div className="md:hidden flex items-center justify-between p-4 bg-white/10 backdrop-blur-md border-b dark:border-dark-border relative z-20">
-        <img src={APP_LOGO} alt="Logo" className={`h-8 ${isDarkMode ? 'brightness-0 invert' : ''}`} />
+        <div className="flex items-center space-x-3">
+          <img src={APP_LOGO} alt="Logo" className={`h-8 ${isDarkMode ? 'brightness-0 invert' : ''}`} />
+          <span className="text-xs font-black uppercase tracking-[0.3em] text-brand-blue">Portal</span>
+        </div>
         <button 
           onClick={() => setIsSidebarOpen(!isSidebarOpen)} 
           className="p-2 bg-white/5 dark:bg-dark-card/30 rounded-xl transition-all active:scale-90"
@@ -564,7 +567,7 @@ const App: React.FC = () => {
       `}>
         <div className="p-8 hidden md:block">
           <img src={APP_LOGO} alt="Logo" className={`h-12 mb-2 ${isDarkMode ? 'brightness-0 invert' : ''}`} />
-          <p className="text-[10px] text-gray-400 font-black uppercase tracking-[0.2em]">倉存管理系統</p>
+          <p className="text-[10px] text-gray-400 font-black uppercase tracking-[0.3em]">Portal</p>
         </div>
 
         <nav className="flex-1 overflow-y-auto px-4 py-4 space-y-8 custom-scrollbar">

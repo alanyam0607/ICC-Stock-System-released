@@ -57,9 +57,9 @@ const Login: React.FC<LoginProps> = ({ users, onLogin, isDarkMode, setIsDarkMode
   };
 
   return (
-    <div className="w-full max-w-sm animate-in fade-in zoom-in duration-500 relative z-10 flex flex-col items-center">
+    <div className="w-full max-w-[380px] animate-in fade-in zoom-in duration-500 relative z-10 flex flex-col items-center">
       <div 
-        className={`bg-white/80 dark:bg-dark-card/80 backdrop-blur-lg rounded-[2.5rem] p-8 lg:p-10 shadow-2xl border border-gray-100 dark:border-dark-border flex flex-col items-center transition-all w-full relative`}
+        className={`bg-white/80 dark:bg-dark-card/80 backdrop-blur-lg rounded-[2.5rem] p-8 shadow-2xl border border-gray-100 dark:border-dark-border flex flex-col items-center transition-all w-full relative`}
         style={isShaking ? { animation: 'shake 0.5s cubic-bezier(.36,.07,.19,.97) both' } : {}}
       >
         <style>{`
@@ -81,8 +81,8 @@ const Login: React.FC<LoginProps> = ({ users, onLogin, isDarkMode, setIsDarkMode
         </button>
 
         <div className="mb-8 flex flex-col items-center">
-          <img src={APP_LOGO} alt="ICanCode" className={`h-16 mb-2 ${isDarkMode ? 'brightness-0 invert' : ''}`} />
-          <p className="text-[10px] text-gray-400 dark:text-gray-500 font-black uppercase tracking-[0.2em] mt-2">倉存管理系統</p>
+          <img src={APP_LOGO} alt="ICanCode" className={`h-14 mb-2 ${isDarkMode ? 'brightness-0 invert' : ''}`} />
+          <p className="text-[10px] text-gray-400 dark:text-gray-500 font-black uppercase tracking-[0.3em] mt-2">Portal</p>
         </div>
 
         <div className="w-full space-y-4">
