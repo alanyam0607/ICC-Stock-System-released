@@ -380,7 +380,7 @@ const Applications: React.FC<ApplicationsProps> = ({
       case 'Pending': return 'bg-brand-yellow/10 text-brand-yellow';
       case 'Pending Payment': return 'bg-brand-pink/10 text-brand-pink';
       case 'Partially Confirmed': return 'bg-brand-teal/10 text-brand-teal';
-      case 'Shipped': return 'bg-green-100 text-green-700';
+      case 'Shipped': return 'bg-brand-teal/10 text-brand-teal';
       default: return 'bg-gray-100 text-gray-400';
     }
   };
@@ -416,9 +416,9 @@ const Applications: React.FC<ApplicationsProps> = ({
             </div>
           </div>
           
-          <div className="bg-gray-50/50 dark:bg-dark-bg/20 p-8 rounded-[3rem] border-2 border-dashed border-gray-200 dark:border-dark-border flex flex-col min-h-[300px] shadow-inner">
+          <div className="bg-gray-50/50 dark:bg-dark-bg/20 p-8 rounded-[3rem] border-2 border-dashed border-gray-200 dark:border-dark-border flex flex-col min-h-[350px] shadow-inner">
             <h3 className="text-xs font-black text-gray-900 dark:text-gray-100 mb-6 flex items-center space-x-2.5 uppercase tracking-widest"><PackageCheck className="w-4 h-4 text-brand-teal" /><span>待提交 ({requestBasket.length})</span></h3>
-            <div className="flex-1 space-y-2 mb-6 overflow-y-auto max-h-[300px] pr-1 custom-scrollbar">
+            <div className="flex-1 space-y-2 mb-10 overflow-y-auto max-h-[300px] pr-1 custom-scrollbar">
               {requestBasket.map((bi, idx) => (
                 <div key={idx} className={`p-4 rounded-xl border-2 flex items-center justify-between shadow-sm animate-in slide-in-from-right duration-300 ${bi.isNonStock ? 'bg-brand-teal/5 border-brand-teal/20' : 'bg-white dark:bg-dark-card border-gray-100 dark:border-dark-border'}`}>
                   <div>
@@ -430,7 +430,7 @@ const Applications: React.FC<ApplicationsProps> = ({
               ))}
               {requestBasket.length === 0 && <div className="h-full flex flex-col items-center justify-center text-gray-300 dark:text-gray-700 opacity-20"><ShoppingCart className="w-12 h-12 mb-2" /><p className="font-black italic text-sm">清單目前為空</p></div>}
             </div>
-            <button onClick={handleSubmitApplication} disabled={requestBasket.length === 0} className="w-full py-4 bg-brand-blue text-white rounded-2xl font-black text-base shadow-xl disabled:opacity-30 flex items-center justify-center space-x-2 transition-all active:scale-95"><Send className="w-5 h-5" /><span>正式提交申請</span></button>
+            <button onClick={handleSubmitApplication} disabled={requestBasket.length === 0} className="w-full py-4 bg-brand-blue text-white rounded-2xl font-black text-base shadow-xl disabled:opacity-30 flex items-center justify-center space-x-2 transition-all active:scale-95 mt-2"><Send className="w-5 h-5" /><span>正式提交申請</span></button>
           </div>
         </div>
       )}
@@ -460,9 +460,19 @@ const Applications: React.FC<ApplicationsProps> = ({
                </div>
              )}
 
-             <div className="flex bg-gray-100 dark:bg-dark-bg p-1 rounded-xl border dark:border-dark-border">
-                <button onClick={() => setActiveHistoryStatus('ongoing')} className={`px-4 py-2 rounded-lg text-[10px] font-black uppercase tracking-widest transition-all ${activeHistoryStatus === 'ongoing' ? 'bg-white dark:bg-dark-card text-brand-blue shadow-sm' : 'text-gray-400 hover:text-gray-600'}`}>處理中</button>
-                <button onClick={() => setActiveHistoryStatus('completed')} className={`px-4 py-2 rounded-lg text-[10px] font-black uppercase tracking-widest transition-all ${activeHistoryStatus === 'completed' ? 'bg-white dark:bg-dark-card text-green-600 shadow-sm' : 'text-gray-400 hover:text-gray-600'}`}>已完成</button>
+             <div className="flex bg-gray-100/80 dark:bg-dark-bg/50 p-1 rounded-xl border dark:border-dark-border shadow-inner">
+                <button 
+                  onClick={() => setActiveHistoryStatus('ongoing')} 
+                  className={`px-5 py-2 rounded-lg text-[10px] font-black uppercase tracking-widest transition-all ${activeHistoryStatus === 'ongoing' ? 'bg-white dark:bg-dark-card text-brand-blue shadow-sm ring-1 ring-black/5 dark:ring-white/5' : 'text-gray-400 hover:text-gray-600 dark:hover:text-gray-300'}`}
+                >
+                  處理中
+                </button>
+                <button 
+                  onClick={() => setActiveHistoryStatus('completed')} 
+                  className={`px-5 py-2 rounded-lg text-[10px] font-black uppercase tracking-widest transition-all ${activeHistoryStatus === 'completed' ? 'bg-white dark:bg-dark-card text-brand-teal shadow-sm ring-1 ring-black/5 dark:ring-white/5' : 'text-gray-400 hover:text-gray-600 dark:hover:text-gray-300'}`}
+                >
+                  已完成
+                </button>
              </div>
              
              {isMain && (

@@ -63,6 +63,10 @@ export interface ApplicationItem {
   requestedQty: number;
   confirmedQty: number;
   studentName?: string;
+  enLastName?: string; // TQUK: 英文姓氏
+  enFirstName?: string; // TQUK: 英文名字
+  dob?: string; // TQUK: 出生日期
+  courseName?: string; // TQUK: 課程名稱
   metaDate?: string; // Completion date for cert, Start date for account
   isPhysical?: boolean; // 新增：是否為實體版證書
   expectedDate?: string; // 新增：預計派發日期
@@ -77,7 +81,7 @@ export interface ApplicationRequest {
   fromBranchId: string;
   toBranchId: string;
   status: 'Pending' | 'Pending Payment' | 'Partially Confirmed' | 'Confirmed' | 'Shipped' | 'Completed';
-  type: 'Material' | 'Certificate' | 'Account';
+  type: 'Material' | 'Certificate' | 'Account' | 'TQUK';
   items: ApplicationItem[];
   createdAt: string;
   shippedAt?: string;

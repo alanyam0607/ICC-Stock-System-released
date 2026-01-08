@@ -9,7 +9,8 @@ import {
   PieChart as PieChartIcon,
   BarChart3,
   Zap,
-  ShieldCheck
+  ShieldCheck,
+  ClipboardList
 } from 'lucide-react';
 import { 
   BarChart, 
@@ -25,7 +26,7 @@ import {
   AreaChart,
   Area
 } from 'recharts';
-import { Stock, Branch, User, StocktakeRecord, StockMovement, InventoryItem, UserRole } from '../types';
+import { Stock, Branch, User, StocktakeRecord, StockMovement, InventoryItem, UserRole, ApplicationRequest, DistributionRecord } from '../types';
 
 interface DashboardProps {
   stocks: Stock[];
@@ -34,6 +35,8 @@ interface DashboardProps {
   records: StocktakeRecord[];
   movements: StockMovement[];
   items: InventoryItem[];
+  applications: ApplicationRequest[];
+  distributionRecords: DistributionRecord[];
 }
 
 const CustomAxisTick = (props: any) => {
@@ -59,7 +62,7 @@ const CustomAxisTick = (props: any) => {
   );
 };
 
-const Dashboard: React.FC<DashboardProps> = ({ stocks, branch, user, records, movements, items }) => {
+const Dashboard: React.FC<DashboardProps> = ({ stocks, branch, user, records, movements, items, applications, distributionRecords }) => {
   const isMaster = user.role === UserRole.MASTER;
   const isDark = document.documentElement.classList.contains('dark');
 
@@ -82,11 +85,28 @@ const Dashboard: React.FC<DashboardProps> = ({ stocks, branch, user, records, mo
     [currentBranchStocks]
   );
 
-  const healthScore = useMemo(() => {
-    if (currentBranchStocks.length === 0) return 100;
-    const lowRatio = lowStockItems.length / currentBranchStocks.length;
-    return Math.max(0, Math.floor(100 - (lowRatio * 150))); 
-  }, [lowStockItems, currentBranchStocks]);
+  // 計算待處理事項總數
+  const pendingItemsCount = useMemo(() => {
+    const isMainOrMaster = user.role === UserRole.MASTER || user.branchId === 'main';
+    
+    // 1. 申請單待辦
+    const ongoingApps = applications.filter(a => {
+      const isMine = isMainOrMaster || a.fromBranchId === user.branchId;
+      if (!isMine) return false;
+
+      if (a.type === 'Material') return !['Shipped', 'Completed'].includes(a.status);
+      if (a.type === 'Certificate' || a.type === 'Account') return !['Completed', 'Confirmed'].includes(a.status);
+      if (a.type === 'TQUK') return a.status !== 'Completed';
+      return true;
+    }).length;
+
+    // 2. 待派發任務待辦
+    const pendingDists = distributionRecords.filter(r => 
+      r.branchId === branch.id && r.status === 'Pending'
+    ).length;
+
+    return ongoingApps + pendingDists;
+  }, [applications, distributionRecords, user, branch]);
 
   const totalMovements24h = useMemo(() => {
     const today = new Date().toLocaleDateString('en-GB');
@@ -126,19 +146,6 @@ const Dashboard: React.FC<DashboardProps> = ({ stocks, branch, user, records, mo
     return finalData;
   }, [currentBranchStocks, items]);
 
-  const branchComparisonData = useMemo(() => {
-    if (!isMaster) return [];
-    return Array.from(new Set(stocks.map(s => s.branchId))).map(bId => {
-      const branchTotal = stocks
-        .filter(s => {
-          const item = items.find(i => i.id === s.itemId);
-          return s.branchId === bId && item && !['Certificate', 'Account', 'Textbook', 'Non-Stock'].includes(item.category);
-        })
-        .reduce((sum, s) => sum + s.quantity, 0);
-      return { name: bId, total: branchTotal };
-    });
-  }, [stocks, isMaster, items]);
-
   const COLORS = ['#01abd5', '#ffda00', '#ee88a2', '#14afad', '#6366f1', '#f97316'];
 
   return (
@@ -147,7 +154,7 @@ const Dashboard: React.FC<DashboardProps> = ({ stocks, branch, user, records, mo
         <StatsCard title="核心物資總庫存" value={totalQuantity.toLocaleString()} icon={Package} color="text-brand-blue" bgColor="bg-brand-blue" description="排除證書、帳號及非監管項目" trend="+5.4%" large />
         <StatsCard title="物資低庫存預警" value={lowStockItems.length.toString()} icon={AlertCircle} color={lowStockItems.length > 5 ? "text-brand-pink" : "text-brand-yellow"} bgColor={lowStockItems.length > 5 ? "bg-brand-pink" : "bg-brand-yellow text-gray-900"} description={lowStockItems.length > 0 ? "部分核心物資急需補貨" : "核心存量充足"} trend={lowStockItems.length > 5 ? "警告" : "正常"} large />
         <StatsCard title="今日異動次數" value={totalMovements24h.toString()} icon={Zap} color="text-brand-teal" bgColor="bg-brand-teal" description="24小時內物資流轉次數" trend="熱絡" large />
-        <StatsCard title="供應鏈健康度" value={`${healthScore}%`} icon={ShieldCheck} color={healthScore > 80 ? "text-green-500" : "text-brand-pink"} bgColor={healthScore > 80 ? "bg-green-500" : "bg-brand-pink"} description="核心數據不計非監管項目" trend={healthScore > 80 ? "優秀" : "關注"} large />
+        <StatsCard title="待處理中事項" value={pendingItemsCount.toString()} icon={ClipboardList} color={pendingItemsCount > 0 ? "text-brand-pink" : "text-green-500"} bgColor={pendingItemsCount > 0 ? "bg-brand-pink" : "bg-green-500"} description="包含申請單與派發任務" trend={pendingItemsCount > 0 ? "待辦中" : "無待辦"} large />
       </div>
 
       <div className="hidden md:block bg-white dark:bg-dark-card p-8 rounded-[3.5rem] border-2 dark:border-dark-border shadow-2xl transition-all">
@@ -186,7 +193,7 @@ const StatsCard: React.FC<{ title: string; value: string; icon: any; color: stri
   <div className="bg-white dark:bg-dark-card p-7 rounded-[3rem] border-2 dark:border-dark-border shadow-xl group relative overflow-hidden transition-all hover:shadow-2xl hover:-translate-y-1">
     <div className="flex justify-between items-start mb-5 relative z-10">
       <div className={`p-4 rounded-2xl ${bgColor} text-white shadow-lg shadow-current/20 group-hover:rotate-12 transition-all duration-500`}><Icon className="w-7 h-7" /></div>
-      {trend && <div className={`flex items-center px-3 py-1.5 rounded-xl text-[10px] font-black uppercase tracking-tighter ${trend.includes('-') || trend.includes('!') ? 'bg-brand-pink/10 text-brand-pink' : 'bg-brand-teal/10 text-brand-teal'}`}><span>{trend}</span></div>}
+      {trend && <div className={`flex items-center px-3 py-1.5 rounded-xl text-[10px] font-black uppercase tracking-tighter ${trend.includes('-') || trend.includes('!') || trend.includes('警告') || trend.includes('待辦') ? 'bg-brand-pink/10 text-brand-pink' : 'bg-brand-teal/10 text-brand-teal'}`}><span>{trend}</span></div>}
     </div>
     <div className="relative z-10">
       <h3 className="text-gray-400 dark:text-gray-500 text-[10px] font-black uppercase tracking-[0.2em] leading-none mb-3.5">{title}</h3>

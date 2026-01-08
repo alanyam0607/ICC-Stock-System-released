@@ -24,7 +24,8 @@ import {
   Key,
   Lock,
   ShieldAlert,
-  Wrench
+  Wrench,
+  GraduationCap
 } from 'lucide-react';
 import { 
   User, 
@@ -33,10 +34,10 @@ import {
   BranchType, 
   Stock, 
   ApplicationRequest, 
-  StocktakeRecord,
-  InventoryItem,
-  StockMovement,
-  DistributionRecord
+  StocktakeRecord, 
+  InventoryItem, 
+  StockMovement, 
+  DistributionRecord 
 } from './types';
 import { ITEMS as INITIAL_ITEMS, APP_LOGO, BRANCHES as INITIAL_BRANCHES } from './constants';
 import { supabase, handleSupabaseError } from './supabase';
@@ -48,6 +49,7 @@ import Stocktake from './pages/Stocktake';
 import UserManagement from './pages/UserManagement';
 import Applications from './pages/Applications';
 import AccountApps from './pages/AccountApps';
+import TQUKApps from './pages/TQUKApps';
 import Movements from './pages/Movements';
 import Distribution from './pages/Distribution';
 import ItemManagement from './pages/ItemManagement';
@@ -143,11 +145,33 @@ const App: React.FC = () => {
   const [stocks, setStocks] = useState<Stock[]>([]);
   const [applications, setApplications] = useState<ApplicationRequest[]>([]);
   const [certAccountApps, setCertAccountApps] = useState<ApplicationRequest[]>([]);
+  const [tqukApps, setTqukApps] = useState<ApplicationRequest[]>([]);
   const [movements, setMovements] = useState<StockMovement[]>([]);
   const [distributionRecords, setDistributionRecords] = useState<DistributionRecord[]>([]);
 
   const [notifications, setNotifications] = useState<Notification[]>([]);
   const [modalConfig, setModalConfig] = useState<ModalConfig | null>(null);
+
+  // 徽章計數邏輯
+  const pendingCounts = useMemo(() => {
+    if (!currentUser) return { applications: 0, accountApps: 0, tqukApps: 0 };
+    
+    const isMainOrMaster = currentUser.role === UserRole.MASTER || currentUser.branchId === 'main';
+    
+    const countOngoing = (list: ApplicationRequest[], doneStatuses: string[]) => {
+      return list.filter(a => {
+        const isOngoing = !doneStatuses.includes(a.status);
+        const isMine = isMainOrMaster || a.fromBranchId === currentUser.branchId;
+        return isOngoing && isMine;
+      }).length;
+    };
+
+    return {
+      applications: countOngoing(applications, ['Shipped', 'Completed']),
+      accountApps: countOngoing(certAccountApps, ['Completed', 'Confirmed']),
+      tqukApps: countOngoing(tqukApps, ['Completed'])
+    };
+  }, [applications, certAccountApps, tqukApps, currentUser]);
 
   const addNotification = useCallback((message: string, type: Notification['type'] = 'info') => {
     const id = Math.random().toString(36).substr(2, 9);
@@ -241,7 +265,7 @@ const App: React.FC = () => {
         setItems(INITIAL_ITEMS);
       }
 
-      const { data: sData } = await supabase.from('stocks').select('*');
+      const { data: sData = [] } = await supabase.from('stocks').select('*');
       if (sData) {
         setStocks(sData.map(s => ({
           branchId: s.branchId,
@@ -258,7 +282,8 @@ const App: React.FC = () => {
       const { data: appsData = [] } = await supabase.from('applications').select('*');
       if (appsData) {
         setApplications(appsData.filter(a => a.type === 'Material'));
-        setCertAccountApps(appsData.filter(a => a.type !== 'Material'));
+        setCertAccountApps(appsData.filter(a => a.type === 'Certificate' || a.type === 'Account'));
+        setTqukApps(appsData.filter(a => a.type === 'TQUK'));
       }
 
       const { data: distData = [] } = await supabase.from('distribution_records').select('*').order('createdAt', { ascending: false });
@@ -355,8 +380,8 @@ const App: React.FC = () => {
           branchId: s.branchId,
           itemId: s.itemId,
           quantity: s.quantity,
-          min_threshold: s.minThreshold,
-          is_threshold_enabled: s.isThresholdEnabled
+          min_threshold: s.minThreshold ?? 10,
+          is_threshold_enabled: s.isThresholdEnabled ?? true
         }));
         const { error } = await supabase.from('stocks').upsert(dbPayload);
         handleSupabaseError(error, addNotification);
@@ -424,6 +449,13 @@ const App: React.FC = () => {
           excludeBranchTypes: [BranchType.WAREHOUSE] 
         },
         { 
+          name: 'TQUK 課程登記', 
+          id: 'tqukApps', 
+          icon: GraduationCap, 
+          roles: [UserRole.MASTER, UserRole.ADMIN],
+          excludeBranchTypes: [BranchType.WAREHOUSE] 
+        },
+        { 
           name: '零件申請', 
           id: 'partsApp', 
           icon: Wrench, 
@@ -457,10 +489,8 @@ const App: React.FC = () => {
       recordMovement,
       movements,
       setMovements,
-      applications: [...applications, ...certAccountApps],
-      setApplications: (newApps: any) => {
-        setApplications(prev => typeof newApps === 'function' ? newApps(prev) : newApps);
-      },
+      applications: [...applications, ...certAccountApps, ...tqukApps],
+      setApplications: (newApps: any) => {},
       distributionRecords,
       setDistributionRecords,
       branches,
@@ -471,19 +501,20 @@ const App: React.FC = () => {
     };
 
     switch (activeTab) {
-      case 'dashboard': return <Dashboard stocks={stocks} branch={currentBranch} user={currentUser} records={[]} movements={movements} items={items} />;
+      case 'dashboard': return <Dashboard stocks={stocks} branch={currentBranch} user={currentUser} records={[]} movements={movements} items={items} applications={[...applications, ...certAccountApps, ...tqukApps]} distributionRecords={distributionRecords} />;
       case 'inventory': return <Inventory {...props} />;
       case 'transfer': return <Transfer {...props} />;
       case 'sales': return <Sales {...props} />;
-      case 'distribution': return <Distribution {...props} applications={[...applications, ...certAccountApps]} />;
+      case 'distribution': return <Distribution {...props} applications={[...applications, ...certAccountApps, ...tqukApps]} />;
       case 'applications': return <Applications {...props} applications={applications} setApplications={setApplications} />;
       case 'accountApps': return <AccountApps {...props} applications={certAccountApps} setApplications={setCertAccountApps} />;
+      case 'tqukApps': return <TQUKApps {...props} applications={tqukApps} setApplications={setTqukApps} />;
       case 'partsApp': return <ExternalForm url="https://forms.gle/JJWyC6aEn2pp9q2n6" title="零件與配件申請" description="ICanCode 分校零件補充專用表單" />;
       case 'stocktake': return <Stocktake {...props} />;
       case 'movements': return <Movements {...props} />;
       case 'itemManagement': return <ItemManagement {...props} />;
       case 'userManagement': return <UserManagement {...props} />;
-      default: return <Dashboard stocks={stocks} branch={currentBranch} user={currentUser} records={[]} movements={movements} items={items} />;
+      default: return <Dashboard stocks={stocks} branch={currentBranch} user={currentUser} records={[]} movements={movements} items={items} applications={[...applications, ...certAccountApps, ...tqukApps]} distributionRecords={distributionRecords} />;
     }
   };
 
@@ -508,15 +539,26 @@ const App: React.FC = () => {
     <div className={`min-h-screen flex flex-col md:flex-row transition-colors duration-500 ${isDarkMode ? 'bg-dark-bg text-gray-100' : 'bg-gray-50 text-gray-900'}`}>
       <StarBackground />
       
+      {/* Mobile Backdrop */}
+      {isSidebarOpen && (
+        <div 
+          className="fixed inset-0 bg-black/60 backdrop-blur-md z-40 md:hidden animate-in fade-in duration-300"
+          onClick={() => setIsSidebarOpen(false)}
+        />
+      )}
+
       <div className="md:hidden flex items-center justify-between p-4 bg-white/10 backdrop-blur-md border-b dark:border-dark-border relative z-20">
         <img src={APP_LOGO} alt="Logo" className={`h-8 ${isDarkMode ? 'brightness-0 invert' : ''}`} />
-        <button onClick={() => setIsSidebarOpen(!isSidebarOpen)} className="p-2">
-          {isSidebarOpen ? <X /> : <Menu />}
+        <button 
+          onClick={() => setIsSidebarOpen(!isSidebarOpen)} 
+          className="p-2 bg-white/5 dark:bg-dark-card/30 rounded-xl transition-all active:scale-90"
+        >
+          {isSidebarOpen ? <X className="animate-in spin-in-90 duration-300" /> : <Menu className="animate-in zoom-in duration-300" />}
         </button>
       </div>
 
       <div className={`
-        fixed inset-y-0 left-0 z-50 transform md:translate-x-0 transition-transform duration-300
+        fixed inset-y-0 left-0 z-50 transform md:translate-x-0 transition-transform duration-300 ease-[cubic-bezier(0.4,0,0.2,1)]
         ${isSidebarOpen ? 'translate-x-0' : '-translate-x-full'}
         w-72 bg-white/80 dark:bg-dark-card/80 backdrop-blur-xl border-r dark:border-dark-border flex flex-col
       `}>
@@ -526,7 +568,7 @@ const App: React.FC = () => {
         </div>
 
         <nav className="flex-1 overflow-y-auto px-4 py-4 space-y-8 custom-scrollbar">
-          {navGroups.map((group) => {
+          {navGroups.map((group, gIdx) => {
             const visibleItems = group.items.filter(item => {
               const hasRole = item.roles.includes(currentUser.role);
               const isTypeAllowed = !item.allowedBranchTypes || item.allowedBranchTypes.includes(currentBranch.type);
@@ -539,26 +581,43 @@ const App: React.FC = () => {
             if (visibleItems.length === 0) return null;
             
             return (
-              <div key={group.category}>
+              <div key={group.category} className={isSidebarOpen ? "animate-in fade-in slide-in-from-left-4" : ""} style={isSidebarOpen ? { animationDelay: `${gIdx * 100}ms` } : {}}>
                 <h3 className="text-[10px] font-black text-gray-400 uppercase tracking-[0.15em] mb-4 ml-4">{group.category}</h3>
                 <div className="space-y-1">
                   {visibleItems.map((item) => {
                     const Icon = item.icon;
                     const isActive = activeTab === item.id;
+                    
+                    // 取得對應計數
+                    let count = 0;
+                    if (item.id === 'applications') count = pendingCounts.applications;
+                    if (item.id === 'accountApps') count = pendingCounts.accountApps;
+                    if (item.id === 'tqukApps') count = pendingCounts.tqukApps;
+
                     return (
                       <button
                         key={item.id}
                         onClick={() => { setActiveTab(item.id); setIsSidebarOpen(false); }}
                         className={`
-                          w-full flex items-center space-x-3 px-4 py-3 rounded-2xl transition-all font-bold text-sm
+                          w-full flex items-center justify-between px-4 py-3 rounded-2xl transition-all font-bold text-sm
                           ${isActive 
-                            ? 'bg-brand-blue text-white shadow-lg shadow-brand-blue/20' 
-                            : 'text-gray-500 hover:bg-gray-100 dark:hover:bg-dark-bg/50'
+                            ? 'bg-brand-blue text-white shadow-lg shadow-brand-blue/20 translate-x-2' 
+                            : 'text-gray-500 hover:bg-gray-100 dark:hover:bg-dark-bg/50 hover:translate-x-1'
                           }
                         `}
                       >
-                        <Icon className="w-5 h-5" />
-                        <span>{item.name}</span>
+                        <div className="flex items-center space-x-3">
+                          <Icon className="w-5 h-5" />
+                          <span>{item.name}</span>
+                        </div>
+                        {count > 0 && (
+                          <span className={`
+                            min-w-[20px] h-5 px-1.5 flex items-center justify-center rounded-full text-[10px] font-black animate-in zoom-in
+                            ${isActive ? 'bg-white text-brand-blue' : 'bg-brand-pink text-white'}
+                          `}>
+                            {count}
+                          </span>
+                        )}
                       </button>
                     );
                   })}
@@ -568,22 +627,27 @@ const App: React.FC = () => {
           })}
         </nav>
 
-        <div className="p-4 mt-auto border-t dark:border-dark-border">
-          <div className="flex items-center space-x-3 p-4 bg-gray-50 dark:bg-dark-bg/30 rounded-2xl mb-4">
-            <div className="w-10 h-10 rounded-xl bg-brand-blue text-white flex items-center justify-center font-black">
+        <div className="p-4 mt-auto border-t dark:border-dark-border space-y-1">
+          <div className="flex items-center space-x-3 p-4 bg-gray-50 dark:bg-dark-bg/30 rounded-2xl mb-3 shadow-sm">
+            <div className="w-10 h-10 rounded-xl bg-brand-blue text-white flex items-center justify-center font-black shadow-inner">
               {currentUser.username[0].toUpperCase()}
             </div>
             <div className="flex-1 min-w-0">
-              <div className="flex items-center justify-between">
-                <p className="text-sm font-black truncate">{currentUser.username}</p>
-                <button onClick={handleChangePassword} className="p-1 hover:bg-brand-blue/10 rounded-lg text-brand-blue/50 hover:text-brand-blue transition-colors">
-                  <Lock className="w-3.5 h-3.5" />
-                </button>
-              </div>
-              <p className="text-[10px] font-bold text-gray-400 uppercase">{branches.find(b => b.id === currentUser.branchId)?.name}</p>
+              <p className="text-sm font-black truncate">{currentUser.username}</p>
+              <p className="text-[10px] font-bold text-gray-400 uppercase tracking-tight">{branches.find(b => b.id === currentUser.branchId)?.name}</p>
             </div>
           </div>
-          <button onClick={handleLogoutRequest} className="w-full flex items-center justify-center space-x-2 py-3 text-red-500 font-black text-xs uppercase tracking-widest hover:bg-red-50 dark:hover:bg-red-900/10 rounded-xl transition-all">
+          
+          <button 
+            onClick={handleChangePassword} 
+            className="w-full flex items-center justify-center space-x-2 py-3 text-brand-blue font-black text-xs uppercase tracking-widest hover:bg-brand-blue/5 dark:hover:bg-brand-blue/10 rounded-xl transition-all active:scale-95"
+            title="修改個人登入密碼"
+          >
+            <Lock className="w-4 h-4" />
+            <span>修改登入密碼</span>
+          </button>
+
+          <button onClick={handleLogoutRequest} className="w-full flex items-center justify-center space-x-2 py-3 text-red-500 font-black text-xs uppercase tracking-widest hover:bg-red-50 dark:hover:bg-red-900/10 rounded-xl transition-all active:scale-95">
             <LogOut className="w-4 h-4" />
             <span>登出系統</span>
           </button>
@@ -591,7 +655,7 @@ const App: React.FC = () => {
       </div>
 
       <main className="flex-1 md:ml-72 overflow-y-auto p-4 md:p-8 lg:p-12 relative z-10 custom-scrollbar">
-        <header className="relative z-50 flex flex-col md:flex-row md:items-center justify-between mb-8 md:mb-12 gap-6 animate-in slide-in-from-top-4 duration-500">
+        <header className="relative z-30 flex flex-col md:flex-row md:items-center justify-between mb-8 md:mb-12 gap-6 animate-in slide-in-from-top-4 duration-500">
           <div>
             <h1 className="text-3xl md:text-4xl font-black tracking-tight mb-2">
               {navGroups.flatMap(g => g.items).find(i => i.id === activeTab)?.name || '儀表板'}
@@ -605,7 +669,7 @@ const App: React.FC = () => {
           </div>
           
           <div className="flex items-center space-x-3 bg-white/50 dark:bg-dark-card/50 backdrop-blur-md p-1.5 rounded-2xl border dark:border-dark-border shadow-sm">
-            <button onClick={() => setIsDarkMode(!isDarkMode)} className="p-2.5 rounded-xl hover:bg-gray-100 dark:hover:bg-dark-bg transition-all">
+            <button onClick={() => setIsDarkMode(!isDarkMode)} className="p-2.5 rounded-xl hover:bg-gray-100 dark:hover:bg-dark-bg transition-all active:scale-90">
               {isDarkMode ? <Sun className="w-5 h-5 text-brand-yellow" /> : <Moon className="w-5 h-5 text-brand-blue" />}
             </button>
             <div className="w-px h-6 bg-gray-200 dark:bg-dark-border mx-1" />

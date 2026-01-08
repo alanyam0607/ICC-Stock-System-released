@@ -22,7 +22,8 @@ import {
   Eye,
   EyeOff,
   Lock,
-  AlertCircle
+  AlertCircle,
+  Layers
 } from 'lucide-react';
 import { Stock, Branch, User, ApplicationRequest, InventoryItem, ApplicationItem, UserRole, DistributionRecord } from '../types';
 import { CustomSelect, CustomDatePicker } from '../components/UI';
@@ -81,10 +82,10 @@ const AccountApps: React.FC<AccountAppsProps> = ({
   const isMaster = user.role === UserRole.MASTER;
   const isMain = branch.id === 'main';
 
-  // Fix: Defined themeColor based on active sub tab for consistent styling
+  // 顏色配置 - 參照補貨申請風格
   const themeColor = activeSubTab === 'Certificate' ? 'brand-pink' : 'brand-blue';
+  const themeBorderHover = activeSubTab === 'Certificate' ? 'hover:border-brand-pink/30' : 'hover:border-brand-blue/30';
 
-  // Fix: Implemented toggleItemSelection to handle item approval/rejection during processing
   const toggleItemSelection = (appId: string, itemIdx: number, requestedQty: number) => {
     setConfirmQty(prev => {
       const appConfirms = prev[appId] || {};
@@ -134,7 +135,7 @@ const AccountApps: React.FC<AccountAppsProps> = ({
 
     showModal({
       title: `確認遞交${activeSubTab === 'Certificate' ? '證書' : '帳戶'}申請`,
-      message: `您即將遞交 ${requestBasket.length} 筆紀錄至總校核准。請確認資料無誤。`,
+      message: `您即將遞交 ${requestBasket.length} 筆紀錄。請確認資料無誤。`,
       confirmLabel: "確認遞交",
       onConfirm: async () => {
         const createdAt = `${new Date().toLocaleDateString('en-GB')} ${new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}`;
@@ -224,7 +225,7 @@ const AccountApps: React.FC<AccountAppsProps> = ({
       const appCreds = accCredentials[appId] || {};
       const isMissing = app.items.some((_, idx) => !appCreds[idx]?.u?.trim() || !appCreds[idx]?.p?.trim());
       if (isMissing) {
-        notify("請完整輸入所有學生的帳號與密碼", "error");
+        notify("請完整輸入所有學員的帳號與密碼", "error");
         return;
       }
       finalItems = app.items.map((item, idx) => ({
@@ -240,6 +241,50 @@ const AccountApps: React.FC<AccountAppsProps> = ({
       notify(`發送成功，分校已可查閱相關資訊`, "success");
       setAccCredentials(prev => { const next = {...prev}; delete next[appId]; return next; });
     }
+  };
+
+  const handleDeleteApplication = (appId: string) => {
+    if (!isMaster) return;
+    showModal({
+      title: "刪除申請紀錄確認",
+      message: `您確定要永久移除單號 #${appId} 的申請紀錄嗎？此操作將同時移除資料庫中的紀錄，且無法撤銷。`,
+      confirmLabel: "確認刪除",
+      onConfirm: async () => {
+        const { error } = await supabase.from('applications').delete().eq('id', appId);
+        if (!handleSupabaseError(error, notify)) {
+          setApplications(prev => prev.filter(a => a.id !== appId));
+          notify("申請紀錄已成功刪除", "info");
+        }
+      }
+    });
+  };
+
+  const handleExportCSV = () => {
+    if (displayApps.length === 0) return;
+    const headers = ["申請日期", "單號", "分校", "類別", "項目名稱", "學生姓名", "實體版", "帳號", "密碼", "狀態", "參考單號"];
+    const rows = displayApps.flatMap(app => {
+      const branchName = branches.find(b => b.id === app.fromBranchId)?.name || "未知";
+      return app.items.map(item => [
+        app.createdAt,
+        app.id,
+        branchName,
+        app.type === 'Certificate' ? "證書" : "帳戶",
+        items.find(i => i.id === item.itemId)?.name || "未知",
+        item.studentName,
+        item.isPhysical ? "是" : "否",
+        item.accountUser || "",
+        item.accountPass || "",
+        app.status,
+        app.referenceId || ""
+      ].map(val => `"${val}"`).join(","));
+    });
+    
+    const blob = new Blob(["\uFEFF" + [headers.join(","), ...rows].join("\n")], { type: 'text/csv;charset=utf-8;' });
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(blob);
+    link.download = `ICanCode_AccountApps_${activeSubTab}_${new Date().getTime()}.csv`;
+    link.click();
+    notify("CSV 匯出成功", "success");
   };
 
   const filteredApps = useMemo(() => {
@@ -260,7 +305,7 @@ const AccountApps: React.FC<AccountAppsProps> = ({
     switch (status) {
       case 'Pending': return '待核准';
       case 'Pending Payment': return '待付款';
-      case 'Partially Confirmed': return '已付款 (待發送)';
+      case 'Partially Confirmed': return '已付款';
       case 'Shipped': return '已發送';
       case 'Confirmed': return '已接收';
       case 'Completed': return '已結案';
@@ -274,7 +319,7 @@ const AccountApps: React.FC<AccountAppsProps> = ({
       case 'Pending Payment': return 'bg-brand-pink/10 text-brand-pink';
       case 'Partially Confirmed': return 'bg-brand-teal/10 text-brand-teal';
       case 'Shipped': return 'bg-brand-blue/10 text-brand-blue';
-      case 'Completed': case 'Confirmed': return 'bg-green-100 text-green-700';
+      case 'Completed': case 'Confirmed': return 'bg-brand-teal/10 text-brand-teal';
       default: return 'bg-gray-100 text-gray-400';
     }
   };
@@ -287,55 +332,86 @@ const AccountApps: React.FC<AccountAppsProps> = ({
         <button onClick={() => setActiveSubTab('Account')} className={`flex-1 py-3 font-black text-xs flex items-center justify-center space-x-2 rounded-xl transition-all ${activeSubTab === 'Account' ? 'bg-brand-blue text-white shadow-lg' : 'text-gray-400 hover:bg-gray-50'}`}><Smartphone className="w-4 h-4" /><span>帳戶申請</span></button>
       </div>
 
-      {/* 新增申請 (僅分校/非總校視角顯示) */}
-      {!isMain && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
-          <div className="bg-white dark:bg-dark-card p-8 rounded-[2.5rem] border-2 dark:border-dark-border shadow-xl space-y-5">
-            <div className="flex items-center space-x-4 mb-2">
-              <div className={`p-3 rounded-2xl text-white shadow-lg ${activeSubTab === 'Certificate' ? 'bg-brand-pink' : 'bg-brand-blue'}`}><Plus className="w-6 h-6" /></div>
-              <h2 className="text-lg font-black text-gray-900 dark:text-gray-100">新增需求</h2>
-            </div>
-            <div className="space-y-4">
-              <CustomSelect label="選擇項目" options={filteredItems.map(i => ({ value: i.id, label: i.name }))} value={selectedItemId} onChange={setSelectedItemId} />
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div className="space-y-1.5">
-                  <label className="text-[10px] font-black uppercase text-gray-400 ml-1">學生姓名</label>
-                  <input type="text" className="w-full px-4 py-3 bg-gray-50 dark:bg-dark-bg border-2 border-gray-100 dark:border-dark-border rounded-xl text-sm font-bold outline-none" placeholder="學生姓名" value={studentName} onChange={(e) => setStudentName(e.target.value)} />
-                </div>
-                <CustomDatePicker label={activeSubTab === 'Certificate' ? "完成日期" : "生效日期"} value={metaDate} onChange={setMetaDate} />
-                <div className="sm:col-span-2">
-                  <CustomDatePicker label="預計領取日期" value={expectedDate} onChange={setExpectedDate} />
-                </div>
-              </div>
-              {activeSubTab === 'Certificate' && (
-                <div className="flex items-center space-x-3 p-4 bg-brand-pink/5 rounded-2xl border-2 border-brand-pink/20">
-                  <input type="checkbox" id="physical-toggle" className="w-5 h-5 accent-brand-pink rounded-md" checked={isPhysical} onChange={(e) => setIsPhysical(e.target.checked)} />
-                  <label htmlFor="physical-toggle" className="text-sm font-black text-brand-pink select-none">需要列印「實體版」證書</label>
-                </div>
-              )}
-              <button onClick={addToRequestBasket} className={`w-full py-3 text-white rounded-xl font-black text-sm shadow-lg active:scale-95 ${activeSubTab === 'Certificate' ? 'bg-brand-pink' : 'bg-brand-blue'}`}>加入清單</button>
+      {/* 新增申請區塊 (所有校區均可見) */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
+        <div className="bg-white dark:bg-dark-card p-8 rounded-[2.5rem] border-2 dark:border-dark-border shadow-xl space-y-5">
+          <div className="flex items-center space-x-4 mb-2">
+            <div className={`p-3 rounded-2xl text-white shadow-lg transition-colors ${activeSubTab === 'Certificate' ? 'bg-brand-pink' : 'bg-brand-blue'}`}><Plus className="w-6 h-6" /></div>
+            <div>
+              <h2 className="text-lg font-black text-gray-900 dark:text-gray-100">新增{activeSubTab === 'Certificate' ? '證書' : '帳戶'}需求</h2>
+              <p className="text-[10px] text-gray-400 font-bold uppercase tracking-widest mt-1">提交資料至總校處理中心</p>
             </div>
           </div>
-          <div className="bg-gray-50/50 dark:bg-dark-bg/20 p-8 rounded-[3rem] border-2 border-dashed border-gray-200 flex flex-col min-h-[350px] shadow-inner">
-            <div className="flex-1 space-y-2 mb-6 overflow-y-auto max-h-[250px] custom-scrollbar">
-              {requestBasket.map((item, idx) => (
-                <div key={idx} className="bg-white dark:bg-dark-card p-4 rounded-xl border-2 border-gray-100 flex items-center justify-between shadow-sm animate-in slide-in-from-right">
-                  <div><p className="font-black text-gray-800 text-sm">{item.studentName}</p><p className="text-[9px] font-black text-gray-400">{items.find(i => i.id === item.itemId)?.name}</p></div>
-                  <button onClick={() => removeFromRequestBasket(idx)} className="text-gray-300 hover:text-red-500"><Trash2 className="w-4 h-4" /></button>
-                </div>
-              ))}
+          <div className="space-y-4">
+            <CustomSelect label="選擇項目" options={filteredItems.map(i => ({ value: i.id, label: i.name }))} value={selectedItemId} onChange={setSelectedItemId} />
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div className="space-y-1.5">
+                <label className="text-[10px] font-black uppercase text-gray-400 ml-1">學生姓名</label>
+                <input type="text" className="w-full px-4 py-3 bg-gray-50 dark:bg-dark-bg border-2 border-gray-100 dark:border-dark-border rounded-xl text-sm font-bold outline-none focus:border-brand-blue transition-colors" placeholder="學生姓名" value={studentName} onChange={(e) => setStudentName(e.target.value)} />
+              </div>
+              <CustomDatePicker label={activeSubTab === 'Certificate' ? "完成日期" : "生效日期"} value={metaDate} onChange={setMetaDate} />
+              <div className="sm:col-span-2">
+                <CustomDatePicker label="預計領取日期" value={expectedDate} onChange={setExpectedDate} />
+              </div>
             </div>
-            <button onClick={handleSubmitApplication} disabled={requestBasket.length === 0} className={`w-full py-4 text-white rounded-2xl font-black shadow-xl ${requestBasket.length === 0 ? 'bg-gray-300' : 'bg-gray-900'}`}>正式提交申請</button>
+            {activeSubTab === 'Certificate' && (
+              <div className="flex items-center space-x-3 p-4 bg-brand-pink/5 rounded-2xl border-2 border-brand-pink/20">
+                <input type="checkbox" id="physical-toggle" className="w-5 h-5 accent-brand-pink rounded-md" checked={isPhysical} onChange={(e) => setIsPhysical(e.target.checked)} />
+                <label htmlFor="physical-toggle" className="text-sm font-black text-brand-pink select-none">需要列印「實體版」證書</label>
+              </div>
+            )}
+            <button 
+              onClick={addToRequestBasket} 
+              className={`w-full py-3.5 text-white rounded-xl font-black text-sm shadow-lg active:scale-95 transition-all hover:brightness-110 hover:shadow-xl ${activeSubTab === 'Certificate' ? 'bg-brand-pink shadow-brand-pink/20' : 'bg-brand-blue shadow-brand-blue/20'}`}
+            >
+              加入登記清單
+            </button>
           </div>
         </div>
-      )}
+        
+        <div className="bg-gray-50/50 dark:bg-dark-bg/20 p-8 rounded-[3rem] border-2 border-dashed border-gray-200 dark:border-dark-border flex flex-col min-h-[350px] shadow-inner">
+          <h3 className="text-xs font-black text-gray-900 dark:text-gray-100 mb-6 flex items-center space-x-2.5 uppercase tracking-widest">
+            <Layers className={`w-4 h-4 ${activeSubTab === 'Certificate' ? 'text-brand-pink' : 'text-brand-blue'}`} />
+            <span>待提交清單 ({requestBasket.length})</span>
+          </h3>
+          <div className="flex-1 space-y-3 mb-10 overflow-y-auto max-h-[300px] pr-1 custom-scrollbar">
+            {requestBasket.map((item, idx) => (
+              <div key={idx} className={`bg-white dark:bg-dark-card p-4 rounded-xl border-2 transition-all group flex items-center justify-between shadow-sm border-gray-100 dark:border-dark-border ${themeBorderHover}`}>
+                <div>
+                  <p className="font-black text-gray-900 dark:text-gray-100 text-sm">{item.studentName}</p>
+                  <p className={`text-[9px] font-black uppercase mt-0.5 ${activeSubTab === 'Certificate' ? 'text-brand-pink' : 'text-brand-blue'}`}>
+                    {items.find(i => i.id === item.itemId)?.name}
+                  </p>
+                </div>
+                <button onClick={() => removeFromRequestBasket(idx)} className="text-gray-300 hover:text-red-500 transition-colors transform hover:scale-110">
+                  <Trash2 className="w-4 h-4" />
+                </button>
+              </div>
+            ))}
+            {requestBasket.length === 0 && (
+              <div className="h-full flex flex-col items-center justify-center text-gray-300 dark:text-gray-700 opacity-20">
+                <Award className="w-16 h-16 mb-2" />
+                <p className="font-black italic text-sm uppercase tracking-widest">目前清單為空</p>
+              </div>
+            )}
+          </div>
+          <button 
+            onClick={handleSubmitApplication} 
+            disabled={requestBasket.length === 0} 
+            className="w-full py-4 bg-gray-900 dark:bg-gray-100 dark:text-gray-900 text-white rounded-2xl font-black text-base shadow-xl disabled:opacity-30 hover:bg-brand-teal hover:text-white transition-all flex items-center justify-center space-x-2 active:scale-95 mt-2"
+          >
+            <Send className="w-5 h-5" />
+            <span>正式提交申請</span>
+          </button>
+        </div>
+      </div>
 
-      {/* 歷史紀錄 */}
+      {/* 歷史紀錄與進度 - 樣式參照補貨申請 */}
       <div className="bg-white dark:bg-dark-card p-8 rounded-[3rem] border-2 dark:border-dark-border shadow-2xl">
         <div className="flex flex-col md:flex-row md:items-center justify-between mb-8 gap-6">
           <h2 className="text-lg font-black text-gray-900 dark:text-gray-100 flex items-center space-x-3 tracking-tight">
             <CheckCircle className={`w-6 h-6 ${activeSubTab === 'Certificate' ? 'text-brand-pink' : 'text-brand-blue'}`} />
-            <span>歷史紀錄追蹤</span>
+            <span>{activeSubTab === 'Certificate' ? '證書' : '帳戶'}處理進度</span>
           </h2>
           <div className="flex flex-wrap items-center gap-3">
              {isMain && (
@@ -347,45 +423,70 @@ const AccountApps: React.FC<AccountAppsProps> = ({
                  </select>
                </div>
              )}
-             <div className="flex bg-gray-100 dark:bg-dark-bg p-1 rounded-xl border dark:border-dark-border">
-                <button onClick={() => setActiveHistoryStatus('ongoing')} className={`px-4 py-2 rounded-lg text-[10px] font-black uppercase tracking-widest transition-all ${activeHistoryStatus === 'ongoing' ? 'bg-white text-brand-blue shadow-sm' : 'text-gray-400'}`}>處理中</button>
-                <button onClick={() => setActiveHistoryStatus('completed')} className={`px-4 py-2 rounded-lg text-[10px] font-black uppercase tracking-widest transition-all ${activeHistoryStatus === 'completed' ? 'bg-white text-green-600 shadow-sm' : 'text-gray-400'}`}>已結案</button>
+             <div className="flex bg-gray-100/80 dark:bg-dark-bg/50 p-1 rounded-xl border dark:border-dark-border shadow-inner">
+                <button 
+                  onClick={() => setActiveHistoryStatus('ongoing')} 
+                  className={`px-5 py-2 rounded-lg text-[10px] font-black uppercase tracking-widest transition-all ${activeHistoryStatus === 'ongoing' ? 'bg-white dark:bg-dark-card text-brand-blue shadow-sm ring-1 ring-black/5 dark:ring-white/5' : 'text-gray-400 hover:text-gray-600 dark:hover:text-gray-300'}`}
+                >
+                  處理中
+                </button>
+                <button 
+                  onClick={() => setActiveHistoryStatus('completed')} 
+                  className={`px-5 py-2 rounded-lg text-[10px] font-black uppercase tracking-widest transition-all ${activeHistoryStatus === 'completed' ? 'bg-white dark:bg-dark-card text-brand-teal shadow-sm ring-1 ring-black/5 dark:ring-white/5' : 'text-gray-400 hover:text-gray-600 dark:hover:text-gray-300'}`}
+                >
+                  已結案
+                </button>
              </div>
+             <button onClick={handleExportCSV} className="px-5 py-2.5 bg-gray-900 dark:bg-gray-100 dark:text-gray-900 text-white rounded-xl text-xs font-black hover:bg-brand-teal hover:text-white transition-all flex items-center justify-center shadow-lg active:scale-95 uppercase tracking-widest">
+               <Download className="w-4 h-4 mr-2" />
+               <span>匯出</span>
+             </button>
           </div>
         </div>
 
-        <div className="space-y-6">
+        <div className="space-y-5">
           {displayApps.map(app => (
-            <div key={app.id} className="border-2 border-gray-100 dark:border-dark-border rounded-[2.5rem] p-6 hover:bg-gray-50/50 transition-all shadow-sm">
-              <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-6 pb-6 border-b-2 dark:border-dark-border">
-                <div className="flex flex-wrap items-center gap-3">
-                  <span className={`px-3 py-1 rounded-full text-[9px] font-black uppercase ${getStatusStyle(app.status)}`}>{getStatusLabel(app.status)}</span>
-                  <span className="text-xs font-black text-gray-400 tracking-widest">#{app.id}</span>
-                  <span className="text-sm font-black text-gray-600 dark:text-gray-400">{branches.find(b => b.id === app.fromBranchId)?.name}</span>
+            <div key={app.id} className="border-2 border-gray-100 dark:border-dark-border rounded-[2rem] p-5 hover:bg-gray-50/50 dark:hover:bg-dark-bg/20 transition-all animate-in slide-in-from-bottom-2">
+              <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-5 pb-5 border-b-2 dark:border-dark-border">
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <span className={`px-3 py-1 rounded-full text-[9px] font-black uppercase tracking-[0.15em] ${getStatusStyle(app.status)}`}>
+                    {getStatusLabel(app.status)}
+                  </span>
+                  <span className="text-xs font-black text-gray-400 dark:text-gray-500 tracking-widest uppercase">#{app.id}</span>
+                  <span className="text-sm font-black text-gray-600 dark:text-gray-400 ml-1">{branches.find(b => b.id === app.fromBranchId)?.name}</span>
                 </div>
                 <div className="flex items-center space-x-2">
+                  {isMaster && (
+                    <button 
+                      onClick={() => handleDeleteApplication(app.id)}
+                      className="p-2 text-gray-300 hover:text-red-500 transition-colors mr-2"
+                      title="刪除紀錄"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  )}
                   {isMain && app.status === 'Pending' && (
-                    <div className="flex items-center gap-3">
-                      <input type="text" placeholder="輸入參考單號" className="px-4 py-2 bg-white border-2 border-gray-100 rounded-xl text-xs font-black w-32 shadow-inner" value={refInput[app.id] || ''} onChange={(e) => setRefInput({...refInput, [app.id]: e.target.value})} />
-                      <button onClick={() => handleProcessConfirmation(app.id)} className="px-6 py-2 bg-gray-900 text-white rounded-xl text-xs font-black shadow-lg" disabled={!refInput[app.id]?.trim()}>核准項目</button>
+                    <div className="flex items-center gap-2">
+                      <input type="text" placeholder="參考單號" className="px-3 py-2 bg-white dark:bg-dark-bg border-2 border-gray-100 dark:border-dark-border rounded-lg text-xs font-black outline-none w-28 shadow-inner" value={refInput[app.id] || ''} onChange={(e) => setRefInput({...refInput, [app.id]: e.target.value})} />
+                      <button onClick={() => handleProcessConfirmation(app.id)} className={`px-4 py-2 text-white rounded-lg text-xs font-black shadow-md active:scale-95 transition-all ${activeSubTab === 'Certificate' ? 'bg-brand-pink hover:brightness-110' : 'bg-brand-blue hover:brightness-110'}`} disabled={!refInput[app.id]?.trim()}>核准項目</button>
                     </div>
                   )}
                   {isMain && app.status === 'Pending Payment' && (
-                    <button onClick={() => handleMarkAsPaid(app.id)} className="px-5 py-2 bg-brand-pink text-white rounded-xl text-xs font-black shadow-lg flex items-center space-x-2">
-                      <CreditCard className="w-4 h-4" />
+                    <button onClick={() => handleMarkAsPaid(app.id)} className="px-5 py-2 bg-brand-pink text-white rounded-lg text-xs font-black shadow-md flex items-center space-x-2 hover:brightness-110 transition-all active:scale-95">
+                      <CreditCard className="w-3.5 h-3.5" />
                       <span>確認已收款</span>
                     </button>
                   )}
                   {isMain && app.status === 'Partially Confirmed' && (
-                    <button onClick={() => handleShip(app.id)} className="px-5 py-2 bg-brand-teal text-white rounded-xl text-xs font-black shadow-lg flex items-center space-x-2">
-                      <Send className="w-4 h-4" />
+                    <button onClick={() => handleShip(app.id)} className="px-5 py-2 bg-brand-teal text-white rounded-lg text-xs font-black shadow-md flex items-center space-x-2 hover:brightness-110 transition-all active:scale-95">
+                      <Send className="w-3.5 h-3.5" />
                       <span>發送憑證/帳戶</span>
                     </button>
                   )}
                 </div>
               </div>
               
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
                 {app.items.map((item, idx) => {
                   const isPending = isMain && app.status === 'Pending';
                   const isInputtingCreds = isMain && app.status === 'Partially Confirmed' && app.type === 'Account';
@@ -394,27 +495,27 @@ const AccountApps: React.FC<AccountAppsProps> = ({
                   const itemKey = `${app.id}-${idx}`;
                   
                   return (
-                    <div key={idx} onClick={() => isPending && toggleItemSelection(app.id, idx, item.requestedQty)} className={`p-5 rounded-3xl border-2 flex flex-col justify-between transition-all duration-300 relative overflow-hidden ${isSelected ? `bg-white dark:bg-dark-card border-${themeColor} shadow-md` : 'bg-gray-50 opacity-50 grayscale'}`}>
+                    <div key={idx} onClick={() => isPending && toggleItemSelection(app.id, idx, item.requestedQty)} className={`p-4 rounded-xl border-2 flex flex-col justify-between transition-all duration-300 relative overflow-hidden group hover:border-${themeColor}/40 ${isSelected ? `bg-white dark:bg-dark-card border-gray-50 dark:border-dark-border shadow-sm` : 'bg-gray-50 opacity-50 grayscale border-transparent'}`}>
                       <div className="flex flex-col flex-1">
                         <div className="flex items-center justify-between mb-1">
-                          <p className="font-black text-gray-900 dark:text-gray-100 text-sm leading-tight">{item.studentName}</p>
+                          <p className="font-black text-gray-900 dark:text-gray-100 text-xs leading-tight">{item.studentName}</p>
                           {(isInputtingCreds || isVisibleCreds) && (
                             <button onClick={(e) => { e.stopPropagation(); setShowPasswords(prev => ({...prev, [itemKey]: !prev[itemKey]})); }} className="p-1 hover:bg-brand-blue/10 rounded text-gray-300 hover:text-brand-blue transition-colors">
-                              {showPasswords[itemKey] ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                              {showPasswords[itemKey] ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
                             </button>
                           )}
                         </div>
-                        <p className={`text-[10px] font-bold ${isSelected ? `text-${themeColor}` : 'text-gray-500'} mb-3`}>
-                          {items.find(i => i.id === item.itemId)?.name} {item.isPhysical && "(實體)"}
+                        <p className={`text-[9px] font-black uppercase mb-3 ${isSelected ? `text-${themeColor}` : 'text-gray-400'}`}>
+                          {items.find(i => i.id === item.itemId)?.name} {item.isPhysical && "(實體版)"}
                         </p>
                         
                         {/* 憑證區域 */}
                         {app.type === 'Account' && (isInputtingCreds || isVisibleCreds) && (
-                          <div className="mb-4 p-3 bg-gray-50 dark:bg-dark-bg/50 rounded-2xl border dark:border-dark-border space-y-2">
+                          <div className="mb-3 p-2.5 bg-gray-50 dark:bg-dark-bg/50 rounded-lg border dark:border-dark-border space-y-1.5 transition-colors">
                              <div className="flex items-center space-x-2">
                                <UserIcon className="w-3 h-3 text-brand-blue" />
                                {isInputtingCreds ? (
-                                 <input type="text" placeholder="登入帳號" className="bg-transparent border-b border-gray-200 outline-none text-[10px] font-black w-full" value={accCredentials[app.id]?.[idx]?.u || ''} onClick={(e) => e.stopPropagation()} onChange={(e) => setAccCredentials(prev => ({ ...prev, [app.id]: { ...(prev[app.id] || {}), [idx]: { ...(prev[app.id]?.[idx] || {p:''}), u: e.target.value } } }))} />
+                                 <input type="text" placeholder="帳號" className="bg-transparent border-b border-gray-200 outline-none text-[10px] font-black w-full" value={accCredentials[app.id]?.[idx]?.u || ''} onClick={(e) => e.stopPropagation()} onChange={(e) => setAccCredentials(prev => ({ ...prev, [app.id]: { ...(prev[app.id] || {}), [idx]: { ...(prev[app.id]?.[idx] || {p:''}), u: e.target.value } } }))} />
                                ) : (
                                  <span className="text-[10px] font-black dark:text-gray-300 truncate">{item.accountUser}</span>
                                )}
@@ -422,7 +523,7 @@ const AccountApps: React.FC<AccountAppsProps> = ({
                              <div className="flex items-center space-x-2">
                                <Lock className="w-3 h-3 text-brand-teal" />
                                {isInputtingCreds ? (
-                                 <input type={showPasswords[itemKey] ? "text" : "password"} placeholder="登入密碼" className="bg-transparent border-b border-gray-200 outline-none text-[10px] font-black w-full" value={accCredentials[app.id]?.[idx]?.p || ''} onClick={(e) => e.stopPropagation()} onChange={(e) => setAccCredentials(prev => ({ ...prev, [app.id]: { ...(prev[app.id] || {}), [idx]: { ...(prev[app.id]?.[idx] || {u:''}), p: e.target.value } } }))} />
+                                 <input type={showPasswords[itemKey] ? "text" : "password"} placeholder="密碼" className="bg-transparent border-b border-gray-200 outline-none text-[10px] font-black w-full" value={accCredentials[app.id]?.[idx]?.p || ''} onClick={(e) => e.stopPropagation()} onChange={(e) => setAccCredentials(prev => ({ ...prev, [app.id]: { ...(prev[app.id] || {}), [idx]: { ...(prev[app.id]?.[idx] || {u:''}), p: e.target.value } } }))} />
                                ) : (
                                  <span className="text-[10px] font-black dark:text-gray-300">
                                    {showPasswords[itemKey] ? item.accountPass : '••••••••'}
@@ -432,9 +533,9 @@ const AccountApps: React.FC<AccountAppsProps> = ({
                           </div>
                         )}
 
-                        <div className="space-y-1 pt-2 border-t dark:border-dark-border/50">
-                          <div className="flex items-center text-[9px] font-bold text-gray-400"><Calendar className="w-3 h-3 mr-1.5" /><span>預計: {item.expectedDate || '未設定'}</span></div>
-                          <div className="flex items-center text-[9px] font-bold text-gray-400"><Clock className="w-3 h-3 mr-1.5" /><span>遞交: {app.createdAt.split(' ')[0]}</span></div>
+                        <div className="space-y-0.5 pt-2 border-t dark:border-dark-border/50">
+                          <div className="flex items-center text-[8px] font-black text-gray-400 uppercase"><Calendar className="w-2.5 h-2.5 mr-1.5" /><span>領取: {item.expectedDate || '未定'}</span></div>
+                          <div className="flex items-center text-[8px] font-black text-gray-400 uppercase"><Clock className="w-2.5 h-2.5 mr-1.5" /><span>提交: {app.createdAt.split(' ')[0]}</span></div>
                         </div>
                       </div>
                     </div>
