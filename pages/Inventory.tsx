@@ -77,12 +77,17 @@ const Inventory: React.FC<InventoryProps> = ({
     );
   };
 
+  const handleSelectAll = () => {
+    setSelectedCategories(categories);
+  };
+
   const filteredItems = useMemo(() => {
     return items
       .filter(item => {
         if (['Certificate', 'Account', 'Non-Stock'].includes(item.category)) return false;
         const matchesSearch = item.name.toLowerCase().includes(searchTerm.toLowerCase()) || 
                               item.sku.toLowerCase().includes(searchTerm.toLowerCase());
+        // 如果沒選任何類別，視為「全部顯示」
         const matchesCategory = selectedCategories.length === 0 || selectedCategories.includes(item.category);
         return matchesSearch && matchesCategory;
       })
@@ -272,7 +277,7 @@ const Inventory: React.FC<InventoryProps> = ({
               <div className="flex items-center space-x-2">
                 <Filter className={`w-4 h-4 ${selectedCategories.length > 0 ? 'text-brand-blue' : 'text-gray-400'}`} />
                 <span className={`text-xs font-black uppercase tracking-widest ${selectedCategories.length > 0 ? 'text-brand-blue' : 'text-gray-500 dark:text-gray-400'}`}>
-                  {selectedCategories.length === 0 ? '全部類別' : `已選 ${selectedCategories.length} 項`}
+                  {selectedCategories.length === 0 ? '全部類別' : (selectedCategories.length === categories.length ? '已選全部' : `已選 ${selectedCategories.length} 項`)}
                 </span>
               </div>
               <ChevronDown className={`w-4 h-4 transition-transform duration-300 ${isCatDropdownOpen ? 'rotate-180 text-brand-blue' : 'text-gray-400'}`} />
@@ -282,14 +287,22 @@ const Inventory: React.FC<InventoryProps> = ({
               <div className="absolute z-[110] top-full right-0 mt-3 w-64 bg-white/95 dark:bg-slate-900/95 backdrop-blur-xl border dark:border-dark-border shadow-2xl rounded-[2rem] p-4 animate-in fade-in slide-in-from-top-2">
                 <div className="flex items-center justify-between mb-3 px-2">
                   <span className="text-[10px] font-black text-gray-400 uppercase tracking-widest">篩選項目類別</span>
-                  {selectedCategories.length > 0 && (
+                  <div className="flex items-center space-x-3">
                     <button 
-                      onClick={() => setSelectedCategories([])}
-                      className="text-[10px] font-black text-brand-pink hover:underline"
+                      onClick={handleSelectAll}
+                      className="text-[10px] font-black text-brand-blue hover:underline"
                     >
-                      清除全部
+                      全選
                     </button>
-                  )}
+                    {selectedCategories.length > 0 && (
+                      <button 
+                        onClick={() => setSelectedCategories([])}
+                        className="text-[10px] font-black text-brand-pink hover:underline"
+                      >
+                        清除
+                      </button>
+                    )}
+                  </div>
                 </div>
                 <div className="space-y-1 max-h-60 overflow-y-auto custom-scrollbar">
                   {categories.map(cat => {

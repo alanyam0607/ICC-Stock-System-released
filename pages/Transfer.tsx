@@ -20,7 +20,7 @@ const Transfer: React.FC<TransferProps> = ({ stocks, setStocks, branch, notify, 
   const [activeMode, setActiveMode] = useState<'restock' | 'transfer'>('transfer');
   
   const stockableItems = useMemo(() => 
-    items.filter(i => !['Certificate', 'Account'].includes(i.category)),
+    items.filter(i => !['Certificate', 'Account', 'Non-Stock'].includes(i.category)),
     [items]
   );
 
@@ -30,8 +30,8 @@ const Transfer: React.FC<TransferProps> = ({ stocks, setStocks, branch, notify, 
   const [batchItems, setBatchItems] = useState<{itemId: string; name: string; qty: number;}[]>([]);
 
   // 權限檢查邏輯修正：確保倉庫校區必備進貨權限
-  const canRestock = branch.type === BranchType.MAIN || 
-                     branch.type === BranchType.WAREHOUSE || 
+  const canRestock = branch.type === BranchType.WAREHOUSE || 
+                     branch.type === BranchType.MAIN || 
                      branch.id === 'fortress-hill';
   
   const mode = canRestock ? activeMode : 'transfer';

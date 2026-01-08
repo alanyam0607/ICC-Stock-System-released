@@ -6,6 +6,13 @@ import { BRANCHES } from '../constants';
 import { CustomSelect, CustomDatePicker } from '../components/UI';
 import { supabase, handleSupabaseError } from '../supabase';
 
+interface BasketItem {
+  itemId: string;
+  name: string;
+  qty: number;
+  expectedDate?: string;
+}
+
 interface SalesProps {
   stocks: Stock[];
   setStocks: React.Dispatch<React.SetStateAction<Stock[]>>;
@@ -18,18 +25,11 @@ interface SalesProps {
   showModal: (config: any) => void;
 }
 
-interface BasketItem {
-  itemId: string;
-  name: string;
-  qty: number;
-  expectedDate?: string;
-}
-
 const Sales: React.FC<SalesProps> = ({ stocks, setStocks, branch, user, notify, items, recordMovement, setDistributionRecords, showModal }) => {
   const [mode, setMode] = useState<'sale' | 'return'>('sale');
   
   const stockableItems = useMemo(() => 
-    items.filter(i => !['Certificate', 'Account'].includes(i.category)),
+    items.filter(i => !['Certificate', 'Account', 'Non-Stock'].includes(i.category)),
     [items]
   );
 

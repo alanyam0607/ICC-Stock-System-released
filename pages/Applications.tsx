@@ -20,7 +20,8 @@ import {
   FileText,
   Edit3,
   X,
-  Layers
+  Layers,
+  CreditCard
 } from 'lucide-react';
 import { Stock, Branch, User, ApplicationRequest, InventoryItem, UserRole, ApplicationItem } from '../types';
 import { BRANCHES } from '../constants';
@@ -196,7 +197,6 @@ const Applications: React.FC<ApplicationsProps> = ({
     });
   };
 
-  // 修正：新增 handleDeleteApplication 函數
   const handleDeleteApplication = (appId: string) => {
     if (!isMaster) return;
     showModal({
@@ -225,6 +225,7 @@ const Applications: React.FC<ApplicationsProps> = ({
     
     app.items.forEach(item => {
       const cQty = currentConfirms[item.itemId] ?? 0;
+      // 對於非監管項目，如果沒填寫確認數量，則預設核准全部申請量
       const finalCQty = item.isNonStock ? (currentConfirms[item.itemId] ?? item.requestedQty) : cQty;
 
       if (finalCQty > 0) confirmedItems.push({ ...item, confirmedQty: finalCQty, requestedQty: finalCQty });
@@ -235,7 +236,8 @@ const Applications: React.FC<ApplicationsProps> = ({
 
     if (confirmedItems.length === 0) { notify("請選擇數量", "error"); return; }
 
-    const updatedApp = { ...app, items: confirmedItems, status: 'Partially Confirmed' as const, referenceId: currentRefId };
+    // 更新狀態為 'Pending Payment'
+    const updatedApp = { ...app, items: confirmedItems, status: 'Pending Payment' as const, referenceId: currentRefId };
     const { error } = await supabase.from('applications').update(updatedApp).eq('id', appId);
     
     if (!handleSupabaseError(error, notify)) {
@@ -249,10 +251,28 @@ const Applications: React.FC<ApplicationsProps> = ({
         }
         return updatedList;
       });
-      notify("核准完成", "success");
+      notify("核准完成，請等待分校付款或財務確認", "success");
       setConfirmQty(prev => { const next = { ...prev }; delete next[appId]; return next; });
       setRefInput(prev => { const next = { ...prev }; delete next[appId]; return next; });
     }
+  };
+
+  const handleMarkAsPaid = async (appId: string) => {
+    const app = applications.find(a => a.id === appId);
+    if (!app) return;
+
+    showModal({
+      title: "確認已付款",
+      message: `確認該補貨申請單 #${appId} 已完成付款程序？確認後即可進行發貨。`,
+      confirmLabel: "確認已收款",
+      onConfirm: async () => {
+        const { error } = await supabase.from('applications').update({ status: 'Partially Confirmed' }).eq('id', appId);
+        if (!handleSupabaseError(error, notify)) {
+          setApplications(prev => prev.map(a => a.id === appId ? { ...a, status: 'Partially Confirmed' } : a));
+          notify("已標記為已付款", "success");
+        }
+      }
+    });
   };
 
   const executeShip = async (app: ApplicationRequest) => {
@@ -304,7 +324,11 @@ const Applications: React.FC<ApplicationsProps> = ({
     const headers = ["申請日期", "單號", "分校", "項目名稱", "類型", "申請數量", "核准數量", "狀態", "參考單號"];
     const rows = displayApps.flatMap(app => {
       const branchName = branches.find(b => b.id === app.fromBranchId)?.name || "未知";
-      const statusLabel = app.status === 'Pending' ? '待處理' : app.status === 'Partially Confirmed' ? '已核准' : '已發貨';
+      let statusLabel = '待處理';
+      if (app.status === 'Pending Payment') statusLabel = '待付款';
+      else if (app.status === 'Partially Confirmed') statusLabel = '已核准/待發貨';
+      else if (app.status === 'Shipped') statusLabel = '已發貨';
+      
       return app.items.map(item => {
         const itemName = item.isNonStock ? item.customName : (items.find(i => i.id === item.itemId)?.name || "未知");
         return [
@@ -340,6 +364,26 @@ const Applications: React.FC<ApplicationsProps> = ({
       activeHistoryStatus === 'completed' ? app.status === 'Shipped' : app.status !== 'Shipped'
     );
   }, [filteredApps, activeHistoryStatus]);
+
+  const getStatusLabel = (status: string) => {
+    switch (status) {
+      case 'Pending': return '待處理';
+      case 'Pending Payment': return '待付款';
+      case 'Partially Confirmed': return '已付款';
+      case 'Shipped': return '已發貨';
+      default: return status;
+    }
+  };
+
+  const getStatusStyle = (status: string) => {
+    switch (status) {
+      case 'Pending': return 'bg-brand-yellow/10 text-brand-yellow';
+      case 'Pending Payment': return 'bg-brand-pink/10 text-brand-pink';
+      case 'Partially Confirmed': return 'bg-brand-teal/10 text-brand-teal';
+      case 'Shipped': return 'bg-green-100 text-green-700';
+      default: return 'bg-gray-100 text-gray-400';
+    }
+  };
 
   return (
     <div className="space-y-6 animate-in fade-in duration-700 relative">
@@ -432,8 +476,8 @@ const Applications: React.FC<ApplicationsProps> = ({
             <div key={app.id} className="border-2 border-gray-100 dark:border-dark-border rounded-[2rem] p-5 hover:bg-gray-50/50 dark:hover:bg-dark-bg/20 transition-all animate-in slide-in-from-bottom-2">
               <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-5 pb-5 border-b-2 dark:border-dark-border">
                 <div className="flex flex-wrap items-center gap-2.5">
-                  <span className={`px-3 py-1 rounded-full text-[9px] font-black uppercase tracking-[0.15em] ${app.status === 'Shipped' ? 'bg-green-100 text-green-700' : 'bg-brand-yellow/10 text-brand-yellow'}`}>
-                    {app.status === 'Pending' ? '待處理' : app.status === 'Partially Confirmed' ? '已核准' : '已發貨'}
+                  <span className={`px-3 py-1 rounded-full text-[9px] font-black uppercase tracking-[0.15em] ${getStatusStyle(app.status)}`}>
+                    {getStatusLabel(app.status)}
                   </span>
                   <span className="text-xs font-black text-gray-400 dark:text-gray-500 tracking-widest uppercase">#{app.id}</span>
                   <span className="text-sm font-black text-gray-600 dark:text-gray-400 ml-1">{branches.find(b => b.id === app.fromBranchId)?.name}</span>
@@ -453,6 +497,15 @@ const Applications: React.FC<ApplicationsProps> = ({
                       <button onClick={() => handleProcessConfirmation(app.id)} className="px-4 py-2 bg-gray-900 dark:bg-gray-100 dark:text-gray-900 text-white rounded-lg text-xs font-black hover:bg-brand-blue hover:text-white transition-all shadow-md active:scale-95" disabled={!refInput[app.id]?.trim()}>核准</button>
                     </div>
                   )}
+                  {isMain && app.status === 'Pending Payment' && (
+                    <button 
+                      onClick={() => handleMarkAsPaid(app.id)} 
+                      className="px-5 py-2 bg-brand-pink text-white rounded-lg text-xs font-black hover:opacity-90 shadow-md active:scale-95 transition-all flex items-center space-x-2"
+                    >
+                      <CreditCard className="w-3.5 h-3.5" />
+                      <span>確認已付款</span>
+                    </button>
+                  )}
                   {isMain && app.status === 'Partially Confirmed' && (
                     <button onClick={() => handleShip(app.id)} className="px-5 py-2 bg-brand-teal text-white rounded-lg text-xs font-black hover:opacity-90 shadow-md active:scale-95 transition-all flex items-center space-x-2"><Send className="w-3.5 h-3.5" /><span>確認發貨</span></button>
                   )}
@@ -464,12 +517,22 @@ const Applications: React.FC<ApplicationsProps> = ({
                     <div className="flex flex-col min-w-0">
                       <span className="text-xs font-bold text-gray-700 dark:text-gray-300 truncate">{item.isNonStock ? item.customName : (items.find(i => i.id === item.itemId)?.name)}</span>
                       <p className="text-[8px] font-black uppercase mt-0.5 tracking-tighter">
-                        {item.isNonStock ? <span className="text-brand-teal">非庫存項目</span> : <span className="text-gray-400">申請: {item.requestedQty}</span>}
+                        <span className={item.isNonStock ? "text-brand-teal" : "text-gray-400"}>
+                          {item.isNonStock ? "非庫存 • " : ""}申請數量: {item.requestedQty}
+                        </span>
                       </p>
                     </div>
                     <span className="text-lg font-black text-brand-blue shrink-0 tabular-nums ml-2">
                       {isMain && app.status === 'Pending' ? (
-                        <input type="number" className="w-14 p-1 bg-gray-50 dark:bg-dark-card border-2 border-brand-blue rounded-lg text-center text-sm font-black" max={item.requestedQty} min={0} value={confirmQty[app.id]?.[item.itemId] ?? 0} onFocus={(e) => e.target.select()} onChange={(e) => setConfirmQty(prev => ({ ...prev, [app.id]: { ...(prev[app.id] || {}), [item.itemId]: Math.min(item.requestedQty, parseInt(e.target.value) || 0) } }))} />
+                        <input 
+                          type="number" 
+                          className="w-14 p-1 bg-gray-50 dark:bg-dark-card border-2 border-brand-blue rounded-lg text-center text-sm font-black focus:ring-4 focus:ring-brand-blue/10 outline-none" 
+                          max={item.requestedQty} 
+                          min={0} 
+                          value={confirmQty[app.id]?.[item.itemId] ?? 0} 
+                          onFocus={(e) => e.target.select()} 
+                          onChange={(e) => setConfirmQty(prev => ({ ...prev, [app.id]: { ...(prev[app.id] || {}), [item.itemId]: Math.min(item.requestedQty, parseInt(e.target.value) || 0) } }))} 
+                        />
                       ) : (item.confirmedQty || item.requestedQty)}
                     </span>
                   </div>

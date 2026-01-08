@@ -23,7 +23,8 @@ import {
   Check,
   Key,
   Lock,
-  ShieldAlert
+  ShieldAlert,
+  Wrench
 } from 'lucide-react';
 import { 
   User, 
@@ -51,6 +52,7 @@ import Movements from './pages/Movements';
 import Distribution from './pages/Distribution';
 import ItemManagement from './pages/ItemManagement';
 import Login from './pages/Login';
+import ExternalForm from './pages/ExternalForm';
 import { Notification, NotificationToast, CustomModal, ModalConfig } from './components/UI';
 
 interface NavigationItem {
@@ -183,7 +185,6 @@ const App: React.FC = () => {
         const { oldPwd, newPwd, confirmPwd } = vals;
         if (oldPwd !== currentUser.password) return addNotification("目前密碼錯誤", "error");
         if (!newPwd || newPwd.length < 4) return addNotification("新密碼長度不足", "error");
-        // Fix: typo newPassword -> newPwd
         if (newPwd !== confirmPwd) return addNotification("兩次輸入的新密碼不一致", "error");
         if (newPwd === 'icancode') return addNotification("不可使用預設密碼", "error");
 
@@ -393,7 +394,7 @@ const App: React.FC = () => {
           name: '教材銷售', 
           id: 'sales', 
           icon: ShoppingCart, 
-          roles: [UserRole.MASTER, UserRole.ADMIN], // 已限制 TUTOR
+          roles: [UserRole.MASTER, UserRole.ADMIN],
           excludeBranchTypes: [BranchType.WAREHOUSE] 
         },
         { 
@@ -412,14 +413,21 @@ const App: React.FC = () => {
           name: '補貨申請', 
           id: 'applications', 
           icon: ClipboardCheck, 
-          roles: [UserRole.MASTER, UserRole.ADMIN], // 已限制 TUTOR
+          roles: [UserRole.MASTER, UserRole.ADMIN],
           excludeBranchTypes: [BranchType.WAREHOUSE] 
         },
         { 
           name: '證書與帳戶', 
           id: 'accountApps', 
           icon: Smartphone, 
-          roles: [UserRole.MASTER, UserRole.ADMIN], // 已限制 TUTOR
+          roles: [UserRole.MASTER, UserRole.ADMIN],
+          excludeBranchTypes: [BranchType.WAREHOUSE] 
+        },
+        { 
+          name: '零件申請', 
+          id: 'partsApp', 
+          icon: Wrench, 
+          roles: [UserRole.MASTER, UserRole.ADMIN, UserRole.TUTOR],
           excludeBranchTypes: [BranchType.WAREHOUSE] 
         },
       ]
@@ -470,7 +478,7 @@ const App: React.FC = () => {
       case 'distribution': return <Distribution {...props} applications={[...applications, ...certAccountApps]} />;
       case 'applications': return <Applications {...props} applications={applications} setApplications={setApplications} />;
       case 'accountApps': return <AccountApps {...props} applications={certAccountApps} setApplications={setCertAccountApps} />;
-      // Fix: Property 'records' does not exist on type 'IntrinsicAttributes & StocktakeProps'.
+      case 'partsApp': return <ExternalForm url="https://forms.gle/JJWyC6aEn2pp9q2n6" title="零件與配件申請" description="ICanCode 分校零件補充專用表單" />;
       case 'stocktake': return <Stocktake {...props} />;
       case 'movements': return <Movements {...props} />;
       case 'itemManagement': return <ItemManagement {...props} />;

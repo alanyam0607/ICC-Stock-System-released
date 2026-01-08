@@ -87,7 +87,8 @@ const Stocktake: React.FC<StocktakeProps> = ({ stocks, setStocks, branch, user, 
     return stocks
       .filter(s => {
         const item = items.find(i => i.id === s.itemId);
-        return s.branchId === branch.id && item && !['Certificate', 'Account'].includes(item.category);
+        // 核心邏輯：排除證書、帳戶及非監管項目 (Non-Stock)
+        return s.branchId === branch.id && item && !['Certificate', 'Account', 'Non-Stock'].includes(item.category);
       })
       .sort((a, b) => getItemSortOrder(a.itemId) - getItemSortOrder(b.itemId));
   }, [stocks, branch.id, items]);

@@ -68,13 +68,15 @@ export interface ApplicationItem {
   expectedDate?: string; // 新增：預計派發日期
   isNonStock?: boolean; // 新增：是否為非庫存監管項目（如傳單）
   customName?: string; // 新增：非庫存項目的自定義名稱
+  accountUser?: string; // 新增：帳戶用戶名
+  accountPass?: string; // 新增：帳戶密碼
 }
 
 export interface ApplicationRequest {
   id: string;
   fromBranchId: string;
   toBranchId: string;
-  status: 'Pending' | 'Partially Confirmed' | 'Confirmed' | 'Shipped' | 'Completed';
+  status: 'Pending' | 'Pending Payment' | 'Partially Confirmed' | 'Confirmed' | 'Shipped' | 'Completed';
   type: 'Material' | 'Certificate' | 'Account';
   items: ApplicationItem[];
   createdAt: string;
