@@ -63,7 +63,6 @@ const AccountApps: React.FC<AccountAppsProps> = ({
   const [activeHistoryStatus, setActiveHistoryStatus] = useState<'ongoing' | 'completed'>('ongoing');
   const [selectedBranchFilter, setSelectedBranchFilter] = useState('All');
   
-  // 新增申請 State
   const [selectedItemId, setSelectedItemId] = useState('');
   const [studentName, setStudentName] = useState('');
   const [metaDate, setMetaDate] = useState('');
@@ -72,7 +71,6 @@ const AccountApps: React.FC<AccountAppsProps> = ({
   const [isPhysical, setIsPhysical] = useState(false);
   const [requestBasket, setRequestBasket] = useState<ApplicationItem[]>([]);
   
-  // 處理過程 State
   const [confirmQty, setConfirmQty] = useState<Record<string, Record<number, number>>>({});
   const [refInput, setRefInput] = useState<Record<string, string>>({});
   const [accCredentials, setAccCredentials] = useState<Record<string, Record<number, { u: string, p: string }>>>({});
@@ -82,7 +80,6 @@ const AccountApps: React.FC<AccountAppsProps> = ({
   const isMaster = user.role === UserRole.MASTER;
   const isMain = branch.id === 'main';
 
-  // 顏色配置 - 參照補貨申請風格
   const themeColor = activeSubTab === 'Certificate' ? 'brand-pink' : 'brand-blue';
   const themeBorderHover = activeSubTab === 'Certificate' ? 'hover:border-brand-pink/30' : 'hover:border-brand-blue/30';
 
@@ -118,7 +115,7 @@ const AccountApps: React.FC<AccountAppsProps> = ({
       expectedDate: expectedDate || undefined
     }]);
     
-    notify(`已將 ${studentName} 加入申請清單`, "info");
+    notify(`已將 ${studentName} 加入清單`, "info");
     setStudentName('');
     setMetaDate('');
     setExpectedDate('');
@@ -151,7 +148,10 @@ const AccountApps: React.FC<AccountAppsProps> = ({
 
         const { error } = await supabase.from('applications').insert([newApp]);
         if (!handleSupabaseError(error, notify)) {
-          setApplications(prev => [newApp, ...prev]);
+          setApplications(prev => {
+            if (prev.find(a => a.id === newApp.id)) return prev;
+            return [newApp, ...prev];
+          });
           setRequestBasket([]);
           notify("申請已成功提交", "success");
         }
@@ -237,8 +237,24 @@ const AccountApps: React.FC<AccountAppsProps> = ({
     
     const { error } = await supabase.from('applications').update({ status: 'Shipped', shippedAt, items: finalItems }).eq('id', app.id);
     if (!handleSupabaseError(error, notify)) {
+      // 關鍵修復：自動產生派發紀錄
+      const newDistributions: any[] = finalItems.map(item => ({
+        id: `DIST-${Date.now()}-${Math.random().toString(36).substr(2, 5)}`,
+        studentName: item.studentName,
+        orderId: app.id, 
+        itemId: item.itemId,
+        branchId: app.fromBranchId, 
+        qty: item.confirmedQty || item.requestedQty,
+        status: 'Pending',
+        createdAt: shippedAt,
+        application_id: app.id,
+        expected_date: item.expectedDate || shippedAt.split(' ')[0]
+      }));
+
+      await supabase.from('distribution_records').insert(newDistributions);
+
       setApplications(prev => prev.map(a => a.id === app.id ? { ...a, status: 'Shipped', shippedAt, items: finalItems } : a));
-      notify(`發送成功，分校已可查閱相關資訊`, "success");
+      notify(`發送成功，學員領取任務已同步至分校「教材派發」區域`, "success");
       setAccCredentials(prev => { const next = {...prev}; delete next[appId]; return next; });
     }
   };
@@ -247,7 +263,7 @@ const AccountApps: React.FC<AccountAppsProps> = ({
     if (!isMaster) return;
     showModal({
       title: "刪除申請紀錄確認",
-      message: `您確定要永久移除單號 #${appId} 的申請紀錄嗎？此操作將同時移除資料庫中的紀錄，且無法撤銷。`,
+      message: `您確定要永久移除單號 #${appId} 的申請紀錄嗎？`,
       confirmLabel: "確認刪除",
       onConfirm: async () => {
         const { error } = await supabase.from('applications').delete().eq('id', appId);
@@ -326,13 +342,11 @@ const AccountApps: React.FC<AccountAppsProps> = ({
 
   return (
     <div className="space-y-6 animate-in fade-in duration-700">
-      {/* 類別切換 */}
       <div className="flex bg-white dark:bg-dark-card rounded-2xl border-2 dark:border-dark-border shadow-md p-1.5">
         <button onClick={() => setActiveSubTab('Certificate')} className={`flex-1 py-3 font-black text-xs flex items-center justify-center space-x-2 rounded-xl transition-all ${activeSubTab === 'Certificate' ? 'bg-brand-pink text-white shadow-lg' : 'text-gray-400 hover:bg-gray-50'}`}><Award className="w-4 h-4" /><span>證書申請</span></button>
         <button onClick={() => setActiveSubTab('Account')} className={`flex-1 py-3 font-black text-xs flex items-center justify-center space-x-2 rounded-xl transition-all ${activeSubTab === 'Account' ? 'bg-brand-blue text-white shadow-lg' : 'text-gray-400 hover:bg-gray-50'}`}><Smartphone className="w-4 h-4" /><span>帳戶申請</span></button>
       </div>
 
-      {/* 新增申請區塊 (所有校區均可見) */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
         <div className="bg-white dark:bg-dark-card p-8 rounded-[2.5rem] border-2 dark:border-dark-border shadow-xl space-y-5">
           <div className="flex items-center space-x-4 mb-2">
@@ -406,7 +420,6 @@ const AccountApps: React.FC<AccountAppsProps> = ({
         </div>
       </div>
 
-      {/* 歷史紀錄與進度 - 樣式參照補貨申請 */}
       <div className="bg-white dark:bg-dark-card p-8 rounded-[3rem] border-2 dark:border-dark-border shadow-2xl">
         <div className="flex flex-col md:flex-row md:items-center justify-between mb-8 gap-6">
           <h2 className="text-lg font-black text-gray-900 dark:text-gray-100 flex items-center space-x-3 tracking-tight">
@@ -509,7 +522,6 @@ const AccountApps: React.FC<AccountAppsProps> = ({
                           {items.find(i => i.id === item.itemId)?.name} {item.isPhysical && "(實體版)"}
                         </p>
                         
-                        {/* 憑證區域 */}
                         {app.type === 'Account' && (isInputtingCreds || isVisibleCreds) && (
                           <div className="mb-3 p-2.5 bg-gray-50 dark:bg-dark-bg/50 rounded-lg border dark:border-dark-border space-y-1.5 transition-colors">
                              <div className="flex items-center space-x-2">

@@ -154,6 +154,26 @@ const App: React.FC = () => {
   const [notifications, setNotifications] = useState<Notification[]>([]);
   const [modalConfig, setModalConfig] = useState<ModalConfig | null>(null);
 
+  // Fix: Added pendingCounts memo to calculate unread notification counts for navigation badges
+  const pendingCounts = useMemo(() => {
+    if (!currentUser) return { applications: 0, accountApps: 0, tqukApps: 0 };
+    const isMainOrMaster = currentUser.role === UserRole.MASTER || currentUser.branchId === 'main';
+
+    const filterFn = (a: ApplicationRequest, isTquk = false) => {
+      const isMine = isMainOrMaster || a.fromBranchId === currentUser.branchId;
+      if (!isMine) return false;
+      if (isTquk) return a.status !== 'Completed';
+      if (a.type === 'Material') return !['Shipped', 'Completed'].includes(a.status);
+      return !['Completed', 'Confirmed'].includes(a.status);
+    };
+
+    return {
+      applications: applications.filter(a => filterFn(a)).length,
+      accountApps: certAccountApps.filter(a => filterFn(a)).length,
+      tqukApps: tqukApps.filter(a => filterFn(a, true)).length
+    };
+  }, [applications, certAccountApps, tqukApps, currentUser]);
+
   const addNotification = useCallback((message: string, type: Notification['type'] = 'info') => {
     const id = Math.random().toString(36).substr(2, 9);
     setNotifications(prev => [...prev, { id, message, type }]);
@@ -173,27 +193,6 @@ const App: React.FC = () => {
       }
     });
   }, []);
-
-  // 徽章計數邏輯
-  const pendingCounts = useMemo(() => {
-    if (!currentUser) return { applications: 0, accountApps: 0, tqukApps: 0 };
-    
-    const isMainOrMaster = currentUser.role === UserRole.MASTER || currentUser.branchId === 'main';
-    
-    const countOngoing = (list: ApplicationRequest[], doneStatuses: string[]) => {
-      return list.filter(a => {
-        const isOngoing = !doneStatuses.includes(a.status);
-        const isMine = isMainOrMaster || a.fromBranchId === currentUser.branchId;
-        return isOngoing && isMine;
-      }).length;
-    };
-
-    return {
-      applications: countOngoing(applications, ['Shipped', 'Completed']),
-      accountApps: countOngoing(certAccountApps, ['Completed', 'Confirmed']),
-      tqukApps: countOngoing(tqukApps, ['Completed'])
-    };
-  }, [applications, certAccountApps, tqukApps, currentUser]);
 
   const loadData = useCallback(async () => {
     setIsLoading(true);
@@ -263,7 +262,6 @@ const App: React.FC = () => {
     }
   }, [addNotification]);
 
-  // 設定 Realtime 實時訂閱
   useEffect(() => {
     if (!currentUser) return;
 
@@ -273,7 +271,10 @@ const App: React.FC = () => {
         const newRecord = payload.new as any;
         const oldRecord = payload.old as any;
         if (payload.eventType === 'INSERT') {
-          setDistributionRecords(prev => [{ ...newRecord, expectedDate: newRecord.expected_date }, ...prev]);
+          setDistributionRecords(prev => {
+            if (prev.find(r => r.id === newRecord.id)) return prev;
+            return [{ ...newRecord, expectedDate: newRecord.expected_date }, ...prev];
+          });
           if (newRecord.branchId === currentUser.branchId) {
             addNotification(`[實時] 收到新的派發任務：${newRecord.studentName}`, "info");
           }
@@ -287,9 +288,15 @@ const App: React.FC = () => {
         const newApp = payload.new as ApplicationRequest;
         const oldApp = payload.old as any;
         if (payload.eventType === 'INSERT') {
-          if (newApp.type === 'Material') setApplications(prev => [newApp, ...prev]);
-          else if (newApp.type === 'TQUK') setTqukApps(prev => [newApp, ...prev]);
-          else setCertAccountApps(prev => [newApp, ...prev]);
+          const insertTo = (prev: ApplicationRequest[]) => {
+            if (prev.find(a => a.id === newApp.id)) return prev;
+            return [newApp, ...prev];
+          };
+
+          if (newApp.type === 'Material') setApplications(insertTo);
+          else if (newApp.type === 'TQUK') setTqukApps(insertTo);
+          else setCertAccountApps(insertTo);
+
           if (newApp.toBranchId === currentUser.branchId || currentUser.role === UserRole.MASTER) {
             addNotification(`[實時] 收到新的申請單：#${newApp.id}`, "info");
           }
@@ -335,7 +342,6 @@ const App: React.FC = () => {
     loadData();
   }, [loadData]);
 
-  // 修改密碼功能
   const handleChangePassword = useCallback(() => {
     if (!currentUser) return;
     showModal({
@@ -363,7 +369,6 @@ const App: React.FC = () => {
     });
   }, [currentUser, showModal, addNotification]);
 
-  // 登出確認功能
   const handleLogoutRequest = useCallback(() => {
     showModal({
       title: "確認登出系統",
@@ -376,7 +381,6 @@ const App: React.FC = () => {
     });
   }, [showModal, addNotification]);
 
-  // 強制修改預設密碼監聽
   useEffect(() => {
     if (currentUser && currentUser.password === 'icancode') {
       const timer = setTimeout(() => {
@@ -450,8 +454,8 @@ const App: React.FC = () => {
           branchId: s.branchId,
           itemId: s.itemId,
           quantity: s.quantity,
-          min_threshold: s.minThreshold ?? 10,
-          is_threshold_enabled: s.isThresholdEnabled ?? true
+          min_threshold: s.min_threshold ?? 10,
+          is_threshold_enabled: s.is_threshold_enabled ?? true
         }));
         const { error } = await supabase.from('stocks').upsert(dbPayload);
         handleSupabaseError(error, addNotification);
@@ -609,7 +613,6 @@ const App: React.FC = () => {
     <div className={`min-h-screen flex flex-col md:flex-row transition-colors duration-500 ${isDarkMode ? 'bg-dark-bg text-gray-100' : 'bg-gray-50 text-gray-900'}`}>
       <StarBackground />
       
-      {/* Mobile Backdrop */}
       {isSidebarOpen && (
         <div 
           className="fixed inset-0 bg-black/60 backdrop-blur-md z-40 md:hidden animate-in fade-in duration-300"
@@ -620,7 +623,7 @@ const App: React.FC = () => {
       <div className="md:hidden flex items-center justify-between p-4 bg-white/10 backdrop-blur-md border-b dark:border-dark-border relative z-20">
         <div className="flex items-center space-x-3">
           <img src={APP_LOGO} alt="Logo" className={`h-8 ${isDarkMode ? 'brightness-0 invert' : ''}`} />
-          <span className="text-xs font-black uppercase tracking-[0.3em] text-brand-blue">Portal</span>
+          <span className="text-xs font-black uppercase tracking-[0.3em] text-brand-blue" >Portal</span>
         </div>
         <button 
           onClick={() => setIsSidebarOpen(!isSidebarOpen)} 
@@ -655,13 +658,12 @@ const App: React.FC = () => {
             
             return (
               <div key={group.category} className={isSidebarOpen ? "animate-in fade-in slide-in-from-left-4" : ""} style={isSidebarOpen ? { animationDelay: `${gIdx * 100}ms` } : {}}>
-                <h3 className="text-[10px] font-black text-gray-400 uppercase tracking-[0.15em] mb-4 ml-4">{group.category}</h3>
+                <h3 className="text-[10px] font-black text-gray-400 uppercase tracking-widest mb-4 ml-4">{group.category}</h3>
                 <div className="space-y-1">
                   {visibleItems.map((item) => {
                     const Icon = item.icon;
                     const isActive = activeTab === item.id;
                     
-                    // 取得對應計數
                     let count = 0;
                     if (item.id === 'applications') count = pendingCounts.applications;
                     if (item.id === 'accountApps') count = pendingCounts.accountApps;
