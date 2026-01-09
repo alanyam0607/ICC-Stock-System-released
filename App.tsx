@@ -154,7 +154,6 @@ const App: React.FC = () => {
   const [notifications, setNotifications] = useState<Notification[]>([]);
   const [modalConfig, setModalConfig] = useState<ModalConfig | null>(null);
 
-  // Fix: Added pendingCounts memo to calculate unread notification counts for navigation badges
   const pendingCounts = useMemo(() => {
     if (!currentUser) return { applications: 0, accountApps: 0, tqukApps: 0 };
     const isMainOrMaster = currentUser.role === UserRole.MASTER || currentUser.branchId === 'main';
@@ -218,8 +217,8 @@ const App: React.FC = () => {
       if (iData && iData.length > 0) {
         setItems(iData.map(i => ({
           ...i,
-          sortOrder: i.sort_order ?? 999
-        })));
+          sortOrder: i.sort_order ?? 999 // Fix: 使用 ?? 而非 ||
+        })).sort((a,b) => (a.sortOrder ?? 999) - (b.sortOrder ?? 999)));
       } else {
         await supabase.from('inventory_items').insert(INITIAL_ITEMS);
         setItems(INITIAL_ITEMS);
@@ -267,6 +266,20 @@ const App: React.FC = () => {
 
     const channel = supabase
       .channel('db-realtime-sync')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'inventory_items' }, (payload) => {
+        const newItem = payload.new as any;
+        if (payload.eventType === 'UPDATE' || payload.eventType === 'INSERT') {
+          setItems(prev => {
+            const mapped = { ...newItem, sortOrder: newItem.sort_order ?? 999 };
+            const exists = prev.find(i => i.id === mapped.id);
+            const newList = exists ? prev.map(i => i.id === mapped.id ? mapped : i) : [...prev, mapped];
+            // Fix: 全域排序邏輯使用 ??
+            return newList.sort((a,b) => (a.sortOrder ?? 999) - (b.sortOrder ?? 999));
+          });
+        } else if (payload.eventType === 'DELETE') {
+          setItems(prev => prev.filter(i => i.id !== (payload.old as any).id));
+        }
+      })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'distribution_records' }, (payload) => {
         const newRecord = payload.new as any;
         const oldRecord = payload.old as any;
@@ -316,7 +329,6 @@ const App: React.FC = () => {
         const newStock = payload.new as any;
         if (payload.eventType === 'UPDATE' || payload.eventType === 'INSERT') {
           setStocks(prev => {
-            const exists = prev.find(s => s.branchId === newStock.branchId && s.itemId === newStock.itemId);
             const mapped = {
               branchId: newStock.branchId,
               itemId: newStock.itemId,
@@ -324,6 +336,7 @@ const App: React.FC = () => {
               minThreshold: newStock.min_threshold,
               isThresholdEnabled: newStock.is_threshold_enabled
             };
+            const exists = prev.find(s => s.branchId === mapped.branchId && s.itemId === mapped.itemId);
             if (exists) return prev.map(s => (s.branchId === mapped.branchId && s.itemId === mapped.itemId) ? mapped : s);
             return [...prev, mapped];
           });
@@ -454,8 +467,8 @@ const App: React.FC = () => {
           branchId: s.branchId,
           itemId: s.itemId,
           quantity: s.quantity,
-          min_threshold: s.min_threshold ?? 10,
-          is_threshold_enabled: s.is_threshold_enabled ?? true
+          min_threshold: s.minThreshold ?? 10,
+          is_threshold_enabled: s.isThresholdEnabled ?? true
         }));
         const { error } = await supabase.from('stocks').upsert(dbPayload);
         handleSupabaseError(error, addNotification);

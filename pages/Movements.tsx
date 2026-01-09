@@ -148,14 +148,21 @@ const Movements: React.FC<MovementsProps> = ({ movements, setMovements, items, u
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4 pt-6 border-t-2 dark:border-dark-border">
-          <div className="relative space-y-1.5">
-            <label className="text-[9px] font-black uppercase text-gray-400 dark:text-gray-500 tracking-widest ml-1">搜尋項目/備註</label>
+          {/* 修正後的搜尋輸入框，與 CustomSelect 樣式對齊 */}
+          <div className="relative">
+            <label className="block text-[11px] font-black uppercase tracking-[0.1em] text-gray-500 dark:text-gray-400 mb-2.5 ml-1">搜尋項目/備註</label>
             <div className="relative">
-              <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-300 dark:text-gray-600" />
-              <input type="text" placeholder="關鍵字..." className="w-full pl-10 pr-3 py-2.5 bg-gray-50 dark:bg-dark-bg border-2 border-gray-100 dark:border-dark-border rounded-xl text-xs font-bold outline-none focus:ring-2 focus:ring-brand-blue/10 dark:text-gray-100 transition-all" value={searchTerm} onChange={(e) => setSearchTerm(e.target.value)} />
+              <Search className="absolute left-5 top-1/2 -translate-y-1/2 w-5 h-5 text-gray-400 dark:text-gray-600" />
+              <input 
+                type="text" 
+                placeholder="關鍵字..." 
+                className="w-full pl-14 pr-5 py-3.5 bg-gray-50 dark:bg-dark-bg/50 border-2 border-gray-100 dark:border-dark-border rounded-2xl text-sm focus:ring-4 focus:ring-brand-blue/10 focus:border-brand-blue outline-none transition-all font-bold dark:text-gray-100 shadow-sm" 
+                value={searchTerm} 
+                onChange={(e) => setSearchTerm(e.target.value)} 
+              />
             </div>
           </div>
-          <CustomSelect label="變動類型" className="text-xs" options={[{ value: 'All', label: '全部類型' }, { value: 'Restock', label: '進貨' }, { value: 'Transfer In', label: '轉入' }, { value: 'Transfer Out', label: '轉出' }, { value: 'Sale', label: '銷售' }, { value: 'Stocktake', label: '盤點修正' }]} value={typeFilter} onChange={setTypeFilter} />
+          <CustomSelect label="變動類型" options={[{ value: 'All', label: '全部類型' }, { value: 'Restock', label: '進貨' }, { value: 'Transfer In', label: '轉入' }, { value: 'Transfer Out', label: '轉出' }, { value: 'Sale', label: '銷售' }, { value: 'Stocktake', label: '盤點修正' }]} value={typeFilter} onChange={setTypeFilter} />
           {user.role === UserRole.MASTER && <CustomSelect label="篩選校區" options={[{ value: 'All', label: '全港校區' }, ...BRANCHES.map(b => ({ value: b.id, label: b.name }))]} value={branchFilter} onChange={setBranchFilter} />}
           <CustomDatePicker label="起始日期" value={startDate} onChange={setStartDate} />
           <CustomDatePicker label="結束日期" value={endDate} onChange={setEndDate} />

@@ -80,7 +80,7 @@ const ItemManagement: React.FC<ItemManagementProps> = ({ items, setItems, branch
 
         return matchesSearch && matchesCategory;
       })
-      .sort((a, b) => (a.sortOrder ?? 999) - (b.sortOrder ?? 999));
+      .sort((a, b) => (a.sortOrder ?? 999) - (b.sortOrder ?? 999)); // Fix: 使用 ??
   }, [items, searchTerm, activeTab]);
 
   const toggleSortingMode = () => {
@@ -118,24 +118,28 @@ const ItemManagement: React.FC<ItemManagementProps> = ({ items, setItems, branch
   const saveNewOrder = async () => {
     setIsSyncing(true);
     try {
+      // 批量準備更新 payload
       const updates = localItems.map((item, index) => ({
         id: item.id,
         name: item.name,
         sku: item.sku,
         category: item.category,
-        sort_order: index
+        sort_order: index // 儲存為 0, 1, 2...
       }));
-      const { error } = await supabase.from('inventory_items').upsert(updates);
+
+      const { error } = await supabase.from('inventory_items').upsert(updates, { onConflict: 'id' });
       if (error) throw error;
+
       setItems(prev => {
         const otherCategories = prev.filter(p => !localItems.find(li => li.id === p.id));
         const updatedLocalItems = localItems.map((li, idx) => ({ ...li, sortOrder: idx }));
-        return [...otherCategories, ...updatedLocalItems];
+        return [...otherCategories, ...updatedLocalItems].sort((a,b) => (a.sortOrder ?? 999) - (b.sortOrder ?? 999));
       });
-      notify("新排序已成功同步至全校區", "success");
+
+      notify("排序已儲存並同步至所有裝置", "success");
       setIsSortingMode(false);
     } catch (err: any) {
-      notify(err.message || "同步排序失敗", "error");
+      handleSupabaseError(err, notify);
     } finally {
       setIsSyncing(false);
     }
