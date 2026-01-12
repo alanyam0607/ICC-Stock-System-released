@@ -80,7 +80,7 @@ const ItemManagement: React.FC<ItemManagementProps> = ({ items, setItems, branch
 
         return matchesSearch && matchesCategory;
       })
-      .sort((a, b) => (a.sortOrder ?? 999) - (b.sortOrder ?? 999)); // Fix: 使用 ??
+      .sort((a, b) => (a.sortOrder ?? 999) - (b.sortOrder ?? 999));
   }, [items, searchTerm, activeTab]);
 
   const toggleSortingMode = () => {
@@ -118,13 +118,12 @@ const ItemManagement: React.FC<ItemManagementProps> = ({ items, setItems, branch
   const saveNewOrder = async () => {
     setIsSyncing(true);
     try {
-      // 批量準備更新 payload
       const updates = localItems.map((item, index) => ({
         id: item.id,
         name: item.name,
         sku: item.sku,
         category: item.category,
-        sort_order: index // 儲存為 0, 1, 2...
+        sort_order: index
       }));
 
       const { error } = await supabase.from('inventory_items').upsert(updates, { onConflict: 'id' });
@@ -282,7 +281,7 @@ const ItemManagement: React.FC<ItemManagementProps> = ({ items, setItems, branch
           </div>
         </div>
         {!isSortingMode && (
-          <div className="relative animate-in slide-in-from-top-2"><Search className="absolute left-4 top-1/2 -translate-y-1/2 w-5 h-5 text-gray-300 dark:text-gray-600" /><input type="text" placeholder="搜尋名稱或 SKU..." className="w-full pl-11 pr-5 py-3 bg-gray-50 dark:bg-dark-bg border-2 border-gray-100 dark:border-dark-border rounded-2xl text-sm font-bold outline-none focus:ring-4 focus:ring-brand-blue/5 transition-all shadow-inner dark:text-gray-100" value={searchTerm} onChange={(e) => setSearchTerm(e.target.value)} /></div>
+          <div className="relative animate-in slide-in-from-top-2"><Search className="absolute left-4 top-1/2 -translate-y-1/2 w-5 h-5 text-gray-300 dark:text-gray-600" /><input type="text" placeholder="搜尋名稱或 SKU..." className="w-full pl-11 pr-5 py-3 bg-gray-50 dark:bg-dark-bg border-2 border-gray-100 dark:border-dark-border rounded-2xl text-sm font-bold outline-none focus:ring-4 focus:ring-brand-blue/10 focus:border-brand-blue transition-all shadow-inner dark:text-gray-100" value={searchTerm} onChange={(e) => setSearchTerm(e.target.value)} /></div>
         )}
       </div>
 

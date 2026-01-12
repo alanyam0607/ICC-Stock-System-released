@@ -261,11 +261,12 @@ const App: React.FC = () => {
     }
   }, [addNotification]);
 
+  // 強化實時引擎 - 確保所有表格對應 INSERT/UPDATE 動作
   useEffect(() => {
     if (!currentUser) return;
 
     const channel = supabase
-      .channel('db-realtime-sync')
+      .channel('db-realtime-global')
       .on('postgres_changes', { event: '*', schema: 'public', table: 'inventory_items' }, (payload) => {
         const newItem = payload.new as any;
         if (payload.eventType === 'UPDATE' || payload.eventType === 'INSERT') {
@@ -281,7 +282,6 @@ const App: React.FC = () => {
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'distribution_records' }, (payload) => {
         const newRecord = payload.new as any;
-        const oldRecord = payload.old as any;
         if (payload.eventType === 'INSERT') {
           setDistributionRecords(prev => {
             if (prev.find(r => r.id === newRecord.id)) return prev;
@@ -292,36 +292,32 @@ const App: React.FC = () => {
           }
         } else if (payload.eventType === 'UPDATE') {
           setDistributionRecords(prev => prev.map(r => r.id === newRecord.id ? { ...newRecord, expectedDate: newRecord.expected_date } : r));
-        } else if (payload.eventType === 'DELETE') {
-          setDistributionRecords(prev => prev.filter(r => r.id !== oldRecord.id));
         }
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'applications' }, (payload) => {
         const newApp = payload.new as ApplicationRequest;
-        const oldApp = payload.old as any;
-        if (payload.eventType === 'INSERT') {
-          const insertTo = (prev: ApplicationRequest[]) => {
-            if (prev.find(a => a.id === newApp.id)) return prev;
+        
+        if (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') {
+          const updateFn = (prev: ApplicationRequest[]) => {
+            const exists = prev.find(a => a.id === newApp.id);
+            if (exists) return prev.map(a => a.id === newApp.id ? newApp : a);
             return [newApp, ...prev];
           };
 
-          if (newApp.type === 'Material') setApplications(insertTo);
-          else if (newApp.type === 'TQUK') setTqukApps(insertTo);
-          else setCertAccountApps(insertTo);
+          if (newApp.type === 'Material') setApplications(updateFn);
+          else if (newApp.type === 'TQUK') setTqukApps(updateFn);
+          else setCertAccountApps(updateFn);
 
-          if (newApp.toBranchId === currentUser.branchId || currentUser.role === UserRole.MASTER) {
-            addNotification(`[實時] 收到新的申請單：#${newApp.id}`, "info");
+          // 僅針對新增動作彈出實時通知
+          if (payload.eventType === 'INSERT' && (currentUser.role === UserRole.MASTER || newApp.toBranchId === currentUser.branchId)) {
+            const bName = branches.find(b => b.id === newApp.fromBranchId)?.name || '分校';
+            addNotification(`[實時] 收到來自 ${bName} 的新申請 (#${newApp.id})`, "info");
           }
-        } else if (payload.eventType === 'UPDATE') {
-          const updater = (prev: ApplicationRequest[]) => prev.map(a => a.id === newApp.id ? newApp : a);
-          if (newApp.type === 'Material') setApplications(updater);
-          else if (newApp.type === 'TQUK') setTqukApps(updater);
-          else setCertAccountApps(updater);
         } else if (payload.eventType === 'DELETE') {
-          const filter = (prev: ApplicationRequest[]) => prev.filter(a => a.id !== oldApp.id);
-          setApplications(filter);
-          setTqukApps(filter);
-          setCertAccountApps(filter);
+          const delId = (payload.old as any).id;
+          setApplications(prev => prev.filter(a => a.id !== delId));
+          setTqukApps(prev => prev.filter(a => a.id !== delId));
+          setCertAccountApps(prev => prev.filter(a => a.id !== delId));
         }
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'stocks' }, (payload) => {
@@ -343,12 +339,15 @@ const App: React.FC = () => {
       })
       .subscribe((status) => {
         setIsRealtimeActive(status === 'SUBSCRIBED');
+        if (status === 'CLOSED' || status === 'CHANNEL_ERROR') {
+           setTimeout(() => loadData(), 5000); // 斷線自動重連數據
+        }
       });
 
     return () => {
       supabase.removeChannel(channel);
     };
-  }, [currentUser, addNotification]);
+  }, [currentUser, branches, addNotification, loadData]);
 
   useEffect(() => {
     loadData();
@@ -429,7 +428,6 @@ const App: React.FC = () => {
       document.documentElement.classList.add('dark');
       localStorage.setItem('theme', 'dark');
     } else {
-      document.documentElement.classList.add('theme-transition');
       document.documentElement.classList.remove('dark');
       localStorage.setItem('theme', 'light');
     }

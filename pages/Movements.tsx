@@ -155,7 +155,7 @@ const Movements: React.FC<MovementsProps> = ({ movements, setMovements, items, u
               <input 
                 type="text" 
                 placeholder="關鍵字..." 
-                className="w-full pl-14 pr-5 py-3.5 bg-gray-50 dark:bg-dark-bg/50 border-2 border-gray-100 dark:border-dark-border rounded-2xl text-sm focus:ring-4 focus:ring-brand-blue/5 focus:border-brand-blue outline-none transition-all font-bold dark:text-gray-100 shadow-sm hover-lift" 
+                className="w-full pl-14 pr-5 py-3.5 bg-gray-50 dark:bg-dark-bg/50 border-2 border-gray-100 dark:border-dark-border rounded-2xl text-sm focus:ring-4 focus:ring-brand-blue/10 focus:border-brand-blue outline-none transition-all font-bold dark:text-gray-100 shadow-sm hover-lift" 
                 value={searchTerm} 
                 onChange={(e) => setSearchTerm(e.target.value)} 
               />
