@@ -150,12 +150,12 @@ const Movements: React.FC<MovementsProps> = ({ movements, setMovements, items, u
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4 pt-6 border-t-2 dark:border-dark-border">
           <div className="relative">
             <label className="block text-[11px] font-black uppercase tracking-[0.1em] text-gray-500 dark:text-gray-400 mb-2.5 ml-1">搜尋項目/備註</label>
-            <div className="relative">
+            <div className="relative h-[50px]">
               <Search className="absolute left-5 top-1/2 -translate-y-1/2 w-5 h-5 text-gray-400 dark:text-gray-600" />
               <input 
                 type="text" 
                 placeholder="關鍵字..." 
-                className="w-full pl-14 pr-5 py-3.5 bg-gray-50 dark:bg-dark-bg/50 border-2 border-gray-100 dark:border-dark-border rounded-2xl text-sm focus:ring-4 focus:ring-brand-blue/10 focus:border-brand-blue outline-none transition-all font-bold dark:text-gray-100 shadow-sm hover-lift" 
+                className="w-full h-full pl-14 pr-5 py-3.5 bg-gray-50 dark:bg-dark-bg/50 border-2 border-gray-100 dark:border-dark-border rounded-2xl text-sm focus:ring-4 focus:ring-brand-blue/10 focus:border-brand-blue outline-none transition-all font-bold dark:text-gray-100 shadow-sm hover-lift" 
                 value={searchTerm} 
                 onChange={(e) => setSearchTerm(e.target.value)} 
               />

@@ -309,7 +309,7 @@ const ItemManagement: React.FC<ItemManagementProps> = ({ items, setItems, branch
               {displayItems.map((item, idx) => (
                 <tr key={item.id} draggable={isSortingMode} onDragStart={(e) => onDragStart(e, idx)} onDragOver={(e) => onDragOver(e, idx)} onDragEnd={onDragEnd} className={`transition-all duration-300 group ${isSortingMode ? 'cursor-grab active:cursor-grabbing hover:bg-brand-blue/5' : 'hover:bg-gray-50/30 dark:hover:bg-dark-bg/30'} ${draggedItemIndex === idx ? 'opacity-30 scale-95 border-2 border-brand-blue border-dashed' : 'opacity-100'}`}>
                   <td className="px-10 py-5"><div className="flex items-center justify-center">{isSortingMode ? (<div className="p-2 text-brand-blue bg-brand-blue/10 rounded-lg animate-pulse"><GripVertical className="w-5 h-5" /></div>) : (<span className="text-xs font-black text-gray-300">{idx + 1}</span>)}</div></td>
-                  <td className="px-10 py-5"><span className="font-black text-gray-900 dark:text-gray-100 text-sm tracking-tight leading-tight">{item.name}</span></td>
+                  <td className="px-10 py-5"><span className="font-black text-gray-900 dark:text-gray-100 text-sm tracking-tight masonry-title leading-tight">{item.name}</span></td>
                   <td className="px-10 py-5"><span className="text-[9px] font-black uppercase tracking-widest px-2.5 py-1 rounded-lg bg-gray-100 dark:bg-dark-bg text-gray-500 dark:text-gray-400 border dark:border-dark-border">{item.category === 'Non-Stock' ? '非監管項目' : item.category === 'Account' ? '編程帳戶' : item.category}</span></td>
                   <td className="px-10 py-5 text-center font-black font-mono text-xs text-brand-blue">{item.sku}</td>
                   {!isSortingMode && (<td className="px-10 py-5 text-right flex items-center justify-end space-x-2"><button onClick={() => handleOpenEditModal(item)} className="p-2 text-gray-400 dark:text-gray-500 hover:text-brand-blue hover:scale-110 transition-all duration-200"><Edit2 className="w-4 h-4" /></button><button onClick={() => handleDeleteItem(item)} disabled={isSyncing} className="p-2 text-gray-400 dark:text-gray-500 hover:text-red-500 hover:scale-110 transition-all duration-200 disabled:opacity-30"><Trash2 className="w-5 h-5" /></button></td>)}
@@ -396,14 +396,14 @@ const ItemManagement: React.FC<ItemManagementProps> = ({ items, setItems, branch
                   type="button" 
                   disabled={isSyncing} 
                   onClick={() => setIsEditModalOpen(false)} 
-                  className="flex-1 py-4 text-gray-400 font-black hover:bg-gray-50 dark:hover:bg-dark-bg rounded-2xl transition-all text-xs uppercase tracking-widest"
+                  className="flex-1 py-4 text-gray-400 font-black hover:bg-gray-100 dark:hover:bg-dark-bg rounded-2xl transition-all text-sm uppercase tracking-widest"
                 >
                   取消
                 </button>
                 <button 
                   type="submit" 
                   disabled={isSyncing || editName.trim() === editingItem?.name} 
-                  className="flex-1 py-4 bg-brand-blue text-white font-black rounded-2xl shadow-xl hover:scale-[1.02] active:scale-95 transition-all text-xs uppercase tracking-widest flex items-center justify-center space-x-2 disabled:opacity-30 disabled:hover:scale-100"
+                  className="flex-1 py-4 bg-brand-blue text-white font-black rounded-2xl shadow-xl hover:scale-[1.02] active:scale-95 transition-all text-sm uppercase tracking-widest flex items-center justify-center space-x-2 disabled:opacity-30 disabled:hover:scale-100"
                 >
                   {isSyncing ? (
                     <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />

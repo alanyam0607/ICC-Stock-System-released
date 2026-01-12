@@ -26,7 +26,8 @@ import {
   ShieldAlert,
   Wrench,
   GraduationCap,
-  Wifi
+  Wifi,
+  RefreshCw
 } from 'lucide-react';
 import { 
   User, 
@@ -133,6 +134,7 @@ const App: React.FC = () => {
   });
 
   const [isLoading, setIsLoading] = useState(true);
+  const [isSyncing, setIsSyncing] = useState(false); 
   const [isRealtimeActive, setIsRealtimeActive] = useState(false);
   const [branches, setBranches] = useState<Branch[]>([]);
   const [users, setUsers] = useState<User[]>([]);
@@ -193,8 +195,10 @@ const App: React.FC = () => {
     });
   }, []);
 
-  const loadData = useCallback(async () => {
-    setIsLoading(true);
+  const loadData = useCallback(async (isManual = false) => {
+    if (isManual) setIsSyncing(true);
+    else setIsLoading(true);
+
     try {
       let { data: bData } = await supabase.from('branches').select('*');
       if (!bData || bData.length === 0) {
@@ -253,20 +257,22 @@ const App: React.FC = () => {
         })));
       }
 
+      if (isManual) addNotification("已同步雲端最新數據", "success");
+
     } catch (err) {
       console.error('Initial load error:', err);
-      addNotification("雲端數據同步失敗", "error");
+      addNotification("雲端連線不穩定，請手動重試", "error");
     } finally {
       setIsLoading(false);
+      setIsSyncing(false);
     }
   }, [addNotification]);
 
-  // 強化實時引擎 - 確保所有表格對應 INSERT/UPDATE 動作
   useEffect(() => {
     if (!currentUser) return;
 
     const channel = supabase
-      .channel('db-realtime-global')
+      .channel('realtime-sync')
       .on('postgres_changes', { event: '*', schema: 'public', table: 'inventory_items' }, (payload) => {
         const newItem = payload.new as any;
         if (payload.eventType === 'UPDATE' || payload.eventType === 'INSERT') {
@@ -288,7 +294,7 @@ const App: React.FC = () => {
             return [{ ...newRecord, expectedDate: newRecord.expected_date }, ...prev];
           });
           if (newRecord.branchId === currentUser.branchId) {
-            addNotification(`[實時] 收到新的派發任務：${newRecord.studentName}`, "info");
+            addNotification(`[實時通知] 收到派發任務：${newRecord.studentName}`, "info");
           }
         } else if (payload.eventType === 'UPDATE') {
           setDistributionRecords(prev => prev.map(r => r.id === newRecord.id ? { ...newRecord, expectedDate: newRecord.expected_date } : r));
@@ -296,28 +302,28 @@ const App: React.FC = () => {
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'applications' }, (payload) => {
         const newApp = payload.new as ApplicationRequest;
+        const oldApp = payload.old as any;
         
         if (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') {
-          const updateFn = (prev: ApplicationRequest[]) => {
+          const updater = (prev: ApplicationRequest[]) => {
             const exists = prev.find(a => a.id === newApp.id);
             if (exists) return prev.map(a => a.id === newApp.id ? newApp : a);
             return [newApp, ...prev];
           };
 
-          if (newApp.type === 'Material') setApplications(updateFn);
-          else if (newApp.type === 'TQUK') setTqukApps(updateFn);
-          else setCertAccountApps(updateFn);
+          if (newApp.type === 'Material') setApplications(updater);
+          else if (newApp.type === 'TQUK') setTqukApps(updater);
+          else setCertAccountApps(updater);
 
-          // 僅針對新增動作彈出實時通知
           if (payload.eventType === 'INSERT' && (currentUser.role === UserRole.MASTER || newApp.toBranchId === currentUser.branchId)) {
-            const bName = branches.find(b => b.id === newApp.fromBranchId)?.name || '分校';
-            addNotification(`[實時] 收到來自 ${bName} 的新申請 (#${newApp.id})`, "info");
+            const branchName = branches.find(b => b.id === newApp.fromBranchId)?.name || '分校';
+            addNotification(`[實時通知] 收到來自 ${branchName} 的新申請 (#${newApp.id})`, "info");
           }
         } else if (payload.eventType === 'DELETE') {
-          const delId = (payload.old as any).id;
-          setApplications(prev => prev.filter(a => a.id !== delId));
-          setTqukApps(prev => prev.filter(a => a.id !== delId));
-          setCertAccountApps(prev => prev.filter(a => a.id !== delId));
+          const filter = (prev: ApplicationRequest[]) => prev.filter(a => a.id !== oldApp.id);
+          setApplications(filter);
+          setTqukApps(filter);
+          setCertAccountApps(filter);
         }
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'stocks' }, (payload) => {
@@ -339,15 +345,12 @@ const App: React.FC = () => {
       })
       .subscribe((status) => {
         setIsRealtimeActive(status === 'SUBSCRIBED');
-        if (status === 'CLOSED' || status === 'CHANNEL_ERROR') {
-           setTimeout(() => loadData(), 5000); // 斷線自動重連數據
-        }
       });
 
     return () => {
       supabase.removeChannel(channel);
     };
-  }, [currentUser, branches, addNotification, loadData]);
+  }, [currentUser, branches, addNotification]);
 
   useEffect(() => {
     loadData();
@@ -752,6 +755,16 @@ const App: React.FC = () => {
           </div>
           
           <div className="flex items-center space-x-3 bg-white/50 dark:bg-dark-card/50 backdrop-blur-md p-1.5 rounded-2xl border dark:border-dark-border shadow-sm">
+            {/* 手動同步按鈕 */}
+            <button 
+              onClick={() => loadData(true)} 
+              disabled={isSyncing}
+              className={`p-2.5 rounded-xl hover:bg-gray-100 dark:hover:bg-dark-bg transition-all active:scale-90 ${isSyncing ? 'opacity-50' : ''}`}
+              title="同步雲端數據"
+            >
+              <RefreshCw className={`w-5 h-5 text-brand-teal ${isSyncing ? 'animate-spin' : ''}`} />
+            </button>
+
             <button onClick={() => setIsDarkMode(!isDarkMode)} className="p-2.5 rounded-xl hover:bg-gray-100 dark:hover:bg-dark-bg transition-all active:scale-90">
               {isDarkMode ? <Sun className="w-5 h-5 text-brand-yellow" /> : <Moon className="w-5 h-5 text-brand-blue" />}
             </button>
