@@ -127,7 +127,9 @@ interface DistributionProps {
   notify: (msg: string, type?: 'success' | 'error' | 'info') => void;
   user: UserType;
   applications: ApplicationRequest[];
-  setApplications: React.Dispatch<React.SetStateAction<ApplicationRequest[]>>;
+  setApplications?: React.Dispatch<React.SetStateAction<ApplicationRequest[]>>;
+  setCertAccountApps?: React.Dispatch<React.SetStateAction<ApplicationRequest[]>>;
+  setTqukApps?: React.Dispatch<React.SetStateAction<ApplicationRequest[]>>;
   showModal: (config: any) => void;
 }
 
@@ -143,7 +145,7 @@ const parseDateString = (str: string) => {
 };
 
 const Distribution: React.FC<DistributionProps> = ({ 
-  distributionRecords, setDistributionRecords, branch, items, notify, user, applications, setApplications, showModal
+  distributionRecords, setDistributionRecords, branch, items, notify, user, applications, setApplications, setCertAccountApps, setTqukApps, showModal
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
   const [activeTab, setActiveTab] = useState<'pending' | 'history'>('pending');
@@ -215,14 +217,27 @@ const Distribution: React.FC<DistributionProps> = ({
           setDistributionRecords(prev => prev.map(r => r.id === id ? { ...r, status: 'Distributed', distributedAt, operator } : r));
           notify(`學生 ${record.studentName} 教材派發成功。`, "success");
 
+          // 帳號與證書/物資申請自動轉已結案邏輯
           if (record.application_id) {
-            const relatedRecords = distributionRecords.map(r => r.id === id ? { ...r, status: 'Distributed' } : r).filter(r => r.application_id === record.application_id);
+            // 找出該申請單關聯的所有任務（包含剛剛更新的這一筆）
+            const updatedAllRecords = distributionRecords.map(r => r.id === id ? { ...r, status: 'Distributed' } : r);
+            const relatedRecords = updatedAllRecords.filter(r => r.application_id === record.application_id);
             const allCompleted = relatedRecords.every(r => r.status === 'Distributed');
             
             if (allCompleted) {
               const { error: appError } = await supabase.from('applications').update({ status: 'Completed' }).eq('id', record.application_id);
               if (!appError) {
-                setApplications(prev => prev.map(a => a.id === record.application_id ? { ...a, status: 'Completed' } : a));
+                const app = applications.find(a => a.id === record.application_id);
+                if (app) {
+                  // 根據類型更新對應的前端 State
+                  const updater = (prev: ApplicationRequest[]) => prev.map(a => a.id === record.application_id ? { ...a, status: 'Completed' as const } : a);
+                  
+                  if (app.type === 'Material' && setApplications) setApplications(updater);
+                  else if (app.type === 'TQUK' && setTqukApps) setTqukApps(updater);
+                  else if (setCertAccountApps) setCertAccountApps(updater);
+                  
+                  notify(`單號 #${record.application_id} 所有項目已派發完畢，狀態已自動變更為「已結案」。`, "success");
+                }
               }
             }
           }

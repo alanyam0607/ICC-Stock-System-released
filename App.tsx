@@ -590,7 +590,15 @@ const App: React.FC = () => {
       case 'inventory': return <Inventory {...props} />;
       case 'transfer': return <Transfer {...props} />;
       case 'sales': return <Sales {...props} />;
-      case 'distribution': return <Distribution {...props} applications={[...applications, ...certAccountApps, ...tqukApps]} />;
+      case 'distribution': return (
+        <Distribution 
+          {...props} 
+          applications={[...applications, ...certAccountApps, ...tqukApps]} 
+          setApplications={setApplications}
+          setCertAccountApps={setCertAccountApps}
+          setTqukApps={setTqukApps}
+        />
+      );
       case 'applications': return <Applications {...props} applications={applications} setApplications={setApplications} />;
       case 'accountApps': return <AccountApps {...props} applications={certAccountApps} setApplications={setCertAccountApps} />;
       case 'tqukApps': return <TQUKApps {...props} applications={tqukApps} setApplications={setTqukApps} />;
