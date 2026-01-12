@@ -23,7 +23,8 @@ import {
   EyeOff,
   Lock,
   AlertCircle,
-  Layers
+  Layers,
+  FileCheck
 } from 'lucide-react';
 import { Stock, Branch, User, ApplicationRequest, InventoryItem, ApplicationItem, UserRole, DistributionRecord } from '../types';
 import { CustomSelect, CustomDatePicker } from '../components/UI';
@@ -237,7 +238,6 @@ const AccountApps: React.FC<AccountAppsProps> = ({
     
     const { error } = await supabase.from('applications').update({ status: 'Shipped', shippedAt, items: finalItems }).eq('id', app.id);
     if (!handleSupabaseError(error, notify)) {
-      // 關鍵修復：自動產生派發紀錄
       const newDistributions: any[] = finalItems.map(item => ({
         id: `DIST-${Date.now()}-${Math.random().toString(36).substr(2, 5)}`,
         studentName: item.studentName,
@@ -257,6 +257,22 @@ const AccountApps: React.FC<AccountAppsProps> = ({
       notify(`發送成功，學員領取任務已同步至分校「教材派發」區域`, "success");
       setAccCredentials(prev => { const next = {...prev}; delete next[appId]; return next; });
     }
+  };
+
+  // 手動結案功能
+  const handleForceComplete = (appId: string) => {
+    showModal({
+      title: "手動強制結案",
+      message: `如果您確認該單 #${appId} 的所有學員都已成功領取，但系統未自動跳轉，請執行此操作將其移至「已結案」。`,
+      confirmLabel: "確認結案",
+      onConfirm: async () => {
+        const { error } = await supabase.from('applications').update({ status: 'Completed' }).eq('id', appId);
+        if (!handleSupabaseError(error, notify)) {
+          setApplications(prev => prev.map(a => a.id === appId ? { ...a, status: 'Completed' } : a));
+          notify("該申請單已手動結案", "success");
+        }
+      }
+    });
   };
 
   const handleDeleteApplication = (appId: string) => {
@@ -470,13 +486,24 @@ const AccountApps: React.FC<AccountAppsProps> = ({
                 </div>
                 <div className="flex items-center space-x-2">
                   {isMaster && (
-                    <button 
-                      onClick={() => handleDeleteApplication(app.id)}
-                      className="p-2 text-gray-300 hover:text-red-500 transition-colors mr-2"
-                      title="刪除紀錄"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
+                    <div className="flex items-center space-x-2">
+                       {app.status === 'Shipped' && (
+                         <button 
+                           onClick={() => handleForceComplete(app.id)}
+                           className="px-4 py-2 bg-brand-teal text-white rounded-lg text-[10px] font-black shadow-md flex items-center space-x-2 hover:brightness-110 transition-all"
+                         >
+                           <FileCheck className="w-3.5 h-3.5" />
+                           <span>強制結案</span>
+                         </button>
+                       )}
+                       <button 
+                        onClick={() => handleDeleteApplication(app.id)}
+                        className="p-2 text-gray-300 hover:text-red-500 transition-colors"
+                        title="刪除紀錄"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
                   )}
                   {isMain && app.status === 'Pending' && (
                     <div className="flex items-center gap-2">

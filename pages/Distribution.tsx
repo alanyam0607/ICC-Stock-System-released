@@ -64,12 +64,10 @@ const SlideToConfirm: React.FC<SlideToConfirmProps> = ({ onConfirm, colorClass, 
     }
   };
 
-  // 桌面端事件
   const onMouseDown = (e: React.MouseEvent) => handleStart(e.clientX);
   const onMouseMove = (e: MouseEvent) => handleMove(e.clientX);
   const onMouseUp = () => handleEnd();
 
-  // 移動端事件
   const onTouchStart = (e: React.TouchEvent) => handleStart(e.touches[0].clientX);
   const onTouchMove = (e: React.TouchEvent) => handleMove(e.touches[0].clientX);
   const onTouchEnd = () => handleEnd();
@@ -149,10 +147,7 @@ const Distribution: React.FC<DistributionProps> = ({
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
   const [activeTab, setActiveTab] = useState<'pending' | 'history'>('pending');
-  // 用於在取消二次確認時重置對應 ID 的滑動條狀態
   const [sliderResets, setSliderResets] = useState<Record<string, number>>({});
-
-  const isMaster = user.role === UserRole.MASTER;
 
   const filteredRecords = useMemo(() => {
     return distributionRecords
@@ -198,47 +193,58 @@ const Distribution: React.FC<DistributionProps> = ({
 
     const itemName = items.find(i => i.id === record.itemId)?.name || '物資';
 
-    // 彈出視窗再三確認
     showModal({
       title: "再三確認派發",
       message: `請確認是否已將「${itemName}」派發給學生「${record.studentName}」？此動作將紀錄為已完成。`,
       confirmLabel: "確認完成派發",
       onCancel: () => {
-        // 取消時，透過變更 key 來強制重置該行的 SlideToConfirm 組件
         setSliderResets(prev => ({ ...prev, [id]: (prev[id] || 0) + 1 }));
       },
       onConfirm: async () => {
         const distributedAt = `${new Date().toLocaleDateString('en-GB')} ${new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}`;
         const operator = user.username;
 
-        const { error } = await supabase.from('distribution_records').update({ status: 'Distributed', distributedAt, operator }).eq('id', id);
+        // 1. 先更新派發紀錄狀態
+        const { error: updateError } = await supabase.from('distribution_records').update({ status: 'Distributed', distributedAt, operator }).eq('id', id);
         
-        if (!handleSupabaseError(error, notify)) {
+        if (!handleSupabaseError(updateError, notify)) {
+          // 同步前端 State
           setDistributionRecords(prev => prev.map(r => r.id === id ? { ...r, status: 'Distributed', distributedAt, operator } : r));
           notify(`學生 ${record.studentName} 教材派發成功。`, "success");
 
-          // 帳號與證書/物資申請自動轉已結案邏輯
+          // 2. 自動結案邏輯：直接從 DB 查詢該申請單剩餘的 Pending 任務
           if (record.application_id) {
-            // 找出該申請單關聯的所有任務（包含剛剛更新的這一筆）
-            const updatedAllRecords = distributionRecords.map(r => r.id === id ? { ...r, status: 'Distributed' } : r);
-            const relatedRecords = updatedAllRecords.filter(r => r.application_id === record.application_id);
-            const allCompleted = relatedRecords.every(r => r.status === 'Distributed');
-            
-            if (allCompleted) {
-              const { error: appError } = await supabase.from('applications').update({ status: 'Completed' }).eq('id', record.application_id);
-              if (!appError) {
-                const app = applications.find(a => a.id === record.application_id);
-                if (app) {
-                  // 根據類型更新對應的前端 State
-                  const updater = (prev: ApplicationRequest[]) => prev.map(a => a.id === record.application_id ? { ...a, status: 'Completed' as const } : a);
-                  
-                  if (app.type === 'Material' && setApplications) setApplications(updater);
-                  else if (app.type === 'TQUK' && setTqukApps) setTqukApps(updater);
-                  else if (setCertAccountApps) setCertAccountApps(updater);
-                  
-                  notify(`單號 #${record.application_id} 所有項目已派發完畢，狀態已自動變更為「已結案」。`, "success");
+            try {
+              const { data: remainingTasks, error: queryError } = await supabase
+                .from('distribution_records')
+                .select('status')
+                .eq('application_id', record.application_id)
+                .eq('status', 'Pending');
+
+              if (!queryError && remainingTasks) {
+                // 如果 Pending 任務數為 0，代表此單已全數領取完畢
+                if (remainingTasks.length === 0) {
+                  const { error: appUpdateError } = await supabase
+                    .from('applications')
+                    .update({ status: 'Completed' })
+                    .eq('id', record.application_id);
+
+                  if (!appUpdateError) {
+                    const app = applications.find(a => a.id === record.application_id);
+                    if (app) {
+                      const updater = (prev: ApplicationRequest[]) => prev.map(a => a.id === record.application_id ? { ...a, status: 'Completed' as const } : a);
+                      
+                      if (app.type === 'Material' && setApplications) setApplications(updater);
+                      else if (app.type === 'TQUK' && setTqukApps) setTqukApps(updater);
+                      else if (setCertAccountApps) setCertAccountApps(updater);
+                      
+                      notify(`單號 #${record.application_id} 所有學員已領取完畢，該單已正式結案。`, "success");
+                    }
+                  }
                 }
               }
+            } catch (err) {
+              console.error("Auto-close check failed:", err);
             }
           }
         }
@@ -356,7 +362,7 @@ const Distribution: React.FC<DistributionProps> = ({
                              <Clock className="w-3.5 h-3.5 mr-1.5" />
                              {r.createdAt.split(' ')[0]}
                            </div>
-                           {isMaster && (
+                           {(user.role === UserRole.MASTER) && (
                              <button 
                                onClick={() => handleDeleteRecord(r.id)}
                                className="p-1.5 text-gray-300 hover:text-red-500 transition-colors"

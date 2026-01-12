@@ -27,7 +27,8 @@ import {
   Wrench,
   GraduationCap,
   Wifi,
-  RefreshCw
+  RefreshCw,
+  Database
 } from 'lucide-react';
 import { 
   User, 
@@ -200,32 +201,18 @@ const App: React.FC = () => {
     else setIsLoading(true);
 
     try {
-      let { data: bData } = await supabase.from('branches').select('*');
-      if (!bData || bData.length === 0) {
-        setBranches(INITIAL_BRANCHES);
-        await supabase.from('branches').insert(INITIAL_BRANCHES);
-        bData = INITIAL_BRANCHES;
-      } else {
-        setBranches(bData);
-      }
+      const { data: bData } = await supabase.from('branches').select('*');
+      if (bData) setBranches(bData);
 
-      let { data: uData } = await supabase.from('users').select('*');
-      if (!uData || uData.length === 0) {
-        const masterUser = { id: 'master-01', username: 'master', password: 'icancode', role: UserRole.MASTER, branchId: 'main' };
-        await supabase.from('users').insert([masterUser]);
-        uData = [masterUser];
-      }
-      setUsers(uData);
+      const { data: uData } = await supabase.from('users').select('*');
+      if (uData) setUsers(uData);
 
       const { data: iData } = await supabase.from('inventory_items').select('*');
-      if (iData && iData.length > 0) {
+      if (iData) {
         setItems(iData.map(i => ({
           ...i,
           sortOrder: i.sort_order ?? 999 
         })).sort((a,b) => (a.sortOrder ?? 999) - (b.sortOrder ?? 999)));
-      } else {
-        await supabase.from('inventory_items').insert(INITIAL_ITEMS);
-        setItems(INITIAL_ITEMS);
       }
 
       const { data: sData = [] } = await supabase.from('stocks').select('*');
@@ -239,9 +226,6 @@ const App: React.FC = () => {
         })));
       }
 
-      const { data: movData = [] } = await supabase.from('stock_movements').select('*').order('date', { ascending: false });
-      if (movData) setMovements(movData);
-
       const { data: appsData = [] } = await supabase.from('applications').select('*');
       if (appsData) {
         setApplications(appsData.filter(a => a.type === 'Material'));
@@ -249,7 +233,7 @@ const App: React.FC = () => {
         setTqukApps(appsData.filter(a => a.type === 'TQUK'));
       }
 
-      const { data: distData = [] } = await supabase.from('distribution_records').select('*').order('createdAt', { ascending: false });
+      const { data: distData = [] } = await supabase.from('distribution_records').select('*');
       if (distData) {
         setDistributionRecords(distData.map(d => ({
           ...d,
@@ -257,89 +241,84 @@ const App: React.FC = () => {
         })));
       }
 
-      if (isManual) addNotification("已同步雲端最新數據", "success");
+      const { data: movData = [] } = await supabase.from('stock_movements').select('*').order('date', { ascending: false }).limit(100);
+      if (movData) setMovements(movData);
 
+      if (isManual) addNotification("數據同步完畢", "success");
     } catch (err) {
       console.error('Initial load error:', err);
-      addNotification("雲端連線不穩定，請手動重試", "error");
+      addNotification("雲端數據連接失敗", "error");
     } finally {
       setIsLoading(false);
       setIsSyncing(false);
     }
   }, [addNotification]);
 
+  // 核心實時更新引擎：處理所有申請狀態的無縫跳轉
   useEffect(() => {
     if (!currentUser) return;
 
     const channel = supabase
-      .channel('realtime-sync')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'inventory_items' }, (payload) => {
-        const newItem = payload.new as any;
-        if (payload.eventType === 'UPDATE' || payload.eventType === 'INSERT') {
-          setItems(prev => {
-            const mapped = { ...newItem, sortOrder: newItem.sort_order ?? 999 };
-            const exists = prev.find(i => i.id === mapped.id);
-            const newList = exists ? prev.map(i => i.id === mapped.id ? mapped : i) : [...prev, mapped];
-            return newList.sort((a,b) => (a.sortOrder ?? 999) - (b.sortOrder ?? 999));
-          });
-        } else if (payload.eventType === 'DELETE') {
-          setItems(prev => prev.filter(i => i.id !== (payload.old as any).id));
-        }
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'distribution_records' }, (payload) => {
-        const newRecord = payload.new as any;
-        if (payload.eventType === 'INSERT') {
-          setDistributionRecords(prev => {
-            if (prev.find(r => r.id === newRecord.id)) return prev;
-            return [{ ...newRecord, expectedDate: newRecord.expected_date }, ...prev];
-          });
-          if (newRecord.branchId === currentUser.branchId) {
-            addNotification(`[實時通知] 收到派發任務：${newRecord.studentName}`, "info");
-          }
-        } else if (payload.eventType === 'UPDATE') {
-          setDistributionRecords(prev => prev.map(r => r.id === newRecord.id ? { ...newRecord, expectedDate: newRecord.expected_date } : r));
-        }
-      })
+      .channel('app-realtime-engine')
+      // 1. 監控申請單變動 (關鍵)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'applications' }, (payload) => {
         const newApp = payload.new as ApplicationRequest;
         const oldApp = payload.old as any;
-        
+
         if (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') {
-          const updater = (prev: ApplicationRequest[]) => {
+          // 定義更新邏輯
+          const updateArray = (prev: ApplicationRequest[]) => {
             const exists = prev.find(a => a.id === newApp.id);
             if (exists) return prev.map(a => a.id === newApp.id ? newApp : a);
-            return [newApp, ...prev];
+            return [newApp, ...prev].sort((a,b) => b.id.localeCompare(a.id));
           };
 
-          if (newApp.type === 'Material') setApplications(updater);
-          else if (newApp.type === 'TQUK') setTqukApps(updater);
-          else setCertAccountApps(updater);
+          // 根據類型自動分流至對應的 State
+          if (newApp.type === 'Material') setApplications(updateArray);
+          else if (newApp.type === 'TQUK') setTqukApps(updateArray);
+          else setCertAccountApps(updateArray);
 
+          // 實時桌面通知
           if (payload.eventType === 'INSERT' && (currentUser.role === UserRole.MASTER || newApp.toBranchId === currentUser.branchId)) {
-            const branchName = branches.find(b => b.id === newApp.fromBranchId)?.name || '分校';
-            addNotification(`[實時通知] 收到來自 ${branchName} 的新申請 (#${newApp.id})`, "info");
+            addNotification(`[實時] 收到新申請單 #${newApp.id}`, "info");
+          }
+          if (payload.eventType === 'UPDATE' && newApp.status === 'Shipped' && newApp.fromBranchId === currentUser.branchId) {
+            addNotification(`[實時] 單號 #${newApp.id} 總校已發貨`, "success");
           }
         } else if (payload.eventType === 'DELETE') {
-          const filter = (prev: ApplicationRequest[]) => prev.filter(a => a.id !== oldApp.id);
-          setApplications(filter);
-          setTqukApps(filter);
-          setCertAccountApps(filter);
+          const filterOut = (prev: ApplicationRequest[]) => prev.filter(a => a.id !== oldApp.id);
+          setApplications(filterOut);
+          setTqukApps(filterOut);
+          setCertAccountApps(filterOut);
         }
       })
+      // 2. 監控派發任務 (確保學員領取後狀態立即消失/變更)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'distribution_records' }, (payload) => {
+        const newDist = payload.new as any;
+        if (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') {
+          const record = { ...newDist, expectedDate: newDist.expected_date };
+          setDistributionRecords(prev => {
+            const exists = prev.find(r => r.id === record.id);
+            return exists ? prev.map(r => r.id === record.id ? record : r) : [record, ...prev];
+          });
+        } else if (payload.eventType === 'DELETE') {
+          setDistributionRecords(prev => prev.filter(r => r.id !== (payload.old as any).id));
+        }
+      })
+      // 3. 監控庫存變動
       .on('postgres_changes', { event: '*', schema: 'public', table: 'stocks' }, (payload) => {
         const newStock = payload.new as any;
         if (payload.eventType === 'UPDATE' || payload.eventType === 'INSERT') {
+          const mapped = {
+            branchId: newStock.branchId,
+            itemId: newStock.itemId,
+            quantity: newStock.quantity,
+            minThreshold: newStock.min_threshold,
+            isThresholdEnabled: newStock.is_threshold_enabled
+          };
           setStocks(prev => {
-            const mapped = {
-              branchId: newStock.branchId,
-              itemId: newStock.itemId,
-              quantity: newStock.quantity,
-              minThreshold: newStock.min_threshold,
-              isThresholdEnabled: newStock.is_threshold_enabled
-            };
             const exists = prev.find(s => s.branchId === mapped.branchId && s.itemId === mapped.itemId);
-            if (exists) return prev.map(s => (s.branchId === mapped.branchId && s.itemId === mapped.itemId) ? mapped : s);
-            return [...prev, mapped];
+            return exists ? prev.map(s => (s.branchId === mapped.branchId && s.itemId === mapped.itemId) ? mapped : s) : [...prev, mapped];
           });
         }
       })
@@ -350,7 +329,7 @@ const App: React.FC = () => {
     return () => {
       supabase.removeChannel(channel);
     };
-  }, [currentUser, branches, addNotification]);
+  }, [currentUser, addNotification]);
 
   useEffect(() => {
     loadData();
@@ -360,7 +339,7 @@ const App: React.FC = () => {
     if (!currentUser) return;
     showModal({
       title: "修改登入密碼",
-      message: "請設定您的新密碼（至少 6 位），修改後下次登入需使用新密碼：",
+      message: "請設定您的新密碼：",
       fields: [
         { id: 'oldPwd', label: '目前密碼', type: 'password', placeholder: '輸入目前密碼' },
         { id: 'newPwd', label: '新密碼', type: 'password', placeholder: '輸入新密碼' },
@@ -372,7 +351,6 @@ const App: React.FC = () => {
         if (oldPwd !== currentUser.password) return addNotification("目前密碼錯誤", "error");
         if (!newPwd || newPwd.length < 4) return addNotification("新密碼長度不足", "error");
         if (newPwd !== confirmPwd) return addNotification("兩次輸入的新密碼不一致", "error");
-        if (newPwd === 'icancode') return addNotification("不可使用預設密碼", "error");
 
         const { error } = await supabase.from('users').update({ password: newPwd }).eq('id', currentUser.id);
         if (!handleSupabaseError(error, addNotification)) {
@@ -386,7 +364,7 @@ const App: React.FC = () => {
   const handleLogoutRequest = useCallback(() => {
     showModal({
       title: "確認登出系統",
-      message: "您確定要結束目前的作業並登出嗎？未儲存的輸入可能會遺失。",
+      message: "您確定要結束目前的作業並登出嗎？",
       confirmLabel: "確認登出",
       onConfirm: () => {
         setCurrentUser(null);
@@ -396,38 +374,7 @@ const App: React.FC = () => {
   }, [showModal, addNotification]);
 
   useEffect(() => {
-    if (currentUser && currentUser.password === 'icancode') {
-      const timer = setTimeout(() => {
-        showModal({
-          title: "⚠️ 安全警告：請立即修改密碼",
-          message: "您的帳號目前仍在使用初始預設密碼「icancode」，基於安全理由，請先修改密碼後才能繼續使用系統。",
-          fields: [
-            { id: 'newPwd', label: '新密碼', type: 'password', placeholder: '輸入新密碼' },
-            { id: 'confirmPwd', label: '確認新密碼', type: 'password', placeholder: '再次輸入新密碼' },
-          ],
-          hideCancel: true,
-          confirmLabel: '確認修改',
-          onConfirm: async (vals: Record<string, string>) => {
-            const { newPwd, confirmPwd } = vals;
-            if (!newPwd || newPwd.length < 4) { addNotification("密碼長度不足", "error"); return; }
-            if (newPwd !== confirmPwd) { addNotification("密碼不一致", "error"); return; }
-            if (newPwd === 'icancode') { addNotification("不可使用預設密碼", "error"); return; }
-
-            const { error } = await supabase.from('users').update({ password: newPwd }).eq('id', currentUser.id);
-            if (!handleSupabaseError(error, addNotification)) {
-              setCurrentUser({ ...currentUser, password: newPwd });
-              addNotification("密碼已更新，請記住您的新密碼", "success");
-            }
-          }
-        });
-      }, 500);
-      return () => clearTimeout(timer);
-    }
-  }, [currentUser, showModal, addNotification]);
-
-  useEffect(() => {
     if (isDarkMode) {
-      document.documentElement.classList.add('theme-transition');
       document.documentElement.classList.add('dark');
       localStorage.setItem('theme', 'dark');
     } else {
@@ -435,16 +382,6 @@ const App: React.FC = () => {
       localStorage.setItem('theme', 'light');
     }
   }, [isDarkMode]);
-
-  useEffect(() => {
-    const handleClickOutside = (event: MouseEvent) => {
-      if (branchMenuRef.current && !branchMenuRef.current.contains(event.target as Node)) {
-        setIsBranchMenuOpen(false);
-      }
-    };
-    document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
-  }, []);
 
   const recordMovement = useCallback(async (movement: Omit<StockMovement, 'id' | 'date' | 'operator'>) => {
     if (!currentUser) return;
@@ -494,61 +431,18 @@ const App: React.FC = () => {
     {
       category: '物流與銷售',
       items: [
-        { 
-          name: '進貨與調配', 
-          id: 'transfer', 
-          icon: ArrowLeftRight, 
-          roles: [UserRole.MASTER, UserRole.ADMIN, UserRole.TUTOR],
-          allowedBranchTypes: [BranchType.MAIN, BranchType.WAREHOUSE],
-          allowedBranchIds: ['fortress-hill']
-        },
-        { 
-          name: '教材銷售', 
-          id: 'sales', 
-          icon: ShoppingCart, 
-          roles: [UserRole.MASTER, UserRole.ADMIN],
-          excludeBranchTypes: [BranchType.WAREHOUSE] 
-        },
-        { 
-          name: '教材派發', 
-          id: 'distribution', 
-          icon: Send, 
-          roles: [UserRole.MASTER, UserRole.ADMIN, UserRole.TUTOR],
-          excludeBranchTypes: [BranchType.WAREHOUSE] 
-        },
+        { name: '進貨與調配', id: 'transfer', icon: ArrowLeftRight, roles: [UserRole.MASTER, UserRole.ADMIN], allowedBranchTypes: [BranchType.MAIN, BranchType.WAREHOUSE], allowedBranchIds: ['fortress-hill'] },
+        { name: '教材銷售', id: 'sales', icon: ShoppingCart, roles: [UserRole.MASTER, UserRole.ADMIN], excludeBranchTypes: [BranchType.WAREHOUSE] },
+        { name: '教材派發', id: 'distribution', icon: Send, roles: [UserRole.MASTER, UserRole.ADMIN, UserRole.TUTOR], excludeBranchTypes: [BranchType.WAREHOUSE] },
       ]
     },
     {
       category: '行政申請',
       items: [
-        { 
-          name: '補貨申請', 
-          id: 'applications', 
-          icon: ClipboardCheck, 
-          roles: [UserRole.MASTER, UserRole.ADMIN],
-          excludeBranchTypes: [BranchType.WAREHOUSE] 
-        },
-        { 
-          name: '證書與帳戶', 
-          id: 'accountApps', 
-          icon: Smartphone, 
-          roles: [UserRole.MASTER, UserRole.ADMIN],
-          excludeBranchTypes: [BranchType.WAREHOUSE] 
-        },
-        { 
-          name: 'TQUK 課程登記', 
-          id: 'tqukApps', 
-          icon: GraduationCap, 
-          roles: [UserRole.MASTER, UserRole.ADMIN],
-          excludeBranchTypes: [BranchType.WAREHOUSE] 
-        },
-        { 
-          name: '零件申請', 
-          id: 'partsApp', 
-          icon: Wrench, 
-          roles: [UserRole.MASTER, UserRole.ADMIN, UserRole.TUTOR],
-          excludeBranchTypes: [BranchType.WAREHOUSE] 
-        },
+        { name: '補貨申請', id: 'applications', icon: ClipboardCheck, roles: [UserRole.MASTER, UserRole.ADMIN], excludeBranchTypes: [BranchType.WAREHOUSE] },
+        { name: '證書與帳戶', id: 'accountApps', icon: Smartphone, roles: [UserRole.MASTER, UserRole.ADMIN], excludeBranchTypes: [BranchType.WAREHOUSE] },
+        { name: 'TQUK 課程登記', id: 'tqukApps', icon: GraduationCap, roles: [UserRole.MASTER, UserRole.ADMIN], excludeBranchTypes: [BranchType.WAREHOUSE] },
+        { name: '零件申請', id: 'partsApp', icon: Wrench, roles: [UserRole.MASTER, UserRole.ADMIN, UserRole.TUTOR], excludeBranchTypes: [BranchType.WAREHOUSE] },
       ]
     },
     {
@@ -566,23 +460,7 @@ const App: React.FC = () => {
     if (!currentUser || !currentBranch) return null;
     
     const props = {
-      stocks,
-      setStocks: updateStocksAndSync,
-      branch: currentBranch,
-      user: currentUser,
-      items,
-      notify: addNotification,
-      showModal,
-      recordMovement,
-      movements,
-      setMovements,
-      distributionRecords,
-      setDistributionRecords,
-      branches,
-      users,
-      setUsers,
-      setBranches,
-      setItems
+      stocks, setStocks: updateStocksAndSync, branch: currentBranch, user: currentUser, items, notify: addNotification, showModal, recordMovement, movements, setMovements, distributionRecords, setDistributionRecords, branches, users, setUsers, setBranches, setItems
     };
 
     switch (activeTab) {
@@ -590,15 +468,7 @@ const App: React.FC = () => {
       case 'inventory': return <Inventory {...props} />;
       case 'transfer': return <Transfer {...props} />;
       case 'sales': return <Sales {...props} />;
-      case 'distribution': return (
-        <Distribution 
-          {...props} 
-          applications={[...applications, ...certAccountApps, ...tqukApps]} 
-          setApplications={setApplications}
-          setCertAccountApps={setCertAccountApps}
-          setTqukApps={setTqukApps}
-        />
-      );
+      case 'distribution': return <Distribution {...props} applications={[...applications, ...certAccountApps, ...tqukApps]} setApplications={setApplications} setCertAccountApps={setCertAccountApps} setTqukApps={setTqukApps} />;
       case 'applications': return <Applications {...props} applications={applications} setApplications={setApplications} />;
       case 'accountApps': return <AccountApps {...props} applications={certAccountApps} setApplications={setCertAccountApps} />;
       case 'tqukApps': return <TQUKApps {...props} applications={tqukApps} setApplications={setTqukApps} />;
@@ -612,106 +482,42 @@ const App: React.FC = () => {
   };
 
   if (!currentUser) {
-    return (
-      <div className={`min-h-screen flex items-center justify-center p-4 transition-colors duration-500 ${isDarkMode ? 'bg-dark-bg' : 'bg-gray-50'}`}>
-        <StarBackground />
-        <Login 
-          users={users} 
-          onLogin={(u) => { 
-            setCurrentUser(u); 
-            setViewingBranchId(u.branchId); 
-          }} 
-          isDarkMode={isDarkMode} 
-          setIsDarkMode={setIsDarkMode} 
-        />
-      </div>
-    );
+    return <div className={`min-h-screen flex items-center justify-center p-4 transition-colors duration-500 ${isDarkMode ? 'bg-dark-bg' : 'bg-gray-50'}`}><StarBackground /><Login users={users} onLogin={(u) => { setCurrentUser(u); setViewingBranchId(u.branchId); }} isDarkMode={isDarkMode} setIsDarkMode={setIsDarkMode} /></div>;
   }
 
   return (
     <div className={`min-h-screen flex flex-col md:flex-row transition-colors duration-500 ${isDarkMode ? 'bg-dark-bg text-gray-100' : 'bg-gray-50 text-gray-900'}`}>
       <StarBackground />
       
-      {isSidebarOpen && (
-        <div 
-          className="fixed inset-0 bg-black/60 backdrop-blur-md z-40 md:hidden animate-in fade-in duration-300"
-          onClick={() => setIsSidebarOpen(false)}
-        />
-      )}
+      {isSidebarOpen && <div className="fixed inset-0 bg-black/60 backdrop-blur-md z-40 md:hidden" onClick={() => setIsSidebarOpen(false)} />}
 
-      <div className="md:hidden flex items-center justify-between p-4 bg-white/10 backdrop-blur-md border-b dark:border-dark-border relative z-20">
-        <div className="flex items-center space-x-3">
-          <img src={APP_LOGO} alt="Logo" className={`h-8 ${isDarkMode ? 'brightness-0 invert' : ''}`} />
-          <span className="text-xs font-black uppercase tracking-[0.3em] text-brand-blue" >Portal</span>
-        </div>
-        <button 
-          onClick={() => setIsSidebarOpen(!isSidebarOpen)} 
-          className="p-2 bg-white/5 dark:bg-dark-card/30 rounded-xl transition-all active:scale-90"
-        >
-          {isSidebarOpen ? <X className="animate-in spin-in-90 duration-300" /> : <Menu className="animate-in zoom-in duration-300" />}
-        </button>
-      </div>
-
-      <div className={`
-        fixed inset-y-0 left-0 z-50 transform md:translate-x-0 transition-transform duration-300 ease-[cubic-bezier(0.4,0,0.2,1)]
-        ${isSidebarOpen ? 'translate-x-0' : '-translate-x-full'}
-        w-72 bg-white/80 dark:bg-dark-card/80 backdrop-blur-xl border-r dark:border-dark-border flex flex-col
-      `}>
-        <div className="p-8 hidden md:block">
-          <img src={APP_LOGO} alt="Logo" className={`h-12 mb-2 ${isDarkMode ? 'brightness-0 invert' : ''}`} />
-          <p className="text-[10px] text-gray-400 font-black uppercase tracking-[0.3em]">Portal</p>
-        </div>
-
+      <div className={`fixed inset-y-0 left-0 z-50 transform md:translate-x-0 transition-transform duration-300 w-72 bg-white/80 dark:bg-dark-card/80 backdrop-blur-xl border-r dark:border-dark-border flex flex-col ${isSidebarOpen ? 'translate-x-0' : '-translate-x-full'}`}>
+        <div className="p-8 hidden md:block"><img src={APP_LOGO} alt="Logo" className={`h-12 mb-2 ${isDarkMode ? 'brightness-0 invert' : ''}`} /><p className="text-[10px] text-gray-400 font-black uppercase tracking-[0.3em]">Portal</p></div>
         <nav className="flex-1 overflow-y-auto px-4 py-4 space-y-8 custom-scrollbar">
           {navGroups.map((group, gIdx) => {
             const visibleItems = group.items.filter(item => {
               const hasRole = item.roles.includes(currentUser.role);
               const isTypeAllowed = !item.allowedBranchTypes || item.allowedBranchTypes.includes(currentBranch.type);
               const isIdAllowed = !item.allowedBranchIds || item.allowedBranchIds.includes(currentBranch.id);
-              const meetsWhitelist = (isTypeAllowed || isIdAllowed);
               const isTypeExcluded = item.excludeBranchTypes && item.excludeBranchTypes.includes(currentBranch.type);
-              return hasRole && meetsWhitelist && !isTypeExcluded;
+              return hasRole && (isTypeAllowed || isIdAllowed) && !isTypeExcluded;
             });
-            
             if (visibleItems.length === 0) return null;
-            
             return (
-              <div key={group.category} className={isSidebarOpen ? "animate-in fade-in slide-in-from-left-4" : ""} style={isSidebarOpen ? { animationDelay: `${gIdx * 100}ms` } : {}}>
+              <div key={group.category}>
                 <h3 className="text-[10px] font-black text-gray-400 uppercase tracking-widest mb-4 ml-4">{group.category}</h3>
                 <div className="space-y-1">
                   {visibleItems.map((item) => {
                     const Icon = item.icon;
                     const isActive = activeTab === item.id;
-                    
                     let count = 0;
                     if (item.id === 'applications') count = pendingCounts.applications;
                     if (item.id === 'accountApps') count = pendingCounts.accountApps;
                     if (item.id === 'tqukApps') count = pendingCounts.tqukApps;
-
                     return (
-                      <button
-                        key={item.id}
-                        onClick={() => { setActiveTab(item.id); setIsSidebarOpen(false); }}
-                        className={`
-                          w-full flex items-center justify-between px-4 py-3 rounded-2xl transition-all font-bold text-sm
-                          ${isActive 
-                            ? 'bg-brand-blue text-white shadow-lg shadow-brand-blue/20 translate-x-2' 
-                            : 'text-gray-500 hover:bg-gray-100 dark:hover:bg-dark-bg/50 hover:translate-x-1'
-                          }
-                        `}
-                      >
-                        <div className="flex items-center space-x-3">
-                          <Icon className="w-5 h-5" />
-                          <span>{item.name}</span>
-                        </div>
-                        {count > 0 && (
-                          <span className={`
-                            min-w-[20px] h-5 px-1.5 flex items-center justify-center rounded-full text-[10px] font-black animate-in zoom-in
-                            ${isActive ? 'bg-white text-brand-blue' : 'bg-brand-pink text-white'}
-                          `}>
-                            {count}
-                          </span>
-                        )}
+                      <button key={item.id} onClick={() => { setActiveTab(item.id); setIsSidebarOpen(false); }} className={`w-full flex items-center justify-between px-4 py-3 rounded-2xl transition-all font-bold text-sm ${isActive ? 'bg-brand-blue text-white shadow-lg shadow-brand-blue/20 translate-x-2' : 'text-gray-500 hover:bg-gray-100 dark:hover:bg-dark-bg/50 hover:translate-x-1'}`}>
+                        <div className="flex items-center space-x-3"><Icon className="w-5 h-5" /><span>{item.name}</span></div>
+                        {count > 0 && <span className={`min-w-[20px] h-5 px-1.5 flex items-center justify-center rounded-full text-[10px] font-black ${isActive ? 'bg-white text-brand-blue' : 'bg-brand-pink text-white'}`}>{count}</span>}
                       </button>
                     );
                   })}
@@ -720,149 +526,47 @@ const App: React.FC = () => {
             );
           })}
         </nav>
-
         <div className="p-4 mt-auto border-t dark:border-dark-border space-y-1">
           <div className="flex items-center space-x-3 p-4 bg-gray-50 dark:bg-dark-bg/30 rounded-2xl mb-3 shadow-sm">
-            <div className="w-10 h-10 rounded-xl bg-brand-blue text-white flex items-center justify-center font-black shadow-inner">
-              {currentUser.username[0].toUpperCase()}
-            </div>
-            <div className="flex-1 min-w-0">
-              <p className="text-sm font-black truncate">{currentUser.username}</p>
-              <p className="text-[10px] font-bold text-gray-400 uppercase tracking-tight">{branches.find(b => b.id === currentUser.branchId)?.name}</p>
-            </div>
+            <div className="w-10 h-10 rounded-xl bg-brand-blue text-white flex items-center justify-center font-black shadow-inner">{currentUser.username[0].toUpperCase()}</div>
+            <div className="flex-1 min-w-0"><p className="text-sm font-black truncate">{currentUser.username}</p><p className="text-[10px] font-bold text-gray-400 uppercase tracking-tight">{branches.find(b => b.id === currentUser.branchId)?.name}</p></div>
           </div>
-          
-          <button 
-            onClick={handleChangePassword} 
-            className="w-full flex items-center justify-center space-x-2 py-3 text-brand-blue font-black text-xs uppercase tracking-widest hover:bg-brand-blue/5 dark:hover:bg-brand-blue/10 rounded-xl transition-all active:scale-95"
-            title="修改個人登入密碼"
-          >
-            <Lock className="w-4 h-4" />
-            <span>修改登入密碼</span>
-          </button>
-
-          <button onClick={handleLogoutRequest} className="w-full flex items-center justify-center space-x-2 py-3 text-red-500 font-black text-xs uppercase tracking-widest hover:bg-red-50 dark:hover:bg-red-900/10 rounded-xl transition-all active:scale-95">
-            <LogOut className="w-4 h-4" />
-            <span>登出系統</span>
-          </button>
+          <button onClick={handleChangePassword} className="w-full flex items-center justify-center space-x-2 py-3 text-brand-blue font-black text-xs uppercase tracking-widest hover:bg-brand-blue/5 dark:hover:bg-brand-blue/10 rounded-xl transition-all active:scale-95"><Lock className="w-4 h-4" /><span>修改登入密碼</span></button>
+          <button onClick={handleLogoutRequest} className="w-full flex items-center justify-center space-x-2 py-3 text-red-500 font-black text-xs uppercase tracking-widest hover:bg-red-50 dark:hover:bg-red-900/10 rounded-xl transition-all active:scale-95"><LogOut className="w-4 h-4" /><span>登出系統</span></button>
         </div>
       </div>
 
       <main className="flex-1 md:ml-72 overflow-y-auto p-4 md:p-8 lg:p-12 relative z-10 custom-scrollbar">
         <header className="relative z-30 flex flex-col md:flex-row md:items-center justify-between mb-8 md:mb-12 gap-6 animate-in slide-in-from-top-4 duration-500">
-          <div>
-            <h1 className="text-3xl md:text-4xl font-black tracking-tight mb-2">
-              {navGroups.flatMap(g => g.items).find(i => i.id === activeTab)?.name || '儀表板'}
-            </h1>
-            <div className="flex items-center space-x-3 text-sm font-bold text-gray-400">
-              <MapPin className="w-4 h-4 text-brand-teal" />
-              <span>{currentBranch.name}</span>
-              <span className="opacity-30">•</span>
-              <span className="uppercase tracking-widest">{currentUser.role}</span>
-            </div>
-          </div>
-          
+          <div><h1 className="text-3xl md:text-4xl font-black tracking-tight mb-2">{navGroups.flatMap(g => g.items).find(i => i.id === activeTab)?.name || '儀表板'}</h1><div className="flex items-center space-x-3 text-sm font-bold text-gray-400"><MapPin className="w-4 h-4 text-brand-teal" /><span>{currentBranch.name}</span><span className="opacity-30">•</span><span className="uppercase tracking-widest">{currentUser.role}</span></div></div>
           <div className="flex items-center space-x-3 bg-white/50 dark:bg-dark-card/50 backdrop-blur-md p-1.5 rounded-2xl border dark:border-dark-border shadow-sm">
-            {/* 手動同步按鈕 */}
-            <button 
-              onClick={() => loadData(true)} 
-              disabled={isSyncing}
-              className={`p-2.5 rounded-xl hover:bg-gray-100 dark:hover:bg-dark-bg transition-all active:scale-90 ${isSyncing ? 'opacity-50' : ''}`}
-              title="同步雲端數據"
-            >
-              <RefreshCw className={`w-5 h-5 text-brand-teal ${isSyncing ? 'animate-spin' : ''}`} />
-            </button>
-
-            <button onClick={() => setIsDarkMode(!isDarkMode)} className="p-2.5 rounded-xl hover:bg-gray-100 dark:hover:bg-dark-bg transition-all active:scale-90">
-              {isDarkMode ? <Sun className="w-5 h-5 text-brand-yellow" /> : <Moon className="w-5 h-5 text-brand-blue" />}
-            </button>
-            <div className="w-px h-6 bg-gray-200 dark:bg-dark-border mx-1" />
-            
-            <div className="relative" ref={branchMenuRef}>
-              <button 
-                onClick={() => {
-                  if (currentUser.role === UserRole.MASTER) {
-                    setIsBranchMenuOpen(!isBranchMenuOpen);
-                  }
-                }}
-                className={`
-                  flex items-center space-x-2 px-4 py-2 rounded-xl transition-all outline-none
-                  ${currentUser.role === UserRole.MASTER ? 'hover:bg-brand-blue/10 cursor-pointer group' : 'cursor-default'}
-                  ${isBranchMenuOpen ? 'bg-brand-blue/10 ring-1 ring-brand-blue/30' : ''}
-                `}
-              >
-                <div className={`w-2 h-2 rounded-full ${isRealtimeActive ? 'bg-green-500 animate-pulse shadow-[0_0_8px_rgba(34,197,94,0.6)]' : 'bg-brand-pink animate-pulse'}`} />
-                <span className="text-[10px] font-black uppercase tracking-[0.2em] whitespace-nowrap">
-                  {isRealtimeActive ? '系統實時同步中' : '系統正在連線'}
-                </span>
-                {currentUser.role === UserRole.MASTER && (
-                  <ChevronDown className={`w-3 h-3 text-gray-400 transition-transform duration-300 ${isBranchMenuOpen ? 'rotate-180 text-brand-blue' : 'group-hover:text-brand-blue'}`} />
-                )}
-              </button>
-
-              {isBranchMenuOpen && currentUser.role === UserRole.MASTER && (
-                <div className="absolute top-full right-0 mt-3 w-64 glass-morphism bg-white/95 dark:bg-slate-900/95 border dark:border-dark-border shadow-2xl rounded-[2rem] p-3 overflow-hidden animate-in fade-in slide-in-from-top-2 z-[100]">
-                  <div className="px-3 py-2 mb-2 border-b dark:border-dark-border/50">
-                    <p className="text-[10px] font-black text-gray-400 uppercase tracking-widest">切換分校視角</p>
-                  </div>
-                  <div className="max-h-64 overflow-y-auto custom-scrollbar space-y-1">
-                    {branches.map(b => (
-                      <button 
-                        key={b.id}
-                        onClick={() => { 
-                          setViewingBranchId(b.id); 
-                          setIsBranchMenuOpen(false); 
-                          
-                          const currentNavItems = navGroups.flatMap(g => g.items);
-                          const targetNavItem = currentNavItems.find(i => i.id === activeTab);
-                          if (targetNavItem) {
-                             const isTypeAllowed = !targetNavItem.allowedBranchTypes || targetNavItem.allowedBranchTypes.includes(b.type);
-                             const isIdAllowed = !targetNavItem.allowedBranchIds || targetNavItem.allowedBranchIds.includes(b.id);
-                             const isExcluded = targetNavItem.excludeBranchTypes && targetNavItem.excludeBranchTypes.includes(b.type);
-                             
-                             if (isExcluded || !(isTypeAllowed || isIdAllowed)) {
-                               setActiveTab('dashboard');
-                             }
-                          }
-                          addNotification(`已切換至 ${b.name} 視角`, 'info');
-                        }}
-                        className={`
-                          w-full flex items-center justify-between px-4 py-3 rounded-xl transition-all group
-                          ${viewingBranchId === b.id 
-                            ? 'bg-brand-blue text-white shadow-lg shadow-brand-blue/20' 
-                            : 'hover:bg-brand-blue/10 text-gray-600 dark:text-gray-300'
-                          }
-                        `}
-                      >
-                        <div className="flex items-center space-x-3">
-                          <Building2 className={`w-4 h-4 ${viewingBranchId === b.id ? 'text-white' : 'text-brand-blue opacity-50'}`} />
-                          <span className="text-xs font-black">{b.name}</span>
-                        </div>
-                        {viewingBranchId === b.id && <Check className="w-4 h-4" />}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
+            <div className="flex items-center px-4 py-2 space-x-2">
+              <div className={`w-2.5 h-2.5 rounded-full ${isRealtimeActive ? 'bg-green-500 animate-pulse shadow-[0_0_8px_rgba(34,197,94,0.6)]' : 'bg-red-500'}`} />
+              <span className="text-[10px] font-black uppercase tracking-widest text-gray-500">{isRealtimeActive ? '數據實時連線中' : '連線已中斷'}</span>
             </div>
+            <button onClick={() => loadData(true)} disabled={isSyncing} className={`p-2.5 rounded-xl hover:bg-gray-100 dark:hover:bg-dark-bg transition-all ${isSyncing ? 'opacity-50' : ''}`} title="手動同步數據"><RefreshCw className={`w-5 h-5 text-brand-teal ${isSyncing ? 'animate-spin' : ''}`} /></button>
+            <button onClick={() => setIsDarkMode(!isDarkMode)} className="p-2.5 rounded-xl hover:bg-gray-100 dark:hover:bg-dark-bg transition-all">{isDarkMode ? <Sun className="w-5 h-5 text-brand-yellow" /> : <Moon className="w-5 h-5 text-brand-blue" />}</button>
+            {currentUser.role === UserRole.MASTER && (
+              <div className="relative" ref={branchMenuRef}>
+                <button onClick={() => setIsBranchMenuOpen(!isBranchMenuOpen)} className={`flex items-center space-x-2 px-4 py-2 rounded-xl transition-all ${isBranchMenuOpen ? 'bg-brand-blue/10 ring-1 ring-brand-blue/30' : 'hover:bg-gray-100 dark:hover:bg-dark-bg'}`}><Database className="w-4 h-4 text-brand-blue" /><span className="text-[10px] font-black uppercase tracking-widest">校區視角</span><ChevronDown className={`w-3 h-3 transition-transform ${isBranchMenuOpen ? 'rotate-180' : ''}`} /></button>
+                {isBranchMenuOpen && (
+                  <div className="absolute top-full right-0 mt-3 w-64 glass-morphism bg-white/95 dark:bg-slate-900/95 border dark:border-dark-border shadow-2xl rounded-[2rem] p-3 z-[100] animate-in fade-in slide-in-from-top-2">
+                    <div className="max-h-64 overflow-y-auto custom-scrollbar space-y-1">
+                      {branches.map(b => (
+                        <button key={b.id} onClick={() => { setViewingBranchId(b.id); setIsBranchMenuOpen(false); addNotification(`已切換至 ${b.name} 視角`, 'info'); }} className={`w-full flex items-center justify-between px-4 py-3 rounded-xl transition-all ${viewingBranchId === b.id ? 'bg-brand-blue text-white' : 'hover:bg-brand-blue/10 text-gray-600 dark:text-gray-300'}`}><div className="flex items-center space-x-3"><Building2 className="w-4 h-4" /><span className="text-xs font-black">{b.name}</span></div>{viewingBranchId === b.id && <Check className="w-4 h-4" />}</button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         </header>
 
-        {isLoading ? (
-          <div className="flex items-center justify-center h-64">
-             <div className="w-12 h-12 border-4 border-brand-blue/20 border-t-brand-blue rounded-full animate-spin" />
-          </div>
-        ) : (
-          renderTabContent()
-        )}
+        {isLoading ? <div className="flex items-center justify-center h-64"><div className="w-12 h-12 border-4 border-brand-blue/20 border-t-brand-blue rounded-full animate-spin" /></div> : renderTabContent()}
       </main>
 
-      <div className="fixed bottom-8 right-8 z-[100] flex flex-col items-end pointer-events-none">
-        {notifications.map(n => (
-          <NotificationToast key={n.id} notification={n} onClose={closeNotification} />
-        ))}
-      </div>
-
+      <div className="fixed bottom-8 right-8 z-[100] flex flex-col items-end pointer-events-none">{notifications.map(n => <NotificationToast key={n.id} notification={n} onClose={closeNotification} />)}</div>
       {modalConfig && <CustomModal config={modalConfig} />}
     </div>
   );
