@@ -217,7 +217,7 @@ const App: React.FC = () => {
       if (iData && iData.length > 0) {
         setItems(iData.map(i => ({
           ...i,
-          sortOrder: i.sort_order ?? 999 // Fix: 使用 ?? 而非 ||
+          sortOrder: i.sort_order ?? 999 
         })).sort((a,b) => (a.sortOrder ?? 999) - (b.sortOrder ?? 999)));
       } else {
         await supabase.from('inventory_items').insert(INITIAL_ITEMS);
@@ -273,7 +273,6 @@ const App: React.FC = () => {
             const mapped = { ...newItem, sortOrder: newItem.sort_order ?? 999 };
             const exists = prev.find(i => i.id === mapped.id);
             const newList = exists ? prev.map(i => i.id === mapped.id ? mapped : i) : [...prev, mapped];
-            // Fix: 全域排序邏輯使用 ??
             return newList.sort((a,b) => (a.sortOrder ?? 999) - (b.sortOrder ?? 999));
           });
         } else if (payload.eventType === 'DELETE') {
@@ -576,8 +575,6 @@ const App: React.FC = () => {
       recordMovement,
       movements,
       setMovements,
-      applications: [...applications, ...certAccountApps, ...tqukApps],
-      setApplications: (newApps: any) => {},
       distributionRecords,
       setDistributionRecords,
       branches,

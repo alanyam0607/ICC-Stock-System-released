@@ -64,12 +64,16 @@ const Applications: React.FC<ApplicationsProps> = ({
   stocks, setStocks, branch, applications, setApplications, notify, showModal, items, user, branches 
 }) => {
   const appItems = useMemo(() => 
-    items.filter(i => !['Certificate', 'Account', 'Non-Stock'].includes(i.category)),
+    items
+      .filter(i => !['Certificate', 'Account', 'Non-Stock'].includes(i.category))
+      .sort((a, b) => (a.sortOrder ?? 999) - (b.sortOrder ?? 999)),
     [items]
   );
   
   const nonStockTemplateItems = useMemo(() => 
-    items.filter(i => i.category === 'Non-Stock'),
+    items
+      .filter(i => i.category === 'Non-Stock')
+      .sort((a, b) => (a.sortOrder ?? 999) - (b.sortOrder ?? 999)),
     [items]
   );
   
