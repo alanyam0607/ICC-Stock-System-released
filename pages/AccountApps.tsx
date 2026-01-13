@@ -24,7 +24,8 @@ import {
   Lock,
   AlertCircle,
   Layers,
-  FileCheck
+  FileCheck,
+  LayoutGrid
 } from 'lucide-react';
 import { Stock, Branch, User, ApplicationRequest, InventoryItem, ApplicationItem, UserRole, DistributionRecord } from '../types';
 import { CustomSelect, CustomDatePicker } from '../components/UI';
@@ -61,8 +62,8 @@ const AccountApps: React.FC<AccountAppsProps> = ({
   stocks, setStocks, branch, user, applications, setApplications, notify, showModal, items, distributionRecords, setDistributionRecords, branches
 }) => {
   const [activeSubTab, setActiveSubTab] = useState<'Certificate' | 'Account'>('Certificate');
-  const [activeHistoryStatus, setActiveHistoryStatus] = useState<'ongoing' | 'completed'>('ongoing');
   const [selectedBranchFilter, setSelectedBranchFilter] = useState('All');
+  const [selectedStatusFilter, setSelectedStatusFilter] = useState('All');
   
   const [selectedItemId, setSelectedItemId] = useState('');
   const [studentName, setStudentName] = useState('');
@@ -83,6 +84,15 @@ const AccountApps: React.FC<AccountAppsProps> = ({
 
   const themeColor = activeSubTab === 'Certificate' ? 'brand-pink' : 'brand-blue';
   const themeBorderHover = activeSubTab === 'Certificate' ? 'hover:border-brand-pink/30' : 'hover:border-brand-blue/30';
+
+  const statusOptions = [
+    { value: 'All', label: '所有狀態' },
+    { value: 'Pending', label: '待核准' },
+    { value: 'Pending Payment', label: '待付款' },
+    { value: 'Partially Confirmed', label: '已付款' },
+    { value: 'Shipped', label: '已發送' },
+    { value: 'Completed', label: '已結案' },
+  ];
 
   const toggleItemSelection = (appId: string, itemIdx: number, requestedQty: number) => {
     setConfirmQty(prev => {
@@ -248,7 +258,9 @@ const AccountApps: React.FC<AccountAppsProps> = ({
         status: 'Pending',
         createdAt: shippedAt,
         application_id: app.id,
-        expected_date: item.expectedDate || shippedAt.split(' ')[0]
+        expected_date: item.expectedDate || shippedAt.split(' ')[0],
+        account_user: item.accountUser,
+        account_pass: item.accountPass 
       }));
 
       await supabase.from('distribution_records').insert(newDistributions);
@@ -257,22 +269,6 @@ const AccountApps: React.FC<AccountAppsProps> = ({
       notify(`發送成功，學員領取任務已同步至分校「教材派發」區域`, "success");
       setAccCredentials(prev => { const next = {...prev}; delete next[appId]; return next; });
     }
-  };
-
-  // 手動結案功能
-  const handleForceComplete = (appId: string) => {
-    showModal({
-      title: "手動強制結案",
-      message: `如果您確認該單 #${appId} 的所有學員都已成功領取，但系統未自動跳轉，請執行此操作將其移至「已結案」。`,
-      confirmLabel: "確認結案",
-      onConfirm: async () => {
-        const { error } = await supabase.from('applications').update({ status: 'Completed' }).eq('id', appId);
-        if (!handleSupabaseError(error, notify)) {
-          setApplications(prev => prev.map(a => a.id === appId ? { ...a, status: 'Completed' } : a));
-          notify("該申請單已手動結案", "success");
-        }
-      }
-    });
   };
 
   const handleDeleteApplication = (appId: string) => {
@@ -330,8 +326,12 @@ const AccountApps: React.FC<AccountAppsProps> = ({
   }, [applications, isMain, branch.id, activeSubTab, selectedBranchFilter]);
 
   const displayApps = useMemo(() => {
-    return filteredApps.filter(app => activeHistoryStatus === 'completed' ? (app.status === 'Completed' || app.status === 'Confirmed') : (app.status !== 'Completed' && app.status !== 'Confirmed'));
-  }, [filteredApps, activeHistoryStatus]);
+    if (selectedStatusFilter === 'All') return filteredApps;
+    return filteredApps.filter(app => {
+      if (selectedStatusFilter === 'Completed') return app.status === 'Completed' || app.status === 'Confirmed';
+      return app.status === selectedStatusFilter;
+    });
+  }, [filteredApps, selectedStatusFilter]);
 
   const getStatusLabel = (status: string) => {
     switch (status) {
@@ -452,20 +452,19 @@ const AccountApps: React.FC<AccountAppsProps> = ({
                  </select>
                </div>
              )}
-             <div className="flex bg-gray-100/80 dark:bg-dark-bg/50 p-1 rounded-xl border dark:border-dark-border shadow-inner">
-                <button 
-                  onClick={() => setActiveHistoryStatus('ongoing')} 
-                  className={`px-5 py-2 rounded-lg text-[10px] font-black uppercase tracking-widest transition-all ${activeHistoryStatus === 'ongoing' ? 'bg-white dark:bg-dark-card text-brand-blue shadow-sm ring-1 ring-black/5 dark:ring-white/5' : 'text-gray-400 hover:text-gray-600 dark:hover:text-gray-300'}`}
-                >
-                  處理中
-                </button>
-                <button 
-                  onClick={() => setActiveHistoryStatus('completed')} 
-                  className={`px-5 py-2 rounded-lg text-[10px] font-black uppercase tracking-widest transition-all ${activeHistoryStatus === 'completed' ? 'bg-white dark:bg-dark-card text-brand-teal shadow-sm ring-1 ring-black/5 dark:ring-white/5' : 'text-gray-400 hover:text-gray-600 dark:hover:text-gray-300'}`}
-                >
-                  已結案
-                </button>
+             
+             <div className="relative min-w-[160px]">
+               <LayoutGrid className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-gray-400" />
+               <select 
+                 className="w-full pl-9 pr-3 py-2 bg-gray-50 dark:bg-dark-bg border dark:border-dark-border rounded-xl text-[10px] font-black uppercase tracking-widest outline-none appearance-none"
+                 value={selectedStatusFilter}
+                 onChange={(e) => setSelectedStatusFilter(e.target.value)}
+               >
+                 {statusOptions.map(opt => <option key={opt.value} value={opt.value}>{opt.label}</option>)}
+               </select>
+               <ChevronDown className="absolute right-3 top-1/2 -translate-y-1/2 w-3 h-3 text-gray-400 pointer-events-none" />
              </div>
+
              <button onClick={handleExportCSV} className="px-5 py-2.5 bg-gray-900 dark:bg-gray-100 dark:text-gray-900 text-white rounded-xl text-xs font-black hover:bg-brand-teal hover:text-white transition-all flex items-center justify-center shadow-lg active:scale-95 uppercase tracking-widest">
                <Download className="w-4 h-4 mr-2" />
                <span>匯出</span>
@@ -486,24 +485,13 @@ const AccountApps: React.FC<AccountAppsProps> = ({
                 </div>
                 <div className="flex items-center space-x-2">
                   {isMaster && (
-                    <div className="flex items-center space-x-2">
-                       {app.status === 'Shipped' && (
-                         <button 
-                           onClick={() => handleForceComplete(app.id)}
-                           className="px-4 py-2 bg-brand-teal text-white rounded-lg text-[10px] font-black shadow-md flex items-center space-x-2 hover:brightness-110 transition-all"
-                         >
-                           <FileCheck className="w-3.5 h-3.5" />
-                           <span>強制結案</span>
-                         </button>
-                       )}
-                       <button 
-                        onClick={() => handleDeleteApplication(app.id)}
-                        className="p-2 text-gray-300 hover:text-red-500 transition-colors"
-                        title="刪除紀錄"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    </div>
+                    <button 
+                      onClick={() => handleDeleteApplication(app.id)}
+                      className="p-2 text-gray-300 hover:text-red-500 transition-colors"
+                      title="刪除紀錄"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
                   )}
                   {isMain && app.status === 'Pending' && (
                     <div className="flex items-center gap-2">

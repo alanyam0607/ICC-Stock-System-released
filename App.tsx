@@ -237,7 +237,9 @@ const App: React.FC = () => {
       if (distData) {
         setDistributionRecords(distData.map(d => ({
           ...d,
-          expectedDate: d.expected_date
+          expectedDate: d.expected_date,
+          accountUser: d.account_user,
+          accountPass: d.account_pass
         })));
       }
 
@@ -254,31 +256,26 @@ const App: React.FC = () => {
     }
   }, [addNotification]);
 
-  // 核心實時更新引擎：處理所有申請狀態的無縫跳轉
   useEffect(() => {
     if (!currentUser) return;
 
     const channel = supabase
       .channel('app-realtime-engine')
-      // 1. 監控申請單變動 (關鍵)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'applications' }, (payload) => {
         const newApp = payload.new as ApplicationRequest;
         const oldApp = payload.old as any;
 
         if (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') {
-          // 定義更新邏輯
           const updateArray = (prev: ApplicationRequest[]) => {
             const exists = prev.find(a => a.id === newApp.id);
             if (exists) return prev.map(a => a.id === newApp.id ? newApp : a);
             return [newApp, ...prev].sort((a,b) => b.id.localeCompare(a.id));
           };
 
-          // 根據類型自動分流至對應的 State
           if (newApp.type === 'Material') setApplications(updateArray);
           else if (newApp.type === 'TQUK') setTqukApps(updateArray);
           else setCertAccountApps(updateArray);
 
-          // 實時桌面通知
           if (payload.eventType === 'INSERT' && (currentUser.role === UserRole.MASTER || newApp.toBranchId === currentUser.branchId)) {
             addNotification(`[實時] 收到新申請單 #${newApp.id}`, "info");
           }
@@ -292,11 +289,15 @@ const App: React.FC = () => {
           setCertAccountApps(filterOut);
         }
       })
-      // 2. 監控派發任務 (確保學員領取後狀態立即消失/變更)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'distribution_records' }, (payload) => {
         const newDist = payload.new as any;
         if (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') {
-          const record = { ...newDist, expectedDate: newDist.expected_date };
+          const record = { 
+            ...newDist, 
+            expectedDate: newDist.expected_date,
+            accountUser: newDist.account_user,
+            accountPass: newDist.account_pass
+          };
           setDistributionRecords(prev => {
             const exists = prev.find(r => r.id === record.id);
             return exists ? prev.map(r => r.id === record.id ? record : r) : [record, ...prev];
@@ -305,7 +306,6 @@ const App: React.FC = () => {
           setDistributionRecords(prev => prev.filter(r => r.id !== (payload.old as any).id));
         }
       })
-      // 3. 監控庫存變動
       .on('postgres_changes', { event: '*', schema: 'public', table: 'stocks' }, (payload) => {
         const newStock = payload.new as any;
         if (payload.eventType === 'UPDATE' || payload.eventType === 'INSERT') {

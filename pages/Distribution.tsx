@@ -16,7 +16,11 @@ import {
   BookOpen,
   HelpCircle,
   ChevronRight,
-  ArrowRight
+  ArrowRight,
+  Eye,
+  EyeOff,
+  Lock,
+  UserCheck
 } from 'lucide-react';
 import { DistributionRecord, Branch, User as UserType, InventoryItem, ApplicationRequest, UserRole } from '../types';
 import { supabase, handleSupabaseError } from '../supabase';
@@ -148,6 +152,7 @@ const Distribution: React.FC<DistributionProps> = ({
   const [searchTerm, setSearchTerm] = useState('');
   const [activeTab, setActiveTab] = useState<'pending' | 'history'>('pending');
   const [sliderResets, setSliderResets] = useState<Record<string, number>>({});
+  const [showPasswords, setShowPasswords] = useState<Record<string, boolean>>({});
 
   const filteredRecords = useMemo(() => {
     return distributionRecords
@@ -204,15 +209,12 @@ const Distribution: React.FC<DistributionProps> = ({
         const distributedAt = `${new Date().toLocaleDateString('en-GB')} ${new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}`;
         const operator = user.username;
 
-        // 1. 先更新派發紀錄狀態
         const { error: updateError } = await supabase.from('distribution_records').update({ status: 'Distributed', distributedAt, operator }).eq('id', id);
         
         if (!handleSupabaseError(updateError, notify)) {
-          // 同步前端 State
           setDistributionRecords(prev => prev.map(r => r.id === id ? { ...r, status: 'Distributed', distributedAt, operator } : r));
           notify(`學生 ${record.studentName} 教材派發成功。`, "success");
 
-          // 2. 自動結案邏輯：直接從 DB 查詢該申請單剩餘的 Pending 任務
           if (record.application_id) {
             try {
               const { data: remainingTasks, error: queryError } = await supabase
@@ -222,7 +224,6 @@ const Distribution: React.FC<DistributionProps> = ({
                 .eq('status', 'Pending');
 
               if (!queryError && remainingTasks) {
-                // 如果 Pending 任務數為 0，代表此單已全數領取完畢
                 if (remainingTasks.length === 0) {
                   const { error: appUpdateError } = await supabase
                     .from('applications')
@@ -272,15 +273,15 @@ const Distribution: React.FC<DistributionProps> = ({
 
   const getItemInfo = (itemId: string) => {
     const item = items.find(i => i.id === itemId);
-    if (!item) return { label: '未知', icon: Box, border: 'border-gray-200', text: 'text-gray-400', badge: 'bg-gray-100', btn: 'bg-gray-800' };
+    if (!item) return { label: '未知', icon: Box, border: 'border-gray-200', text: 'text-gray-400', badge: 'bg-gray-100', btn: 'bg-gray-800', category: 'General' };
 
     if (item.category === 'Certificate') {
-      return { label: '證書', icon: Award, border: 'border-brand-pink/60 shadow-brand-pink/5', text: 'text-brand-pink', badge: 'bg-brand-pink text-white', btn: 'bg-brand-pink' };
+      return { label: '證書', icon: Award, border: 'border-brand-pink/60 shadow-brand-pink/5', text: 'text-brand-pink', badge: 'bg-brand-pink text-white', btn: 'bg-brand-pink', category: 'Certificate' };
     }
     if (item.category === 'Account') {
-      return { label: '帳號', icon: Smartphone, border: 'border-brand-blue/60 shadow-brand-blue/5', text: 'text-brand-blue', badge: 'bg-brand-blue text-white', btn: 'bg-brand-blue' };
+      return { label: '帳號', icon: Smartphone, border: 'border-brand-blue/60 shadow-brand-blue/5', text: 'text-brand-blue', badge: 'bg-brand-blue text-white', btn: 'bg-brand-blue', category: 'Account' };
     }
-    return { label: '教材', icon: BookOpen, border: 'border-brand-yellow/80 shadow-brand-yellow/5', text: 'text-gray-900', badge: 'bg-brand-yellow text-gray-900', btn: 'bg-gray-900' };
+    return { label: '教材', icon: BookOpen, border: 'border-brand-yellow/80 shadow-brand-yellow/5', text: 'text-gray-900', badge: 'bg-brand-yellow text-gray-900', btn: 'bg-gray-900', category: 'Material' };
   };
 
   return (
@@ -328,6 +329,8 @@ const Distribution: React.FC<DistributionProps> = ({
                 {group.records.map((r) => {
                   const info = getItemInfo(r.itemId);
                   const Icon = info.icon;
+                  const isAccount = info.category === 'Account';
+                  
                   return (
                     <div key={r.id} className={`p-6 rounded-[2.5rem] border-[3px] transition-all shadow-xl flex flex-col h-full relative group hover:scale-[1.02] ${info.border} ${activeTab === 'pending' ? 'bg-white dark:bg-dark-card' : 'bg-gray-50 dark:bg-dark-bg/40 grayscale-[0.3]'}`}>
                       <div className={`absolute top-0 right-0 px-5 py-2 rounded-bl-3xl rounded-tr-[2.35rem] text-[10px] font-black uppercase tracking-widest shadow-sm z-10 ${info.badge}`}>
@@ -347,7 +350,7 @@ const Distribution: React.FC<DistributionProps> = ({
                         </div>
                       </div>
 
-                      <div className="flex-1 bg-gray-50/80 dark:bg-dark-bg/80 rounded-2xl p-4 border border-white/50 dark:border-dark-border/50 mb-6 flex items-center space-x-4 shadow-inner">
+                      <div className="bg-gray-50/80 dark:bg-dark-bg/80 rounded-2xl p-4 border border-white/50 dark:border-dark-border/50 mb-5 flex items-center space-x-4 shadow-inner">
                         <div className={`p-2.5 rounded-xl bg-white dark:bg-dark-card shadow-sm shrink-0 ${info.text}`}>
                           <Icon className="w-5 h-5" />
                         </div>
@@ -356,7 +359,40 @@ const Distribution: React.FC<DistributionProps> = ({
                         </span>
                       </div>
 
-                      <div className="flex flex-col space-y-4">
+                      {/* 實時帳號密碼顯示區 (僅限 Account) */}
+                      {isAccount && (activeTab === 'pending' || (r.accountUser && r.accountPass)) && (
+                        <div className="mb-5 p-4 bg-brand-blue/5 dark:bg-brand-blue/10 rounded-2xl border-2 border-brand-blue/20 animate-in zoom-in duration-300">
+                          <div className="flex items-center justify-between mb-3 pb-2 border-b border-brand-blue/10">
+                            <div className="flex items-center space-x-2 text-brand-blue">
+                              <UserCheck className="w-4 h-4" />
+                              <span className="text-[10px] font-black uppercase tracking-widest">學員憑證資訊</span>
+                            </div>
+                            <button 
+                              onClick={() => setShowPasswords(prev => ({ ...prev, [r.id]: !prev[r.id] }))}
+                              className="text-brand-blue hover:bg-brand-blue/10 p-1 rounded-lg transition-colors"
+                            >
+                              {showPasswords[r.id] ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                            </button>
+                          </div>
+                          <div className="space-y-2">
+                            <div className="flex items-center justify-between">
+                              <span className="text-[9px] font-black text-gray-400 uppercase">帳號</span>
+                              <span className="text-xs font-black text-gray-800 dark:text-gray-200 tabular-nums">{r.accountUser || '未提供'}</span>
+                            </div>
+                            <div className="flex items-center justify-between">
+                              <span className="text-[9px] font-black text-gray-400 uppercase">密碼</span>
+                              <div className="flex items-center space-x-2">
+                                <Lock className="w-3 h-3 text-brand-blue/50" />
+                                <span className="text-xs font-black text-gray-800 dark:text-gray-200 tabular-nums">
+                                  {showPasswords[r.id] ? (r.accountPass || '未提供') : '••••••••'}
+                                </span>
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                      )}
+
+                      <div className="flex flex-col space-y-4 mt-auto">
                         <div className="flex items-center justify-between px-1">
                            <div className="flex items-center text-[9px] font-black text-gray-400">
                              <Clock className="w-3.5 h-3.5 mr-1.5" />

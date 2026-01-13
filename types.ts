@@ -22,15 +22,15 @@ export interface InventoryItem {
   name: string;
   sku: string;
   category: string;
-  sortOrder?: number; // 新增：用於自定義排序
+  sortOrder?: number; // 用於自定義排序
 }
 
 export interface Stock {
   branchId: string;
   itemId: string;
   quantity: number;
-  minThreshold?: number; // 新增：分校自定義低庫存預警閾值
-  isThresholdEnabled?: boolean; // 新增：是否啟用預警功能
+  minThreshold?: number; // 分校自定義低庫存預警閾值
+  isThresholdEnabled?: boolean; // 是否啟用預警功能
 }
 
 export interface StockMovement {
@@ -68,12 +68,12 @@ export interface ApplicationItem {
   dob?: string; // TQUK: 出生日期
   courseName?: string; // TQUK: 課程名稱
   metaDate?: string; // Completion date for cert, Start date for account
-  isPhysical?: boolean; // 新增：是否為實體版證書
-  expectedDate?: string; // 新增：預計派發日期
-  isNonStock?: boolean; // 新增：是否為非庫存監管項目（如傳單）
-  customName?: string; // 新增：非庫存項目的自定義名稱
-  accountUser?: string; // 新增：帳戶用戶名
-  accountPass?: string; // 新增：帳戶密碼
+  isPhysical?: boolean; // 是否為實體版證書
+  expectedDate?: string; // 預計派發日期
+  isNonStock?: boolean; // 是否為非庫存監管項目（如傳單）
+  customName?: string; // 非庫存項目的自定義名稱
+  accountUser?: string; // 帳戶用戶名
+  accountPass?: string; // 帳戶密碼
 }
 
 export interface ApplicationRequest {
@@ -117,5 +117,7 @@ export interface DistributionRecord {
   distributedAt?: string;
   operator?: string;
   application_id?: string; // 關聯的申請單 ID
-  expectedDate?: string; // 新增：預計派發日期
+  expectedDate?: string; // 預計派發日期
+  accountUser?: string; // 實時派發時顯示的帳號
+  accountPass?: string; // 實時派發時顯示的密碼
 }
