@@ -158,6 +158,7 @@ const AccountApps: React.FC<AccountAppsProps> = ({
         };
 
         const { error } = await supabase.from('applications').insert([newApp]);
+
         if (!handleSupabaseError(error, notify)) {
           setApplications(prev => {
             if (prev.find(a => a.id === newApp.id)) return prev;
@@ -174,7 +175,7 @@ const AccountApps: React.FC<AccountAppsProps> = ({
     const app = applications.find(a => a.id === appId);
     if (!app) return;
     const currentRefId = refInput[appId]?.trim();
-    if (!currentRefId) { notify("處理申請必須輸入參考單號", "error"); return; }
+    if (!currentRefId) { notify("處理申請必須輸入「參考單號」", "error"); return; }
     
     const currentConfirms = confirmQty[appId] || {};
     const confirmedItems: ApplicationItem[] = [];
@@ -197,8 +198,19 @@ const AccountApps: React.FC<AccountAppsProps> = ({
       setApplications(prev => {
         const updatedList = prev.map(a => a.id === appId ? updatedApp : a);
         if (remainingItems.length > 0) {
-          const splitApp: ApplicationRequest = { ...app, id: `${app.id}-SPLIT-${Date.now().toString().slice(-4)}`, status: 'Pending', items: remainingItems };
-          supabase.from('applications').insert([splitApp]);
+          const newId = `${app.id}-SPLIT-${Date.now().toString().slice(-4)}`;
+          const splitApp: ApplicationRequest = { 
+            ...app, 
+            id: newId, 
+            status: 'Pending', 
+            items: remainingItems,
+            referenceId: undefined
+          };
+          
+          supabase.from('applications').insert([splitApp]).then(({ error: insertError }) => {
+            if (insertError) handleSupabaseError(insertError, notify);
+          });
+
           return [splitApp, ...updatedList];
         }
         return updatedList;
@@ -495,8 +507,14 @@ const AccountApps: React.FC<AccountAppsProps> = ({
                   )}
                   {isMain && app.status === 'Pending' && (
                     <div className="flex items-center gap-2">
-                      <input type="text" placeholder="參考單號" className="px-3 py-2 bg-white dark:bg-dark-bg border-2 border-gray-100 dark:border-dark-border rounded-lg text-xs font-black outline-none w-28 shadow-inner" value={refInput[app.id] || ''} onChange={(e) => setRefInput({...refInput, [app.id]: e.target.value})} />
-                      <button onClick={() => handleProcessConfirmation(app.id)} className={`px-4 py-2 text-white rounded-lg text-xs font-black shadow-md active:scale-95 transition-all ${activeSubTab === 'Certificate' ? 'bg-brand-pink hover:brightness-110' : 'bg-brand-blue hover:brightness-110'}`} disabled={!refInput[app.id]?.trim()}>核准項目</button>
+                      <input 
+                        type="text" 
+                        placeholder="參考單號" 
+                        className={`px-3 py-2 bg-white dark:bg-dark-bg border-2 rounded-lg text-xs font-black outline-none w-28 shadow-inner transition-colors ${!refInput[app.id]?.trim() ? 'border-brand-pink/30 focus:border-brand-pink' : 'border-gray-100 dark:border-dark-border focus:border-brand-blue'}`} 
+                        value={refInput[app.id] || ''} 
+                        onChange={(e) => setRefInput({...refInput, [app.id]: e.target.value})} 
+                      />
+                      <button onClick={() => handleProcessConfirmation(app.id)} className={`px-4 py-2 text-white rounded-lg text-xs font-black shadow-md active:scale-95 transition-all ${activeSubTab === 'Certificate' ? 'bg-brand-pink hover:brightness-110' : 'bg-brand-blue hover:brightness-110'}`}>核准項目</button>
                     </div>
                   )}
                   {isMain && app.status === 'Pending Payment' && (

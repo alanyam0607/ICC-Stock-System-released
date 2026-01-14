@@ -75,6 +75,21 @@ interface NavigationGroup {
   items: NavigationItem[];
 }
 
+/**
+ * 輔助函數：映射資料庫欄位至前端介面 (camelCase)
+ */
+const mapApplication = (a: any): ApplicationRequest => {
+  if (!a) return a;
+  return {
+    ...a,
+    fromBranchId: a.from_branch_id || a.frombranchid || a.fromBranchId,
+    toBranchId: a.to_branch_id || a.tobranchid || a.toBranchId,
+    createdAt: a.created_at || a.createdat || a.createdAt,
+    shippedAt: a.shipped_at || a.shippedat || a.shippedAt,
+    referenceId: a.reference_id || a.referenceid || a.referenceId
+  };
+};
+
 const StarBackground: React.FC = () => {
   const stars = useMemo(() => {
     return Array.from({ length: 40 }).map((_, i) => ({
@@ -218,8 +233,8 @@ const App: React.FC = () => {
       const { data: sData = [] } = await supabase.from('stocks').select('*');
       if (sData) {
         setStocks(sData.map(s => ({
-          branchId: s.branchId,
-          itemId: s.itemId,
+          branchId: s.branchId || s.branchid,
+          itemId: s.itemId || s.itemid,
           quantity: s.quantity,
           minThreshold: s.min_threshold ?? 10,
           isThresholdEnabled: s.is_threshold_enabled ?? true
@@ -228,23 +243,35 @@ const App: React.FC = () => {
 
       const { data: appsData = [] } = await supabase.from('applications').select('*');
       if (appsData) {
-        setApplications(appsData.filter(a => a.type === 'Material'));
-        setCertAccountApps(appsData.filter(a => a.type === 'Certificate' || a.type === 'Account'));
-        setTqukApps(appsData.filter(a => a.type === 'TQUK'));
+        const mappedApps = appsData.map(mapApplication);
+        setApplications(mappedApps.filter(a => a.type === 'Material'));
+        setCertAccountApps(mappedApps.filter(a => a.type === 'Certificate' || a.type === 'Account'));
+        setTqukApps(mappedApps.filter(a => a.type === 'TQUK'));
       }
 
       const { data: distData = [] } = await supabase.from('distribution_records').select('*');
       if (distData) {
         setDistributionRecords(distData.map(d => ({
           ...d,
-          expectedDate: d.expected_date,
-          accountUser: d.account_user,
-          accountPass: d.account_pass
+          branchId: d.branchId || d.branchid,
+          itemId: d.itemId || d.itemid,
+          expectedDate: d.expected_date || d.expectedDate,
+          accountUser: d.account_user || d.accountUser,
+          accountPass: d.account_pass || d.accountPass,
+          createdAt: d.created_at || d.createdAt,
+          distributedAt: d.distributed_at || d.distributedAt
         })));
       }
 
       const { data: movData = [] } = await supabase.from('stock_movements').select('*').order('date', { ascending: false }).limit(100);
-      if (movData) setMovements(movData);
+      if (movData) {
+        setMovements(movData.map(m => ({
+          ...m,
+          branchId: m.branchId || m.branchid,
+          itemId: m.itemId || m.itemid,
+          resultQty: m.result_qty || m.resultqty
+        })));
+      }
 
       if (isManual) addNotification("數據同步完畢", "success");
     } catch (err) {
@@ -262,10 +289,12 @@ const App: React.FC = () => {
     const channel = supabase
       .channel('app-realtime-engine')
       .on('postgres_changes', { event: '*', schema: 'public', table: 'applications' }, (payload) => {
-        const newApp = payload.new as ApplicationRequest;
+        const rawApp = payload.new as any;
         const oldApp = payload.old as any;
 
         if (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') {
+          // 重要修正：確保實時推送的單據也經過 mapApplication 處理
+          const newApp = mapApplication(rawApp);
           const updateArray = (prev: ApplicationRequest[]) => {
             const exists = prev.find(a => a.id === newApp.id);
             if (exists) return prev.map(a => a.id === newApp.id ? newApp : a);
@@ -294,9 +323,13 @@ const App: React.FC = () => {
         if (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') {
           const record = { 
             ...newDist, 
-            expectedDate: newDist.expected_date,
-            accountUser: newDist.account_user,
-            accountPass: newDist.account_pass
+            branchId: newDist.branchId || newDist.branchid,
+            itemId: newDist.itemId || newDist.itemid,
+            expectedDate: newDist.expected_date || newDist.expectedDate,
+            accountUser: newDist.account_user || newDist.accountUser,
+            accountPass: newDist.account_pass || newDist.accountPass,
+            createdAt: newDist.created_at || newDist.createdAt,
+            distributedAt: newDist.distributed_at || newDist.distributedAt
           };
           setDistributionRecords(prev => {
             const exists = prev.find(r => r.id === record.id);
@@ -310,8 +343,8 @@ const App: React.FC = () => {
         const newStock = payload.new as any;
         if (payload.eventType === 'UPDATE' || payload.eventType === 'INSERT') {
           const mapped = {
-            branchId: newStock.branchId,
-            itemId: newStock.itemId,
+            branchId: newStock.branchId || newStock.branchid,
+            itemId: newStock.itemId || newStock.itemid,
             quantity: newStock.quantity,
             minThreshold: newStock.min_threshold,
             isThresholdEnabled: newStock.is_threshold_enabled
@@ -385,13 +418,18 @@ const App: React.FC = () => {
 
   const recordMovement = useCallback(async (movement: Omit<StockMovement, 'id' | 'date' | 'operator'>) => {
     if (!currentUser) return;
-    const newMovement: StockMovement = {
-      ...movement,
+    const newMovement = {
       id: `MOV-${Date.now()}-${Math.random().toString(36).substr(2, 5)}`,
       date: formatDateTime(new Date()),
-      operator: currentUser.username
+      operator: currentUser.username,
+      branch_id: movement.branchId,
+      item_id: movement.itemId,
+      type: movement.type,
+      change: movement.change,
+      result_qty: movement.resultQty,
+      note: movement.note
     };
-    setMovements(prev => [newMovement, ...prev]);
+    setMovements(prev => [{ ...movement, id: newMovement.id, date: newMovement.date, operator: newMovement.operator } as StockMovement, ...prev]);
     const { error } = await supabase.from('stock_movements').insert([newMovement]);
     handleSupabaseError(error, addNotification);
   }, [currentUser, addNotification]);

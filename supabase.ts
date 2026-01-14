@@ -8,19 +8,34 @@ export const supabase = createClient(supabaseUrl, supabaseKey);
 
 /**
  * 輔助函數：執行資料庫操作時的錯誤處理
- * 現在會自動將錯誤訊息複製到剪貼簿
+ * 解決 [object Object] 顯示問題，並自動複製錯誤到剪貼簿
  */
 export const handleSupabaseError = (error: any, notify: (msg: string, type: any) => void) => {
   if (error) {
-    const errMsg = `資料庫錯誤: ${error.message || '未知錯誤'}${error.code ? ` (代碼: ${error.code})` : ''}`;
-    console.error('Supabase Error:', error);
+    console.error('Supabase Error Detailed:', error);
     
-    // 自動複製到剪貼簿
+    // 提取錯誤訊息，防止顯示 [object Object]
+    let errorDetail = '';
+    if (typeof error === 'string') {
+      errorDetail = error;
+    } else if (error.message) {
+      errorDetail = error.message;
+    } else {
+      try {
+        errorDetail = JSON.stringify(error);
+      } catch (e) {
+        errorDetail = '未知結構錯誤';
+      }
+    }
+
+    const errMsg = `資料庫錯誤: ${errorDetail}${error.code ? ` (代碼: ${error.code})` : ''}`;
+    
+    // 自動複製到剪貼簿方便調試
     if (navigator.clipboard) {
       navigator.clipboard.writeText(errMsg).catch(e => console.error("無法複製到剪貼簿", e));
     }
     
-    notify(`${errMsg} [訊息已複製到剪貼簿]`, 'error');
+    notify(`${errMsg} [錯誤碼已複製]`, 'error');
     return true;
   }
   return false;

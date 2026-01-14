@@ -149,6 +149,7 @@ const Applications: React.FC<ApplicationsProps> = ({
         };
 
         const { error } = await supabase.from('applications').insert([newApp]);
+
         if (!handleSupabaseError(error, notify)) {
           setApplications(prev => [newApp, ...prev]);
           setRequestBasket([]);
@@ -221,7 +222,7 @@ const Applications: React.FC<ApplicationsProps> = ({
     const app = applications.find(a => a.id === appId);
     if (!app) return;
     const currentRefId = refInput[appId]?.trim();
-    if (!currentRefId) { notify("必須輸入參考單號", "error"); return; }
+    if (!currentRefId) { notify("處理申請必須輸入「參考單號」", "error"); return; }
     
     const currentConfirms = confirmQty[appId] || {};
     const confirmedItems: ApplicationItem[] = [];
@@ -229,7 +230,6 @@ const Applications: React.FC<ApplicationsProps> = ({
     
     app.items.forEach(item => {
       const cQty = currentConfirms[item.itemId] ?? 0;
-      // 對於非監管項目，如果沒填寫確認數量，則預設核准全部申請量
       const finalCQty = item.isNonStock ? (currentConfirms[item.itemId] ?? item.requestedQty) : cQty;
 
       if (finalCQty > 0) confirmedItems.push({ ...item, confirmedQty: finalCQty, requestedQty: finalCQty });
@@ -238,9 +238,8 @@ const Applications: React.FC<ApplicationsProps> = ({
       }
     });
 
-    if (confirmedItems.length === 0) { notify("請選擇數量", "error"); return; }
+    if (confirmedItems.length === 0) { notify("請選擇至少一項物資的核准數量", "error"); return; }
 
-    // 更新狀態為 'Pending Payment'
     const updatedApp = { ...app, items: confirmedItems, status: 'Pending Payment' as const, referenceId: currentRefId };
     const { error } = await supabase.from('applications').update(updatedApp).eq('id', appId);
     
@@ -249,9 +248,19 @@ const Applications: React.FC<ApplicationsProps> = ({
         const updatedList = prev.map(a => a.id === appId ? updatedApp : a);
         if (remainingItems.length > 0) {
           const newId = `MAT-SPLIT-${Date.now().toString().slice(-4)}`;
-          const newApp: ApplicationRequest = { ...app, id: newId, status: 'Pending', items: remainingItems };
-          supabase.from('applications').insert([newApp]);
-          return [newApp, ...updatedList];
+          const splitApp: ApplicationRequest = { 
+            ...app, 
+            id: newId, 
+            status: 'Pending', 
+            items: remainingItems,
+            referenceId: undefined 
+          };
+          
+          supabase.from('applications').insert([splitApp]).then(({ error: insertError }) => {
+            if (insertError) handleSupabaseError(insertError, notify);
+          });
+
+          return [splitApp, ...updatedList];
         }
         return updatedList;
       });
@@ -404,7 +413,7 @@ const Applications: React.FC<ApplicationsProps> = ({
                 <p className="text-[10px] font-black uppercase text-gray-400 tracking-widest flex items-center"><Layers className="w-3 h-3 mr-2 text-brand-blue" />標準教材選擇</p>
                 <CustomSelect placeholder="選擇物資項目..." options={appItems.map(i => ({ value: i.id, label: i.name }))} value={selectedItem} onChange={setSelectedItem} />
                 <div className="flex items-center gap-3">
-                  <input type="number" className="flex-1 px-4 py-3 bg-white dark:bg-dark-bg border-2 border-gray-100 dark:border-dark-border rounded-xl font-black text-sm outline-none" value={qty} onFocus={(e) => e.target.value = ''} onChange={(e) => setQty(parseInt(e.target.value) || 0)} />
+                  <input type="number" className="flex-1 px-4 py-3 bg-white dark:bg-dark-bg border-2 border-gray-100 dark:border-dark-border rounded-xl font-black text-sm outline-none" value={qty} onFocus={(e) => e.target.select()} onChange={(e) => setQty(parseInt(e.target.value) || 0)} />
                   <button onClick={() => addToRequestBasket(false)} className="px-6 py-3 bg-gray-900 dark:bg-gray-100 dark:text-gray-900 text-white rounded-xl font-black text-xs hover:bg-brand-blue hover:text-white transition-all">加入清單</button>
                 </div>
               </div>
@@ -413,7 +422,7 @@ const Applications: React.FC<ApplicationsProps> = ({
                 <p className="text-[10px] font-black uppercase text-brand-teal tracking-widest flex items-center"><FileText className="w-3 h-3 mr-2" />非監管項目 (由總校維護)</p>
                 <CustomSelect placeholder="選擇非庫存項目..." options={nonStockTemplateItems.map(i => ({ value: i.id, label: i.name }))} value={selectedNonStockItem} onChange={setSelectedNonStockItem} />
                 <div className="flex items-center gap-3">
-                  <input type="number" className="flex-1 px-4 py-3 bg-white dark:bg-dark-bg border-2 border-brand-teal/10 rounded-xl font-black text-sm outline-none" value={nonStockQty} onFocus={(e) => e.target.value = ''} onChange={(e) => setNonStockQty(parseInt(e.target.value) || 0)} />
+                  <input type="number" className="flex-1 px-4 py-3 bg-white dark:bg-dark-bg border-2 border-brand-teal/10 rounded-xl font-black text-sm outline-none" value={nonStockQty} onFocus={(e) => e.target.select()} onChange={(e) => setNonStockQty(parseInt(e.target.value) || 0)} />
                   <button onClick={() => addToRequestBasket(true)} className="px-6 py-3 bg-brand-teal text-white rounded-xl font-black text-xs shadow-md transition-all">追加項目</button>
                 </div>
               </div>
@@ -507,8 +516,19 @@ const Applications: React.FC<ApplicationsProps> = ({
                   )}
                   {isMain && app.status === 'Pending' && (
                     <div className="flex items-center gap-2">
-                      <input type="text" placeholder="參考單號" className="px-3 py-2 bg-white dark:bg-dark-bg border-2 border-gray-100 dark:border-dark-border rounded-lg text-xs font-black outline-none w-28 shadow-inner" value={refInput[app.id] || ''} onChange={(e) => setRefInput({...refInput, [app.id]: e.target.value})} />
-                      <button onClick={() => handleProcessConfirmation(app.id)} className="px-4 py-2 bg-gray-900 dark:bg-gray-100 dark:text-gray-900 text-white rounded-lg text-xs font-black hover:bg-brand-blue hover:text-white transition-all shadow-md active:scale-95" disabled={!refInput[app.id]?.trim()}>核准</button>
+                      <input 
+                        type="text" 
+                        placeholder="參考單號" 
+                        className={`px-3 py-2 bg-white dark:bg-dark-bg border-2 rounded-lg text-xs font-black outline-none w-28 shadow-inner transition-colors ${!refInput[app.id]?.trim() ? 'border-brand-pink/30 focus:border-brand-pink' : 'border-gray-100 dark:border-dark-border focus:border-brand-blue'}`} 
+                        value={refInput[app.id] || ''} 
+                        onChange={(e) => setRefInput({...refInput, [app.id]: e.target.value})} 
+                      />
+                      <button 
+                        onClick={() => handleProcessConfirmation(app.id)} 
+                        className="px-4 py-2 bg-gray-900 dark:bg-gray-100 dark:text-gray-900 text-white rounded-lg text-xs font-black hover:bg-brand-blue hover:text-white transition-all shadow-md active:scale-95"
+                      >
+                        核准
+                      </button>
                     </div>
                   )}
                   {isMain && app.status === 'Pending Payment' && (
