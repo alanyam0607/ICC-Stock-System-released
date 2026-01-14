@@ -8,6 +8,15 @@ if (!rootElement) {
   throw new Error("Could not find root element to mount to");
 }
 
+// 註冊 Service Worker 以支援 PWA
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('./sw.js').catch(err => {
+      console.log('ServiceWorker registration failed: ', err);
+    });
+  });
+}
+
 const root = ReactDOM.createRoot(rootElement);
 root.render(
   <React.StrictMode>

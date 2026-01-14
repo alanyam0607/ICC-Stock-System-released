@@ -530,7 +530,13 @@ const App: React.FC = () => {
       {isSidebarOpen && <div className="fixed inset-0 bg-black/60 backdrop-blur-md z-40 md:hidden" onClick={() => setIsSidebarOpen(false)} />}
 
       <div className={`fixed inset-y-0 left-0 z-50 transform md:translate-x-0 transition-transform duration-300 w-72 bg-white/80 dark:bg-dark-card/80 backdrop-blur-xl border-r dark:border-dark-border flex flex-col ${isSidebarOpen ? 'translate-x-0' : '-translate-x-full'}`}>
-        <div className="p-8 hidden md:block"><img src={APP_LOGO} alt="Logo" className={`h-12 mb-2 ${isDarkMode ? 'brightness-0 invert' : ''}`} /><p className="text-[10px] text-gray-400 font-black uppercase tracking-[0.3em]">Portal</p></div>
+        <div className="p-8 flex items-center justify-between md:block">
+          <img src={APP_LOGO} alt="Logo" className={`h-12 ${isDarkMode ? 'brightness-0 invert' : ''}`} />
+          <button onClick={() => setIsSidebarOpen(false)} className="md:hidden p-2 text-gray-400 hover:text-gray-600 transition-colors">
+            <X className="w-6 h-6" />
+          </button>
+          <p className="text-[10px] text-gray-400 font-black uppercase tracking-[0.3em] mt-2 hidden md:block">Portal</p>
+        </div>
         <nav className="flex-1 overflow-y-auto px-4 py-4 space-y-8 custom-scrollbar">
           {navGroups.map((group, gIdx) => {
             const visibleItems = group.items.filter(item => {
@@ -576,7 +582,25 @@ const App: React.FC = () => {
 
       <main className="flex-1 md:ml-72 overflow-y-auto p-4 md:p-8 lg:p-12 relative z-10 custom-scrollbar">
         <header className="relative z-30 flex flex-col md:flex-row md:items-center justify-between mb-8 md:mb-12 gap-6 animate-in slide-in-from-top-4 duration-500">
-          <div><h1 className="text-3xl md:text-4xl font-black tracking-tight mb-2">{navGroups.flatMap(g => g.items).find(i => i.id === activeTab)?.name || '儀表板'}</h1><div className="flex items-center space-x-3 text-sm font-bold text-gray-400"><MapPin className="w-4 h-4 text-brand-teal" /><span>{currentBranch.name}</span><span className="opacity-30">•</span><span className="uppercase tracking-widest">{currentUser.role}</span></div></div>
+          <div className="flex items-start justify-between w-full md:w-auto">
+            <div>
+              <h1 className="text-3xl md:text-4xl font-black tracking-tight mb-2">{navGroups.flatMap(g => g.items).find(i => i.id === activeTab)?.name || '儀表板'}</h1>
+              <div className="flex items-center space-x-3 text-sm font-bold text-gray-400">
+                <MapPin className="w-4 h-4 text-brand-teal" />
+                <span>{currentBranch.name}</span>
+                <span className="opacity-30">•</span>
+                <span className="uppercase tracking-widest">{currentUser.role}</span>
+              </div>
+            </div>
+            {/* Mobile Menu Button */}
+            <button 
+              onClick={() => setIsSidebarOpen(true)}
+              className="md:hidden p-3 bg-white dark:bg-dark-card rounded-2xl border dark:border-dark-border shadow-sm text-gray-600 dark:text-gray-300 active:scale-95 transition-all"
+            >
+              <Menu className="w-6 h-6" />
+            </button>
+          </div>
+          
           <div className="flex items-center space-x-3 bg-white/50 dark:bg-dark-card/50 backdrop-blur-md p-1.5 rounded-2xl border dark:border-dark-border shadow-sm">
             <div className="flex items-center px-4 py-2 space-x-2">
               <div className={`w-2.5 h-2.5 rounded-full ${isRealtimeActive ? 'bg-green-500 animate-pulse shadow-[0_0_8px_rgba(34,197,94,0.6)]' : 'bg-red-500'}`} />
