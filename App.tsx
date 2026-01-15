@@ -18,17 +18,13 @@ import {
   Smartphone,
   Sun,
   Moon,
-  Globe,
   Building2,
   Check,
-  Key,
   Lock,
-  ShieldAlert,
-  Wrench,
-  GraduationCap,
-  Wifi,
   RefreshCw,
-  Database
+  Database,
+  GraduationCap,
+  Wrench
 } from 'lucide-react';
 import { 
   User, 
@@ -37,12 +33,11 @@ import {
   BranchType, 
   Stock, 
   ApplicationRequest, 
-  StocktakeRecord, 
   InventoryItem, 
   StockMovement, 
   DistributionRecord 
 } from './types';
-import { ITEMS as INITIAL_ITEMS, APP_LOGO, BRANCHES as INITIAL_BRANCHES } from './constants';
+import { APP_LOGO } from './constants';
 import { supabase, handleSupabaseError } from './supabase';
 import Dashboard from './pages/Dashboard';
 import Inventory from './pages/Inventory';
@@ -66,8 +61,8 @@ interface NavigationItem {
   icon: any;
   roles: UserRole[];
   allowedBranchTypes?: BranchType[];
-  excludeBranchTypes?: BranchType[];
   allowedBranchIds?: string[];
+  excludeBranchTypes?: BranchType[];
 }
 
 interface NavigationGroup {
@@ -76,7 +71,7 @@ interface NavigationGroup {
 }
 
 /**
- * 輔助函數：映射資料庫欄位至前端介面 (camelCase)
+ * 核心映射函數：解決資料庫欄位命名 (snake_case vs camelCase) 的最終相容方案
  */
 const mapApplication = (a: any): ApplicationRequest => {
   if (!a) return a;
@@ -87,6 +82,16 @@ const mapApplication = (a: any): ApplicationRequest => {
     createdAt: a.created_at || a.createdat || a.createdAt,
     shippedAt: a.shipped_at || a.shippedat || a.shippedAt,
     referenceId: a.reference_id || a.referenceid || a.referenceId
+  };
+};
+
+const mapMovement = (m: any): StockMovement => {
+  if (!m) return m;
+  return {
+    ...m,
+    branchId: m.branch_id || m.branchid || m.branchId,
+    itemId: m.item_id || m.itemid || m.itemId,
+    resultQty: m.result_qty !== undefined ? m.result_qty : (m.resultQty !== undefined ? m.resultQty : m.resultqty)
   };
 };
 
@@ -233,8 +238,8 @@ const App: React.FC = () => {
       const { data: sData = [] } = await supabase.from('stocks').select('*');
       if (sData) {
         setStocks(sData.map(s => ({
-          branchId: s.branchId || s.branchid,
-          itemId: s.itemId || s.itemid,
+          branchId: s.branch_id || s.branchid || s.branchId,
+          itemId: s.item_id || s.itemid || s.itemId,
           quantity: s.quantity,
           minThreshold: s.min_threshold ?? 10,
           isThresholdEnabled: s.is_threshold_enabled ?? true
@@ -253,8 +258,8 @@ const App: React.FC = () => {
       if (distData) {
         setDistributionRecords(distData.map(d => ({
           ...d,
-          branchId: d.branchId || d.branchid,
-          itemId: d.itemId || d.itemid,
+          branchId: d.branch_id || d.branchid || d.branchId,
+          itemId: d.item_id || d.itemid || d.itemId,
           expectedDate: d.expected_date || d.expectedDate,
           accountUser: d.account_user || d.accountUser,
           accountPass: d.account_pass || d.accountPass,
@@ -263,14 +268,9 @@ const App: React.FC = () => {
         })));
       }
 
-      const { data: movData = [] } = await supabase.from('stock_movements').select('*').order('date', { ascending: false }).limit(100);
+      const { data: movData = [] } = await supabase.from('stock_movements').select('*').order('date', { ascending: false }).limit(300);
       if (movData) {
-        setMovements(movData.map(m => ({
-          ...m,
-          branchId: m.branchId || m.branchid,
-          itemId: m.itemId || m.itemid,
-          resultQty: m.result_qty || m.resultqty
-        })));
+        setMovements(movData.map(mapMovement));
       }
 
       if (isManual) addNotification("數據同步完畢", "success");
@@ -287,13 +287,10 @@ const App: React.FC = () => {
     if (!currentUser) return;
 
     const channel = supabase
-      .channel('app-realtime-engine')
+      .channel('icc-sync-engine')
       .on('postgres_changes', { event: '*', schema: 'public', table: 'applications' }, (payload) => {
         const rawApp = payload.new as any;
-        const oldApp = payload.old as any;
-
         if (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') {
-          // 重要修正：確保實時推送的單據也經過 mapApplication 處理
           const newApp = mapApplication(rawApp);
           const updateArray = (prev: ApplicationRequest[]) => {
             const exists = prev.find(a => a.id === newApp.id);
@@ -308,10 +305,8 @@ const App: React.FC = () => {
           if (payload.eventType === 'INSERT' && (currentUser.role === UserRole.MASTER || newApp.toBranchId === currentUser.branchId)) {
             addNotification(`[實時] 收到新申請單 #${newApp.id}`, "info");
           }
-          if (payload.eventType === 'UPDATE' && newApp.status === 'Shipped' && newApp.fromBranchId === currentUser.branchId) {
-            addNotification(`[實時] 單號 #${newApp.id} 總校已發貨`, "success");
-          }
         } else if (payload.eventType === 'DELETE') {
+          const oldApp = payload.old as any;
           const filterOut = (prev: ApplicationRequest[]) => prev.filter(a => a.id !== oldApp.id);
           setApplications(filterOut);
           setTqukApps(filterOut);
@@ -323,8 +318,8 @@ const App: React.FC = () => {
         if (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') {
           const record = { 
             ...newDist, 
-            branchId: newDist.branchId || newDist.branchid,
-            itemId: newDist.itemId || newDist.itemid,
+            branchId: newDist.branch_id || newDist.branchid || newDist.branchId,
+            itemId: newDist.item_id || newDist.itemid || newDist.itemId,
             expectedDate: newDist.expected_date || newDist.expectedDate,
             accountUser: newDist.account_user || newDist.accountUser,
             accountPass: newDist.account_pass || newDist.accountPass,
@@ -339,12 +334,19 @@ const App: React.FC = () => {
           setDistributionRecords(prev => prev.filter(r => r.id !== (payload.old as any).id));
         }
       })
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'stock_movements' }, (payload) => {
+        const newMov = mapMovement(payload.new);
+        setMovements(prev => {
+          if (prev.find(m => m.id === newMov.id)) return prev;
+          return [newMov, ...prev].slice(0, 300);
+        });
+      })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'stocks' }, (payload) => {
         const newStock = payload.new as any;
         if (payload.eventType === 'UPDATE' || payload.eventType === 'INSERT') {
           const mapped = {
-            branchId: newStock.branchId || newStock.branchid,
-            itemId: newStock.itemId || newStock.itemid,
+            branchId: newStock.branch_id || newStock.branchid || newStock.branchId,
+            itemId: newStock.item_id || newStock.itemid || newStock.itemId,
             quantity: newStock.quantity,
             minThreshold: newStock.min_threshold,
             isThresholdEnabled: newStock.is_threshold_enabled
@@ -418,7 +420,7 @@ const App: React.FC = () => {
 
   const recordMovement = useCallback(async (movement: Omit<StockMovement, 'id' | 'date' | 'operator'>) => {
     if (!currentUser) return;
-    const newMovement = {
+    const newMovementPayload = {
       id: `MOV-${Date.now()}-${Math.random().toString(36).substr(2, 5)}`,
       date: formatDateTime(new Date()),
       operator: currentUser.username,
@@ -429,9 +431,12 @@ const App: React.FC = () => {
       result_qty: movement.resultQty,
       note: movement.note
     };
-    setMovements(prev => [{ ...movement, id: newMovement.id, date: newMovement.date, operator: newMovement.operator } as StockMovement, ...prev]);
-    const { error } = await supabase.from('stock_movements').insert([newMovement]);
-    handleSupabaseError(error, addNotification);
+    
+    const mappedMov = mapMovement(newMovementPayload);
+    setMovements(prev => [mappedMov, ...prev].slice(0, 300));
+
+    const { error } = await supabase.from('stock_movements').insert([newMovementPayload]);
+    if (error) handleSupabaseError(error, addNotification);
   }, [currentUser, addNotification]);
 
   const updateStocksAndSync = useCallback(async (newStocks: Stock[] | ((prev: Stock[]) => Stock[])) => {
@@ -439,14 +444,16 @@ const App: React.FC = () => {
       const next = typeof newStocks === 'function' ? newStocks(prev) : newStocks;
       const syncToDB = async () => {
         const dbPayload = next.map(s => ({
-          branchId: s.branchId,
-          itemId: s.itemId,
+          branch_id: s.branchId,
+          item_id: s.itemId,
           quantity: s.quantity,
           min_threshold: s.minThreshold ?? 10,
           is_threshold_enabled: s.isThresholdEnabled ?? true
         }));
-        const { error } = await supabase.from('stocks').upsert(dbPayload);
-        handleSupabaseError(error, addNotification);
+        
+        // 此處對應 SQL 中的 UNIQUE (branch_id, item_id)
+        const { error } = await supabase.from('stocks').upsert(dbPayload, { onConflict: 'branch_id,item_id' });
+        if (error) handleSupabaseError(error, addNotification);
       };
       syncToDB();
       return next;
@@ -592,7 +599,6 @@ const App: React.FC = () => {
                 <span className="uppercase tracking-widest">{currentUser.role}</span>
               </div>
             </div>
-            {/* Mobile Menu Button */}
             <button 
               onClick={() => setIsSidebarOpen(true)}
               className="md:hidden p-3 bg-white dark:bg-dark-card rounded-2xl border dark:border-dark-border shadow-sm text-gray-600 dark:text-gray-300 active:scale-95 transition-all"
@@ -606,7 +612,7 @@ const App: React.FC = () => {
               <div className={`w-2.5 h-2.5 rounded-full ${isRealtimeActive ? 'bg-green-500 animate-pulse shadow-[0_0_8px_rgba(34,197,94,0.6)]' : 'bg-red-500'}`} />
               <span className="text-[10px] font-black uppercase tracking-widest text-gray-500">{isRealtimeActive ? '數據實時連線中' : '連線已中斷'}</span>
             </div>
-            <button onClick={() => loadData(true)} disabled={isSyncing} className={`p-2.5 rounded-xl hover:bg-gray-100 dark:hover:bg-dark-bg transition-all ${isSyncing ? 'opacity-50' : ''}`} title="手動同步數據"><RefreshCw className={`w-5 h-5 text-brand-teal ${isSyncing ? 'animate-spin' : ''}`} /></button>
+            <button onClick={() => { loadData(true); }} disabled={isSyncing} className={`p-2.5 rounded-xl hover:bg-gray-100 dark:hover:bg-dark-bg transition-all ${isSyncing ? 'opacity-50' : ''}`} title="手動同步數據"><RefreshCw className={`w-5 h-5 text-brand-teal ${isSyncing ? 'animate-spin' : ''}`} /></button>
             <button onClick={() => setIsDarkMode(!isDarkMode)} className="p-2.5 rounded-xl hover:bg-gray-100 dark:hover:bg-dark-bg transition-all">{isDarkMode ? <Sun className="w-5 h-5 text-brand-yellow" /> : <Moon className="w-5 h-5 text-brand-blue" />}</button>
             {currentUser.role === UserRole.MASTER && (
               <div className="relative" ref={branchMenuRef}>
