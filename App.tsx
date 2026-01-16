@@ -188,8 +188,13 @@ const App: React.FC = () => {
   const [notifications, setNotifications] = useState<Notification[]>([]);
   const [modalConfig, setModalConfig] = useState<ModalConfig | null>(null);
 
+  const currentBranch = useMemo(() => {
+    const targetId = (currentUser?.role === UserRole.MASTER && viewingBranchId) ? viewingBranchId : currentUser?.branchId;
+    return branches.find(b => b.id === targetId) || branches[0];
+  }, [branches, currentUser, viewingBranchId]);
+
   const pendingCounts = useMemo(() => {
-    if (!currentUser) return { applications: 0, accountApps: 0, tqukApps: 0 };
+    if (!currentUser || !currentBranch) return { applications: 0, accountApps: 0, tqukApps: 0, distributions: 0 };
     const isMainOrMaster = currentUser.role === UserRole.MASTER || currentUser.branchId === 'main';
 
     const filterFn = (a: ApplicationRequest, isTquk = false) => {
@@ -203,9 +208,10 @@ const App: React.FC = () => {
     return {
       applications: applications.filter(a => filterFn(a)).length,
       accountApps: certAccountApps.filter(a => filterFn(a)).length,
-      tqukApps: tqukApps.filter(a => filterFn(a, true)).length
+      tqukApps: tqukApps.filter(a => filterFn(a, true)).length,
+      distributions: distributionRecords.filter(r => r.branchId === currentBranch.id && r.status === 'Pending').length
     };
-  }, [applications, certAccountApps, tqukApps, currentUser]);
+  }, [applications, certAccountApps, tqukApps, distributionRecords, currentUser, currentBranch]);
 
   const addNotification = useCallback((message: string, type: Notification['type'] = 'info') => {
     const id = Math.random().toString(36).substr(2, 9);
@@ -483,11 +489,6 @@ const App: React.FC = () => {
     });
   }, [addNotification]);
 
-  const currentBranch = useMemo(() => {
-    const targetId = (currentUser?.role === UserRole.MASTER && viewingBranchId) ? viewingBranchId : currentUser?.branchId;
-    return branches.find(b => b.id === targetId) || branches[0];
-  }, [branches, currentUser, viewingBranchId]);
-
   const navGroups: NavigationGroup[] = [
     {
       category: '主要監控',
@@ -582,6 +583,7 @@ const App: React.FC = () => {
                     if (item.id === 'applications') count = pendingCounts.applications;
                     if (item.id === 'accountApps') count = pendingCounts.accountApps;
                     if (item.id === 'tqukApps') count = pendingCounts.tqukApps;
+                    if (item.id === 'distribution') count = pendingCounts.distributions;
                     return (
                       <button key={item.id} onClick={() => { setActiveTab(item.id); setIsSidebarOpen(false); }} className={`w-full flex items-center justify-between px-4 py-3 rounded-2xl transition-all font-bold text-sm ${isActive ? 'bg-brand-blue text-white shadow-lg shadow-brand-blue/20 translate-x-2' : 'text-gray-500 hover:bg-gray-100 dark:hover:bg-dark-bg/50 hover:translate-x-1'}`}>
                         <div className="flex items-center space-x-3"><Icon className="w-5 h-5" /><span>{item.name}</span></div>
