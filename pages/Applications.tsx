@@ -499,23 +499,23 @@ const Applications: React.FC<ApplicationsProps> = ({
                </div>
              )}
 
-             <div className="flex bg-gray-100/80 dark:bg-dark-bg/50 p-1 rounded-xl border dark:border-dark-border shadow-inner h-[50px] items-center">
+             <div className="flex items-center space-x-2">
                 <button 
                   onClick={() => setActiveHistoryStatus('ongoing')} 
-                  className={`px-5 py-2 rounded-lg text-[10px] font-black uppercase tracking-widest transition-all ${activeHistoryStatus === 'ongoing' ? 'bg-white dark:bg-dark-card text-brand-blue shadow-sm ring-1 ring-black/5 dark:ring-white/5' : 'text-gray-400 hover:text-gray-600 dark:hover:text-gray-300'}`}
+                  className={`px-5 py-2.5 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all hover-lift active:scale-95 ${activeHistoryStatus === 'ongoing' ? 'bg-brand-blue text-white shadow-lg shadow-brand-blue/20' : 'bg-gray-50 dark:bg-dark-bg text-gray-400 border-2 border-transparent'}`}
                 >
                   處理中
                 </button>
                 <button 
                   onClick={() => setActiveHistoryStatus('completed')} 
-                  className={`px-5 py-2 rounded-lg text-[10px] font-black uppercase tracking-widest transition-all ${activeHistoryStatus === 'completed' ? 'bg-white dark:bg-dark-card text-brand-teal shadow-sm ring-1 ring-black/5 dark:ring-white/5' : 'text-gray-400 hover:text-gray-600 dark:hover:text-gray-300'}`}
+                  className={`px-5 py-2.5 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all hover-lift active:scale-95 ${activeHistoryStatus === 'completed' ? 'bg-brand-teal text-white shadow-lg shadow-brand-teal/20' : 'bg-gray-50 dark:bg-dark-bg text-gray-400 border-2 border-transparent'}`}
                 >
                   已完成
                 </button>
              </div>
              
              {isMain && (
-               <button onClick={handleExportCSV} className="h-[50px] px-6 bg-gray-900 dark:bg-gray-100 dark:text-gray-900 text-white rounded-xl text-xs font-black hover:bg-brand-teal hover:text-white transition-all flex items-center justify-center shadow-lg active:scale-95"><Download className="w-4 h-4 mr-2" /><span>匯出</span></button>
+               <button onClick={handleExportCSV} className="h-[48px] px-6 bg-gray-900 dark:bg-gray-100 dark:text-gray-900 text-white rounded-xl text-xs font-black hover:bg-brand-teal hover:text-white transition-all flex items-center justify-center shadow-lg active:scale-95"><Download className="w-4 h-4 mr-2" /><span>匯出</span></button>
              )}
           </div>
         </div>
