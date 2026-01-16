@@ -10,7 +10,8 @@ import {
   BarChart3,
   Zap,
   ShieldCheck,
-  ClipboardList
+  ClipboardList,
+  Layers
 } from 'lucide-react';
 import { 
   BarChart, 
@@ -66,11 +67,9 @@ const Dashboard: React.FC<DashboardProps> = ({ stocks, branch, user, records, mo
   const isMaster = user.role === UserRole.MASTER;
   const isDark = document.documentElement.classList.contains('dark');
 
-  // 過濾掉非核心物資（排除證書、帳號、教材 Textbook 類別以及 Non-Stock 非監管項目）
   const currentBranchStocks = useMemo(() => {
     return stocks.filter(s => {
       const item = items.find(i => i.id === s.itemId);
-      // 核心邏輯：明確排除 'Non-Stock'
       return s.branchId === branch.id && item && !['Certificate', 'Account', 'Textbook', 'Non-Stock'].includes(item.category);
     });
   }, [stocks, branch.id, items]);
@@ -85,11 +84,9 @@ const Dashboard: React.FC<DashboardProps> = ({ stocks, branch, user, records, mo
     [currentBranchStocks]
   );
 
-  // 計算待處理事項總數
   const pendingItemsCount = useMemo(() => {
     const isMainOrMaster = user.role === UserRole.MASTER || user.branchId === 'main';
     
-    // 1. 申請單待辦
     const ongoingApps = applications.filter(a => {
       const isMine = isMainOrMaster || a.fromBranchId === user.branchId;
       if (!isMine) return false;
@@ -100,7 +97,6 @@ const Dashboard: React.FC<DashboardProps> = ({ stocks, branch, user, records, mo
       return true;
     }).length;
 
-    // 2. 待派發任務待辦
     const pendingDists = distributionRecords.filter(r => 
       r.branchId === branch.id && r.status === 'Pending'
     ).length;
@@ -157,7 +153,7 @@ const Dashboard: React.FC<DashboardProps> = ({ stocks, branch, user, records, mo
         <StatsCard title="待處理中事項" value={pendingItemsCount.toString()} icon={ClipboardList} color={pendingItemsCount > 0 ? "text-brand-pink" : "text-green-500"} bgColor={pendingItemsCount > 0 ? "bg-brand-pink" : "bg-green-500"} description="包含申請單與派發任務" trend={pendingItemsCount > 0 ? "待辦中" : "無待辦"} large />
       </div>
 
-      <div className="hidden md:block bg-white dark:bg-dark-card p-8 rounded-[3.5rem] border-2 dark:border-dark-border shadow-2xl transition-all">
+      <div className="hidden md:block bg-white dark:bg-dark-card p-8 rounded-[3.5rem] border-2 dark:border-dark-border shadow-2xl transition-all min-h-[400px]">
         <div className="flex flex-col md:flex-row md:items-center justify-between mb-12 gap-4">
           <div>
             <h3 className="text-xl font-black text-gray-900 dark:text-gray-100 flex items-center tracking-tight">
@@ -171,19 +167,30 @@ const Dashboard: React.FC<DashboardProps> = ({ stocks, branch, user, records, mo
             <span className="text-[10px] font-black text-gray-500 uppercase tracking-tighter">Real-time Monitor</span>
           </div>
         </div>
-        <div className="h-[480px] w-full">
-          <ResponsiveContainer width="100%" height="100%">
-            <BarChart data={itemChartData} barSize={42} margin={{ top: 20, right: 30, left: 30, bottom: 80 }}>
-              <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={isDark ? "#334155" : "#f1f5f9"} />
-              <XAxis dataKey="displayKey" axisLine={false} tickLine={false} tick={<CustomAxisTick />} interval={0} />
-              <YAxis axisLine={false} tickLine={false} tick={{fontSize: 12, fontWeight: 900, fill: '#94a3b8'}} />
-              <Tooltip cursor={{fill: isDark ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.02)'}} contentStyle={{ backgroundColor: isDark ? '#1e293b' : '#fff', borderRadius: '16px', border: isDark ? '2px solid #334155' : '2px solid #f1f5f9', fontWeight: 900 }} labelStyle={{ display: 'none' }} />
-              <Bar dataKey="qty" radius={[14, 14, 0, 0]}>
-                {itemChartData.map((entry, index) => <Cell key={`cell-${index}`} fill={entry.isSpacer ? 'transparent' : COLORS[entry.barColorIndex % COLORS.length]} fillOpacity={0.9} />)}
-              </Bar>
-            </BarChart>
-          </ResponsiveContainer>
-        </div>
+
+        {itemChartData.length > 0 ? (
+          <div className="h-[480px] w-full">
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart data={itemChartData} barSize={42} margin={{ top: 20, right: 30, left: 30, bottom: 80 }}>
+                <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={isDark ? "#334155" : "#f1f5f9"} />
+                <XAxis dataKey="displayKey" axisLine={false} tickLine={false} tick={<CustomAxisTick />} interval={0} />
+                <YAxis axisLine={false} tickLine={false} tick={{fontSize: 12, fontWeight: 900, fill: '#94a3b8'}} />
+                <Tooltip cursor={{fill: isDark ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.02)'}} contentStyle={{ backgroundColor: isDark ? '#1e293b' : '#fff', borderRadius: '16px', border: isDark ? '2px solid #334155' : '2px solid #f1f5f9', fontWeight: 900 }} labelStyle={{ display: 'none' }} />
+                <Bar dataKey="qty" radius={[14, 14, 0, 0]}>
+                  {itemChartData.map((entry, index) => <Cell key={`cell-${index}`} fill={entry.isSpacer ? 'transparent' : COLORS[entry.barColorIndex % COLORS.length]} fillOpacity={0.9} />)}
+                </Bar>
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
+        ) : (
+          <div className="h-[400px] flex flex-col items-center justify-center text-gray-300 space-y-4">
+             <Layers className="w-20 h-20 opacity-10 animate-bounce" />
+             <div className="text-center">
+                <p className="font-black text-sm uppercase tracking-widest italic mb-2">該校區目前暫無物資分配數據</p>
+                <p className="text-[10px] font-bold text-gray-400 uppercase tracking-[0.2em]">請確認已完成分校初始化或已有物資入庫</p>
+             </div>
+          </div>
+        )}
       </div>
     </div>
   );

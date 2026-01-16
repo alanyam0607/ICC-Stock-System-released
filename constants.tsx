@@ -10,6 +10,7 @@ export const BRANCHES: Branch[] = [
   { id: 'kowloon-bay', name: '九龍灣分校', type: BranchType.BRANCH },
   { id: 'causeway-bay', name: '銅鑼灣分校', type: BranchType.BRANCH },
   { id: 'shek-mun', name: '石門分校', type: BranchType.BRANCH },
+  { id: 'creation-kids-land', name: 'Creation Kids Land', type: BranchType.BRANCH },
 ];
 
 export const ITEMS: InventoryItem[] = [

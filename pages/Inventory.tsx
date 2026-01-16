@@ -1,4 +1,3 @@
-
 import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { 
   Search, 
@@ -11,7 +10,7 @@ import {
   Bell,
   BellOff,
   Download,
-  Filter,
+  Filter, 
   ChevronDown,
   Plus,
   Minus,
@@ -165,18 +164,35 @@ const Inventory: React.FC<InventoryProps> = ({
       onConfirm: (password: string) => {
         if (password === user.password) {
           setStocks(prev => {
-            const next = prev.map(s => {
-              if (s.branchId === branch.id && tempValues[s.itemId] !== undefined) {
-                const newQty = tempValues[s.itemId];
-                if (newQty !== s.quantity) {
+            const next = [...prev];
+            // 遍歷所有輸入的暫存值，確保即使新分校沒有該行紀錄也能正確處理
+            Object.entries(tempValues).forEach(([itemId, newQty]) => {
+              const stockIdx = next.findIndex(s => s.branchId === branch.id && s.itemId === itemId);
+              
+              if (stockIdx !== -1) {
+                const oldQty = next[stockIdx].quantity;
+                if (newQty !== oldQty) {
+                  // Fix: Explicitly cast newQty to number to avoid "The left-hand side of an arithmetic operation must be of type 'any', 'number', 'bigint' or an enum type."
                   recordMovement({
-                    branchId: branch.id, itemId: s.itemId, type: 'Stocktake',
-                    change: newQty - s.quantity, resultQty: newQty, note: isMaster ? "校長直接修訂" : "批量初始化"
+                    branchId: branch.id, itemId, type: 'Stocktake',
+                    change: (newQty as number) - oldQty, resultQty: newQty as number, note: isMaster ? "校長直接修訂" : "批量初始化"
                   });
+                  next[stockIdx] = { ...next[stockIdx], quantity: newQty as number };
                 }
-                return { ...s, quantity: newQty };
+              } else {
+                // 如果是全新分校尚未有該品項紀錄
+                recordMovement({
+                  branchId: branch.id, itemId, type: 'Stocktake',
+                  change: newQty as number, resultQty: newQty as number, note: "新分校初始化入庫"
+                });
+                next.push({
+                  branchId: branch.id,
+                  itemId,
+                  quantity: newQty as number,
+                  minThreshold: 10,
+                  isThresholdEnabled: true
+                });
               }
-              return s;
             });
             return next;
           });
@@ -191,15 +207,22 @@ const Inventory: React.FC<InventoryProps> = ({
 
   const handleThresholdSubmit = () => {
     setStocks(prev => {
-      const next = prev.map(s => {
-        if (s.branchId === branch.id && tempValues[s.itemId] !== undefined) {
-          return { 
-            ...s, 
-            minThreshold: tempValues[s.itemId],
-            isThresholdEnabled: tempEnabled[s.itemId] ?? true
-          };
+      const next = [...prev];
+      Object.entries(tempValues).forEach(([itemId, threshold]) => {
+        const stockIdx = next.findIndex(s => s.branchId === branch.id && s.itemId === itemId);
+        const isEnabled = tempEnabled[itemId] ?? true;
+
+        if (stockIdx !== -1) {
+          next[stockIdx] = { ...next[stockIdx], minThreshold: threshold as number, isThresholdEnabled: isEnabled };
+        } else {
+          next.push({
+            branchId: branch.id,
+            itemId,
+            quantity: 0,
+            minThreshold: threshold as number,
+            isThresholdEnabled: isEnabled
+          });
         }
-        return s;
       });
       return next;
     });

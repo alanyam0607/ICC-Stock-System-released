@@ -25,7 +25,8 @@ import {
   AlertCircle,
   Layers,
   FileCheck,
-  LayoutGrid
+  LayoutGrid,
+  ClipboardList
 } from 'lucide-react';
 import { Stock, Branch, User, ApplicationRequest, InventoryItem, ApplicationItem, UserRole, DistributionRecord } from '../types';
 import { CustomSelect, CustomDatePicker } from '../components/UI';
@@ -63,7 +64,7 @@ const AccountApps: React.FC<AccountAppsProps> = ({
 }) => {
   const [activeSubTab, setActiveSubTab] = useState<'Certificate' | 'Account'>('Certificate');
   const [selectedBranchFilter, setSelectedBranchFilter] = useState('All');
-  const [activeHistoryStatus, setActiveHistoryStatus] = useState<'ongoing' | 'completed'>('ongoing');
+  const [activeHistoryStatus, setActiveHistoryStatus] = useState<'ongoing' | 'pending_shipment' | 'completed'>('ongoing');
   
   const [selectedItemId, setSelectedItemId] = useState('');
   const [studentName, setStudentName] = useState('');
@@ -331,8 +332,10 @@ const AccountApps: React.FC<AccountAppsProps> = ({
 
   const displayApps = useMemo(() => {
     return filteredApps.filter(app => {
-      const isDone = ['Shipped', 'Confirmed', 'Completed'].includes(app.status);
-      return activeHistoryStatus === 'completed' ? isDone : !isDone;
+      if (activeHistoryStatus === 'ongoing') return ['Pending', 'Pending Payment'].includes(app.status);
+      if (activeHistoryStatus === 'pending_shipment') return app.status === 'Partially Confirmed';
+      if (activeHistoryStatus === 'completed') return ['Shipped', 'Confirmed', 'Completed'].includes(app.status);
+      return false;
     });
   }, [filteredApps, activeHistoryStatus]);
 
@@ -340,7 +343,7 @@ const AccountApps: React.FC<AccountAppsProps> = ({
     switch (status) {
       case 'Pending': return '待核准';
       case 'Pending Payment': return '待付款';
-      case 'Partially Confirmed': return '已付款';
+      case 'Partially Confirmed': return '待發送';
       case 'Shipped': return '已發送';
       case 'Confirmed': return '已接收';
       case 'Completed': return '已結案';
@@ -350,10 +353,10 @@ const AccountApps: React.FC<AccountAppsProps> = ({
 
   const getStatusStyle = (status: string) => {
     switch (status) {
-      case 'Pending': return 'bg-brand-yellow/10 text-brand-yellow';
+      case 'Pending': return 'bg-brand-blue/10 text-brand-blue';
       case 'Pending Payment': return 'bg-brand-pink/10 text-brand-pink';
-      case 'Partially Confirmed': return 'bg-brand-teal/10 text-brand-teal';
-      case 'Shipped': return 'bg-brand-blue/10 text-brand-blue';
+      case 'Partially Confirmed': return 'bg-brand-yellow/10 text-brand-yellow';
+      case 'Shipped': return 'bg-brand-teal/10 text-brand-teal';
       case 'Completed': case 'Confirmed': return 'bg-brand-teal/10 text-brand-teal';
       default: return 'bg-gray-100 text-gray-400';
     }
@@ -443,7 +446,7 @@ const AccountApps: React.FC<AccountAppsProps> = ({
         <div className="flex flex-col md:flex-row md:items-center justify-between mb-8 gap-6">
           <h2 className="text-lg font-black text-gray-900 dark:text-gray-100 flex items-center space-x-3 tracking-tight">
             <CheckCircle className={`w-6 h-6 ${activeSubTab === 'Certificate' ? 'text-brand-pink' : 'text-brand-blue'}`} />
-            <span>{activeSubTab === 'Certificate' ? '證書' : '帳戶'}處理進度</span>
+            <span>進度與發送管理</span>
           </h2>
           <div className="flex flex-wrap items-center gap-4">
              {isMain && (
@@ -457,18 +460,24 @@ const AccountApps: React.FC<AccountAppsProps> = ({
                </div>
              )}
              
-             <div className="flex items-center space-x-2">
+             <div className="flex items-center bg-gray-100 dark:bg-dark-bg p-1.5 rounded-2xl">
                 <button 
                   onClick={() => setActiveHistoryStatus('ongoing')} 
-                  className={`px-5 py-2.5 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all hover-lift active:scale-95 ${activeHistoryStatus === 'ongoing' ? `bg-${themeColor} text-white shadow-lg shadow-${themeColor}/20` : 'bg-gray-50 dark:bg-dark-bg text-gray-400 border-2 border-transparent'}`}
+                  className={`px-5 py-2.5 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all ${activeHistoryStatus === 'ongoing' ? 'bg-white dark:bg-dark-card text-brand-blue shadow-md' : 'text-gray-400'}`}
                 >
                   處理中
                 </button>
                 <button 
-                  onClick={() => setActiveHistoryStatus('completed')} 
-                  className={`px-5 py-2.5 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all hover-lift active:scale-95 ${activeHistoryStatus === 'completed' ? 'bg-brand-teal text-white shadow-lg shadow-brand-teal/20' : 'bg-gray-50 dark:bg-dark-bg text-gray-400 border-2 border-transparent'}`}
+                  onClick={() => setActiveHistoryStatus('pending_shipment')} 
+                  className={`px-5 py-2.5 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all ${activeHistoryStatus === 'pending_shipment' ? 'bg-white dark:bg-dark-card text-brand-yellow shadow-md' : 'text-gray-400'}`}
                 >
-                  已完成
+                  待發送
+                </button>
+                <button 
+                  onClick={() => setActiveHistoryStatus('completed')} 
+                  className={`px-5 py-2.5 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all ${activeHistoryStatus === 'completed' ? 'bg-white dark:bg-dark-card text-brand-teal shadow-md' : 'text-gray-400'}`}
+                >
+                  已發送
                 </button>
              </div>
 
@@ -519,8 +528,8 @@ const AccountApps: React.FC<AccountAppsProps> = ({
                     </button>
                   )}
                   {isMain && app.status === 'Partially Confirmed' && (
-                    <button onClick={() => handleShip(app.id)} className="px-5 py-2 bg-brand-teal text-white rounded-lg text-xs font-black shadow-md flex items-center space-x-2 hover:brightness-110 transition-all active:scale-95">
-                      <Send className="w-3.5 h-3.5" />
+                    <button onClick={() => handleShip(app.id)} className="px-5 py-2 bg-brand-teal text-white rounded-lg text-xs font-black shadow-md flex items-center space-x-2 hover:brightness-110 transition-all flex items-center justify-center min-w-[120px]">
+                      <Send className="w-3.5 h-3.5 mr-2" />
                       <span>發送憑證/帳戶</span>
                     </button>
                   )}
@@ -584,7 +593,12 @@ const AccountApps: React.FC<AccountAppsProps> = ({
               </div>
             </div>
           ))}
-          {displayApps.length === 0 && <div className="py-24 text-center text-gray-300 italic font-black text-sm uppercase tracking-widest border-2 border-dashed border-gray-100 rounded-[2rem]">目前暫無申請紀錄</div>}
+          {displayApps.length === 0 && (
+            <div className="py-24 text-center border-2 border-dashed border-gray-100 dark:border-dark-border rounded-[3rem] flex flex-col items-center justify-center text-gray-300">
+               <ClipboardList className="w-12 h-12 mb-3 opacity-20" />
+               <p className="italic font-black text-sm uppercase tracking-widest">目前該分類下暫無紀錄</p>
+            </div>
+          )}
         </div>
       </div>
     </div>

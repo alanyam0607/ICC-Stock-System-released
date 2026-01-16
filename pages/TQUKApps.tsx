@@ -378,8 +378,8 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
           {/* 左側：設立官方考試日期 (佔 5 格) */}
           <div className="lg:col-span-5 bg-white dark:bg-dark-card p-6 md:p-8 rounded-[2.5rem] border-2 border-brand-teal/20 shadow-xl flex flex-col space-y-6">
              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                <div className="flex items-center space-x-3">
-                   <div className="p-2.5 bg-brand-teal/10 rounded-xl text-brand-teal shadow-inner shrink-0">
+                <div className="flex items-center space-x-3 shrink-0">
+                   <div className="p-2.5 bg-brand-teal/10 rounded-xl text-brand-teal shadow-inner">
                       <CalendarDays className="w-5 h-5" />
                    </div>
                    <h3 className="text-sm font-black text-gray-900 dark:text-gray-100 uppercase tracking-widest leading-none">官方考試日期</h3>

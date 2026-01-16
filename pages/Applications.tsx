@@ -21,7 +21,8 @@ import {
   Edit3,
   X,
   Layers,
-  CreditCard
+  CreditCard,
+  Package
 } from 'lucide-react';
 import { Stock, Branch, User, ApplicationRequest, InventoryItem, UserRole, ApplicationItem, StockMovement } from '../types';
 import { BRANCHES } from '../constants';
@@ -87,7 +88,7 @@ const Applications: React.FC<ApplicationsProps> = ({
   const [confirmQty, setConfirmQty] = useState<Record<string, Record<string, number>>>({});
   const [refInput, setRefInput] = useState<Record<string, string>>({});
   
-  const [activeHistoryStatus, setActiveHistoryStatus] = useState<'ongoing' | 'completed'>('ongoing');
+  const [activeHistoryStatus, setActiveHistoryStatus] = useState<'ongoing' | 'pending_shipment' | 'completed'>('ongoing');
   const [selectedBranchFilter, setSelectedBranchFilter] = useState('All');
 
   const isMaster = user.role === UserRole.MASTER;
@@ -371,7 +372,7 @@ const Applications: React.FC<ApplicationsProps> = ({
       const branchName = branches.find(b => b.id === app.fromBranchId)?.name || "未知";
       let statusLabel = '待處理';
       if (app.status === 'Pending Payment') statusLabel = '待付款';
-      else if (app.status === 'Partially Confirmed') statusLabel = '已核准/待發貨';
+      else if (app.status === 'Partially Confirmed') statusLabel = '待發貨';
       else if (app.status === 'Shipped') statusLabel = '已發貨';
       
       return app.items.map(item => {
@@ -405,16 +406,19 @@ const Applications: React.FC<ApplicationsProps> = ({
   }, [applications, isMain, branch.id, selectedBranchFilter]);
 
   const displayApps = useMemo(() => {
-    return filteredApps.filter(app => 
-      activeHistoryStatus === 'completed' ? app.status === 'Shipped' : app.status !== 'Shipped'
-    );
+    return filteredApps.filter(app => {
+      if (activeHistoryStatus === 'ongoing') return ['Pending', 'Pending Payment'].includes(app.status);
+      if (activeHistoryStatus === 'pending_shipment') return app.status === 'Partially Confirmed';
+      if (activeHistoryStatus === 'completed') return ['Shipped', 'Completed'].includes(app.status);
+      return false;
+    });
   }, [filteredApps, activeHistoryStatus]);
 
   const getStatusLabel = (status: string) => {
     switch (status) {
       case 'Pending': return '待處理';
       case 'Pending Payment': return '待付款';
-      case 'Partially Confirmed': return '已付款';
+      case 'Partially Confirmed': return '待發貨';
       case 'Shipped': return '已發貨';
       default: return status;
     }
@@ -422,9 +426,9 @@ const Applications: React.FC<ApplicationsProps> = ({
 
   const getStatusStyle = (status: string) => {
     switch (status) {
-      case 'Pending': return 'bg-brand-yellow/10 text-brand-yellow';
+      case 'Pending': return 'bg-brand-blue/10 text-brand-blue';
       case 'Pending Payment': return 'bg-brand-pink/10 text-brand-pink';
-      case 'Partially Confirmed': return 'bg-brand-teal/10 text-brand-teal';
+      case 'Partially Confirmed': return 'bg-brand-yellow/10 text-brand-yellow';
       case 'Shipped': return 'bg-brand-teal/10 text-brand-teal';
       default: return 'bg-gray-100 text-gray-400';
     }
@@ -484,7 +488,7 @@ const Applications: React.FC<ApplicationsProps> = ({
         <div className="flex flex-col md:flex-row md:items-center justify-between mb-8 gap-6">
           <h2 className="text-lg font-black text-gray-900 dark:text-gray-100 flex items-center space-x-3 tracking-tight">
             <Truck className="w-6 h-6 text-brand-teal" />
-            <span>歷史紀錄追蹤</span>
+            <span>進度與紀錄追蹤</span>
           </h2>
           
           <div className="flex flex-wrap items-center gap-4">
@@ -499,16 +503,22 @@ const Applications: React.FC<ApplicationsProps> = ({
                </div>
              )}
 
-             <div className="flex items-center space-x-2">
+             <div className="flex items-center bg-gray-100 dark:bg-dark-bg p-1.5 rounded-2xl">
                 <button 
                   onClick={() => setActiveHistoryStatus('ongoing')} 
-                  className={`px-5 py-2.5 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all hover-lift active:scale-95 ${activeHistoryStatus === 'ongoing' ? 'bg-brand-blue text-white shadow-lg shadow-brand-blue/20' : 'bg-gray-50 dark:bg-dark-bg text-gray-400 border-2 border-transparent'}`}
+                  className={`px-5 py-2.5 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all ${activeHistoryStatus === 'ongoing' ? 'bg-white dark:bg-dark-card text-brand-blue shadow-md' : 'text-gray-400'}`}
                 >
-                  處理中
+                  正在處理
+                </button>
+                <button 
+                  onClick={() => setActiveHistoryStatus('pending_shipment')} 
+                  className={`px-5 py-2.5 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all ${activeHistoryStatus === 'pending_shipment' ? 'bg-white dark:bg-dark-card text-brand-yellow shadow-md' : 'text-gray-400'}`}
+                >
+                  待發貨
                 </button>
                 <button 
                   onClick={() => setActiveHistoryStatus('completed')} 
-                  className={`px-5 py-2.5 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all hover-lift active:scale-95 ${activeHistoryStatus === 'completed' ? 'bg-brand-teal text-white shadow-lg shadow-brand-teal/20' : 'bg-gray-50 dark:bg-dark-bg text-gray-400 border-2 border-transparent'}`}
+                  className={`px-5 py-2.5 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all ${activeHistoryStatus === 'completed' ? 'bg-white dark:bg-dark-card text-brand-teal shadow-md' : 'text-gray-400'}`}
                 >
                   已完成
                 </button>
@@ -600,7 +610,12 @@ const Applications: React.FC<ApplicationsProps> = ({
               </div>
             </div>
           ))}
-          {displayApps.length === 0 && <div className="py-24 text-center text-gray-300 italic font-black text-sm uppercase tracking-widest border-2 border-dashed border-gray-100 dark:border-dark-border rounded-[2.8rem]">目前暫無申請紀錄</div>}
+          {displayApps.length === 0 && (
+            <div className="py-24 text-center border-2 border-dashed border-gray-100 dark:border-dark-border rounded-[2.8rem] flex flex-col items-center justify-center text-gray-300">
+               <Package className="w-12 h-12 mb-3 opacity-20" />
+               <p className="italic font-black text-sm uppercase tracking-widest">目前該分類下暫無紀錄</p>
+            </div>
+          )}
         </div>
       </div>
     </div>

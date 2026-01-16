@@ -14,9 +14,10 @@ import {
   Hash,
   Search,
   Users as UsersIcon,
-  ChevronRight
+  ChevronRight,
+  RefreshCw
 } from 'lucide-react';
-import { User, UserRole, Branch, BranchType } from '../types';
+import { User, UserRole, Branch, BranchType, InventoryItem } from '../types';
 import { supabase, handleSupabaseError } from '../supabase';
 
 interface UserManagementProps {
@@ -26,17 +27,18 @@ interface UserManagementProps {
   branches: Branch[];
   setBranches: React.Dispatch<React.SetStateAction<Branch[]>>;
   branch: Branch;
+  items: InventoryItem[];
   notify: (msg: string, type?: 'success' | 'error' | 'info') => void;
   showModal: (config: any) => void;
 }
 
-const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, branches, setBranches, branch, notify, showModal }) => {
+const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, branches, setBranches, branch, items, notify, showModal }) => {
   const [activeTab, setActiveTab] = useState<'users' | 'branches'>('users');
   const [searchTerm, setSearchTerm] = useState('');
+  const [isProcessing, setIsProcessing] = useState(false);
 
   const isMaster = user.role === UserRole.MASTER;
 
-  // 根據角色過濾與分組用戶
   const groupedUsers = useMemo(() => {
     const filtered = users.filter(u => 
       u.username.toLowerCase().includes(searchTerm.toLowerCase())
@@ -64,23 +66,15 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
       { value: UserRole.ADMIN, label: '管理員 (Admin)' }
     ];
 
-    // Master 權限：可以新增另一個 Master
     if (isMaster) {
       roleOptions.push({ value: UserRole.MASTER, label: '校長 (Master)' });
     }
 
     const fields: any[] = [
       { id: 'username', label: '用戶名稱', type: 'text', placeholder: '輸入名稱' },
-      { 
-        id: 'role', 
-        label: '身份組權限', 
-        type: 'select', 
-        placeholder: '選擇身份',
-        options: roleOptions
-      }
+      { id: 'role', label: '身份組權限', type: 'select', placeholder: '選擇身份', options: roleOptions }
     ];
 
-    // 如果是 Master，允許選擇分校，而不僅限於目前視角的分校
     if (isMaster) {
       fields.push({
         id: 'targetBranchId',
@@ -98,11 +92,10 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
         : `請設定新成員資訊（將加入到「${branch.name}」）：`,
       fields: fields,
       confirmLabel: '確認創建',
-      onConfirm: (vals: Record<string, string>) => {
+      onConfirm: async (vals: Record<string, string>) => {
         const { username, role, targetBranchId } = vals;
         if (!username?.trim() || !role) { notify("資料不完整", "error"); return; }
         
-        // 確定最終的 branchId
         const finalBranchId = isMaster ? (targetBranchId || branch.id) : branch.id;
         const targetBranchName = branches.find(b => b.id === finalBranchId)?.name || "未知校區";
 
@@ -114,14 +107,11 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
           branchId: finalBranchId 
         };
 
-        const persistUser = async () => {
-          const { error } = await supabase.from('users').insert([newUser]);
-          if (!handleSupabaseError(error, notify)) {
-            setUsers(prev => [...prev, newUser]);
-            notify(`成員「${username}」已成功加入 ${targetBranchName}。`, "success");
-          }
-        };
-        persistUser();
+        const { error } = await supabase.from('users').insert([newUser]);
+        if (!handleSupabaseError(error, notify)) {
+          setUsers(prev => [...prev, newUser]);
+          notify(`成員「${username}」已成功加入 ${targetBranchName}。`, "success");
+        }
       }
     });
   };
@@ -155,22 +145,75 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
 
   const handleAddBranch = () => {
     showModal({
-      title: "新增分校",
-      message: "請輸入新分校的全稱：",
+      title: "新增加盟分校",
+      message: "請輸入新分校的全稱（系統將自動為其初始化庫存數據以便顯示儀表板）：",
       inputType: 'text',
-      confirmLabel: '確認新增',
-      onConfirm: (name: string) => {
-        if (!name?.trim()) return;
+      confirmLabel: '確認新增並初始化',
+      onConfirm: async (name: string) => {
+        if (!name?.trim() || isProcessing) return;
+        setIsProcessing(true);
         const newId = name.toLowerCase().replace(/\s+/g, '-');
         const newBranch: Branch = { id: newId, name: name.trim(), type: BranchType.BRANCH };
-        const persistBranch = async () => {
-          const { error } = await supabase.from('branches').insert([newBranch]);
-          if (!handleSupabaseError(error, notify)) {
-            setBranches(prev => [...prev, newBranch]);
-            notify(`分校 ${name} 已成功加入網絡。`, "success");
+        
+        try {
+          // 1. 建立分校紀錄
+          const { error: bError } = await supabase.from('branches').insert([newBranch]);
+          if (bError) throw bError;
+
+          // 2. 自動初始化該分校的所有物資庫存 (設為 0)
+          const initialStocks = items.map(item => ({
+            branch_id: newBranch.id,
+            item_id: item.id,
+            quantity: 0,
+            min_threshold: 10,
+            is_threshold_enabled: true
+          }));
+
+          if (initialStocks.length > 0) {
+            const { error: sError } = await supabase.from('stocks').insert(initialStocks);
+            if (sError) console.warn("Stock initialization warning:", sError);
           }
-        };
-        persistBranch();
+
+          setBranches(prev => [...prev, newBranch]);
+          notify(`分校 ${name} 已加入網絡並完成數據初始化。`, "success");
+        } catch (err: any) {
+          handleSupabaseError(err, notify);
+        } finally {
+          setIsProcessing(false);
+        }
+      }
+    });
+  };
+
+  const handleDeleteBranch = (targetBranch: Branch) => {
+    if (!isMaster) return;
+    
+    // 保護核心校區
+    if (targetBranch.id === 'main' || targetBranch.id === 'kwai-chung') {
+      notify("無法刪除系統核心校區", "error");
+      return;
+    }
+
+    showModal({
+      title: "徹底刪除校區確認",
+      message: `您確定要移除「${targetBranch.name}」嗎？\n這將導致該分校所有相關成員、庫存及紀錄可能無法正常存取（取決於資料庫約束）。請確保已完成數據備份。`,
+      confirmLabel: "確認刪除",
+      onConfirm: async () => {
+        setIsProcessing(true);
+        try {
+          // 先嘗試刪除與該分校相關的 stocks 以減少外鍵衝突
+          await supabase.from('stocks').delete().eq('branch_id', targetBranch.id);
+          
+          const { error } = await supabase.from('branches').delete().eq('id', targetBranch.id);
+          if (!handleSupabaseError(error, notify)) {
+            setBranches(prev => prev.filter(b => b.id !== targetBranch.id));
+            notify(`分校 ${targetBranch.name} 已從網絡中移除。`, "info");
+          }
+        } catch (err: any) {
+          handleSupabaseError(err, notify);
+        } finally {
+          setIsProcessing(false);
+        }
       }
     });
   };
@@ -313,7 +356,10 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
                 <h3 className="text-xl font-black leading-none tracking-tight">校區網絡設置</h3>
                 <p className="text-[10px] opacity-60 font-black uppercase tracking-[0.2em] mt-3">連線校區總數：{branches.length}</p>
               </div>
-              <button onClick={handleAddBranch} className="px-6 py-4 bg-brand-teal text-white rounded-2xl text-xs font-black hover:scale-105 transition-all flex items-center shadow-lg active:scale-95"><PlusCircle className="w-5 h-5 mr-3" />新增加盟校區</button>
+              <button onClick={handleAddBranch} disabled={isProcessing} className="px-6 py-4 bg-brand-teal text-white rounded-2xl text-xs font-black hover:scale-105 transition-all flex items-center shadow-lg active:scale-95 disabled:opacity-50">
+                {isProcessing ? <RefreshCw className="w-5 h-5 mr-3 animate-spin" /> : <PlusCircle className="w-5 h-5 mr-3" />}
+                新增加盟校區
+              </button>
             </div>
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
               {branches.map(b => (
@@ -329,8 +375,19 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
                       </p>
                     </div>
                   </div>
-                  <div className="px-3 py-1 rounded-xl bg-gray-50 dark:bg-dark-bg text-[9px] font-black uppercase text-gray-400 tracking-widest border dark:border-dark-border group-hover:bg-brand-teal group-hover:text-white group-hover:border-brand-teal transition-all">
-                    {b.type}
+                  <div className="flex items-center space-x-2">
+                    <div className="px-3 py-1 rounded-xl bg-gray-50 dark:bg-dark-bg text-[9px] font-black uppercase text-gray-400 tracking-widest border dark:border-dark-border group-hover:bg-brand-teal group-hover:text-white group-hover:border-brand-teal transition-all">
+                      {b.type}
+                    </div>
+                    {isMaster && b.id !== 'main' && b.id !== 'kwai-chung' && (
+                      <button 
+                        onClick={() => handleDeleteBranch(b)}
+                        className="p-2 text-gray-300 hover:text-red-500 transition-colors"
+                        title="刪除此分校"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    )}
                   </div>
                 </div>
               ))}
