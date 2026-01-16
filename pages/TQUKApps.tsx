@@ -14,7 +14,9 @@ import {
   Layers,
   Archive,
   ChevronDown,
-  Download
+  Download,
+  FileBadge,
+  CalendarCheck
 } from 'lucide-react';
 import { Branch, User, ApplicationRequest, ApplicationItem, UserRole } from '../types';
 import { CustomSelect, CustomDatePicker } from '../components/UI';
@@ -62,6 +64,9 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
   const [dob, setDob] = useState('');
   const [selectedCourse, setSelectedCourse] = useState(TQUK_COURSES[0]);
   const [requestBasket, setRequestBasket] = useState<ApplicationItem[]>([]);
+
+  // Master 處理用的暫存輸入
+  const [mainInputs, setMainInputs] = useState<Record<string, Record<number, { date: string, sn: string }>>>({});
   
   const isMain = branch.id === 'main';
   const isMaster = user.role === UserRole.MASTER;
@@ -127,15 +132,34 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
   };
 
   const handleConfirmApp = async (appId: string) => {
+    const app = applications.find(a => a.id === appId);
+    if (!app) return;
+
+    const inputs = mainInputs[appId] || {};
+    const updatedItems = app.items.map((item, idx) => ({
+      ...item,
+      expectedCompletionDate: inputs[idx]?.date || '',
+      certificateNumber: inputs[idx]?.sn || ''
+    }));
+
     showModal({
       title: "確認登記程序完成",
-      message: "點擊確認後，此批次學員的 TQUK 登記狀態將標記為「登記完成」。",
-      confirmLabel: "確認登記完成",
+      message: "點擊確認後，將儲存「預計完成日期」與「證書編號」，並將此批次狀態標記為「登記完成」。",
+      confirmLabel: "儲存並完成登記",
       onConfirm: async () => {
-        const { error } = await supabase.from('applications').update({ status: 'Completed' }).eq('id', appId);
+        const { error } = await supabase.from('applications').update({ 
+          status: 'Completed',
+          items: updatedItems 
+        }).eq('id', appId);
+
         if (!handleSupabaseError(error, notify)) {
-          setApplications(prev => prev.map(a => a.id === appId ? { ...a, status: 'Completed' } : a));
+          setApplications(prev => prev.map(a => a.id === appId ? { ...a, status: 'Completed', items: updatedItems } : a));
           notify("學員登記已標記為登記完成", "success");
+          setMainInputs(prev => {
+            const next = {...prev};
+            delete next[appId];
+            return next;
+          });
         }
       }
     });
@@ -159,7 +183,7 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
 
   const handleExportCSV = () => {
     if (displayApps.length === 0) return;
-    const headers = ["提交日期", "單號", "分校", "中文姓名", "英文姓氏", "英文名字", "生日 (DOB)", "課程名稱", "狀態"];
+    const headers = ["提交日期", "單號", "分校", "中文姓名", "英文姓氏", "英文名字", "生日 (DOB)", "課程名稱", "預計完成日期", "證書編號", "狀態"];
     const rows = displayApps.flatMap(app => {
       const branchName = branches.find(b => b.id === app.fromBranchId)?.name || "未知";
       return app.items.map(item => [
@@ -171,6 +195,8 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
         item.enFirstName,
         item.dob,
         item.courseName,
+        item.expectedCompletionDate || "",
+        item.certificateNumber || "",
         app.status === 'Completed' ? "登記完成" : "總校登記中"
       ].map(val => `"${val}"`).join(","));
     });
@@ -244,7 +270,7 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
           </div>
 
           <div className="lg:col-span-7 bg-gray-50/50 dark:bg-dark-bg/20 p-8 rounded-[3rem] border-2 border-dashed border-gray-200 dark:border-dark-border flex flex-col min-h-[400px] shadow-inner">
-            <h3 className="text-xs font-black text-gray-900 dark:text-gray-100 mb-6 flex items-center space-x-2 tracking-widest uppercase">
+            <h3 className="text-xs font-black text-gray-900 dark:text-gray-100 mb-6 flex items-center space-x-2.5 uppercase tracking-widest">
                <Layers className="w-4 h-4 text-brand-pink" />
                <span>待提交列表 ({requestBasket.length})</span>
             </h3>
@@ -290,17 +316,18 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
             <CheckCircle className={`w-6 h-6 text-brand-teal` } />
             <span>課程登記進度追蹤</span>
           </h2>
-          <div className="flex flex-wrap items-center gap-3">
+          <div className="flex flex-wrap items-center gap-4">
              {isMain && (
-               <div className="relative min-w-[160px]">
-                 <Filter className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-gray-400" />
-                 <select className="w-full pl-9 pr-3 py-2 bg-gray-50 dark:bg-dark-bg border dark:border-dark-border rounded-xl text-[10px] font-black uppercase tracking-widest outline-none appearance-none" value={selectedBranchFilter} onChange={(e) => setSelectedBranchFilter(e.target.value)}>
-                   <option value="All">所有分校</option>
-                   {branches.map(b => <option key={b.id} value={b.id}>{b.name}</option>)}
-                 </select>
+               <div className="min-w-[200px]">
+                 <CustomSelect 
+                    placeholder="篩選分校"
+                    options={[{ value: 'All', label: '所有分校' }, ...branches.map(b => ({ value: b.id, label: b.name }))]}
+                    value={selectedBranchFilter}
+                    onChange={setSelectedBranchFilter}
+                 />
                </div>
              )}
-             <div className="flex bg-gray-100/80 dark:bg-dark-bg/50 p-1 rounded-xl border dark:border-dark-border shadow-inner">
+             <div className="flex bg-gray-100/80 dark:bg-dark-bg/50 p-1 rounded-xl border dark:border-dark-border shadow-inner h-[50px] items-center">
                 <button 
                   onClick={() => setActiveHistoryStatus('ongoing')} 
                   className={`px-5 py-2 rounded-lg text-[10px] font-black uppercase tracking-widest transition-all ${activeHistoryStatus === 'ongoing' ? 'bg-white dark:bg-dark-card text-brand-blue shadow-sm ring-1 ring-black/5 dark:ring-white/5' : 'text-gray-400 hover:text-gray-600 dark:hover:text-gray-300'}`}
@@ -314,7 +341,7 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
                   登記完成
                 </button>
              </div>
-             <button onClick={handleExportCSV} className="px-5 py-2.5 bg-gray-900 dark:bg-gray-100 dark:text-gray-900 text-white rounded-xl text-xs font-black hover:bg-brand-teal hover:text-white transition-all flex items-center justify-center shadow-lg active:scale-95 uppercase tracking-widest">
+             <button onClick={handleExportCSV} className="h-[50px] px-6 bg-gray-900 dark:bg-gray-100 dark:text-gray-900 text-white rounded-xl text-xs font-black hover:bg-brand-teal hover:text-white transition-all flex items-center justify-center shadow-lg active:scale-95 uppercase tracking-widest">
                <Download className="w-4 h-4 mr-2" />
                <span>匯出</span>
              </button>
@@ -366,7 +393,7 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
                           <span className="uppercase">{item.enLastName} {item.enFirstName}</span>
                        </div>
                        <div className="flex items-center text-[10px] text-gray-500 font-bold">
-                          <Calendar className="w-3 h-3 mr-2" />
+                          <Calendar className="w-3 h-3 mr-1.5" />
                           <span>DOB: {item.dob}</span>
                        </div>
                        <div className="flex items-center text-[10px] text-gray-900 dark:text-gray-100 font-black mt-2">
@@ -374,6 +401,59 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
                           <span className="leading-tight">{item.courseName}</span>
                        </div>
                     </div>
+
+                    {/* Master/Main 處理輸入欄位 */}
+                    {isMain && app.status === 'Pending' && (
+                      <div className="mt-4 pt-4 border-t-2 border-dashed dark:border-dark-border space-y-4 animate-in slide-in-from-top-2">
+                        <CustomDatePicker
+                          label="預計完成日期"
+                          value={mainInputs[app.id]?.[idx]?.date || ''}
+                          onChange={(val) => setMainInputs(prev => ({
+                            ...prev,
+                            [app.id]: {
+                              ...(prev[app.id] || {}),
+                              [idx]: { ...(prev[app.id]?.[idx] || {sn: ''}), date: val }
+                            }
+                          }))}
+                        />
+                        <div className="space-y-1">
+                          <label className="text-[10px] font-black text-brand-blue uppercase flex items-center mb-2 ml-1">
+                            <FileBadge className="w-3.5 h-3.5 mr-1.5" /> 證書編號
+                          </label>
+                          <input
+                            type="text"
+                            placeholder="SN-XXXXX"
+                            className="w-full px-4 py-3 bg-gray-50 dark:bg-dark-bg border-2 border-gray-100 dark:border-dark-border rounded-xl text-xs font-bold outline-none focus:border-brand-blue focus:ring-4 focus:ring-brand-blue/5 transition-all dark:text-white shadow-sm"
+                            value={mainInputs[app.id]?.[idx]?.sn || ''}
+                            onChange={(e) => setMainInputs(prev => ({
+                              ...prev,
+                              [app.id]: {
+                                ...(prev[app.id] || {}),
+                                [idx]: { ...(prev[app.id]?.[idx] || {date: ''}), sn: e.target.value }
+                              }
+                            }))}
+                          />
+                        </div>
+                      </div>
+                    )}
+
+                    {/* 已完成資訊顯示 */}
+                    {app.status === 'Completed' && (item.expectedCompletionDate || item.certificateNumber) && (
+                      <div className="mt-4 pt-4 border-t-2 border-dashed dark:border-dark-border space-y-2">
+                        {item.expectedCompletionDate && (
+                          <div className="flex items-center justify-between">
+                            <span className="text-[8px] font-black text-gray-400 uppercase">完成日期</span>
+                            <span className="text-[10px] font-black text-brand-teal tabular-nums">{item.expectedCompletionDate}</span>
+                          </div>
+                        )}
+                        {item.certificateNumber && (
+                          <div className="flex items-center justify-between">
+                            <span className="text-[8px] font-black text-gray-400 uppercase">證書編號</span>
+                            <span className="text-[10px] font-black text-brand-blue tabular-nums">{item.certificateNumber}</span>
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </div>
                 ))}
               </div>

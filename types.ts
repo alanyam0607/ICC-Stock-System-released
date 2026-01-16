@@ -74,6 +74,8 @@ export interface ApplicationItem {
   customName?: string; // 非庫存項目的自定義名稱
   accountUser?: string; // 帳戶用戶名
   accountPass?: string; // 帳戶密碼
+  expectedCompletionDate?: string; // 預計完成日期 (TQUK 專用)
+  certificateNumber?: string; // 證書編號 (TQUK 專用)
 }
 
 export interface ApplicationRequest {
