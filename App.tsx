@@ -511,7 +511,7 @@ const App: React.FC = () => {
         { name: '補貨申請', id: 'applications', icon: ClipboardCheck, roles: [UserRole.MASTER, UserRole.ADMIN], excludeBranchTypes: [BranchType.WAREHOUSE] },
         { name: '證書與帳戶', id: 'accountApps', icon: Smartphone, roles: [UserRole.MASTER, UserRole.ADMIN], excludeBranchTypes: [BranchType.WAREHOUSE] },
         { name: 'TQUK 課程登記', id: 'tqukApps', icon: GraduationCap, roles: [UserRole.MASTER, UserRole.ADMIN], excludeBranchTypes: [BranchType.WAREHOUSE] },
-        { name: '零件申請', id: 'partsApp', icon: Wrench, roles: [UserRole.MASTER, UserRole.ADMIN, UserRole.TUTOR], excludeBranchTypes: [BranchType.WAREHOUSE] },
+        { name: '零件申請', id: 'partsApp', icon: Wrench, roles: [UserRole.MASTER, UserRole.ADMIN], excludeBranchTypes: [BranchType.WAREHOUSE] },
       ]
     },
     {
