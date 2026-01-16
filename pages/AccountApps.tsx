@@ -26,7 +26,8 @@ import {
   Layers,
   FileCheck,
   LayoutGrid,
-  ClipboardList
+  ClipboardList,
+  Hash
 } from 'lucide-react';
 import { Stock, Branch, User, ApplicationRequest, InventoryItem, ApplicationItem, UserRole, DistributionRecord } from '../types';
 import { CustomSelect, CustomDatePicker } from '../components/UI';
@@ -497,6 +498,12 @@ const AccountApps: React.FC<AccountAppsProps> = ({
                     {getStatusLabel(app.status)}
                   </span>
                   <span className="text-xs font-black text-gray-400 dark:text-gray-500 tracking-widest uppercase">#{app.id}</span>
+                  {app.referenceId && (
+                    <span className="flex items-center gap-1.5 px-2.5 py-1 bg-gray-50 dark:bg-dark-bg border dark:border-dark-border rounded-lg text-[9px] font-black text-brand-blue uppercase tracking-wider animate-in zoom-in">
+                      <Hash className="w-2.5 h-2.5" />
+                      參考單號: {app.referenceId}
+                    </span>
+                  )}
                   <span className="text-sm font-black text-gray-600 dark:text-gray-400 ml-1">{branches.find(b => b.id === app.fromBranchId)?.name}</span>
                 </div>
                 <div className="flex items-center space-x-2">

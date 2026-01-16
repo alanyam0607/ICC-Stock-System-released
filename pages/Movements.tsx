@@ -175,7 +175,7 @@ const Movements: React.FC<MovementsProps> = ({ movements, setMovements, items, u
             <thead className="bg-gray-50/50 dark:bg-dark-bg/40 text-gray-500 dark:text-gray-400 text-[10px] uppercase tracking-widest border-b-2 dark:border-dark-border">
               <tr>
                 <th className="px-8 py-3 font-black">時間</th>
-                <th className="px-8 py-3 font-black">品項描述</th>
+                <th className="px-8 py-3 font-black">品項描述與備註</th>
                 {user.role === UserRole.MASTER && <th className="px-8 py-3 font-black">所屬分校</th>}
                 <th className="px-8 py-3 font-black text-center">變動量</th>
                 <th className="px-8 py-3 font-black text-right">操作人 / 管理</th>
@@ -190,7 +190,14 @@ const Movements: React.FC<MovementsProps> = ({ movements, setMovements, items, u
                   </td>
                   <td className="px-8 py-4">
                     <p className="font-black text-gray-900 dark:text-gray-100 text-sm leading-tight">{items.find(i => i.id === m.itemId)?.name || "已刪除品項"}</p>
-                    <p className={`text-[9px] font-black uppercase mt-1 tracking-wider px-2 py-0.5 rounded border inline-block ${getTypeStyle(m.type)}`}>{m.type}</p>
+                    <div className="flex flex-wrap items-center gap-2 mt-1.5">
+                      <p className={`text-[9px] font-black uppercase tracking-wider px-2 py-0.5 rounded border inline-block shrink-0 ${getTypeStyle(m.type)}`}>{m.type}</p>
+                      {m.note && (
+                        <p className="text-[10px] text-gray-400 font-bold italic truncate max-w-[300px]">
+                          「{m.note}」
+                        </p>
+                      )}
+                    </div>
                   </td>
                   {user.role === UserRole.MASTER && (
                     <td className="px-8 py-4 text-xs font-bold text-gray-600 dark:text-gray-400">
@@ -204,10 +211,7 @@ const Movements: React.FC<MovementsProps> = ({ movements, setMovements, items, u
                   </td>
                   <td className="px-8 py-4 text-right leading-tight">
                     <div className="flex items-center justify-end space-x-4">
-                      <div className="flex flex-col items-end">
-                        <p className="text-xs font-black text-gray-800 dark:text-gray-200 uppercase">{m.operator}</p>
-                        {m.note && <p className="text-[9px] text-gray-400 font-bold italic truncate max-w-[150px] mt-0.5">「{m.note}」</p>}
-                      </div>
+                      <p className="text-xs font-black text-gray-800 dark:text-gray-200 uppercase">{m.operator}</p>
                       {isMaster && (
                         <button onClick={() => handleDeleteRecord(m.id)} className="p-2 text-gray-300 hover:text-red-500 transition-colors opacity-0 group-hover:opacity-100">
                           <Trash2 className="w-4 h-4" />
@@ -241,8 +245,14 @@ const Movements: React.FC<MovementsProps> = ({ movements, setMovements, items, u
                 <h3 className="font-black text-gray-900 dark:text-gray-100 text-base leading-tight">
                   {items.find(i => i.id === m.itemId)?.name || "已刪除品項"}
                 </h3>
+                {m.note && (
+                  <div className="flex items-center space-x-1.5 text-gray-400 mt-1.5">
+                    <MessageSquare className="w-3 h-3" />
+                    <span className="text-[10px] font-bold italic line-clamp-1">{m.note}</span>
+                  </div>
+                )}
                 {isMaster && (
-                  <div className="flex items-center space-x-1 text-brand-teal mt-1">
+                  <div className="flex items-center space-x-1 text-brand-teal mt-2">
                     <MapPin className="w-3 h-3" />
                     <span className="text-[10px] font-black uppercase tracking-tighter">{BRANCHES.find(b => b.id === m.branchId)?.name}</span>
                   </div>
@@ -259,12 +269,6 @@ const Movements: React.FC<MovementsProps> = ({ movements, setMovements, items, u
                   <UserIcon className="w-3.5 h-3.5" />
                   <span className="text-[10px] font-black uppercase">{m.operator}</span>
                 </div>
-                {m.note && (
-                  <div className="flex items-center space-x-1.5 text-gray-400 max-w-[120px]">
-                    <MessageSquare className="w-3.5 h-3.5" />
-                    <span className="text-[10px] font-bold italic truncate">{m.note}</span>
-                  </div>
-                )}
               </div>
               {isMaster && (
                 <button 
