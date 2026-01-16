@@ -375,15 +375,20 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
       {/* Master 數據工具與考試管理列 (考試日期左，數據管理右) */}
       {isMaster && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 animate-in slide-in-from-top-4 duration-500">
-          {/* 左側：設立官方考試日期 */}
+          {/* 左側：設立官方考試日期 (佔 5 格) */}
           <div className="lg:col-span-5 bg-white dark:bg-dark-card p-6 md:p-8 rounded-[2.5rem] border-2 border-brand-teal/20 shadow-xl flex flex-col space-y-6">
              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                 <div className="flex items-center space-x-3">
-                   <div className="p-2.5 bg-brand-teal/10 rounded-xl text-brand-teal"><CalendarDays className="w-5 h-5" /></div>
-                   <h3 className="text-sm font-black text-gray-900 dark:text-gray-100 uppercase tracking-widest">設立官方考試日期</h3>
+                   <div className="p-2.5 bg-brand-teal/10 rounded-xl text-brand-teal shadow-inner shrink-0">
+                      <CalendarDays className="w-5 h-5" />
+                   </div>
+                   <h3 className="text-sm font-black text-gray-900 dark:text-gray-100 uppercase tracking-widest leading-none">官方考試日期</h3>
                 </div>
-                <div className="flex items-center gap-2 flex-1 sm:max-w-[240px]">
-                  <div className="flex-1 min-w-[140px]"><CustomDatePicker value={newExamDate} onChange={setNewExamDate} /></div>
+                <div className="flex items-center gap-2 flex-1 sm:max-w-[280px]">
+                  {/* 優化日期欄位寬度與對齊 */}
+                  <div className="flex-1 min-w-[160px]">
+                    <CustomDatePicker value={newExamDate} onChange={setNewExamDate} />
+                  </div>
                   <button 
                     onClick={handleAddExamDate} 
                     disabled={isSyncingExamDates || !newExamDate} 
@@ -406,10 +411,12 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
              </div>
           </div>
 
-          {/* 右側：批量數據管理 */}
+          {/* 右側：批量數據管理 (佔 7 格) */}
           <div className="lg:col-span-7 bg-white dark:bg-dark-card p-6 md:p-8 rounded-[2.5rem] border-2 border-brand-blue/20 shadow-xl flex flex-col md:flex-row md:items-center justify-between gap-6">
              <div className="flex items-center space-x-4">
-               <div className="p-3 bg-brand-blue/10 rounded-2xl text-brand-blue shadow-inner"><Database className="w-6 h-6" /></div>
+               <div className="p-3 bg-brand-blue/10 rounded-2xl text-brand-blue shadow-inner shrink-0">
+                  <Database className="w-6 h-6" />
+               </div>
                <div>
                  <h3 className="text-sm font-black text-gray-900 dark:text-gray-100 uppercase tracking-widest leading-none mb-2">批量數據管理</h3>
                  <p className="text-[10px] font-black text-gray-400 uppercase tracking-[0.15em]">匯入歷史紀錄或下載範本</p>
