@@ -70,9 +70,6 @@ interface NavigationGroup {
   items: NavigationItem[];
 }
 
-/**
- * 核心映射函數：解決資料庫欄位命名 (snake_case vs camelCase) 的最終相容方案
- */
 const mapApplication = (a: any): ApplicationRequest => {
   if (!a) return a;
   return {
@@ -92,6 +89,20 @@ const mapMovement = (m: any): StockMovement => {
     branchId: m.branch_id || m.branchid || m.branchId,
     itemId: m.item_id || m.itemid || m.itemId,
     resultQty: m.result_qty !== undefined ? m.result_qty : (m.resultQty !== undefined ? m.resultQty : m.resultqty)
+  };
+};
+
+const mapDistribution = (d: any): DistributionRecord => {
+  return {
+    ...d,
+    branchId: d.branch_id || d.branchid || d.branchId,
+    itemId: d.item_id || d.itemid || d.itemId,
+    expectedDate: d.expected_date || d.expectedDate,
+    accountUser: d.account_user || d.accountUser,
+    accountPass: d.account_pass || d.accountPass,
+    createdAt: d.created_at || d.createdAt,
+    distributedAt: d.distributed_at || d.distributedAt,
+    remarks: d.remarks // 明確映射備註欄位
   };
 };
 
@@ -209,9 +220,11 @@ const App: React.FC = () => {
     setModalConfig({
       ...config,
       onCancel: () => setModalConfig(null),
-      onConfirm: (val) => {
-        config.onConfirm(val);
-        setModalConfig(null);
+      onConfirm: async (val) => {
+        const result = await config.onConfirm(val);
+        if (result !== false) {
+          setModalConfig(null);
+        }
       }
     });
   }, []);
@@ -256,16 +269,7 @@ const App: React.FC = () => {
 
       const { data: distData = [] } = await supabase.from('distribution_records').select('*');
       if (distData) {
-        setDistributionRecords(distData.map(d => ({
-          ...d,
-          branchId: d.branch_id || d.branchid || d.branchId,
-          itemId: d.item_id || d.itemid || d.itemId,
-          expectedDate: d.expected_date || d.expectedDate,
-          accountUser: d.account_user || d.accountUser,
-          accountPass: d.account_pass || d.accountPass,
-          createdAt: d.created_at || d.createdAt,
-          distributedAt: d.distributed_at || d.distributedAt
-        })));
+        setDistributionRecords(distData.map(mapDistribution));
       }
 
       const { data: movData = [] } = await supabase.from('stock_movements').select('*').order('date', { ascending: false }).limit(300);
@@ -316,16 +320,7 @@ const App: React.FC = () => {
       .on('postgres_changes', { event: '*', schema: 'public', table: 'distribution_records' }, (payload) => {
         const newDist = payload.new as any;
         if (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') {
-          const record = { 
-            ...newDist, 
-            branchId: newDist.branch_id || newDist.branchid || newDist.branchId,
-            itemId: newDist.item_id || newDist.itemid || newDist.itemId,
-            expectedDate: newDist.expected_date || newDist.expectedDate,
-            accountUser: newDist.account_user || newDist.accountUser,
-            accountPass: newDist.account_pass || newDist.accountPass,
-            createdAt: newDist.created_at || newDist.createdAt,
-            distributedAt: newDist.distributed_at || newDist.distributedAt
-          };
+          const record = mapDistribution(newDist);
           setDistributionRecords(prev => {
             const exists = prev.find(r => r.id === record.id);
             return exists ? prev.map(r => r.id === record.id ? record : r) : [record, ...prev];
@@ -370,31 +365,61 @@ const App: React.FC = () => {
     loadData();
   }, [loadData]);
 
-  const handleChangePassword = useCallback(() => {
+  const handleChangePassword = useCallback((isMandatory: boolean = false) => {
     if (!currentUser) return;
     showModal({
-      title: "修改登入密碼",
-      message: "請設定您的新密碼：",
+      title: isMandatory ? "🚨 強制修改預設密碼" : "修改登入密碼",
+      message: isMandatory 
+        ? "偵測到您仍在使用預設密碼 'icancode'，為了確保系統安全，您必須修改為新密碼後才能繼續操作。此步驟不可取消。" 
+        : "請設定您的新密碼：",
       fields: [
         { id: 'oldPwd', label: '目前密碼', type: 'password', placeholder: '輸入目前密碼' },
-        { id: 'newPwd', label: '新密碼', type: 'password', placeholder: '輸入新密碼' },
+        { id: 'newPwd', label: '新密碼', type: 'password', placeholder: '輸入新密碼 (至少 4 位)' },
         { id: 'confirmPwd', label: '確認新密碼', type: 'password', placeholder: '再次輸入新密碼' },
       ],
-      confirmLabel: '確認修改',
+      confirmLabel: '確認修改並進入系統',
+      hideCancel: isMandatory, 
       onConfirm: async (vals: Record<string, string>) => {
         const { oldPwd, newPwd, confirmPwd } = vals;
-        if (oldPwd !== currentUser.password) return addNotification("目前密碼錯誤", "error");
-        if (!newPwd || newPwd.length < 4) return addNotification("新密碼長度不足", "error");
-        if (newPwd !== confirmPwd) return addNotification("兩次輸入的新密碼不一致", "error");
+        
+        if (oldPwd !== currentUser.password) {
+          addNotification("目前密碼錯誤，請重新輸入。", "error");
+          return false;
+        }
+        if (!newPwd || newPwd.length < 4) {
+          addNotification("新密碼長度不足 (最少 4 位)。", "error");
+          return false;
+        }
+        if (newPwd === 'icancode') {
+          addNotification("新密碼不可與預設密碼相同。", "error");
+          return false;
+        }
+        if (newPwd !== confirmPwd) {
+          addNotification("兩次輸入的新密碼不一致。", "error");
+          return false;
+        }
 
         const { error } = await supabase.from('users').update({ password: newPwd }).eq('id', currentUser.id);
-        if (!handleSupabaseError(error, addNotification)) {
-          setCurrentUser({ ...currentUser, password: newPwd });
-          addNotification("密碼修改成功", "success");
+        if (error) {
+          handleSupabaseError(error, addNotification);
+          return false;
         }
+
+        setCurrentUser({ ...currentUser, password: newPwd });
+        addNotification("密碼修改成功，系統功能已解鎖。", "success");
+        return true;
       }
     });
   }, [currentUser, showModal, addNotification]);
+
+  useEffect(() => {
+    if (currentUser && currentUser.password === 'icancode') {
+      const timer = setTimeout(() => {
+        handleChangePassword(true);
+      }, 1000);
+      return () => clearTimeout(timer);
+    }
+  }, [currentUser?.id, handleChangePassword]);
 
   const handleLogoutRequest = useCallback(() => {
     showModal({
@@ -450,8 +475,6 @@ const App: React.FC = () => {
           min_threshold: s.minThreshold ?? 10,
           is_threshold_enabled: s.isThresholdEnabled ?? true
         }));
-        
-        // 此處對應 SQL 中的 UNIQUE (branch_id, item_id)
         const { error } = await supabase.from('stocks').upsert(dbPayload, { onConflict: 'branch_id,item_id' });
         if (error) handleSupabaseError(error, addNotification);
       };
@@ -503,11 +526,9 @@ const App: React.FC = () => {
 
   const renderTabContent = () => {
     if (!currentUser || !currentBranch) return null;
-    
     const props = {
       stocks, setStocks: updateStocksAndSync, branch: currentBranch, user: currentUser, items, notify: addNotification, showModal, recordMovement, movements, setMovements, distributionRecords, setDistributionRecords, branches, users, setUsers, setBranches, setItems
     };
-
     switch (activeTab) {
       case 'dashboard': return <Dashboard stocks={stocks} branch={currentBranch} user={currentUser} records={[]} movements={movements} items={items} applications={[...applications, ...certAccountApps, ...tqukApps]} distributionRecords={distributionRecords} />;
       case 'inventory': return <Inventory {...props} />;
@@ -533,19 +554,15 @@ const App: React.FC = () => {
   return (
     <div className={`min-h-screen flex flex-col md:flex-row transition-colors duration-500 ${isDarkMode ? 'bg-dark-bg text-gray-100' : 'bg-gray-50 text-gray-900'}`}>
       <StarBackground />
-      
       {isSidebarOpen && <div className="fixed inset-0 bg-black/60 backdrop-blur-md z-40 md:hidden" onClick={() => setIsSidebarOpen(false)} />}
-
       <div className={`fixed inset-y-0 left-0 z-50 transform md:translate-x-0 transition-transform duration-300 w-72 bg-white/80 dark:bg-dark-card/80 backdrop-blur-xl border-r dark:border-dark-border flex flex-col ${isSidebarOpen ? 'translate-x-0' : '-translate-x-full'}`}>
         <div className="p-8 flex items-center justify-between md:block">
           <img src={APP_LOGO} alt="Logo" className={`h-12 ${isDarkMode ? 'brightness-0 invert' : ''}`} />
-          <button onClick={() => setIsSidebarOpen(false)} className="md:hidden p-2 text-gray-400 hover:text-gray-600 transition-colors">
-            <X className="w-6 h-6" />
-          </button>
+          <button onClick={() => setIsSidebarOpen(false)} className="md:hidden p-2 text-gray-400 hover:text-gray-600 transition-colors"><X className="w-6 h-6" /></button>
           <p className="text-[10px] text-gray-400 font-black uppercase tracking-[0.3em] mt-2 hidden md:block">Portal</p>
         </div>
         <nav className="flex-1 overflow-y-auto px-4 py-4 space-y-8 custom-scrollbar">
-          {navGroups.map((group, gIdx) => {
+          {navGroups.map((group) => {
             const visibleItems = group.items.filter(item => {
               const hasRole = item.roles.includes(currentUser.role);
               const isTypeAllowed = !item.allowedBranchTypes || item.allowedBranchTypes.includes(currentBranch.type);
@@ -582,37 +599,22 @@ const App: React.FC = () => {
             <div className="w-10 h-10 rounded-xl bg-brand-blue text-white flex items-center justify-center font-black shadow-inner">{currentUser.username[0].toUpperCase()}</div>
             <div className="flex-1 min-w-0"><p className="text-sm font-black truncate">{currentUser.username}</p><p className="text-[10px] font-bold text-gray-400 uppercase tracking-tight">{branches.find(b => b.id === currentUser.branchId)?.name}</p></div>
           </div>
-          <button onClick={handleChangePassword} className="w-full flex items-center justify-center space-x-2 py-3 text-brand-blue font-black text-xs uppercase tracking-widest hover:bg-brand-blue/5 dark:hover:bg-brand-blue/10 rounded-xl transition-all active:scale-95"><Lock className="w-4 h-4" /><span>修改登入密碼</span></button>
+          <button onClick={() => handleChangePassword(false)} className="w-full flex items-center justify-center space-x-2 py-3 text-brand-blue font-black text-xs uppercase tracking-widest hover:bg-brand-blue/5 dark:hover:bg-brand-blue/10 rounded-xl transition-all active:scale-95"><Lock className="w-4 h-4" /><span>修改登入密碼</span></button>
           <button onClick={handleLogoutRequest} className="w-full flex items-center justify-center space-x-2 py-3 text-red-500 font-black text-xs uppercase tracking-widest hover:bg-red-50 dark:hover:bg-red-900/10 rounded-xl transition-all active:scale-95"><LogOut className="w-4 h-4" /><span>登出系統</span></button>
         </div>
       </div>
-
       <main className="flex-1 md:ml-72 overflow-y-auto p-4 md:p-8 lg:p-12 relative z-10 custom-scrollbar">
         <header className="relative z-30 flex flex-col md:flex-row md:items-center justify-between mb-8 md:mb-12 gap-6 animate-in slide-in-from-top-4 duration-500">
           <div className="flex items-start justify-between w-full md:w-auto">
             <div>
               <h1 className="text-3xl md:text-4xl font-black tracking-tight mb-2">{navGroups.flatMap(g => g.items).find(i => i.id === activeTab)?.name || '儀表板'}</h1>
-              <div className="flex items-center space-x-3 text-sm font-bold text-gray-400">
-                <MapPin className="w-4 h-4 text-brand-teal" />
-                <span>{currentBranch.name}</span>
-                <span className="opacity-30">•</span>
-                <span className="uppercase tracking-widest">{currentUser.role}</span>
-              </div>
+              <div className="flex items-center space-x-3 text-sm font-bold text-gray-400"><MapPin className="w-4 h-4 text-brand-teal" /><span>{currentBranch.name}</span><span className="opacity-30">•</span><span className="uppercase tracking-widest">{currentUser.role}</span></div>
             </div>
-            <button 
-              onClick={() => setIsSidebarOpen(true)}
-              className="md:hidden p-3 bg-white dark:bg-dark-card rounded-2xl border dark:border-dark-border shadow-sm text-gray-600 dark:text-gray-300 active:scale-95 transition-all"
-            >
-              <Menu className="w-6 h-6" />
-            </button>
+            <button onClick={() => setIsSidebarOpen(true)} className="md:hidden p-3 bg-white dark:bg-dark-card rounded-2xl border dark:border-dark-border shadow-sm text-gray-600 dark:text-gray-300 active:scale-95 transition-all"><Menu className="w-6 h-6" /></button>
           </div>
-          
           <div className="flex items-center space-x-3 bg-white/50 dark:bg-dark-card/50 backdrop-blur-md p-1.5 rounded-2xl border dark:border-dark-border shadow-sm">
-            <div className="flex items-center px-4 py-2 space-x-2">
-              <div className={`w-2.5 h-2.5 rounded-full ${isRealtimeActive ? 'bg-green-500 animate-pulse shadow-[0_0_8px_rgba(34,197,94,0.6)]' : 'bg-red-500'}`} />
-              <span className="text-[10px] font-black uppercase tracking-widest text-gray-500">{isRealtimeActive ? '數據實時連線中' : '連線已中斷'}</span>
-            </div>
-            <button onClick={() => { loadData(true); }} disabled={isSyncing} className={`p-2.5 rounded-xl hover:bg-gray-100 dark:hover:bg-dark-bg transition-all ${isSyncing ? 'opacity-50' : ''}`} title="手動同步數據"><RefreshCw className={`w-5 h-5 text-brand-teal ${isSyncing ? 'animate-spin' : ''}`} /></button>
+            <div className="flex items-center px-4 py-2 space-x-2"><div className={`w-2.5 h-2.5 rounded-full ${isRealtimeActive ? 'bg-green-500 animate-pulse shadow-[0_0_8px_rgba(34,197,94,0.6)]' : 'bg-red-500'}`} /><span className="text-[10px] font-black uppercase tracking-widest text-gray-500">{isRealtimeActive ? '數據實時連線中' : '連線已中斷'}</span></div>
+            <button onClick={() => loadData(true)} disabled={isSyncing} className={`p-2.5 rounded-xl hover:bg-gray-100 dark:hover:bg-dark-bg transition-all ${isSyncing ? 'opacity-50' : ''}`}><RefreshCw className={`w-5 h-5 text-brand-teal ${isSyncing ? 'animate-spin' : ''}`} /></button>
             <button onClick={() => setIsDarkMode(!isDarkMode)} className="p-2.5 rounded-xl hover:bg-gray-100 dark:hover:bg-dark-bg transition-all">{isDarkMode ? <Sun className="w-5 h-5 text-brand-yellow" /> : <Moon className="w-5 h-5 text-brand-blue" />}</button>
             {currentUser.role === UserRole.MASTER && (
               <div className="relative" ref={branchMenuRef}>
@@ -630,10 +632,8 @@ const App: React.FC = () => {
             )}
           </div>
         </header>
-
         {isLoading ? <div className="flex items-center justify-center h-64"><div className="w-12 h-12 border-4 border-brand-blue/20 border-t-brand-blue rounded-full animate-spin" /></div> : renderTabContent()}
       </main>
-
       <div className="fixed bottom-8 right-8 z-[100] flex flex-col items-end pointer-events-none">{notifications.map(n => <NotificationToast key={n.id} notification={n} onClose={closeNotification} />)}</div>
       {modalConfig && <CustomModal config={modalConfig} />}
     </div>

@@ -120,4 +120,5 @@ export interface DistributionRecord {
   expectedDate?: string; // 預計派發日期
   accountUser?: string; // 實時派發時顯示的帳號
   accountPass?: string; // 實時派發時顯示的密碼
+  remarks?: string; // 派發時填寫的備註
 }

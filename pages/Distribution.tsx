@@ -20,9 +20,11 @@ import {
   Eye,
   EyeOff,
   Lock,
-  UserCheck
+  UserCheck,
+  MessageSquare,
+  FileText
 } from 'lucide-react';
-import { DistributionRecord, Branch, User as UserType, InventoryItem, ApplicationRequest, UserRole } from '../types';
+import { DistributionRecord, Branch, User as UserType, InventoryItem, ApplicationRequest, UserRole, StockMovement, Stock } from '../types';
 import { supabase, handleSupabaseError } from '../supabase';
 
 // 滑動確認組件
@@ -90,7 +92,7 @@ const SlideToConfirm: React.FC<SlideToConfirmProps> = ({ onConfirm, colorClass, 
   return (
     <div 
       ref={trackRef}
-      className="relative w-full h-14 bg-gray-100 dark:bg-dark-bg rounded-2xl border-2 border-gray-100 dark:border-dark-border p-1 flex items-center overflow-hidden select-none"
+      className="relative w-full h-14 bg-gray-100 dark:bg-dark-bg rounded-2xl border-2 border-gray-100 dark:border-dark-border p-1 flex items-center overflow-hidden select-none shadow-inner"
       onTouchStart={onTouchStart}
       onTouchMove={onTouchMove}
       onTouchEnd={onTouchEnd}
@@ -133,10 +135,12 @@ interface DistributionProps {
   setCertAccountApps?: React.Dispatch<React.SetStateAction<ApplicationRequest[]>>;
   setTqukApps?: React.Dispatch<React.SetStateAction<ApplicationRequest[]>>;
   showModal: (config: any) => void;
+  recordMovement: (m: Omit<StockMovement, 'id' | 'date' | 'operator'>) => void;
+  stocks: Stock[];
 }
 
 const parseDateString = (str: string) => {
-  if (!str || str === '未確定派發日期') return new Date(0);
+  if (!str || str === '未指定派發日期' || str === '未定') return new Date(0);
   const [datePart] = str.split(' ');
   const parts = datePart.split('/');
   if (parts.length === 3) {
@@ -147,12 +151,13 @@ const parseDateString = (str: string) => {
 };
 
 const Distribution: React.FC<DistributionProps> = ({ 
-  distributionRecords, setDistributionRecords, branch, items, notify, user, applications, setApplications, setCertAccountApps, setTqukApps, showModal
+  distributionRecords, setDistributionRecords, branch, items, notify, user, applications, setApplications, setCertAccountApps, setTqukApps, showModal, recordMovement, stocks
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
   const [activeTab, setActiveTab] = useState<'pending' | 'history'>('pending');
   const [sliderResets, setSliderResets] = useState<Record<string, number>>({});
   const [showPasswords, setShowPasswords] = useState<Record<string, boolean>>({});
+  const [remarks, setRemarks] = useState<Record<string, string>>({});
 
   const filteredRecords = useMemo(() => {
     return distributionRecords
@@ -169,17 +174,24 @@ const Distribution: React.FC<DistributionProps> = ({
 
   const groupedRecords = useMemo(() => {
     const groups: Record<string, DistributionRecord[]> = {};
-    const UNSET_LABEL = '未確定派發日期';
+    const UNSET_LABEL = '未指定派發日期';
 
     filteredRecords.forEach(record => {
-      const dateKey = record.expectedDate || UNSET_LABEL;
-      if (!groups[dateKey]) groups[dateKey] = [];
-      groups[dateKey].push(record);
+      const isUnset = !record.expectedDate || 
+                      record.expectedDate === '未定' || 
+                      record.expectedDate === '' || 
+                      record.expectedDate === UNSET_LABEL;
+                      
+      const dateKey = isUnset ? UNSET_LABEL : record.expectedDate;
+      
+      if (!groups[dateKey!]) groups[dateKey!] = [];
+      groups[dateKey!].push(record);
     });
 
     const sortedKeys = Object.keys(groups).sort((a, b) => {
-      if (a === UNSET_LABEL) return 1;
-      if (b === UNSET_LABEL) return -1;
+      if (a === UNSET_LABEL) return activeTab === 'pending' ? 1 : -1;
+      if (b === UNSET_LABEL) return activeTab === 'pending' ? -1 : 1;
+      
       const dateA = parseDateString(a).getTime();
       const dateB = parseDateString(b).getTime();
       return activeTab === 'pending' ? dateA - dateB : dateB - dateA;
@@ -197,10 +209,11 @@ const Distribution: React.FC<DistributionProps> = ({
     if (!record) return;
 
     const itemName = items.find(i => i.id === record.itemId)?.name || '物資';
+    const userRemark = remarks[id]?.trim() || '';
 
     showModal({
       title: "再三確認派發",
-      message: `請確認是否已將「${itemName}」派發給學生「${record.studentName}」？此動作將紀錄為已完成。`,
+      message: `請確認是否已將「${itemName}」派發給學生「${record.studentName}」？此動作將紀錄為已完成。${userRemark ? `\n\n備註：${userRemark}` : ''}`,
       confirmLabel: "確認完成派發",
       onCancel: () => {
         setSliderResets(prev => ({ ...prev, [id]: (prev[id] || 0) + 1 }));
@@ -209,12 +222,34 @@ const Distribution: React.FC<DistributionProps> = ({
         const distributedAt = `${new Date().toLocaleDateString('en-GB')} ${new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}`;
         const operator = user.username;
 
-        const { error: updateError } = await supabase.from('distribution_records').update({ status: 'Distributed', distributedAt, operator }).eq('id', id);
+        // 核心更新：狀態、時間、操作員以及新增的備註欄位
+        const { error: updateError } = await supabase
+          .from('distribution_records')
+          .update({ 
+            status: 'Distributed', 
+            distributedAt, 
+            operator,
+            remarks: userRemark // 存入 Supabase
+          })
+          .eq('id', id);
         
         if (!handleSupabaseError(updateError, notify)) {
-          setDistributionRecords(prev => prev.map(r => r.id === id ? { ...r, status: 'Distributed', distributedAt, operator } : r));
+          setDistributionRecords(prev => prev.map(r => r.id === id ? { ...r, status: 'Distributed', distributedAt, operator, remarks: userRemark } : r));
+          
+          // 向流水帳紀錄派發動作
+          const currentStockQty = stocks.find(s => s.branchId === branch.id && s.itemId === record.itemId)?.quantity || 0;
+          recordMovement({
+            branchId: branch.id,
+            itemId: record.itemId,
+            type: 'Distribution',
+            change: 0, 
+            resultQty: currentStockQty,
+            note: `[派發] 學生 ${record.studentName} (${record.orderId})${userRemark ? ` : ${userRemark}` : ''}`
+          });
+
           notify(`學生 ${record.studentName} 教材派發成功。`, "success");
 
+          // 自動結案邏輯保持不變
           if (record.application_id) {
             try {
               const { data: remainingTasks, error: queryError } = await supabase
@@ -234,12 +269,9 @@ const Distribution: React.FC<DistributionProps> = ({
                     const app = applications.find(a => a.id === record.application_id);
                     if (app) {
                       const updater = (prev: ApplicationRequest[]) => prev.map(a => a.id === record.application_id ? { ...a, status: 'Completed' as const } : a);
-                      
                       if (app.type === 'Material' && setApplications) setApplications(updater);
                       else if (app.type === 'TQUK' && setTqukApps) setTqukApps(updater);
                       else if (setCertAccountApps) setCertAccountApps(updater);
-                      
-                      notify(`單號 #${record.application_id} 所有學員已領取完畢，該單已正式結案。`, "success");
                     }
                   }
                 }
@@ -281,7 +313,7 @@ const Distribution: React.FC<DistributionProps> = ({
     if (item.category === 'Account') {
       return { label: '帳號', icon: Smartphone, border: 'border-brand-blue/60 shadow-brand-blue/5', text: 'text-brand-blue', badge: 'bg-brand-blue text-white', btn: 'bg-brand-blue', category: 'Account' };
     }
-    return { label: '教材', icon: BookOpen, border: 'border-brand-yellow/80 shadow-brand-yellow/5', text: 'text-gray-900', badge: 'bg-brand-yellow text-gray-900', btn: 'bg-gray-900', category: 'Material' };
+    return { label: '教材', icon: BookOpen, border: 'border-brand-yellow/80 shadow-brand-yellow/5', text: 'text-gray-900', badge: 'bg-brand-yellow text-gray-900', btn: 'bg-brand-yellow', category: 'Material' };
   };
 
   return (
@@ -409,18 +441,43 @@ const Distribution: React.FC<DistributionProps> = ({
                         </div>
 
                         {activeTab === 'pending' ? (
-                          <SlideToConfirm 
-                            key={r.id + (sliderResets[r.id] || 0)}
-                            onConfirm={() => handleConfirmDistribution(r.id)}
-                            colorClass={info.btn}
-                            label="確認領取"
-                          />
+                          <div className="space-y-3">
+                            <SlideToConfirm 
+                              key={r.id + (sliderResets[r.id] || 0)}
+                              onConfirm={() => handleConfirmDistribution(r.id)}
+                              colorClass={info.btn}
+                              label="確認領取"
+                            />
+                            {/* 備註輸入框 */}
+                            <div className="relative group/input">
+                              <MessageSquare className="absolute left-3 top-1/2 -translate-y-1/2 w-3 h-3 text-gray-300 group-focus-within/input:text-brand-teal transition-colors" />
+                              <input 
+                                type="text" 
+                                placeholder="新增派發備註 (例如: 家長代領)..." 
+                                className="w-full pl-9 pr-4 py-2.5 bg-gray-50 dark:bg-dark-bg/50 border-2 border-gray-100 dark:border-dark-border rounded-xl text-[10px] font-bold outline-none focus:border-brand-teal/50 focus:ring-4 focus:ring-brand-teal/5 transition-all dark:text-gray-100"
+                                value={remarks[r.id] || ''}
+                                onChange={(e) => setRemarks({...remarks, [r.id]: e.target.value})}
+                              />
+                            </div>
+                          </div>
                         ) : (
-                          <div className="flex items-center justify-between p-3 bg-brand-teal/5 rounded-2xl border border-brand-teal/20">
-                             <span className="text-[10px] font-black text-brand-teal uppercase flex items-center">
-                               <CheckCircle2 className="w-4 h-4 mr-2" /> 已於 {r.distributedAt?.split(' ')[0]} 領取
-                             </span>
-                             <span className="text-[9px] text-gray-400 font-bold">{r.operator}</span>
+                          <div className="flex flex-col space-y-2">
+                            <div className="flex items-center justify-between p-3 bg-brand-teal/5 rounded-2xl border border-brand-teal/20">
+                               <span className="text-[10px] font-black text-brand-teal uppercase flex items-center">
+                                 <CheckCircle2 className="w-4 h-4 mr-2" /> 已於 {r.distributedAt?.split(' ')[0]} 領取
+                               </span>
+                               <span className="text-[9px] text-gray-400 font-bold">{r.operator}</span>
+                            </div>
+                            
+                            {/* 歷史紀錄顯示當時的備註 */}
+                            {r.remarks && (
+                              <div className="p-3 bg-gray-50 dark:bg-dark-bg/50 rounded-xl border border-gray-100 dark:border-dark-border flex items-start space-x-2 animate-in fade-in duration-500">
+                                <FileText className="w-3 h-3 text-gray-400 mt-0.5 shrink-0" />
+                                <p className="text-[9px] font-bold text-gray-500 dark:text-gray-400 leading-normal">
+                                  <span className="uppercase tracking-tighter opacity-60">備註：</span>{r.remarks}
+                                </p>
+                              </div>
+                            )}
                           </div>
                         )}
                       </div>

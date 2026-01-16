@@ -63,7 +63,7 @@ const AccountApps: React.FC<AccountAppsProps> = ({
 }) => {
   const [activeSubTab, setActiveSubTab] = useState<'Certificate' | 'Account'>('Certificate');
   const [selectedBranchFilter, setSelectedBranchFilter] = useState('All');
-  const [selectedStatusFilter, setSelectedStatusFilter] = useState('All');
+  const [activeHistoryStatus, setActiveHistoryStatus] = useState<'ongoing' | 'completed'>('ongoing');
   
   const [selectedItemId, setSelectedItemId] = useState('');
   const [studentName, setStudentName] = useState('');
@@ -84,15 +84,6 @@ const AccountApps: React.FC<AccountAppsProps> = ({
 
   const themeColor = activeSubTab === 'Certificate' ? 'brand-pink' : 'brand-blue';
   const themeBorderHover = activeSubTab === 'Certificate' ? 'hover:border-brand-pink/30' : 'hover:border-brand-blue/30';
-
-  const statusOptions = [
-    { value: 'All', label: '所有狀態' },
-    { value: 'Pending', label: '待核准' },
-    { value: 'Pending Payment', label: '待付款' },
-    { value: 'Partially Confirmed', label: '已付款' },
-    { value: 'Shipped', label: '已發送' },
-    { value: 'Completed', label: '已結案' },
-  ];
 
   const toggleItemSelection = (appId: string, itemIdx: number, requestedQty: number) => {
     setConfirmQty(prev => {
@@ -123,7 +114,7 @@ const AccountApps: React.FC<AccountAppsProps> = ({
       studentName: studentName.trim(),
       metaDate: metaDate,
       isPhysical: activeSubTab === 'Certificate' ? isPhysical : false,
-      expectedDate: expectedDate || undefined
+      expectedDate: expectedDate || '未定'
     }]);
     
     notify(`已將 ${studentName} 加入清單`, "info");
@@ -270,7 +261,8 @@ const AccountApps: React.FC<AccountAppsProps> = ({
         status: 'Pending',
         createdAt: shippedAt,
         application_id: app.id,
-        expected_date: item.expectedDate || shippedAt.split(' ')[0],
+        // 核心修正：如果 item.expectedDate 為空，則傳入 '未定' 而不是今天的日期
+        expected_date: item.expectedDate && item.expectedDate !== '' ? item.expectedDate : '未定',
         account_user: item.accountUser,
         account_pass: item.accountPass 
       }));
@@ -338,12 +330,11 @@ const AccountApps: React.FC<AccountAppsProps> = ({
   }, [applications, isMain, branch.id, activeSubTab, selectedBranchFilter]);
 
   const displayApps = useMemo(() => {
-    if (selectedStatusFilter === 'All') return filteredApps;
     return filteredApps.filter(app => {
-      if (selectedStatusFilter === 'Completed') return app.status === 'Completed' || app.status === 'Confirmed';
-      return app.status === selectedStatusFilter;
+      const isDone = ['Shipped', 'Confirmed', 'Completed'].includes(app.status);
+      return activeHistoryStatus === 'completed' ? isDone : !isDone;
     });
-  }, [filteredApps, selectedStatusFilter]);
+  }, [filteredApps, activeHistoryStatus]);
 
   const getStatusLabel = (status: string) => {
     switch (status) {
@@ -465,16 +456,19 @@ const AccountApps: React.FC<AccountAppsProps> = ({
                </div>
              )}
              
-             <div className="relative min-w-[160px]">
-               <LayoutGrid className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-gray-400" />
-               <select 
-                 className="w-full pl-9 pr-3 py-2 bg-gray-50 dark:bg-dark-bg border dark:border-dark-border rounded-xl text-[10px] font-black uppercase tracking-widest outline-none appearance-none"
-                 value={selectedStatusFilter}
-                 onChange={(e) => setSelectedStatusFilter(e.target.value)}
-               >
-                 {statusOptions.map(opt => <option key={opt.value} value={opt.value}>{opt.label}</option>)}
-               </select>
-               <ChevronDown className="absolute right-3 top-1/2 -translate-y-1/2 w-3 h-3 text-gray-400 pointer-events-none" />
+             <div className="flex bg-gray-100/80 dark:bg-dark-bg/50 p-1 rounded-xl border dark:border-dark-border shadow-inner">
+                <button 
+                  onClick={() => setActiveHistoryStatus('ongoing')} 
+                  className={`px-5 py-2 rounded-lg text-[10px] font-black uppercase tracking-widest transition-all ${activeHistoryStatus === 'ongoing' ? `bg-white dark:bg-dark-card text-${themeColor} shadow-sm ring-1 ring-black/5 dark:ring-white/5` : 'text-gray-400 hover:text-gray-600 dark:hover:text-gray-300'}`}
+                >
+                  處理中
+                </button>
+                <button 
+                  onClick={() => setActiveHistoryStatus('completed')} 
+                  className={`px-5 py-2 rounded-lg text-[10px] font-black uppercase tracking-widest transition-all ${activeHistoryStatus === 'completed' ? `bg-white dark:bg-dark-card text-brand-teal shadow-sm ring-1 ring-black/5 dark:ring-white/5` : 'text-gray-400 hover:text-gray-600 dark:hover:text-gray-300'}`}
+                >
+                  已完成
+                </button>
              </div>
 
              <button onClick={handleExportCSV} className="px-5 py-2.5 bg-gray-900 dark:bg-gray-100 dark:text-gray-900 text-white rounded-xl text-xs font-black hover:bg-brand-teal hover:text-white transition-all flex items-center justify-center shadow-lg active:scale-95 uppercase tracking-widest">
@@ -536,7 +530,7 @@ const AccountApps: React.FC<AccountAppsProps> = ({
                 {app.items.map((item, idx) => {
                   const isPending = isMain && app.status === 'Pending';
                   const isInputtingCreds = isMain && app.status === 'Partially Confirmed' && app.type === 'Account';
-                  const isVisibleCreds = app.status === 'Shipped' || app.status === 'Confirmed' || app.status === 'Completed';
+                  const isVisibleCreds = ['Shipped', 'Confirmed', 'Completed'].includes(app.status);
                   const isSelected = isPending ? (confirmQty[app.id]?.[idx] !== 0) : true;
                   const itemKey = `${app.id}-${idx}`;
                   

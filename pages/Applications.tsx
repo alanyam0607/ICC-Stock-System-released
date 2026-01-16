@@ -23,7 +23,7 @@ import {
   Layers,
   CreditCard
 } from 'lucide-react';
-import { Stock, Branch, User, ApplicationRequest, InventoryItem, UserRole, ApplicationItem } from '../types';
+import { Stock, Branch, User, ApplicationRequest, InventoryItem, UserRole, ApplicationItem, StockMovement } from '../types';
 import { BRANCHES } from '../constants';
 import { CustomSelect } from '../components/UI';
 import { supabase, handleSupabaseError } from '../supabase';
@@ -46,6 +46,7 @@ interface ApplicationsProps {
   items: InventoryItem[];
   user: User;
   branches: Branch[];
+  recordMovement: (m: Omit<StockMovement, 'id' | 'date' | 'operator'>) => void;
 }
 
 const parseDateString = (str: string) => {
@@ -61,7 +62,7 @@ const parseDateString = (str: string) => {
 };
 
 const Applications: React.FC<ApplicationsProps> = ({ 
-  stocks, setStocks, branch, applications, setApplications, notify, showModal, items, user, branches 
+  stocks, setStocks, branch, applications, setApplications, notify, showModal, items, user, branches, recordMovement
 }) => {
   const appItems = useMemo(() => 
     items
@@ -293,16 +294,47 @@ const Applications: React.FC<ApplicationsProps> = ({
     const { error } = await supabase.from('applications').update({ status: 'Shipped', shippedAt }).eq('id', app.id);
     
     if (!handleSupabaseError(error, notify)) {
-      setStocks(prev => prev.map(s => {
-        const itemConfig = app.items.find(i => i.itemId === s.itemId && !i.isNonStock);
-        if (itemConfig) {
-          if (s.branchId === app.toBranchId) return { ...s, quantity: s.quantity - itemConfig.confirmedQty };
-          if (s.branchId === app.fromBranchId) return { ...s, quantity: s.quantity + itemConfig.confirmedQty };
-        }
-        return s;
-      }));
+      setStocks(prev => {
+        const next = prev.map(s => {
+          const itemConfig = app.items.find(i => i.itemId === s.itemId && !i.isNonStock);
+          if (itemConfig) {
+            if (s.branchId === app.toBranchId) return { ...s, quantity: s.quantity - itemConfig.confirmedQty };
+            if (s.branchId === app.fromBranchId) return { ...s, quantity: s.quantity + itemConfig.confirmedQty };
+          }
+          return s;
+        });
+
+        // 核心修正：為發貨動作補回流水帳紀錄
+        const fromBranchName = branches.find(b => b.id === app.fromBranchId)?.name || app.fromBranchId;
+        app.items.forEach(item => {
+          if (item.isNonStock) return;
+
+          // 1. 紀錄總校端的減少 (Transfer Out)
+          recordMovement({
+            branchId: app.toBranchId,
+            itemId: item.itemId,
+            type: 'Transfer Out',
+            change: -item.confirmedQty,
+            resultQty: next.find(s => s.branchId === app.toBranchId && s.itemId === item.itemId)?.quantity || 0,
+            note: `補貨發貨至 ${fromBranchName} (#${app.id})`
+          });
+
+          // 2. 紀錄分校端的增加 (Transfer In)
+          recordMovement({
+            branchId: app.fromBranchId,
+            itemId: item.itemId,
+            type: 'Transfer In',
+            change: item.confirmedQty,
+            resultQty: next.find(s => s.branchId === app.fromBranchId && s.itemId === item.itemId)?.quantity || 0,
+            note: `收到總校補貨 (#${app.id})`
+          });
+        });
+
+        return next;
+      });
+
       setApplications(prev => prev.map(a => a.id === app.id ? { ...a, status: 'Shipped', shippedAt } : a));
-      notify("發貨完成（非庫存項目已跳過庫存統計）", "success");
+      notify("發貨完成並已記錄流水帳", "success");
     }
   };
 

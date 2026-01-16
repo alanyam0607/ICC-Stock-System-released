@@ -197,7 +197,8 @@ const Stocktake: React.FC<StocktakeProps> = ({ stocks, setStocks, branch, user, 
           createdAt: timestamp,
           distributedAt: timestamp,
           operator: user.username,
-          expected_date: timestamp.split(' ')[0]
+          // 修正：補錄銷售通常沒有預定派發日期，設為 '未定' 避免佔用今日分組
+          expected_date: '未定'
         };
         const { error: distError } = await supabase.from('distribution_records').insert([distRecordPayload]);
         if (handleSupabaseError(distError, notify)) return;
@@ -282,11 +283,16 @@ CREATE TABLE IF NOT EXISTS public.stocktake_records (
     "recoveryAmount" INTEGER DEFAULT 0
 );
 
--- 2. 為派發紀錄表新增預計日期欄位 (如果不存在)
+-- 2. 為派發紀錄表新增欄位 (如果不存在)
 DO $$ 
 BEGIN 
+    -- 新增預計日期欄位
     IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='distribution_records' AND column_name='expected_date') THEN
         ALTER TABLE public.distribution_records ADD COLUMN expected_date TEXT;
+    END IF;
+    -- 新增備註欄位 (新功能)
+    IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='distribution_records' AND column_name='remarks') THEN
+        ALTER TABLE public.distribution_records ADD COLUMN remarks TEXT;
     END IF;
 END $$;`;
 

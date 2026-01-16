@@ -1,6 +1,6 @@
 
-import React, { useState, useRef, useEffect } from 'react';
-import { ChevronDown, X, AlertCircle, CheckCircle, Info, Calendar as CalendarIcon, ChevronLeft, ChevronRight } from 'lucide-react';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
+import { ChevronDown, X, AlertCircle, CheckCircle, Info, Calendar as CalendarIcon, ChevronLeft, ChevronRight, RefreshCw } from 'lucide-react';
 
 export const CustomSelect: React.FC<{
   options: { value: string; label: string }[];
@@ -169,13 +169,12 @@ export const NotificationToast: React.FC<{ notification: Notification; onClose: 
   const handleExit = () => {
     if (isExiting) return;
     setIsExiting(true);
-    // 動畫 350ms 後從狀態移除
     setTimeout(() => onClose(notification.id), 350);
   };
 
   const icons = { 
     success: <CheckCircle className="w-6 h-6 text-green-500 shrink-0" />, 
-    error: <AlertCircle className="w-6 h-6 text-red-500 shrink-0" />, 
+    error: <AlertCircle className="w-6 h-6 text-brand-pink shrink-0" />, 
     info: <Info className="w-6 h-6 text-brand-blue shrink-0" /> 
   };
 
@@ -233,7 +232,7 @@ export interface ModalConfig {
   inputType?: 'number' | 'text' | 'password'; 
   fields?: ModalField[];
   confirmLabel?: string; 
-  onConfirm: (val?: any) => void; 
+  onConfirm: (val?: any) => Promise<boolean | void> | void; 
   onCancel: () => void;
   hideCancel?: boolean;
 }
@@ -241,12 +240,31 @@ export interface ModalConfig {
 export const CustomModal: React.FC<{ config: ModalConfig }> = ({ config }) => {
   const [inputValue, setInputValue] = useState('');
   const [fieldValues, setFieldValues] = useState<Record<string, string>>({});
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
-  const handleConfirm = () => {
+  // 表單校驗邏輯：禁止未輸入前提交
+  const isConfirmDisabled = useMemo(() => {
+    if (isSubmitting) return true;
     if (config.fields) {
-      config.onConfirm(fieldValues);
-    } else {
-      config.onConfirm(inputValue);
+      return config.fields.some(f => !fieldValues[f.id]?.trim());
+    }
+    if (config.inputType) {
+      return !inputValue.trim();
+    }
+    return false;
+  }, [config.fields, config.inputType, fieldValues, inputValue, isSubmitting]);
+
+  const handleConfirm = async () => {
+    if (isConfirmDisabled || isSubmitting) return;
+    setIsSubmitting(true);
+    try {
+      if (config.fields) {
+        await config.onConfirm(fieldValues);
+      } else {
+        await config.onConfirm(inputValue);
+      }
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
@@ -272,7 +290,8 @@ export const CustomModal: React.FC<{ config: ModalConfig }> = ({ config }) => {
                 ) : (
                   <input
                     type={field.type}
-                    className="w-full px-5 py-3.5 bg-gray-50/50 dark:bg-dark-bg/50 border-2 border-gray-100 dark:border-dark-border rounded-2xl outline-none focus:ring-4 focus:ring-brand-blue/10 focus:border-brand-blue font-bold text-base dark:text-gray-100 shadow-sm"
+                    disabled={isSubmitting}
+                    className="w-full px-5 py-3.5 bg-gray-50/50 dark:bg-dark-bg/50 border-2 border-gray-100 dark:border-dark-border rounded-2xl outline-none focus:ring-4 focus:ring-brand-blue/10 focus:border-brand-blue font-bold text-base dark:text-gray-100 shadow-sm disabled:opacity-50"
                     placeholder={field.placeholder || "..."}
                     value={fieldValues[field.id] || ''}
                     onChange={(e) => setFieldValues(prev => ({ ...prev, [field.id]: e.target.value }))}
@@ -284,8 +303,9 @@ export const CustomModal: React.FC<{ config: ModalConfig }> = ({ config }) => {
         ) : config.inputType && (
           <input
             autoFocus
+            disabled={isSubmitting}
             type={config.inputType}
-            className="w-full p-6 bg-gray-50/50 dark:bg-dark-bg/50 border-2 border-gray-100 dark:border-dark-border rounded-3xl mb-8 outline-none focus:ring-4 focus:ring-brand-blue/10 focus:border-brand-blue font-black text-2xl dark:text-gray-100 text-center shadow-inner"
+            className="w-full p-6 bg-gray-50/50 dark:bg-dark-bg/50 border-2 border-gray-100 dark:border-dark-border rounded-3xl mb-8 outline-none focus:ring-4 focus:ring-brand-blue/10 focus:border-brand-blue font-black text-2xl dark:text-gray-100 text-center shadow-inner disabled:opacity-50"
             placeholder="..."
             value={inputValue}
             onChange={(e) => setInputValue(e.target.value)}
@@ -294,10 +314,23 @@ export const CustomModal: React.FC<{ config: ModalConfig }> = ({ config }) => {
         )}
         
         <div className="flex space-x-4">
-          {!config.hideCancel && (
+          {!config.hideCancel && !isSubmitting && (
             <button onClick={config.onCancel} className="flex-1 py-4 text-gray-400 font-black hover:bg-gray-100 dark:hover:bg-dark-bg rounded-2xl transition-all text-sm uppercase tracking-widest">取消</button>
           )}
-          <button onClick={handleConfirm} className="flex-1 py-4 bg-gray-900 dark:bg-gray-100 dark:text-gray-900 text-white font-black rounded-2xl shadow-xl hover-lift active:scale-95 transition-all text-sm uppercase tracking-widest">{config.confirmLabel || "確認"}</button>
+          <button 
+            onClick={handleConfirm} 
+            disabled={isConfirmDisabled}
+            className={`
+              flex-1 py-4 font-black rounded-2xl shadow-xl transition-all text-sm uppercase tracking-widest flex items-center justify-center space-x-2
+              ${isConfirmDisabled 
+                ? 'bg-gray-200 dark:bg-gray-800 text-gray-400 opacity-30 cursor-not-allowed scale-100' 
+                : 'bg-gray-900 dark:bg-gray-100 dark:text-gray-900 text-white hover-lift active:scale-95'
+              }
+            `}
+          >
+            {isSubmitting && <RefreshCw className="w-4 h-4 animate-spin" />}
+            <span>{isSubmitting ? "處理中..." : (config.confirmLabel || "確認")}</span>
+          </button>
         </div>
       </div>
     </div>
