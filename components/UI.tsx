@@ -221,7 +221,7 @@ export const NotificationToast: React.FC<{ notification: Notification; onClose: 
 export interface ModalField {
   id: string;
   label: string;
-  type: 'text' | 'password' | 'number' | 'select';
+  type: 'text' | 'password' | 'number' | 'select' | 'date';
   placeholder?: string;
   options?: { value: string; label: string }[];
 }
@@ -278,24 +278,35 @@ export const CustomModal: React.FC<{ config: ModalConfig }> = ({ config }) => {
           <div className="space-y-4 mb-8">
             {config.fields.map((field) => (
               <div key={field.id} className="text-left space-y-1.5">
-                <label className="text-[10px] font-black uppercase tracking-widest text-gray-400 dark:text-gray-500 ml-1">{field.label}</label>
                 {field.type === 'select' ? (
-                  <CustomSelect
-                    options={field.options || []}
+                  <>
+                    <label className="text-[10px] font-black uppercase tracking-widest text-gray-400 dark:text-gray-500 ml-1">{field.label}</label>
+                    <CustomSelect
+                      options={field.options || []}
+                      value={fieldValues[field.id] || ''}
+                      onChange={(val) => setFieldValues(prev => ({ ...prev, [field.id]: val }))}
+                      placeholder={field.placeholder}
+                      className="text-left"
+                    />
+                  </>
+                ) : field.type === 'date' ? (
+                  <CustomDatePicker
+                    label={field.label}
                     value={fieldValues[field.id] || ''}
                     onChange={(val) => setFieldValues(prev => ({ ...prev, [field.id]: val }))}
-                    placeholder={field.placeholder}
-                    className="text-left"
                   />
                 ) : (
-                  <input
-                    type={field.type}
-                    disabled={isSubmitting}
-                    className="w-full px-5 py-3.5 bg-gray-50/50 dark:bg-dark-bg/50 border-2 border-gray-100 dark:border-dark-border rounded-2xl outline-none focus:ring-4 focus:ring-brand-blue/10 focus:border-brand-blue font-bold text-base dark:text-gray-100 shadow-sm disabled:opacity-50"
-                    placeholder={field.placeholder || "..."}
-                    value={fieldValues[field.id] || ''}
-                    onChange={(e) => setFieldValues(prev => ({ ...prev, [field.id]: e.target.value }))}
-                  />
+                  <>
+                    <label className="text-[10px] font-black uppercase tracking-widest text-gray-400 dark:text-gray-500 ml-1">{field.label}</label>
+                    <input
+                      type={field.type}
+                      disabled={isSubmitting}
+                      className="w-full px-5 py-3.5 bg-gray-50/50 dark:bg-dark-bg/50 border-2 border-gray-100 dark:border-dark-border rounded-2xl outline-none focus:ring-4 focus:ring-brand-blue/10 focus:border-brand-blue font-bold text-base dark:text-gray-100 shadow-sm disabled:opacity-50"
+                      placeholder={field.placeholder || "..."}
+                      value={fieldValues[field.id] || ''}
+                      onChange={(e) => setFieldValues(prev => ({ ...prev, [field.id]: e.target.value }))}
+                    />
+                  </>
                 )}
               </div>
             ))}

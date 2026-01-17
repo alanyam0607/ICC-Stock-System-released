@@ -76,6 +76,7 @@ export interface ApplicationItem {
   accountPass?: string; // 帳戶密碼
   expectedCompletionDate?: string; // 預計完成日期 (TQUK 專用)
   courseNumber?: string; // 課程編號 (TQUK 專用)
+  examDate?: string; // 實際考試日期 (TQUK 專用)
 }
 
 export interface ApplicationRequest {
