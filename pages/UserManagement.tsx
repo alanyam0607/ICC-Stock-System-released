@@ -15,7 +15,8 @@ import {
   Search,
   Users as UsersIcon,
   ChevronRight,
-  RefreshCw
+  RefreshCw,
+  Copy
 } from 'lucide-react';
 import { User, UserRole, Branch, BranchType, InventoryItem } from '../types';
 import { supabase, handleSupabaseError } from '../supabase';
@@ -113,6 +114,17 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
           notify(`成員「${username}」已成功加入 ${targetBranchName}。`, "success");
         }
       }
+    });
+  };
+
+  const handleCopyInviteInfo = (targetUser: User) => {
+    const currentUrl = window.location.origin;
+    const info = `您的 ICanCode Portal 帳號已建立！\n\n網址：${currentUrl}\n帳號：${targetUser.username}\n預設密碼：icancode\n\n登入後系統將要求您修改預設密碼，請務必配合。`;
+    
+    navigator.clipboard.writeText(info).then(() => {
+      notify(`已複製 ${targetUser.username} 的登入通知資訊`, "success");
+    }).catch(() => {
+      notify("無法複製到剪貼簿", "error");
     });
   };
 
@@ -300,6 +312,13 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
                           </div>
 
                           <div className="pt-5 mt-5 border-t dark:border-dark-border flex justify-end space-x-3">
+                            <button 
+                              onClick={() => handleCopyInviteInfo(u)}
+                              className="p-2.5 bg-brand-teal/5 dark:bg-brand-teal/10 text-brand-teal hover:bg-brand-teal hover:text-white rounded-xl transition-all"
+                              title="複製登入通知資訊"
+                            >
+                              <Copy className="w-4 h-4" />
+                            </button>
                             <button 
                               onClick={() => handleResetUserPassword(u)}
                               className="p-2.5 bg-gray-50 dark:bg-dark-bg text-gray-400 dark:text-gray-500 hover:text-brand-blue hover:bg-brand-blue/10 rounded-xl transition-all"
