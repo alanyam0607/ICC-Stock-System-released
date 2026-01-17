@@ -67,12 +67,12 @@ export interface ApplicationItem {
   enFirstName?: string; // TQUK: 英文名字
   dob?: string; // TQUK: 出生日期
   courseName?: string; // TQUK: 課程名稱
-  metaDate?: string; // Completion date for cert, Start date for account
+  metaDate?: string; // Completion date for cert, Start date for account, Exam date for Exam
   isPhysical?: boolean; // 是否為實體版證書
   expectedDate?: string; // 預計派發日期
   isNonStock?: boolean; // 是否為非庫存監管項目（如傳單）
   customName?: string; // 非庫存項目的自定義名稱
-  accountUser?: string; // 帳戶用戶名
+  accountUser?: string; // 帳戶用戶名 (Coding Adventure 帳號)
   accountPass?: string; // 帳戶密碼
   expectedCompletionDate?: string; // 預計完成日期 (TQUK 專用)
   courseNumber?: string; // 課程編號 (TQUK 專用)
@@ -84,7 +84,7 @@ export interface ApplicationRequest {
   fromBranchId: string;
   toBranchId: string;
   status: 'Pending' | 'Pending Payment' | 'Partially Confirmed' | 'Confirmed' | 'Shipped' | 'Completed';
-  type: 'Material' | 'Certificate' | 'Account' | 'TQUK';
+  type: 'Material' | 'Certificate' | 'Account' | 'TQUK' | 'Exam';
   items: ApplicationItem[];
   createdAt: string;
   shippedAt?: string;

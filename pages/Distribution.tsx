@@ -22,7 +22,8 @@ import {
   Lock,
   UserCheck,
   MessageSquare,
-  FileText
+  FileText,
+  PenTool
 } from 'lucide-react';
 import { DistributionRecord, Branch, User as UserType, InventoryItem, ApplicationRequest, UserRole, StockMovement, Stock } from '../types';
 import { supabase, handleSupabaseError } from '../supabase';
@@ -166,7 +167,7 @@ const Distribution: React.FC<DistributionProps> = ({
         const item = items.find(i => i.id === r.itemId);
         const matchesSearch = r.studentName.toLowerCase().includes(searchTerm.toLowerCase()) || 
           r.orderId.toLowerCase().includes(searchTerm.toLowerCase()) ||
-          item?.name.toLowerCase().includes(searchTerm.toLowerCase());
+          (item?.name || '').toLowerCase().includes(searchTerm.toLowerCase());
         const matchesStatus = activeTab === 'pending' ? r.status === 'Pending' : r.status === 'Distributed';
         return matchesSearch && matchesStatus;
       });
@@ -208,7 +209,7 @@ const Distribution: React.FC<DistributionProps> = ({
     const record = distributionRecords.find(r => r.id === id);
     if (!record) return;
 
-    const itemName = items.find(i => i.id === record.itemId)?.name || '物資';
+    const itemName = items.find(i => i.id === record.itemId)?.name || (record.orderId.startsWith('EXAM') ? '考試報名' : '物資');
     const userRemark = remarks[id]?.trim() || '';
 
     showModal({
@@ -222,21 +223,20 @@ const Distribution: React.FC<DistributionProps> = ({
         const distributedAt = `${new Date().toLocaleDateString('en-GB')} ${new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}`;
         const operator = user.username;
 
-        // 核心更新：狀態、時間、操作員以及新增的備註欄位
+        // 使用 snake_case 欄位名稱進行更新
         const { error: updateError } = await supabase
           .from('distribution_records')
           .update({ 
             status: 'Distributed', 
-            distributedAt, 
+            distributed_at: distributedAt, 
             operator,
-            remarks: userRemark // 存入 Supabase
+            remarks: userRemark 
           })
           .eq('id', id);
         
         if (!handleSupabaseError(updateError, notify)) {
           setDistributionRecords(prev => prev.map(r => r.id === id ? { ...r, status: 'Distributed', distributedAt, operator, remarks: userRemark } : r));
           
-          // 向流水帳紀錄派發動作
           const currentStockQty = stocks.find(s => s.branchId === branch.id && s.itemId === record.itemId)?.quantity || 0;
           recordMovement({
             branchId: branch.id,
@@ -249,7 +249,6 @@ const Distribution: React.FC<DistributionProps> = ({
 
           notify(`學生 ${record.studentName} 教材派發成功。`, "success");
 
-          // 自動結案邏輯保持不變
           if (record.application_id) {
             try {
               const { data: remainingTasks, error: queryError } = await supabase
@@ -303,8 +302,14 @@ const Distribution: React.FC<DistributionProps> = ({
     });
   };
 
-  const getItemInfo = (itemId: string) => {
-    const item = items.find(i => i.id === itemId);
+  const getItemInfo = (record: DistributionRecord) => {
+    const item = items.find(i => i.id === record.itemId);
+    const isExam = record.orderId.startsWith('EXAM');
+
+    if (isExam) {
+      return { label: '考試報名', icon: PenTool, border: 'border-brand-teal/60 shadow-brand-teal/5', text: 'text-brand-teal', badge: 'bg-brand-teal text-white', btn: 'bg-brand-teal', category: 'Exam' };
+    }
+    
     if (!item) return { label: '未知', icon: Box, border: 'border-gray-200', text: 'text-gray-400', badge: 'bg-gray-100', btn: 'bg-gray-800', category: 'General' };
 
     if (item.category === 'Certificate') {
@@ -359,9 +364,9 @@ const Distribution: React.FC<DistributionProps> = ({
 
               <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
                 {group.records.map((r) => {
-                  const info = getItemInfo(r.itemId);
+                  const info = getItemInfo(r);
                   const Icon = info.icon;
-                  const isAccount = info.category === 'Account';
+                  const isAccount = info.category === 'Account' || info.category === 'Exam';
                   
                   return (
                     <div key={r.id} className={`p-6 rounded-[2.5rem] border-[3px] transition-all shadow-xl flex flex-col h-full relative group hover:scale-[1.02] ${info.border} ${activeTab === 'pending' ? 'bg-white dark:bg-dark-card' : 'bg-gray-50 dark:bg-dark-bg/40 grayscale-[0.3]'}`}>
@@ -387,39 +392,49 @@ const Distribution: React.FC<DistributionProps> = ({
                           <Icon className="w-5 h-5" />
                         </div>
                         <span className="text-xs font-black text-gray-800 dark:text-gray-200 leading-snug line-clamp-2">
-                          {items.find(i => i.id === r.itemId)?.name}
+                          {items.find(i => i.id === r.itemId)?.name || (r.remarks?.includes('考試課程') ? r.remarks : '物資')}
                         </span>
                       </div>
 
-                      {/* 實時帳號密碼顯示區 (僅限 Account) */}
-                      {isAccount && (activeTab === 'pending' || (r.accountUser && r.accountPass)) && (
-                        <div className="mb-5 p-4 bg-brand-blue/5 dark:bg-brand-blue/10 rounded-2xl border-2 border-brand-blue/20 animate-in zoom-in duration-300">
-                          <div className="flex items-center justify-between mb-3 pb-2 border-b border-brand-blue/10">
-                            <div className="flex items-center space-x-2 text-brand-blue">
+                      {/* 實時帳號顯示區 (Account & Exam) */}
+                      {isAccount && (activeTab === 'pending' || (r.accountUser)) && (
+                        <div className={`mb-5 p-4 rounded-2xl border-2 animate-in zoom-in duration-300 ${info.category === 'Exam' ? 'bg-brand-teal/5 border-brand-teal/20' : 'bg-brand-blue/5 border-brand-blue/20'}`}>
+                          <div className="flex items-center justify-between mb-3 pb-2 border-b border-black/5 dark:border-white/5">
+                            <div className={`flex items-center space-x-2 ${info.text}`}>
                               <UserCheck className="w-4 h-4" />
                               <span className="text-[10px] font-black uppercase tracking-widest">學員憑證資訊</span>
                             </div>
-                            <button 
-                              onClick={() => setShowPasswords(prev => ({ ...prev, [r.id]: !prev[r.id] }))}
-                              className="text-brand-blue hover:bg-brand-blue/10 p-1 rounded-lg transition-colors"
-                            >
-                              {showPasswords[r.id] ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                            </button>
+                            {r.accountPass && (
+                              <button 
+                                onClick={() => setShowPasswords(prev => ({ ...prev, [r.id]: !prev[r.id] }))}
+                                className={`${info.text} hover:opacity-70 p-1 rounded-lg transition-colors`}
+                              >
+                                {showPasswords[r.id] ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                              </button>
+                            )}
                           </div>
                           <div className="space-y-2">
                             <div className="flex items-center justify-between">
-                              <span className="text-[9px] font-black text-gray-400 uppercase">帳號</span>
+                              <span className="text-[9px] font-black text-gray-400 uppercase">帳號 (Adventure)</span>
                               <span className="text-xs font-black text-gray-800 dark:text-gray-200 tabular-nums">{r.accountUser || '未提供'}</span>
                             </div>
-                            <div className="flex items-center justify-between">
-                              <span className="text-[9px] font-black text-gray-400 uppercase">密碼</span>
-                              <div className="flex items-center space-x-2">
-                                <Lock className="w-3 h-3 text-brand-blue/50" />
-                                <span className="text-xs font-black text-gray-800 dark:text-gray-200 tabular-nums">
-                                  {showPasswords[r.id] ? (r.accountPass || '未提供') : '••••••••'}
-                                </span>
+                            {r.accountPass && (
+                              <div className="flex items-center justify-between">
+                                <span className="text-[9px] font-black text-gray-400 uppercase">密碼</span>
+                                <div className="flex items-center space-x-2">
+                                  <Lock className={`w-3 h-3 ${info.text} opacity-50`} />
+                                  <span className="text-xs font-black text-gray-800 dark:text-gray-200 tabular-nums">
+                                    {showPasswords[r.id] ? (r.accountPass || '未提供') : '••••••••'}
+                                  </span>
+                                </div>
                               </div>
-                            </div>
+                            )}
+                            {info.category === 'Exam' && (
+                              <div className="flex items-center justify-between pt-1 mt-1 border-t border-black/5 dark:border-white/5">
+                                <span className="text-[9px] font-black text-gray-400 uppercase">預計考試日期</span>
+                                <span className="text-xs font-black text-brand-teal">{r.expectedDate}</span>
+                              </div>
+                            )}
                           </div>
                         </div>
                       )}
@@ -448,7 +463,6 @@ const Distribution: React.FC<DistributionProps> = ({
                               colorClass={info.btn}
                               label="確認領取"
                             />
-                            {/* 備註輸入框 */}
                             <div className="relative group/input">
                               <MessageSquare className="absolute left-3 top-1/2 -translate-y-1/2 w-3 h-3 text-gray-300 group-focus-within/input:text-brand-teal transition-colors" />
                               <input 
@@ -462,19 +476,18 @@ const Distribution: React.FC<DistributionProps> = ({
                           </div>
                         ) : (
                           <div className="flex flex-col space-y-2">
-                            <div className="flex items-center justify-between p-3 bg-brand-teal/5 rounded-2xl border border-brand-teal/20">
-                               <span className="text-[10px] font-black text-brand-teal uppercase flex items-center">
-                                 <CheckCircle2 className="w-4 h-4 mr-2" /> 已於 {r.distributedAt?.split(' ')[0]} 領取
+                            <div className={`flex items-center justify-between p-3 rounded-2xl border ${info.category === 'Exam' ? 'bg-brand-teal/5 border-brand-teal/20 text-brand-teal' : 'bg-brand-blue/5 border-brand-blue/20 text-brand-blue'}`}>
+                               <span className="text-[10px] font-black uppercase flex items-center">
+                                 <CheckCircle2 className="w-4 h-4 mr-2" /> 已於 {r.distributedAt?.split(' ')[0]} {info.category === 'Exam' ? '完成報名' : '完成領取'}
                                </span>
                                <span className="text-[9px] text-gray-400 font-bold">{r.operator}</span>
                             </div>
                             
-                            {/* 歷史紀錄顯示當時的備註 */}
                             {r.remarks && (
                               <div className="p-3 bg-gray-50 dark:bg-dark-bg/50 rounded-xl border border-gray-100 dark:border-dark-border flex items-start space-x-2 animate-in fade-in duration-500">
                                 <FileText className="w-3 h-3 text-gray-400 mt-0.5 shrink-0" />
                                 <p className="text-[9px] font-bold text-gray-500 dark:text-gray-400 leading-normal">
-                                  <span className="uppercase tracking-tighter opacity-60">備註：</span>{r.remarks}
+                                  <span className="uppercase tracking-tighter opacity-60">資訊：</span>{r.remarks}
                                 </p>
                               </div>
                             )}

@@ -87,7 +87,6 @@ const Stocktake: React.FC<StocktakeProps> = ({ stocks, setStocks, branch, user, 
     return stocks
       .filter(s => {
         const item = items.find(i => i.id === s.itemId);
-        // 核心邏輯：排除證書、帳戶及非監管項目 (Non-Stock)
         return s.branchId === branch.id && item && !['Certificate', 'Account', 'Non-Stock'].includes(item.category);
       })
       .sort((a, b) => getItemSortOrder(a.itemId) - getItemSortOrder(b.itemId));
@@ -185,7 +184,7 @@ const Stocktake: React.FC<StocktakeProps> = ({ stocks, setStocks, branch, user, 
           return notify("資料輸入不完整或數量無效", "error");
         }
         const now = new Date();
-        const timestamp = `${now.toLocaleDateString('en-GB')} ${now.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}`;
+        const timestamp = `${now.toLocaleDateString('en-GB')} ${new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}`;
         const distRecordPayload = {
           id: `DIST-REC-${Date.now()}`,
           studentName: studentName.trim(),
@@ -197,7 +196,6 @@ const Stocktake: React.FC<StocktakeProps> = ({ stocks, setStocks, branch, user, 
           createdAt: timestamp,
           distributedAt: timestamp,
           operator: user.username,
-          // 修正：補錄銷售通常沒有預定派發日期，設為 '未定' 避免佔用今日分組
           expected_date: '未定'
         };
         const { error: distError } = await supabase.from('distribution_records').insert([distRecordPayload]);
@@ -283,17 +281,31 @@ CREATE TABLE IF NOT EXISTS public.stocktake_records (
     "recoveryAmount" INTEGER DEFAULT 0
 );
 
--- 2. 為派發紀錄表新增欄位 (如果不存在)
+-- 2. 建立 TQUK 考試日期表 (ICanCode 專用)
+CREATE TABLE IF NOT EXISTS public.tquk_exam_dates (
+    date_str TEXT PRIMARY KEY,
+    created_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+-- 3. 為派發紀錄表與申請單表新增欄位 (確保相容性)
 DO $$ 
 BEGIN 
-    -- 新增預計日期欄位
+    -- 擴展派發紀錄表
     IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='distribution_records' AND column_name='expected_date') THEN
         ALTER TABLE public.distribution_records ADD COLUMN expected_date TEXT;
     END IF;
-    -- 新增備註欄位 (新功能)
     IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='distribution_records' AND column_name='remarks') THEN
         ALTER TABLE public.distribution_records ADD COLUMN remarks TEXT;
     END IF;
+    IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='distribution_records' AND column_name='account_user') THEN
+        ALTER TABLE public.distribution_records ADD COLUMN account_user TEXT;
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='distribution_records' AND column_name='account_pass') THEN
+        ALTER TABLE public.distribution_records ADD COLUMN account_pass TEXT;
+    END IF;
+
+    -- 確保 applications 表的 type 欄位能處理 'Exam' (如果是 Enum 類型才需要)
+    -- ALTER TYPE application_type_enum ADD VALUE IF NOT EXISTS 'Exam';
 END $$;`;
 
   return (
@@ -322,7 +334,8 @@ END $$;`;
           </div>
         </div>
       )}
-
+      
+      {/* 保持頁面原有邏輯 ... */}
       {activeTab === 'process' && (
         <div className="space-y-6">
           <div className="bg-white dark:bg-dark-card p-6 md:p-8 rounded-[2.5rem] md:rounded-[3rem] border-2 dark:border-dark-border shadow-2xl flex flex-col md:flex-row md:items-center justify-between gap-6">

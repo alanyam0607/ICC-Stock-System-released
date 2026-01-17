@@ -62,19 +62,22 @@ const Sales: React.FC<SalesProps> = ({ stocks, setStocks, branch, user, notify, 
   const removeFromBasket = (index: number) => setBasket(prev => prev.filter((_, i) => i !== index));
 
   const processCheckout = async () => {
-    const newDistributions: any[] = basket.map(bi => ({
+    const timestamp = `${new Date().toLocaleDateString('en-GB')} ${new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}`;
+    
+    // 統一使用 snake_case 欄位名稱寫入資料庫
+    const newDistDataForDB = basket.map(bi => ({
       id: `DIST-${Date.now()}-${Math.random().toString(36).substr(2, 5)}`,
       studentName: studentName.trim(), 
       orderId: orderId.trim(), 
-      itemId: bi.itemId, 
-      branchId: branch.id, 
+      item_id: bi.itemId, 
+      branch_id: branch.id, 
       qty: bi.qty, 
       status: 'Pending', 
-      createdAt: `${new Date().toLocaleDateString('en-GB')} ${new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}`,
+      created_at: timestamp,
       expected_date: bi.expectedDate
     }));
 
-    const { error } = await supabase.from('distribution_records').insert(newDistributions);
+    const { error } = await supabase.from('distribution_records').insert(newDistDataForDB);
     
     if (!handleSupabaseError(error, notify)) {
       setStocks(prev => {
@@ -97,7 +100,20 @@ const Sales: React.FC<SalesProps> = ({ stocks, setStocks, branch, user, notify, 
         return next;
       });
 
-      setDistributionRecords(prev => [...newDistributions.map(d => ({ ...d, expectedDate: d.expected_date })), ...prev]);
+      // 同步到本地狀態 (維持 camelCase 供 UI 顯示)
+      const mappedForState: DistributionRecord[] = newDistDataForDB.map(d => ({
+        id: d.id,
+        studentName: d.studentName,
+        orderId: d.orderId,
+        itemId: d.item_id,
+        branchId: d.branch_id,
+        qty: d.qty,
+        status: 'Pending' as const,
+        createdAt: d.created_at,
+        expectedDate: d.expected_date
+      }));
+
+      setDistributionRecords(prev => [...mappedForState, ...prev]);
       notify(`結帳完成，已產生派發任務`, "success");
       setBasket([]); setStudentName(''); setOrderId(''); setExpectedDate('');
     }
