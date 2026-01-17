@@ -8,34 +8,53 @@ export const supabase = createClient(supabaseUrl, supabaseKey);
 
 /**
  * 輔助函數：執行資料庫操作時的錯誤處理
- * 解決 [object Object] 顯示問題，並自動複製錯誤到剪貼簿
+ * 確保分校 Admin 看到的是明確的操作提示，而非技術性的 [object Object]
  */
 export const handleSupabaseError = (error: any, notify: (msg: string, type: any) => void) => {
   if (error) {
     console.error('Supabase Error Detailed:', error);
     
-    // 提取錯誤訊息，防止顯示 [object Object]
     let errorDetail = '';
+    
+    // 優先提取最直覺的錯誤訊息
     if (typeof error === 'string') {
       errorDetail = error;
+    } else if (error.error_description) {
+      errorDetail = error.error_description;
     } else if (error.message) {
       errorDetail = error.message;
+    } else if (error.details) {
+      errorDetail = error.details;
+    } else if (error.hint) {
+      errorDetail = error.hint;
     } else {
       try {
-        errorDetail = JSON.stringify(error);
+        // 如果是複雜物件且無法直接解析，嘗試 JSON 化
+        const stringified = JSON.stringify(error);
+        errorDetail = stringified === '{}' ? '發生未知的操作異常' : stringified;
       } catch (e) {
-        errorDetail = '未知結構錯誤';
+        errorDetail = '通訊或伺服器處理異常';
       }
     }
 
-    const errMsg = `資料庫錯誤: ${errorDetail}${error.code ? ` (代碼: ${error.code})` : ''}`;
+    // 最終防線：防止 [object Object]
+    if (errorDetail === '[object Object]' || !errorDetail) {
+      errorDetail = error.code ? `系統處理失敗 (錯誤代碼: ${error.code})` : '連線逾時或權限不足';
+    }
+
+    // 過濾掉對管理員無意義的底層資訊，轉換為較溫和的提示
+    const friendlyMsg = errorDetail.includes('violates foreign key constraint') 
+      ? '此項目目前受保護，無法執行該操作 (請檢查關聯數據)' 
+      : errorDetail;
+
+    const errMsg = `系統提示: ${friendlyMsg}`;
     
-    // 自動複製到剪貼簿方便調試
-    if (navigator.clipboard) {
-      navigator.clipboard.writeText(errMsg).catch(e => console.error("無法複製到剪貼簿", e));
+    // 自動備份錯誤資訊至剪貼簿，方便管理員報修
+    if (navigator.clipboard && typeof errMsg === 'string') {
+      navigator.clipboard.writeText(errMsg).catch(() => {});
     }
     
-    notify(`${errMsg} [錯誤碼已複製]`, 'error');
+    notify(errMsg, 'error');
     return true;
   }
   return false;

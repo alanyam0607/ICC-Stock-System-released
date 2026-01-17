@@ -404,7 +404,7 @@ const Distribution: React.FC<DistributionProps> = ({
                               <UserCheck className="w-4 h-4" />
                               <span className="text-[10px] font-black uppercase tracking-widest">學員憑證資訊</span>
                             </div>
-                            {r.accountPass && (
+                            {(r.accountPass || r.accountUser) && (
                               <button 
                                 onClick={() => setShowPasswords(prev => ({ ...prev, [r.id]: !prev[r.id] }))}
                                 className={`${info.text} hover:opacity-70 p-1 rounded-lg transition-colors`}
@@ -415,12 +415,12 @@ const Distribution: React.FC<DistributionProps> = ({
                           </div>
                           <div className="space-y-2">
                             <div className="flex items-center justify-between">
-                              <span className="text-[9px] font-black text-gray-400 uppercase">帳號 (Adventure)</span>
+                              <span className="text-[9px] font-black text-gray-400 uppercase tracking-tighter">CODING ADVENTURE 帳號</span>
                               <span className="text-xs font-black text-gray-800 dark:text-gray-200 tabular-nums">{r.accountUser || '未提供'}</span>
                             </div>
                             {r.accountPass && (
                               <div className="flex items-center justify-between">
-                                <span className="text-[9px] font-black text-gray-400 uppercase">密碼</span>
+                                <span className="text-[9px] font-black text-gray-400 uppercase tracking-tighter">密碼</span>
                                 <div className="flex items-center space-x-2">
                                   <Lock className={`w-3 h-3 ${info.text} opacity-50`} />
                                   <span className="text-xs font-black text-gray-800 dark:text-gray-200 tabular-nums">
@@ -431,7 +431,7 @@ const Distribution: React.FC<DistributionProps> = ({
                             )}
                             {info.category === 'Exam' && (
                               <div className="flex items-center justify-between pt-1 mt-1 border-t border-black/5 dark:border-white/5">
-                                <span className="text-[9px] font-black text-gray-400 uppercase">預計考試日期</span>
+                                <span className="text-[9px] font-black text-gray-400 uppercase tracking-tighter">預計考試日期</span>
                                 <span className="text-xs font-black text-brand-teal">{r.expectedDate}</span>
                               </div>
                             )}

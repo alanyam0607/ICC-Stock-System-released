@@ -357,7 +357,7 @@ const AccountApps: React.FC<AccountAppsProps> = ({
     
     let headers: string[] = [];
     if (isCert) headers = ["申請日期", "單號", "分校", "項目名稱", "學生姓名", "完成日期", "領取日期", "實體版", "狀態", "參考單號"];
-    else if (isExam) headers = ["申請日期", "單號", "分校", "課程名稱", "學生英文名", "Adventure帳號", "考試日期", "狀態", "參考單號"];
+    else if (isExam) headers = ["申請日期", "單號", "分校", "課程名稱", "學生英文名", "CODING ADVENTURE 帳號", "考試日期", "狀態", "參考單號"];
     else headers = ["申請日期", "單號", "分校", "項目名稱", "學生姓名", "生效日期", "領取日期", "帳號", "密碼", "狀態", "參考單號"];
 
     const rows = displayApps.flatMap(app => {
@@ -461,7 +461,7 @@ const AccountApps: React.FC<AccountAppsProps> = ({
                      <input type="text" className="w-full px-4 py-3 bg-gray-50 dark:bg-dark-bg border-2 border-gray-100 dark:border-dark-border rounded-xl text-sm font-bold outline-none focus:border-brand-teal transition-colors uppercase" placeholder="CHAN TAI MAN" value={studentEnName} onChange={(e) => setStudentEnName(e.target.value)} />
                    </div>
                    <div className="space-y-1.5">
-                     <label className="text-[10px] font-black uppercase text-gray-400 ml-1">Adventure 帳號</label>
+                     <label className="text-[10px] font-black uppercase text-gray-400 ml-1">CODING ADVENTURE 帳號</label>
                      <input type="text" className="w-full px-4 py-3 bg-gray-50 dark:bg-dark-bg border-2 border-gray-100 dark:border-dark-border rounded-xl text-sm font-bold outline-none focus:border-brand-teal transition-colors" placeholder="Username" value={adventureAccount} onChange={(e) => setAdventureAccount(e.target.value)} />
                    </div>
                    <div className="sm:col-span-2">
@@ -650,7 +650,7 @@ const AccountApps: React.FC<AccountAppsProps> = ({
                       <div className="flex flex-col flex-1">
                         <div className="flex items-center justify-between mb-1">
                           <p className="font-black text-gray-900 dark:text-gray-100 text-xs leading-tight">{item.studentName}</p>
-                          {app.type === 'Account' && (isInputtingCreds || isVisibleCreds) && (
+                          {(app.type === 'Account' || app.type === 'Exam') && (isInputtingCreds || isVisibleCreds) && (
                             <button onClick={(e) => { e.stopPropagation(); setShowPasswords(prev => ({...prev, [itemKey]: !prev[itemKey]})); }} className="p-1 hover:bg-brand-blue/10 rounded text-gray-300 hover:text-brand-blue transition-colors">
                               {showPasswords[itemKey] ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
                             </button>
@@ -670,14 +670,14 @@ const AccountApps: React.FC<AccountAppsProps> = ({
                                  <span className="text-[10px] font-black dark:text-gray-300 truncate">{item.accountUser || '未提供'}</span>
                                )}
                              </div>
-                             {app.type === 'Account' && (
+                             {(app.type === 'Account' || (app.type === 'Exam' && item.accountPass)) && (
                                <div className="flex items-center space-x-2">
                                  <Lock className="w-3 h-3 text-brand-teal" />
                                  {isInputtingCreds ? (
                                    <input type={showPasswords[itemKey] ? "text" : "password"} placeholder="密碼" className="bg-transparent border-b border-gray-200 outline-none text-[10px] font-black w-full" value={accCredentials[app.id]?.[idx]?.p || ''} onClick={(e) => e.stopPropagation()} onChange={(e) => setAccCredentials(prev => ({ ...prev, [app.id]: { ...(prev[app.id] || {}), [idx]: { ...(prev[app.id]?.[idx] || {u:''}), p: e.target.value } } }))} />
                                  ) : (
                                    <span className="text-[10px] font-black dark:text-gray-300">
-                                     {showPasswords[itemKey] ? item.accountPass : '••••••••'}
+                                     {showPasswords[itemKey] ? (item.accountPass || 'N/A') : '••••••••'}
                                    </span>
                                  )}
                                </div>

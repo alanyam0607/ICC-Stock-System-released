@@ -102,7 +102,7 @@ const mapDistribution = (d: any): DistributionRecord => {
     accountPass: d.account_pass || d.accountPass,
     createdAt: d.created_at || d.createdAt,
     distributedAt: d.distributed_at || d.distributedAt,
-    remarks: d.remarks // 明確映射備註欄位
+    remarks: d.remarks
   };
 };
 
@@ -240,23 +240,38 @@ const App: React.FC = () => {
     else setIsLoading(true);
 
     try {
-      const { data: bData } = await supabase.from('branches').select('*');
-      if (bData) setBranches(bData);
+      const results = await Promise.all([
+        supabase.from('branches').select('*'),
+        supabase.from('users').select('*'),
+        supabase.from('inventory_items').select('*'),
+        supabase.from('stocks').select('*'),
+        supabase.from('applications').select('*'),
+        supabase.from('distribution_records').select('*'),
+        supabase.from('stock_movements').select('*').order('date', { ascending: false }).limit(300)
+      ]);
 
-      const { data: uData } = await supabase.from('users').select('*');
-      if (uData) setUsers(uData);
+      // 檢查是否有任何 API 調用返回錯誤
+      for (const res of results) {
+        if (res.error) {
+          handleSupabaseError(res.error, addNotification);
+          setIsLoading(false);
+          setIsSyncing(false);
+          return;
+        }
+      }
 
-      const { data: iData } = await supabase.from('inventory_items').select('*');
-      if (iData) {
-        setItems(iData.map(i => ({
+      const [bRes, uRes, iRes, sRes, appsRes, distRes, movRes] = results;
+
+      if (bRes.data) setBranches(bRes.data);
+      if (uRes.data) setUsers(uRes.data);
+      if (iRes.data) {
+        setItems(iRes.data.map(i => ({
           ...i,
           sortOrder: i.sort_order ?? 999 
         })).sort((a,b) => (a.sortOrder ?? 999) - (b.sortOrder ?? 999)));
       }
-
-      const { data: sData = [] } = await supabase.from('stocks').select('*');
-      if (sData) {
-        setStocks(sData.map(s => ({
+      if (sRes.data) {
+        setStocks(sRes.data.map(s => ({
           branchId: s.branch_id || s.branchid || s.branchId,
           itemId: s.item_id || s.itemid || s.itemId,
           quantity: s.quantity,
@@ -264,29 +279,23 @@ const App: React.FC = () => {
           isThresholdEnabled: s.is_threshold_enabled ?? true
         })));
       }
-
-      const { data: appsData = [] } = await supabase.from('applications').select('*');
-      if (appsData) {
-        const mappedApps = appsData.map(mapApplication);
+      if (appsRes.data) {
+        const mappedApps = appsRes.data.map(mapApplication);
         setApplications(mappedApps.filter(a => a.type === 'Material'));
         setCertAccountApps(mappedApps.filter(a => a.type === 'Certificate' || a.type === 'Account'));
         setTqukApps(mappedApps.filter(a => a.type === 'TQUK'));
       }
-
-      const { data: distData = [] } = await supabase.from('distribution_records').select('*');
-      if (distData) {
-        setDistributionRecords(distData.map(mapDistribution));
+      if (distRes.data) {
+        setDistributionRecords(distRes.data.map(mapDistribution));
+      }
+      if (movRes.data) {
+        setMovements(movRes.data.map(mapMovement));
       }
 
-      const { data: movData = [] } = await supabase.from('stock_movements').select('*').order('date', { ascending: false }).limit(300);
-      if (movData) {
-        setMovements(movData.map(mapMovement));
-      }
-
-      if (isManual) addNotification("數據同步完畢", "success");
-    } catch (err) {
+      if (isManual) addNotification("分校數據已同步至最新狀態", "success");
+    } catch (err: any) {
       console.error('Initial load error:', err);
-      addNotification("雲端數據連接失敗", "error");
+      addNotification("雲端數據連接失敗，請檢查網路連線", "error");
     } finally {
       setIsLoading(false);
       setIsSyncing(false);
@@ -313,7 +322,7 @@ const App: React.FC = () => {
           else setCertAccountApps(updateArray);
 
           if (payload.eventType === 'INSERT' && (currentUser.role === UserRole.MASTER || newApp.toBranchId === currentUser.branchId)) {
-            addNotification(`[實時] 收到新申請單 #${newApp.id}`, "info");
+            addNotification(`[通知] 收到新申請單 #${newApp.id}`, "info");
           }
         } else if (payload.eventType === 'DELETE') {
           const oldApp = payload.old as any;
@@ -374,34 +383,34 @@ const App: React.FC = () => {
   const handleChangePassword = useCallback((isMandatory: boolean = false) => {
     if (!currentUser) return;
     showModal({
-      title: isMandatory ? "🚨 強制修改預設密碼" : "修改登入密碼",
+      title: isMandatory ? "🚨 系統安全提示" : "修改登入密碼",
       message: isMandatory 
-        ? "偵測到您仍在使用預設密碼 'icancode'，為了確保系統安全，您必須修改為新密碼後才能繼續操作。此步驟不可取消。" 
+        ? "為了校區數據安全，初次登入必須修改預設密碼。" 
         : "請設定您的新密碼：",
       fields: [
         { id: 'oldPwd', label: '目前密碼', type: 'password', placeholder: '輸入目前密碼' },
         { id: 'newPwd', label: '新密碼', type: 'password', placeholder: '輸入新密碼 (至少 4 位)' },
         { id: 'confirmPwd', label: '確認新密碼', type: 'password', placeholder: '再次輸入新密碼' },
       ],
-      confirmLabel: '確認修改並進入系統',
+      confirmLabel: '確認修改',
       hideCancel: isMandatory, 
       onConfirm: async (vals: Record<string, string>) => {
         const { oldPwd, newPwd, confirmPwd } = vals;
         
         if (oldPwd !== currentUser.password) {
-          addNotification("目前密碼錯誤，請重新輸入。", "error");
+          addNotification("目前密碼不正確", "error");
           return false;
         }
         if (!newPwd || newPwd.length < 4) {
-          addNotification("新密碼長度不足 (最少 4 位)。", "error");
+          addNotification("新密碼至少需 4 位", "error");
           return false;
         }
         if (newPwd === 'icancode') {
-          addNotification("新密碼不可與預設密碼相同。", "error");
+          addNotification("不能使用預設密碼", "error");
           return false;
         }
         if (newPwd !== confirmPwd) {
-          addNotification("兩次輸入的新密碼不一致。", "error");
+          addNotification("兩次輸入密碼不相符", "error");
           return false;
         }
 
@@ -412,7 +421,7 @@ const App: React.FC = () => {
         }
 
         setCurrentUser({ ...currentUser, password: newPwd });
-        addNotification("密碼修改成功，系統功能已解鎖。", "success");
+        addNotification("密碼更新成功", "success");
         return true;
       }
     });
@@ -429,12 +438,12 @@ const App: React.FC = () => {
 
   const handleLogoutRequest = useCallback(() => {
     showModal({
-      title: "確認登出系統",
-      message: "您確定要結束目前的作業並登出嗎？",
+      title: "確認登出",
+      message: "您確定要登出系統嗎？",
       confirmLabel: "確認登出",
       onConfirm: () => {
         setCurrentUser(null);
-        addNotification("已安全登出", "info");
+        addNotification("您已成功登出", "info");
       }
     });
   }, [showModal, addNotification]);
@@ -615,17 +624,17 @@ const App: React.FC = () => {
             <button onClick={() => setIsSidebarOpen(true)} className="md:hidden p-3 bg-white dark:bg-dark-card rounded-2xl border dark:border-dark-border shadow-sm text-gray-600 dark:text-gray-300 active:scale-95 transition-all"><Menu className="w-6 h-6" /></button>
           </div>
           <div className="flex items-center space-x-3 bg-white/50 dark:bg-dark-card/50 backdrop-blur-md p-1.5 rounded-2xl border dark:border-dark-border shadow-sm">
-            <div className="flex items-center px-4 py-2 space-x-2"><div className={`w-2.5 h-2.5 rounded-full ${isRealtimeActive ? 'bg-green-500 animate-pulse shadow-[0_0_8px_rgba(34,197,94,0.6)]' : 'bg-red-500'}`} /><span className="text-[10px] font-black uppercase tracking-widest text-gray-500">{isRealtimeActive ? '數據實時連線中' : '連線已中斷'}</span></div>
+            <div className="flex items-center px-4 py-2 space-x-2"><div className={`w-2.5 h-2.5 rounded-full ${isRealtimeActive ? 'bg-green-500 animate-pulse shadow-[0_0_8px_rgba(34,197,94,0.6)]' : 'bg-red-500'}`} /><span className="text-[10px] font-black uppercase tracking-widest text-gray-500">{isRealtimeActive ? '連線中' : '中斷'}</span></div>
             <button onClick={() => loadData(true)} disabled={isSyncing} className={`p-2.5 rounded-xl hover:bg-gray-100 dark:hover:bg-dark-bg transition-all ${isSyncing ? 'opacity-50' : ''}`}><RefreshCw className={`w-5 h-5 text-brand-teal ${isSyncing ? 'animate-spin' : ''}`} /></button>
             <button onClick={() => setIsDarkMode(!isDarkMode)} className="p-2.5 rounded-xl hover:bg-gray-100 dark:hover:bg-dark-bg transition-all">{isDarkMode ? <Sun className="w-5 h-5 text-brand-yellow" /> : <Moon className="w-5 h-5 text-brand-blue" />}</button>
             {currentUser.role === UserRole.MASTER && (
               <div className="relative" ref={branchMenuRef}>
-                <button onClick={() => setIsBranchMenuOpen(!isBranchMenuOpen)} className={`flex items-center space-x-2 px-4 py-2 rounded-xl transition-all ${isBranchMenuOpen ? 'bg-brand-blue/10 ring-1 ring-brand-blue/30' : 'hover:bg-gray-100 dark:hover:bg-dark-bg'}`}><Database className="w-4 h-4 text-brand-blue" /><span className="text-[10px] font-black uppercase tracking-widest">校區視角</span><ChevronDown className={`w-3 h-3 transition-transform ${isBranchMenuOpen ? 'rotate-180' : ''}`} /></button>
+                <button onClick={() => setIsBranchMenuOpen(!isBranchMenuOpen)} className={`flex items-center space-x-2 px-4 py-2 rounded-xl transition-all ${isBranchMenuOpen ? 'bg-brand-blue/10 ring-1 ring-brand-blue/30' : 'hover:bg-gray-100 dark:hover:bg-dark-bg'}`}><Database className="w-4 h-4 text-brand-blue" /><span className="text-[10px] font-black uppercase tracking-widest">切換分校</span><ChevronDown className={`w-3 h-3 transition-transform ${isBranchMenuOpen ? 'rotate-180' : ''}`} /></button>
                 {isBranchMenuOpen && (
                   <div className="absolute top-full right-0 mt-3 w-64 glass-morphism bg-white/95 dark:bg-slate-900/95 border dark:border-dark-border shadow-2xl rounded-[2rem] p-3 z-[100] animate-in fade-in slide-in-from-top-2">
                     <div className="max-h-64 overflow-y-auto custom-scrollbar space-y-1">
                       {branches.map(b => (
-                        <button key={b.id} onClick={() => { setViewingBranchId(b.id); setIsBranchMenuOpen(false); addNotification(`已切換至 ${b.name} 視角`, 'info'); }} className={`w-full flex items-center justify-between px-4 py-3 rounded-xl transition-all ${viewingBranchId === b.id ? 'bg-brand-blue text-white' : 'hover:bg-brand-blue/10 text-gray-600 dark:text-gray-300'}`}><div className="flex items-center space-x-3"><Building2 className="w-4 h-4" /><span className="text-xs font-black">{b.name}</span></div>{viewingBranchId === b.id && <Check className="w-4 h-4" />}</button>
+                        <button key={b.id} onClick={() => { setViewingBranchId(b.id); setIsBranchMenuOpen(false); addNotification(`切換至 ${b.name}`, 'info'); }} className={`w-full flex items-center justify-between px-4 py-3 rounded-xl transition-all ${viewingBranchId === b.id ? 'bg-brand-blue text-white' : 'hover:bg-brand-blue/10 text-gray-600 dark:text-gray-300'}`}><div className="flex items-center space-x-3"><Building2 className="w-4 h-4" /><span className="text-xs font-black">{b.name}</span></div>{viewingBranchId === b.id && <Check className="w-4 h-4" />}</button>
                       ))}
                     </div>
                   </div>
