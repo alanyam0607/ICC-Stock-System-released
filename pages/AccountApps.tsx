@@ -263,7 +263,6 @@ const AccountApps: React.FC<AccountAppsProps> = ({
         status: 'Pending',
         createdAt: shippedAt,
         application_id: app.id,
-        // 核心修正：如果 item.expectedDate 為空，則傳入 '未定' 而不是今天的日期
         expected_date: item.expectedDate && item.expectedDate !== '' ? item.expectedDate : '未定',
         account_user: item.accountUser,
         account_pass: item.accountPass 
@@ -295,28 +294,49 @@ const AccountApps: React.FC<AccountAppsProps> = ({
 
   const handleExportCSV = () => {
     if (displayApps.length === 0) return;
-    const headers = ["申請日期", "單號", "分校", "類別", "項目名稱", "學生姓名", "實體版", "帳號", "密碼", "狀態", "參考單號"];
+    
+    const isCert = activeSubTab === 'Certificate';
+    
+    // 根據類別動態設定表頭
+    const headers = isCert 
+      ? ["申請日期", "單號", "分校", "項目名稱", "學生姓名", "完成日期", "領取日期", "實體版", "狀態", "參考單號"]
+      : ["申請日期", "單號", "分校", "項目名稱", "學生姓名", "生效日期", "領取日期", "帳號", "密碼", "狀態", "參考單號"];
+
     const rows = displayApps.flatMap(app => {
       const branchName = branches.find(b => b.id === app.fromBranchId)?.name || "未知";
-      return app.items.map(item => [
-        app.createdAt,
-        app.id,
-        branchName,
-        app.type === 'Certificate' ? "證書" : "帳戶",
-        items.find(i => i.id === item.itemId)?.name || "未知",
-        item.studentName,
-        item.isPhysical ? "是" : "否",
-        item.accountUser || "",
-        item.accountPass || "",
-        app.status,
-        app.referenceId || ""
-      ].map(val => `"${val}"`).join(","));
+      return app.items.map(item => {
+        const itemName = items.find(i => i.id === item.itemId)?.name || "未知";
+        
+        // 基本資料
+        const baseRow = [
+          app.createdAt,
+          app.id,
+          branchName,
+          itemName,
+          item.studentName,
+          item.metaDate || "",
+          item.expectedDate || "未定"
+        ];
+
+        // 根據類型添加特定資料
+        const specificRow = isCert 
+          ? [item.isPhysical ? "是" : "否"]
+          : [item.accountUser || "", item.accountPass || ""];
+
+        // 狀態資料
+        const statusRow = [
+          getStatusLabel(app.status),
+          app.referenceId || ""
+        ];
+
+        return [...baseRow, ...specificRow, ...statusRow].map(val => `"${val}"`).join(",");
+      });
     });
     
     const blob = new Blob(["\uFEFF" + [headers.join(","), ...rows].join("\n")], { type: 'text/csv;charset=utf-8;' });
     const link = document.createElement("a");
     link.href = URL.createObjectURL(blob);
-    link.download = `ICanCode_AccountApps_${activeSubTab}_${new Date().getTime()}.csv`;
+    link.download = `ICanCode_${isCert ? 'Certificates' : 'Accounts'}_${new Date().getTime()}.csv`;
     link.click();
     notify("CSV 匯出成功", "success");
   };
@@ -464,19 +484,19 @@ const AccountApps: React.FC<AccountAppsProps> = ({
              <div className="flex items-center bg-gray-100 dark:bg-dark-bg p-1.5 rounded-2xl">
                 <button 
                   onClick={() => setActiveHistoryStatus('ongoing')} 
-                  className={`px-5 py-2.5 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all ${activeHistoryStatus === 'ongoing' ? 'bg-white dark:bg-dark-card text-brand-blue shadow-md' : 'text-gray-400'}`}
+                  className={`px-5 py-2 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all ${activeHistoryStatus === 'ongoing' ? 'bg-white dark:bg-dark-card text-brand-blue shadow-md' : 'text-gray-400'}`}
                 >
                   處理中
                 </button>
                 <button 
                   onClick={() => setActiveHistoryStatus('pending_shipment')} 
-                  className={`px-5 py-2.5 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all ${activeHistoryStatus === 'pending_shipment' ? 'bg-white dark:bg-dark-card text-brand-yellow shadow-md' : 'text-gray-400'}`}
+                  className={`px-5 py-2 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all ${activeHistoryStatus === 'pending_shipment' ? 'bg-white dark:bg-dark-card text-brand-yellow shadow-md' : 'text-gray-400'}`}
                 >
                   待發送
                 </button>
                 <button 
                   onClick={() => setActiveHistoryStatus('completed')} 
-                  className={`px-5 py-2.5 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all ${activeHistoryStatus === 'completed' ? 'bg-white dark:bg-dark-card text-brand-teal shadow-md' : 'text-gray-400'}`}
+                  className={`px-5 py-2 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all ${activeHistoryStatus === 'completed' ? 'bg-white dark:bg-dark-card text-brand-teal shadow-md' : 'text-gray-400'}`}
                 >
                   已發送
                 </button>
@@ -491,13 +511,13 @@ const AccountApps: React.FC<AccountAppsProps> = ({
 
         <div className="space-y-5">
           {displayApps.map(app => (
-            <div key={app.id} className="border-2 border-gray-100 dark:border-dark-border rounded-[2rem] p-5 hover:bg-gray-50/50 dark:hover:bg-dark-bg/20 transition-all animate-in slide-in-from-bottom-2">
-              <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-5 pb-5 border-b-2 dark:border-dark-border">
-                <div className="flex flex-wrap items-center gap-2.5">
+            <div key={app.id} className="border-2 border-gray-100 dark:border-dark-border rounded-[2.5rem] p-6 hover:bg-gray-50/50 dark:hover:bg-dark-bg/10 hover:border-brand-blue/30 transition-all shadow-sm">
+              <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-6 pb-6 border-b-2 dark:border-dark-border">
+                <div className="flex flex-wrap items-center gap-3">
                   <span className={`px-3 py-1 rounded-full text-[9px] font-black uppercase tracking-[0.15em] ${getStatusStyle(app.status)}`}>
                     {getStatusLabel(app.status)}
                   </span>
-                  <span className="text-xs font-black text-gray-400 dark:text-gray-500 tracking-widest uppercase">#{app.id}</span>
+                  <span className="text-xs font-black text-gray-400 tracking-widest">#{app.id}</span>
                   {app.referenceId && (
                     <span className="flex items-center gap-1.5 px-2.5 py-1 bg-gray-50 dark:bg-dark-bg border dark:border-dark-border rounded-lg text-[9px] font-black text-brand-blue uppercase tracking-wider animate-in zoom-in">
                       <Hash className="w-2.5 h-2.5" />
@@ -506,7 +526,7 @@ const AccountApps: React.FC<AccountAppsProps> = ({
                   )}
                   <span className="text-sm font-black text-gray-600 dark:text-gray-400 ml-1">{branches.find(b => b.id === app.fromBranchId)?.name}</span>
                 </div>
-                <div className="flex items-center space-x-2">
+                <div className="flex items-center space-x-3">
                   {isMaster && (
                     <button 
                       onClick={() => handleDeleteApplication(app.id)}
@@ -590,8 +610,18 @@ const AccountApps: React.FC<AccountAppsProps> = ({
                         )}
 
                         <div className="space-y-0.5 pt-2 border-t dark:border-dark-border/50">
-                          <div className="flex items-center text-[8px] font-black text-gray-400 uppercase"><Calendar className="w-2.5 h-2.5 mr-1.5" /><span>領取: {item.expectedDate || '未定'}</span></div>
-                          <div className="flex items-center text-[8px] font-black text-gray-400 uppercase"><Clock className="w-2.5 h-2.5 mr-1.5" /><span>提交: {app.createdAt.split(' ')[0]}</span></div>
+                          <div className="flex items-center text-[8px] font-black text-brand-teal uppercase">
+                            <CheckCircle className="w-2.5 h-2.5 mr-1.5" />
+                            <span>{app.type === 'Certificate' ? '完成' : '生效'}: {item.metaDate}</span>
+                          </div>
+                          <div className="flex items-center text-[8px] font-black text-gray-400 uppercase">
+                            <Calendar className="w-2.5 h-2.5 mr-1.5" />
+                            <span>領取: {item.expectedDate || '未定'}</span>
+                          </div>
+                          <div className="flex items-center text-[8px] font-black text-gray-400 uppercase">
+                            <Clock className="w-2.5 h-2.5 mr-1.5" />
+                            <span>提交: {app.createdAt.split(' ')[0]}</span>
+                          </div>
                         </div>
                       </div>
                     </div>
