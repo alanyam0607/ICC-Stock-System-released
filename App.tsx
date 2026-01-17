@@ -282,7 +282,8 @@ const App: React.FC = () => {
       if (appsRes.data) {
         const mappedApps = appsRes.data.map(mapApplication);
         setApplications(mappedApps.filter(a => a.type === 'Material'));
-        setCertAccountApps(mappedApps.filter(a => a.type === 'Certificate' || a.type === 'Account'));
+        // 重要修復：確保 Exam 類型的紀錄被分流到 certAccountApps 中
+        setCertAccountApps(mappedApps.filter(a => ['Certificate', 'Account', 'Exam'].includes(a.type)));
         setTqukApps(mappedApps.filter(a => a.type === 'TQUK'));
       }
       if (distRes.data) {
@@ -319,7 +320,8 @@ const App: React.FC = () => {
 
           if (newApp.type === 'Material') setApplications(updateArray);
           else if (newApp.type === 'TQUK') setTqukApps(updateArray);
-          else setCertAccountApps(updateArray);
+          // 實時監控修復：支援 Exam 類型
+          else if (['Certificate', 'Account', 'Exam'].includes(newApp.type)) setCertAccountApps(updateArray);
 
           if (payload.eventType === 'INSERT' && (currentUser.role === UserRole.MASTER || newApp.toBranchId === currentUser.branchId)) {
             addNotification(`[通知] 收到新申請單 #${newApp.id}`, "info");
