@@ -200,9 +200,16 @@ const App: React.FC = () => {
     const filterFn = (a: ApplicationRequest, isTquk = false) => {
       const isMine = isMainOrMaster || a.fromBranchId === currentUser.branchId;
       if (!isMine) return false;
+      
+      // TQUK 課程登記
       if (isTquk) return a.status !== 'Completed';
+      
+      // 標準補貨申請 (Material)
       if (a.type === 'Material') return !['Shipped', 'Completed'].includes(a.status);
-      return !['Completed', 'Confirmed'].includes(a.status);
+      
+      // 證書 (Certificate)、帳戶 (Account)、考試報名 (Exam)
+      // 根據需求：只要進入「已發送 (Shipped)」階段，就不再計入待處理數量
+      return !['Shipped', 'Confirmed', 'Completed'].includes(a.status);
     };
 
     return {
@@ -301,9 +308,8 @@ const App: React.FC = () => {
     }
   }, [addNotification]);
 
-  // 全局實時更新引擎：此 Effect 負責建立全局監聽頻道
+  // 全局實時更新引擎
   useEffect(() => {
-    // 定義更新邏輯
     const handleUserChange = (payload: any) => {
       if (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') {
         const newUser = payload.new as User;
@@ -317,7 +323,7 @@ const App: React.FC = () => {
     };
 
     const handleApplicationChange = (payload: any) => {
-      if (!currentUser) return; // 未登入不處理業務邏輯變動通知
+      if (!currentUser) return;
       const rawApp = payload.new as any;
       if (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') {
         const newApp = mapApplication(rawApp);
@@ -398,7 +404,7 @@ const App: React.FC = () => {
     return () => {
       supabase.removeChannel(channel);
     };
-  }, [currentUser, addNotification]); // 依賴項包含 currentUser 是為了確保當權限切換時，處理邏輯能正確讀取最新身份
+  }, [currentUser, addNotification]);
 
   useEffect(() => {
     loadData();
