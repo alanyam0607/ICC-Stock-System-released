@@ -56,6 +56,8 @@ const EXAM_COURSES = [
   "Elite Coder - Advanced"
 ];
 
+const MONTHS_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
 const parseDateString = (str: string) => {
   if (!str) return new Date(0);
   const parts = str.split(' ')[0].split('/');
@@ -356,7 +358,7 @@ const AccountApps: React.FC<AccountAppsProps> = ({
     const isExam = activeSubTab === 'Exam';
     
     let headers: string[] = [];
-    if (isCert) headers = ["申請日期", "單號", "分校", "項目名稱", "學生姓名", "完成日期", "領取日期", "實體版", "狀態", "參考單號"];
+    if (isCert) headers = ["申請日期", "單號", "分校", "項目名稱", "學生姓名", "年份", "完成日期", "領取日期", "實體版", "狀態", "參考單號"];
     else if (isExam) headers = ["申請日期", "單號", "分校", "課程名稱", "學生英文名", "CODING ADVENTURE 帳號", "考試日期", "狀態", "參考單號"];
     else headers = ["申請日期", "單號", "分校", "項目名稱", "學生姓名", "生效日期", "領取日期", "帳號", "密碼", "狀態", "參考單號"];
 
@@ -368,7 +370,19 @@ const AccountApps: React.FC<AccountAppsProps> = ({
         let rowData: any[] = [app.createdAt, app.id, branchName, itemName, item.studentName];
 
         if (isCert) {
-          rowData.push(item.metaDate || "", item.expectedDate || "未定", item.isPhysical ? "是" : "否");
+          const compDate = parseDateString(item.metaDate || "");
+          const expDate = parseDateString(item.expectedDate || "");
+          
+          // 年份 (從完成日期提取)
+          const year = compDate.getTime() !== 0 ? compDate.getFullYear().toString() : "";
+          // 完成日期格式: 13 Dec
+          const formattedCompDate = compDate.getTime() !== 0 ? `${compDate.getDate()} ${MONTHS_SHORT[compDate.getMonth()]}` : "";
+          // 領取日期格式: Dec 14 2026
+          const formattedExpDate = (expDate.getTime() !== 0) 
+            ? `${MONTHS_SHORT[expDate.getMonth()]} ${expDate.getDate()} ${expDate.getFullYear()}` 
+            : (item.expectedDate === "未定" ? "未定" : "");
+
+          rowData.push(year, formattedCompDate, formattedExpDate, item.isPhysical ? "是" : "否");
         } else if (isExam) {
           rowData.push(item.accountUser || "", item.metaDate || "", getStatusLabel(app.status, app.type));
         } else {
