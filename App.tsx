@@ -250,7 +250,6 @@ const App: React.FC = () => {
         supabase.from('stock_movements').select('*').order('date', { ascending: false }).limit(300)
       ]);
 
-      // 檢查是否有任何 API 調用返回錯誤
       for (const res of results) {
         if (res.error) {
           handleSupabaseError(res.error, addNotification);
@@ -282,7 +281,6 @@ const App: React.FC = () => {
       if (appsRes.data) {
         const mappedApps = appsRes.data.map(mapApplication);
         setApplications(mappedApps.filter(a => a.type === 'Material'));
-        // 重要修復：確保 Exam 類型的紀錄被分流到 certAccountApps 中
         setCertAccountApps(mappedApps.filter(a => ['Certificate', 'Account', 'Exam'].includes(a.type)));
         setTqukApps(mappedApps.filter(a => a.type === 'TQUK'));
       }
@@ -303,72 +301,96 @@ const App: React.FC = () => {
     }
   }, [addNotification]);
 
+  // 全局實時更新引擎：此 Effect 負責建立全局監聽頻道
   useEffect(() => {
-    if (!currentUser) return;
+    // 定義更新邏輯
+    const handleUserChange = (payload: any) => {
+      if (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') {
+        const newUser = payload.new as User;
+        setUsers(prev => {
+          const exists = prev.find(u => u.id === newUser.id);
+          return exists ? prev.map(u => u.id === newUser.id ? newUser : u) : [...prev, newUser];
+        });
+      } else if (payload.eventType === 'DELETE') {
+        setUsers(prev => prev.filter(u => u.id !== (payload.old as any).id));
+      }
+    };
+
+    const handleApplicationChange = (payload: any) => {
+      if (!currentUser) return; // 未登入不處理業務邏輯變動通知
+      const rawApp = payload.new as any;
+      if (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') {
+        const newApp = mapApplication(rawApp);
+        const updateArray = (prev: ApplicationRequest[]) => {
+          const exists = prev.find(a => a.id === newApp.id);
+          if (exists) return prev.map(a => a.id === newApp.id ? newApp : a);
+          return [newApp, ...prev].sort((a,b) => b.id.localeCompare(a.id));
+        };
+
+        if (newApp.type === 'Material') setApplications(updateArray);
+        else if (newApp.type === 'TQUK') setTqukApps(updateArray);
+        else if (['Certificate', 'Account', 'Exam'].includes(newApp.type)) setCertAccountApps(updateArray);
+
+        if (payload.eventType === 'INSERT' && (currentUser.role === UserRole.MASTER || newApp.toBranchId === currentUser.branchId)) {
+          addNotification(`[通知] 收到新申請單 #${newApp.id}`, "info");
+        }
+      } else if (payload.eventType === 'DELETE') {
+        const oldApp = payload.old as any;
+        const filterOut = (prev: ApplicationRequest[]) => prev.filter(a => a.id !== oldApp.id);
+        setApplications(filterOut);
+        setTqukApps(filterOut);
+        setCertAccountApps(filterOut);
+      }
+    };
+
+    const handleDistributionChange = (payload: any) => {
+      if (!currentUser) return;
+      const newDist = payload.new as any;
+      if (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') {
+        const record = mapDistribution(newDist);
+        setDistributionRecords(prev => {
+          const exists = prev.find(r => r.id === record.id);
+          return exists ? prev.map(r => r.id === record.id ? record : r) : [record, ...prev];
+        });
+      } else if (payload.eventType === 'DELETE') {
+        setDistributionRecords(prev => prev.filter(r => r.id !== (payload.old as any).id));
+      }
+    };
+
+    const handleMovementChange = (payload: any) => {
+      if (!currentUser) return;
+      const newMov = mapMovement(payload.new);
+      setMovements(prev => {
+        if (prev.find(m => m.id === newMov.id)) return prev;
+        return [newMov, ...prev].slice(0, 300);
+      });
+    };
+
+    const handleStockChange = (payload: any) => {
+      if (!currentUser) return;
+      const newStock = payload.new as any;
+      if (payload.eventType === 'UPDATE' || payload.eventType === 'INSERT') {
+        const mapped = {
+          branchId: newStock.branch_id || newStock.branchid || newStock.branchId,
+          itemId: newStock.item_id || newStock.itemid || newStock.itemId,
+          quantity: newStock.quantity,
+          minThreshold: newStock.min_threshold,
+          isThresholdEnabled: newStock.is_threshold_enabled
+        };
+        setStocks(prev => {
+          const exists = prev.find(s => s.branchId === mapped.branchId && s.itemId === mapped.itemId);
+          return exists ? prev.map(s => (s.branchId === mapped.branchId && s.itemId === mapped.itemId) ? mapped : s) : [...prev, mapped];
+        });
+      }
+    };
 
     const channel = supabase
-      .channel('icc-sync-engine')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'applications' }, (payload) => {
-        const rawApp = payload.new as any;
-        if (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') {
-          const newApp = mapApplication(rawApp);
-          const updateArray = (prev: ApplicationRequest[]) => {
-            const exists = prev.find(a => a.id === newApp.id);
-            if (exists) return prev.map(a => a.id === newApp.id ? newApp : a);
-            return [newApp, ...prev].sort((a,b) => b.id.localeCompare(a.id));
-          };
-
-          if (newApp.type === 'Material') setApplications(updateArray);
-          else if (newApp.type === 'TQUK') setTqukApps(updateArray);
-          // 實時監控修復：支援 Exam 類型
-          else if (['Certificate', 'Account', 'Exam'].includes(newApp.type)) setCertAccountApps(updateArray);
-
-          if (payload.eventType === 'INSERT' && (currentUser.role === UserRole.MASTER || newApp.toBranchId === currentUser.branchId)) {
-            addNotification(`[通知] 收到新申請單 #${newApp.id}`, "info");
-          }
-        } else if (payload.eventType === 'DELETE') {
-          const oldApp = payload.old as any;
-          const filterOut = (prev: ApplicationRequest[]) => prev.filter(a => a.id !== oldApp.id);
-          setApplications(filterOut);
-          setTqukApps(filterOut);
-          setCertAccountApps(filterOut);
-        }
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'distribution_records' }, (payload) => {
-        const newDist = payload.new as any;
-        if (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') {
-          const record = mapDistribution(newDist);
-          setDistributionRecords(prev => {
-            const exists = prev.find(r => r.id === record.id);
-            return exists ? prev.map(r => r.id === record.id ? record : r) : [record, ...prev];
-          });
-        } else if (payload.eventType === 'DELETE') {
-          setDistributionRecords(prev => prev.filter(r => r.id !== (payload.old as any).id));
-        }
-      })
-      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'stock_movements' }, (payload) => {
-        const newMov = mapMovement(payload.new);
-        setMovements(prev => {
-          if (prev.find(m => m.id === newMov.id)) return prev;
-          return [newMov, ...prev].slice(0, 300);
-        });
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'stocks' }, (payload) => {
-        const newStock = payload.new as any;
-        if (payload.eventType === 'UPDATE' || payload.eventType === 'INSERT') {
-          const mapped = {
-            branchId: newStock.branch_id || newStock.branchid || newStock.branchId,
-            itemId: newStock.item_id || newStock.itemid || newStock.itemId,
-            quantity: newStock.quantity,
-            minThreshold: newStock.min_threshold,
-            isThresholdEnabled: newStock.is_threshold_enabled
-          };
-          setStocks(prev => {
-            const exists = prev.find(s => s.branchId === mapped.branchId && s.itemId === mapped.itemId);
-            return exists ? prev.map(s => (s.branchId === mapped.branchId && s.itemId === mapped.itemId) ? mapped : s) : [...prev, mapped];
-          });
-        }
-      })
+      .channel('icc-realtime-hub')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'users' }, handleUserChange)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'applications' }, handleApplicationChange)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'distribution_records' }, handleDistributionChange)
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'stock_movements' }, handleMovementChange)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'stocks' }, handleStockChange)
       .subscribe((status) => {
         setIsRealtimeActive(status === 'SUBSCRIBED');
       });
@@ -376,7 +398,7 @@ const App: React.FC = () => {
     return () => {
       supabase.removeChannel(channel);
     };
-  }, [currentUser, addNotification]);
+  }, [currentUser, addNotification]); // 依賴項包含 currentUser 是為了確保當權限切換時，處理邏輯能正確讀取最新身份
 
   useEffect(() => {
     loadData();
@@ -560,7 +582,16 @@ const App: React.FC = () => {
   };
 
   if (!currentUser) {
-    return <div className={`min-h-screen flex items-center justify-center p-4 transition-colors duration-500 ${isDarkMode ? 'bg-dark-bg' : 'bg-gray-50'}`}><StarBackground /><Login users={users} onLogin={(u) => { setCurrentUser(u); setViewingBranchId(u.branchId); }} isDarkMode={isDarkMode} setIsDarkMode={setIsDarkMode} /></div>;
+    return (
+      <div className={`min-h-screen flex items-center justify-center p-4 transition-colors duration-500 ${isDarkMode ? 'bg-dark-bg' : 'bg-gray-50'}`}>
+        <StarBackground />
+        <div className="fixed top-8 right-8 z-50 flex items-center space-x-3 bg-white/10 backdrop-blur-md px-4 py-2 rounded-full border border-white/20">
+          <div className={`w-2.5 h-2.5 rounded-full ${isRealtimeActive ? 'bg-green-500 animate-pulse shadow-[0_0_8px_rgba(34,197,94,0.6)]' : 'bg-red-500'}`} />
+          <span className="text-[10px] font-black uppercase tracking-widest text-gray-400">{isRealtimeActive ? '伺服器連線正常' : '中斷'}</span>
+        </div>
+        <Login users={users} onLogin={(u) => { setCurrentUser(u); setViewingBranchId(u.branchId); }} isDarkMode={isDarkMode} setIsDarkMode={setIsDarkMode} />
+      </div>
+    );
   }
 
   return (
