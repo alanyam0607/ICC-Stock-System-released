@@ -61,7 +61,7 @@ const ItemManagement: React.FC<ItemManagementProps> = ({ items, setItems, branch
 
   const materialSubCategories = useMemo(() => {
     const cats: string[] = Array.from(new Set(items.map(i => i.category)));
-    return cats.filter(c => !['Certificate', 'Account', 'Material', 'Non-Stock'].includes(c));
+    return cats.filter(c => !['Certificate', 'Account', 'Material', 'Non-Stock', 'Part'].includes(c));
   }, [items]);
 
   if (user.role !== UserRole.MASTER) return null;
@@ -76,7 +76,7 @@ const ItemManagement: React.FC<ItemManagementProps> = ({ items, setItems, branch
         if (activeTab === 'Certificate') matchesCategory = item.category === 'Certificate';
         else if (activeTab === 'Account') matchesCategory = item.category === 'Account';
         else if (activeTab === 'Non-Stock') matchesCategory = item.category === 'Non-Stock';
-        else matchesCategory = !['Certificate', 'Account', 'Non-Stock'].includes(item.category);
+        else matchesCategory = !['Certificate', 'Account', 'Non-Stock', 'Part'].includes(item.category);
 
         return matchesSearch && matchesCategory;
       })
@@ -194,33 +194,40 @@ const ItemManagement: React.FC<ItemManagementProps> = ({ items, setItems, branch
       const prefix = finalCategory.replace(/[^a-zA-Z0-9]/g, '').substring(0, 3).toUpperCase() || 'MAT';
       const sku = `ICC-${prefix}-${Math.floor(1000 + Math.random() * 8999)}`;
       
-      const newItem: InventoryItem = {
-        id: `item-${Date.now()}`,
+      const newItemData = {
+        id: `item-${Date.now()}-${Math.random().toString(36).substr(2, 5)}`,
         name: newItemName.trim(),
         sku: sku,
         category: finalCategory,
-        sortOrder: maxOrder + 1
+        sort_order: maxOrder + 1
       };
 
-      const { error: itemError } = await supabase.from('inventory_items').insert([{
-        id: newItem.id,
-        name: newItem.name,
-        sku: newItem.sku,
-        category: newItem.category,
-        sort_order: newItem.sortOrder
-      }]);
+      const { data: insertedData, error: itemError } = await supabase
+        .from('inventory_items')
+        .upsert(newItemData, { onConflict: 'sku' })
+        .select();
       
       if (itemError) throw itemError;
+      if (!insertedData || insertedData.length === 0) throw new Error("新增失敗");
+
+      const finalItem = insertedData[0];
 
       const initialStocks = branches.map(b => ({
-        branchId: b.id,
-        itemId: newItem.id,
+        branch_id: b.id,
+        item_id: finalItem.id,
         quantity: 0
       }));
 
-      await supabase.from('stocks').insert(initialStocks);
+      await supabase.from('stocks').upsert(initialStocks, { onConflict: 'branch_id,item_id', ignoreDuplicates: true });
 
-      setItems(prev => [...prev, newItem]);
+      setItems(prev => [...prev, {
+        id: finalItem.id,
+        name: finalItem.name,
+        sku: finalItem.sku,
+        category: finalItem.category,
+        sortOrder: finalItem.sort_order
+      }]);
+      
       notify(`「${newItemName}」已發佈至 ICanCode 雲端總庫`, "success");
       setIsAddModalOpen(false);
       setActiveTab(itemType); 
@@ -239,7 +246,7 @@ const ItemManagement: React.FC<ItemManagementProps> = ({ items, setItems, branch
       onConfirm: async () => { 
         setIsSyncing(true);
         try {
-          await supabase.from('stocks').delete().eq('itemId', item.id);
+          await supabase.from('stocks').delete().eq('item_id', item.id);
           const { error } = await supabase.from('inventory_items').delete().eq('id', item.id);
           if (!handleSupabaseError(error, notify)) {
             setItems(prev => prev.filter(i => i.id !== item.id)); 
@@ -320,7 +327,6 @@ const ItemManagement: React.FC<ItemManagementProps> = ({ items, setItems, branch
         </div>
       </div>
 
-      {/* 新增項目對話框 */}
       {isAddModalOpen && (
         <div className="fixed inset-0 z-[150] flex items-center justify-center p-6 bg-black/60 backdrop-blur-md animate-in fade-in duration-300">
           <div className="bg-white dark:bg-dark-card rounded-[3rem] p-10 w-full max-w-lg shadow-2xl animate-in zoom-in duration-300 border-2 dark:border-dark-border overflow-hidden">
@@ -353,7 +359,6 @@ const ItemManagement: React.FC<ItemManagementProps> = ({ items, setItems, branch
         </div>
       )}
 
-      {/* 編輯項目對話框 */}
       {isEditModalOpen && (
         <div className="fixed inset-0 z-[150] flex items-center justify-center p-6 bg-black/60 backdrop-blur-md animate-in fade-in duration-300">
           <div className="bg-white dark:bg-dark-card rounded-[3rem] p-10 w-full max-w-lg shadow-2xl animate-in zoom-in duration-300 border-2 dark:border-dark-border overflow-hidden">

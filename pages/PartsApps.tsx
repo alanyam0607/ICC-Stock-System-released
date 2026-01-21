@@ -1,0 +1,479 @@
+
+import React, { useState, useMemo, useRef } from 'react';
+import { 
+  Wrench, 
+  Search, 
+  Plus, 
+  Trash2, 
+  Send, 
+  ShoppingCart, 
+  Layers, 
+  Upload, 
+  FileDown, 
+  Database, 
+  RefreshCw, 
+  Download, 
+  CheckCircle, 
+  Clock, 
+  CreditCard, 
+  Hash, 
+  Trash,
+  Tag,
+  DollarSign,
+  Package,
+  Image as ImageIcon
+} from 'lucide-react';
+import { Branch, User, ApplicationRequest, InventoryItem, ApplicationItem, UserRole, StockMovement, Stock } from '../types';
+import { CustomSelect } from '../components/UI';
+import { supabase, handleSupabaseError } from '../supabase';
+
+interface PartsAppsProps {
+  branch: Branch;
+  user: User;
+  applications: ApplicationRequest[];
+  setApplications: React.Dispatch<React.SetStateAction<ApplicationRequest[]>>;
+  items: InventoryItem[];
+  setItems: React.Dispatch<React.SetStateAction<InventoryItem[]>>;
+  notify: (msg: string, type?: 'success' | 'error' | 'info') => void;
+  showModal: (config: any) => void;
+  branches: Branch[];
+}
+
+const parseDateString = (str: string) => {
+  if (!str) return new Date(0);
+  const parts = str.split(' ')[0].split('/');
+  if (parts.length === 3) {
+    const d = parseInt(parts[0]);
+    const m = parseInt(parts[1]);
+    const y = parseInt(parts[2]);
+    return new Date(y, m - 1, d);
+  }
+  return new Date(0);
+};
+
+const PartsApps: React.FC<PartsAppsProps> = ({ 
+  branch, user, applications, setApplications, items, setItems, notify, showModal, branches 
+}) => {
+  const [searchTerm, setSearchTerm] = useState('');
+  const [activeHistoryStatus, setActiveHistoryStatus] = useState<'ongoing' | 'completed'>('ongoing');
+  const [selectedBranchFilter, setSelectedBranchFilter] = useState('All');
+  const [isImporting, setIsImporting] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const [requestBasket, setRequestBasket] = useState<{itemId: string, qty: number}[]>([]);
+  const [refInput, setRefInput] = useState<Record<string, string>>({});
+  const [confirmQty, setConfirmQty] = useState<Record<string, Record<string, number>>>({});
+
+  const isMain = branch.id === 'main';
+  const isMaster = user.role === UserRole.MASTER;
+
+  // 零件列表過濾與分頁
+  const partItems = useMemo(() => items.filter(i => i.category === 'Part'), [items]);
+  const seriesList = useMemo(() => Array.from(new Set(partItems.map(p => p.series || '通用零件'))).sort(), [partItems]);
+  const [activeSeries, setActiveSeries] = useState(seriesList[0] || '通用零件');
+
+  const displayedParts = useMemo(() => {
+    return partItems.filter(p => (p.series || '通用零件') === activeSeries && 
+      (p.name.toLowerCase().includes(searchTerm.toLowerCase()) || p.sku.toLowerCase().includes(searchTerm.toLowerCase()))
+    );
+  }, [partItems, activeSeries, searchTerm]);
+
+  // 購物車邏輯
+  const addToBasket = (itemId: string) => {
+    setRequestBasket(prev => {
+      const exists = prev.find(i => i.itemId === itemId);
+      if (exists) return prev.map(i => i.itemId === itemId ? { ...i, qty: i.qty + 1 } : i);
+      return [...prev, { itemId, qty: 1 }];
+    });
+    notify("已加入申請清單", "info");
+  };
+
+  const updateBasketQty = (itemId: string, qty: number) => {
+    if (qty <= 0) {
+      setRequestBasket(prev => prev.filter(i => i.itemId !== itemId));
+    } else {
+      setRequestBasket(prev => prev.map(i => i.itemId === itemId ? { ...i, qty } : i));
+    }
+  };
+
+  const handleSubmitApplication = () => {
+    if (requestBasket.length === 0) return;
+    showModal({
+      title: "確認遞交零件申請",
+      message: `您即將遞交 ${requestBasket.length} 項零件需求。確認後將發送至總校進行審核。`,
+      confirmLabel: "正式提交",
+      onConfirm: async () => {
+        const createdAt = `${new Date().toLocaleDateString('en-GB')} ${new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}`;
+        const newApp: any = {
+          id: `PART-${Date.now().toString().slice(-6)}`,
+          from_branch_id: branch.id,
+          to_branch_id: 'main',
+          status: 'Pending',
+          type: 'Part',
+          items: requestBasket.map(b => ({
+            itemId: b.itemId,
+            requestedQty: b.qty,
+            confirmedQty: 0
+          })),
+          created_at: createdAt
+        };
+
+        const { error } = await supabase.from('applications').insert([newApp]);
+
+        if (!handleSupabaseError(error, notify)) {
+          const appForState: ApplicationRequest = {
+            id: newApp.id,
+            fromBranchId: newApp.from_branch_id,
+            toBranchId: newApp.to_branch_id,
+            status: newApp.status,
+            type: newApp.type,
+            items: newApp.items,
+            createdAt: newApp.created_at
+          };
+          setApplications(prev => [appForState, ...prev]);
+          setRequestBasket([]);
+          notify("零件申請已成功提交至雲端", "success");
+        }
+      }
+    });
+  };
+
+  // Master 功能：CSV 匯入
+  const downloadTemplate = () => {
+    const headers = ["Series", "Part Picture", "Part Name / Code", "Code", "Price"];
+    const exampleRow = ["Aikrio", "https://irp-cdn.multiscreensite.com/cdddcfe3/dms3rep/multi/logo.svg", "M2 Screw", "P-SCR-01", "0.5"];
+    const csvContent = "\uFEFF" + [headers.join(","), exampleRow.join(",")].join("\n");
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(blob);
+    link.download = "ICanCode_Parts_Template.csv";
+    link.click();
+    notify("匯入範本已下載", "success");
+  };
+
+  const handleImportCSV = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = async (event) => {
+      const text = event.target?.result as string;
+      if (!text) return;
+      setIsImporting(true);
+      const lines = text.split(/\r?\n/).filter(line => line.trim() !== '');
+      const rows = lines.slice(1);
+      
+      // 使用 Map 進行前端去重 (Deduplication)
+      // 如果 CSV 中有重複 SKU，以後者為準
+      const itemsMap = new Map<string, any>();
+      
+      rows.forEach((row, idx) => {
+        const cols = row.split(',').map(c => c.trim().replace(/^"|"$/g, ''));
+        if (cols.length < 5) return;
+        const [series, pic, name, code, price] = cols;
+        if (!code) return; // 跳過無 SKU 的行
+        
+        const cleanPrice = parseFloat(price.replace(/[^0-9.]/g, '')) || 0;
+
+        itemsMap.set(code, {
+          id: `part-${Date.now()}-${idx}-${Math.random().toString(36).substr(2, 5)}`,
+          name: name,
+          sku: code,
+          category: 'Part',
+          series: series || '通用零件',
+          picture_url: pic,
+          unit_price: cleanPrice,
+          sort_order: 999
+        });
+      });
+
+      const uniqueItems = Array.from(itemsMap.values());
+
+      if (uniqueItems.length === 0) {
+        notify("無有效數據或編號缺失", "error");
+        setIsImporting(false);
+        return;
+      }
+
+      showModal({
+        title: "批量同步零件數據",
+        message: `偵測到 ${uniqueItems.length} 個唯一項目（已排除重複編號）。系統將更新現有項目的價格與圖片，並新增不存在的項目。`,
+        confirmLabel: "執行同步",
+        onConfirm: async () => {
+          const { data: upsertedData, error: itemError } = await supabase
+            .from('inventory_items')
+            .upsert(uniqueItems, { onConflict: 'sku' })
+            .select();
+          
+          if (!handleSupabaseError(itemError, notify) && upsertedData) {
+            const initialStocks: any[] = [];
+            branches.forEach(b => {
+              upsertedData.forEach(ni => {
+                initialStocks.push({
+                  branch_id: b.id,
+                  item_id: ni.id,
+                  quantity: 0,
+                  min_threshold: 10,
+                  is_threshold_enabled: true
+                });
+              });
+            });
+
+            if (initialStocks.length > 0) {
+              const { error: stockError } = await supabase
+                .from('stocks')
+                .upsert(initialStocks, { onConflict: 'branch_id,item_id', ignoreDuplicates: true });
+              if (stockError) console.warn("Stock init warning:", stockError);
+            }
+
+            const { data: allItems } = await supabase.from('inventory_items').select('*');
+            if (allItems) {
+              setItems(allItems.map(i => ({
+                id: i.id,
+                name: i.name,
+                sku: i.sku,
+                category: i.category,
+                series: i.series,
+                pictureUrl: i.picture_url,
+                unitPrice: i.unit_price,
+                sortOrder: i.sort_order
+              })).sort((a,b) => (a.sortOrder ?? 999) - (b.sortOrder ?? 999)));
+            }
+
+            notify(`成功同步 ${uniqueItems.length} 項零件資料`, "success");
+          }
+          setIsImporting(false);
+        },
+        onCancel: () => setIsImporting(false)
+      });
+    };
+    reader.readAsText(file);
+    if (fileInputRef.current) fileInputRef.current.value = '';
+  };
+
+  const handleProcessConfirmation = async (appId: string) => {
+    const app = applications.find(a => a.id === appId);
+    if (!app) return;
+    const currentRefId = refInput[appId]?.trim();
+    if (!currentRefId) { notify("處理申請必須輸入「參考單號」", "error"); return; }
+    
+    const currentConfirms = confirmQty[appId] || {};
+    const confirmedItems: ApplicationItem[] = [];
+    app.items.forEach(item => {
+      const cQty = currentConfirms[item.itemId] ?? item.requestedQty;
+      if (cQty > 0) confirmedItems.push({ ...item, confirmedQty: cQty });
+    });
+
+    const updatedData = { items: confirmedItems, status: 'Pending Payment', reference_id: currentRefId };
+    const { error } = await supabase.from('applications').update(updatedData).eq('id', appId);
+
+    if (!handleSupabaseError(error, notify)) {
+      setApplications(prev => prev.map(a => a.id === appId ? { ...a, items: confirmedItems, status: 'Pending Payment', referenceId: currentRefId } : a));
+      notify("零件申請核准，等待分校付款", "success");
+    }
+  };
+
+  const handleMarkAsPaid = async (appId: string) => {
+    const { error } = await supabase.from('applications').update({ status: 'Partially Confirmed' }).eq('id', appId);
+    if (!handleSupabaseError(error, notify)) {
+      setApplications(prev => prev.map(a => a.id === appId ? { ...a, status: 'Partially Confirmed' } : a));
+      notify("付款已確認", "success");
+    }
+  };
+
+  const handleShip = async (appId: string) => {
+    const shippedAt = `${new Date().toLocaleDateString('en-GB')} ${new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}`;
+    const { error } = await supabase.from('applications').update({ status: 'Shipped', shipped_at: shippedAt }).eq('id', appId);
+    if (!handleSupabaseError(error, notify)) {
+      setApplications(prev => prev.map(a => a.id === appId ? { ...a, status: 'Shipped', shippedAt } : a));
+      notify("零件已發貨，此單已結案", "success");
+    }
+  };
+
+  const displayApps = useMemo(() => {
+    return applications
+      .filter(a => {
+        if (a.type !== 'Part') return false;
+        if (isMain && selectedBranchFilter !== 'All') return a.fromBranchId === selectedBranchFilter;
+        if (!isMain && a.fromBranchId !== branch.id) return false;
+        if (activeHistoryStatus === 'ongoing') return !['Shipped', 'Completed'].includes(a.status);
+        return ['Shipped', 'Completed'].includes(a.status);
+      })
+      .sort((a, b) => parseDateString(b.createdAt).getTime() - parseDateString(a.createdAt).getTime());
+  }, [applications, activeHistoryStatus, isMain, selectedBranchFilter, branch.id]);
+
+  const getStatusLabel = (status: string) => {
+    switch (status) {
+      case 'Pending': return '待核准';
+      case 'Pending Payment': return '待付款';
+      case 'Partially Confirmed': return '待發貨';
+      case 'Shipped': return '已完成';
+      default: return status;
+    }
+  };
+
+  return (
+    <div className="space-y-8 animate-in fade-in duration-700">
+      {isMaster && (
+        <div className="bg-white dark:bg-dark-card p-6 rounded-[2.5rem] border-2 border-brand-blue/20 shadow-xl flex flex-col md:flex-row md:items-center justify-between gap-6">
+          <div className="flex items-center space-x-4">
+            <div className="p-3 bg-brand-blue/10 rounded-2xl text-brand-blue shadow-inner shrink-0"><Database className="w-6 h-6" /></div>
+            <div><h3 className="text-sm font-black text-gray-900 dark:text-gray-100 uppercase tracking-widest leading-none mb-2">零件庫批量維護</h3><p className="text-[10px] font-black text-gray-400 uppercase tracking-[0.15em]">管理零件清單與價格 (Price)</p></div>
+          </div>
+          <div className="flex items-center space-x-2">
+             <button onClick={downloadTemplate} className="px-5 py-3 bg-gray-50 dark:bg-dark-bg border dark:border-dark-border text-gray-600 dark:text-gray-400 rounded-xl text-[10px] font-black uppercase hover:border-brand-blue hover:text-brand-blue transition-all flex items-center gap-2"><FileDown className="w-4 h-4" /><span>下載範本</span></button>
+             <button onClick={() => fileInputRef.current?.click()} disabled={isImporting} className="px-6 py-3 bg-brand-blue text-white rounded-xl text-[10px] font-black uppercase shadow-lg shadow-brand-blue/20 hover:brightness-110 transition-all flex items-center gap-2">{isImporting ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />}<span>{isImporting ? '同步中' : '匯入 CSV'}</span></button>
+             <input type="file" ref={fileInputRef} className="hidden" accept=".csv" onChange={handleImportCSV} />
+          </div>
+        </div>
+      )}
+
+      {!isMain && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
+          <div className="lg:col-span-8 flex flex-col space-y-6">
+            <div className="bg-white/50 dark:bg-dark-card/50 backdrop-blur-md p-4 rounded-[2rem] border-2 dark:border-dark-border shadow-lg">
+              <div className="flex flex-wrap gap-2">
+                {seriesList.length > 0 ? seriesList.map(series => (
+                  <button key={series} onClick={() => setActiveSeries(series)} className={`px-5 py-2.5 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all ${activeSeries === series ? 'bg-brand-blue text-white shadow-lg' : 'bg-gray-100 dark:bg-dark-bg text-gray-400 hover:text-brand-blue'}`}>
+                    {series}
+                  </button>
+                )) : (
+                  <div className="px-4 py-2 text-gray-300 text-[10px] font-black italic">尚無零件資料</div>
+                )}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 gap-4">
+              {displayedParts.map(part => (
+                <div key={part.id} className="bg-white dark:bg-dark-card rounded-[2rem] border-2 dark:border-dark-border shadow-md overflow-hidden group hover:border-brand-blue/50 transition-all flex flex-col hover-lift">
+                  <div className="aspect-square bg-gray-50 dark:bg-dark-bg relative overflow-hidden flex items-center justify-center border-b dark:border-dark-border">
+                    {part.pictureUrl ? (
+                      <img src={part.pictureUrl} alt={part.name} className="w-full h-full object-contain group-hover:scale-110 transition-transform duration-500 p-4" />
+                    ) : (
+                      <ImageIcon className="w-12 h-12 text-gray-200" />
+                    )}
+                    <div className="absolute bottom-2 right-2 bg-white/90 dark:bg-dark-card/90 px-2 py-1 rounded-lg text-[9px] font-black text-brand-blue shadow-sm border dark:border-dark-border">#{part.sku}</div>
+                  </div>
+                  <div className="p-4 flex-1 flex flex-col justify-between space-y-3">
+                    <div>
+                      <h4 className="font-black text-xs text-gray-900 dark:text-gray-100 line-clamp-2 leading-tight h-8">{part.name}</h4>
+                      <p className="text-[10px] font-bold text-gray-400 mt-1 uppercase tracking-tighter">{part.series}</p>
+                    </div>
+                    <div className="flex items-center justify-between mt-auto">
+                      <div className="flex items-center text-brand-teal">
+                        <DollarSign className="w-3 h-3" />
+                        <span className="text-sm font-black">{part.unitPrice ?? 0}</span>
+                      </div>
+                      <button onClick={() => addToBasket(part.id)} className="p-2.5 bg-gray-900 dark:bg-gray-100 text-white dark:text-gray-900 rounded-xl hover:bg-brand-blue hover:text-white transition-all active:scale-90 shadow-md"><Plus className="w-4 h-4" /></button>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="lg:col-span-4 bg-gray-50/50 dark:bg-dark-bg/20 p-8 rounded-[3rem] border-2 border-dashed border-gray-200 dark:border-dark-border flex flex-col min-h-[450px] shadow-inner">
+            <div className="flex items-center justify-between mb-6">
+              <h3 className="text-xs font-black text-gray-900 dark:text-gray-100 flex items-center space-x-2.5 uppercase tracking-widest"><ShoppingCart className="w-4 h-4 text-brand-blue" /><span>零件申請車 ({requestBasket.length})</span></h3>
+              {requestBasket.length > 0 && <button onClick={() => setRequestBasket([])} className="text-[10px] font-black text-red-500 hover:underline">清空</button>}
+            </div>
+            <div className="flex-1 space-y-3 mb-8 overflow-y-auto max-h-[400px] pr-2 custom-scrollbar">
+              {requestBasket.map(item => {
+                const part = items.find(i => i.id === item.itemId);
+                return (
+                  <div key={item.itemId} className="bg-white dark:bg-dark-card p-4 rounded-2xl border-2 border-gray-100 dark:border-dark-border flex items-center gap-3 shadow-sm group animate-in slide-in-from-right">
+                    <div className="w-12 h-12 rounded-xl bg-gray-50 dark:bg-dark-bg shrink-0 border dark:border-dark-border p-1">
+                      {part?.pictureUrl ? <img src={part.pictureUrl} className="w-full h-full object-contain" /> : <ImageIcon className="w-full h-full text-gray-200" />}
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <p className="font-black text-[11px] text-gray-800 dark:text-gray-200 truncate leading-none mb-1">{part?.name}</p>
+                      <p className="text-[9px] font-bold text-gray-400 uppercase tracking-tighter">價格: ${part?.unitPrice ?? 0}</p>
+                    </div>
+                    <div className="flex items-center space-x-2">
+                      <input type="number" className="w-12 py-1.5 bg-gray-50 dark:bg-dark-bg border dark:border-dark-border rounded-lg text-center font-black text-xs" value={item.qty} onChange={(e) => updateBasketQty(item.itemId, parseInt(e.target.value) || 0)} />
+                      <button onClick={() => updateBasketQty(item.itemId, 0)} className="text-gray-300 hover:text-red-500 transition-colors"><Trash2 className="w-4 h-4" /></button>
+                    </div>
+                  </div>
+                );
+              })}
+              {requestBasket.length === 0 && <div className="h-full flex flex-col items-center justify-center text-gray-300 dark:text-gray-700 opacity-20"><ShoppingCart className="w-16 h-16 mb-2" /><p className="font-black italic text-sm">請從左側挑選零件</p></div>}
+            </div>
+            <div className="pt-4 border-t-2 border-dashed dark:border-dark-border mb-6">
+              <div className="flex justify-between items-center mb-2">
+                <span className="text-[10px] font-black text-gray-400 uppercase">總品項數量</span>
+                <span className="text-sm font-black text-gray-900 dark:text-gray-100">{requestBasket.reduce((sum, i) => sum + i.qty, 0)}</span>
+              </div>
+              <div className="flex justify-between items-center">
+                <span className="text-[10px] font-black text-brand-blue uppercase">預計總金額</span>
+                <span className="text-base font-black text-brand-blue">$ {requestBasket.reduce((sum, i) => sum + (i.qty * (items.find(p=>p.id===i.itemId)?.unitPrice ?? 0)), 0).toFixed(1)}</span>
+              </div>
+            </div>
+            <button onClick={handleSubmitApplication} disabled={requestBasket.length === 0} className="w-full py-4 bg-brand-blue text-white rounded-2xl font-black text-base shadow-xl disabled:opacity-30 hover:brightness-110 transition-all flex items-center justify-center space-x-2 active:scale-95"><Send className="w-5 h-5" /><span>正式遞交零件申請單</span></button>
+          </div>
+        </div>
+      )}
+
+      <div className="bg-white dark:bg-dark-card p-8 rounded-[3rem] border-2 dark:border-dark-border shadow-2xl">
+        <div className="flex flex-col md:flex-row md:items-center justify-between mb-8 gap-6">
+          <h2 className="text-lg font-black text-gray-900 dark:text-gray-100 flex items-center space-x-3 tracking-tight leading-none"><Layers className="w-6 h-6 text-brand-teal" /><span>零件申請進度追蹤</span></h2>
+          <div className="flex flex-wrap items-center gap-4">
+             {isMain && <div className="min-w-[200px]"><CustomSelect placeholder="篩選分校" options={[{ value: 'All', label: '所有分校' }, ...branches.map(b => ({ value: b.id, label: b.name }))]} value={selectedBranchFilter} onChange={setSelectedBranchFilter} /></div>}
+             <div className="flex items-center bg-gray-100 dark:bg-dark-bg p-1.5 rounded-2xl">
+                <button onClick={() => setActiveHistoryStatus('ongoing')} className={`px-5 py-2 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all ${activeHistoryStatus === 'ongoing' ? 'bg-white dark:bg-dark-card text-brand-blue shadow-md' : 'text-gray-400'}`}>處理中</button>
+                <button onClick={() => setActiveHistoryStatus('completed')} className={`px-5 py-2 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all ${activeHistoryStatus === 'completed' ? 'bg-white dark:bg-dark-card text-brand-teal shadow-md' : 'text-gray-400'}`}>已結案</button>
+             </div>
+          </div>
+        </div>
+
+        <div className="space-y-6">
+          {displayApps.map(app => (
+            <div key={app.id} className="border-2 border-gray-100 dark:border-dark-border rounded-[2.5rem] p-6 hover:bg-gray-50/50 dark:hover:bg-dark-bg/10 hover:border-brand-blue/30 transition-all shadow-sm">
+              <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-6 pb-6 border-b-2 dark:border-dark-border">
+                <div className="flex flex-wrap items-center gap-3">
+                  <span className={`px-3 py-1 rounded-full text-[9px] font-black uppercase tracking-[0.15em] ${app.status === 'Shipped' ? 'bg-brand-teal/10 text-brand-teal' : app.status === 'Pending Payment' ? 'bg-brand-pink/10 text-brand-pink' : 'bg-brand-blue/10 text-brand-blue'}`}>{getStatusLabel(app.status)}</span>
+                  <span className="text-xs font-black text-gray-400 tracking-widest">#{app.id}</span>
+                  {app.referenceId && <span className="flex items-center gap-1.5 px-2.5 py-1 bg-gray-50 dark:bg-dark-bg border dark:border-dark-border rounded-lg text-[9px] font-black text-brand-blue uppercase tracking-wider"><Hash className="w-2.5 h-2.5" />單號: {app.referenceId}</span>}
+                  <span className="text-sm font-black text-gray-600 dark:text-gray-400 ml-1">{branches.find(b => b.id === app.fromBranchId)?.name}</span>
+                </div>
+                <div className="flex items-center space-x-3">
+                  {isMain && app.status === 'Pending' && (
+                    <div className="flex items-center gap-2">
+                      <input type="text" placeholder="輸入單號" className="px-3 py-2 bg-gray-50 dark:bg-dark-bg border dark:border-dark-border rounded-lg text-xs font-black outline-none w-28" value={refInput[app.id] || ''} onChange={(e) => setRefInput({...refInput, [app.id]: e.target.value})} />
+                      <button onClick={() => handleProcessConfirmation(app.id)} className="px-5 py-2 bg-brand-blue text-white rounded-xl text-xs font-black shadow-lg hover:brightness-110 transition-all active:scale-95">核准需求</button>
+                    </div>
+                  )}
+                  {isMain && app.status === 'Pending Payment' && (
+                    <button onClick={() => handleMarkAsPaid(app.id)} className="px-5 py-2 bg-brand-pink text-white rounded-lg text-xs font-black shadow-lg hover:brightness-110 transition-all active:scale-95 flex items-center gap-2"><CreditCard className="w-3.5 h-3.5" /><span>確認收款</span></button>
+                  )}
+                  {isMain && app.status === 'Partially Confirmed' && (
+                    <button onClick={() => handleShip(app.id)} className="px-5 py-2 bg-brand-teal text-white rounded-xl text-xs font-black shadow-lg hover:brightness-110 transition-all active:scale-95 flex items-center gap-2"><Send className="w-3.5 h-3.5" /><span>確認發貨</span></button>
+                  )}
+                </div>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+                {app.items.map((item, idx) => {
+                  const part = items.find(i => i.id === item.itemId);
+                  return (
+                    <div key={idx} className="bg-white dark:bg-dark-card p-4 rounded-3xl border-2 dark:border-dark-border flex items-center gap-3">
+                      <div className="w-10 h-10 rounded-xl bg-gray-50 dark:bg-dark-bg shrink-0 border dark:border-dark-border p-1">
+                        {part?.pictureUrl ? <img src={part.pictureUrl} className="w-full h-full object-contain" /> : <ImageIcon className="w-full h-full text-gray-200" />}
+                      </div>
+                      <div className="flex-1 min-w-0">
+                        <p className="font-black text-[11px] text-gray-800 dark:text-gray-200 truncate mb-0.5">{part?.name || '未知零件'}</p>
+                        <p className="text-[9px] font-black text-brand-blue uppercase tracking-tighter">{isMain && app.status === 'Pending' ? (
+                          <span className="flex items-center gap-1.5">數量: <input type="number" className="w-10 bg-gray-50 dark:bg-dark-bg border rounded px-1" value={confirmQty[app.id]?.[item.itemId] ?? item.requestedQty} onChange={(e) => setConfirmQty({...confirmQty, [app.id]: {...(confirmQty[app.id]||{}), [item.itemId]: parseInt(e.target.value) || 0}})} /></span>
+                        ) : `需求數量: ${item.confirmedQty || item.requestedQty}`}</p>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
+          {displayApps.length === 0 && <div className="py-24 text-center text-gray-300 italic font-black text-sm uppercase tracking-widest border-2 border-dashed border-gray-100 dark:border-dark-border rounded-[2.8rem]">目前暫無零件申請紀錄</div>}
+        </div>
+      </div>
+    </div>
+  );
+};
+
+export default PartsApps;

@@ -51,8 +51,8 @@ import TQUKApps from './pages/TQUKApps';
 import Movements from './pages/Movements';
 import Distribution from './pages/Distribution';
 import ItemManagement from './pages/ItemManagement';
+import PartsApps from './pages/PartsApps';
 import Login from './pages/Login';
-import ExternalForm from './pages/ExternalForm';
 import { Notification, NotificationToast, CustomModal, ModalConfig } from './components/UI';
 
 interface NavigationItem {
@@ -182,6 +182,7 @@ const App: React.FC = () => {
   const [applications, setApplications] = useState<ApplicationRequest[]>([]);
   const [certAccountApps, setCertAccountApps] = useState<ApplicationRequest[]>([]);
   const [tqukApps, setTqukApps] = useState<ApplicationRequest[]>([]);
+  const [partsApps, setPartsApps] = useState<ApplicationRequest[]>([]);
   const [movements, setMovements] = useState<StockMovement[]>([]);
   const [distributionRecords, setDistributionRecords] = useState<DistributionRecord[]>([]);
 
@@ -194,21 +195,15 @@ const App: React.FC = () => {
   }, [branches, currentUser, viewingBranchId]);
 
   const pendingCounts = useMemo(() => {
-    if (!currentUser || !currentBranch) return { applications: 0, accountApps: 0, tqukApps: 0, distributions: 0 };
+    if (!currentUser || !currentBranch) return { applications: 0, accountApps: 0, tqukApps: 0, distributions: 0, partsApps: 0 };
     const isMainOrMaster = currentUser.role === UserRole.MASTER || currentUser.branchId === 'main';
 
     const filterFn = (a: ApplicationRequest, isTquk = false) => {
       const isMine = isMainOrMaster || a.fromBranchId === currentUser.branchId;
       if (!isMine) return false;
       
-      // TQUK 課程登記
       if (isTquk) return a.status !== 'Completed';
-      
-      // 標準補貨申請 (Material)
       if (a.type === 'Material') return !['Shipped', 'Completed'].includes(a.status);
-      
-      // 證書 (Certificate)、帳戶 (Account)、考試報名 (Exam)
-      // 根據需求：只要進入「已發送 (Shipped)」階段，就不再計入待處理數量
       return !['Shipped', 'Confirmed', 'Completed'].includes(a.status);
     };
 
@@ -216,9 +211,10 @@ const App: React.FC = () => {
       applications: applications.filter(a => filterFn(a)).length,
       accountApps: certAccountApps.filter(a => filterFn(a)).length,
       tqukApps: tqukApps.filter(a => filterFn(a, true)).length,
+      partsApps: partsApps.filter(a => filterFn(a)).length,
       distributions: distributionRecords.filter(r => r.branchId === currentBranch.id && r.status === 'Pending').length
     };
-  }, [applications, certAccountApps, tqukApps, distributionRecords, currentUser, currentBranch]);
+  }, [applications, certAccountApps, tqukApps, partsApps, distributionRecords, currentUser, currentBranch]);
 
   const addNotification = useCallback((message: string, type: Notification['type'] = 'info') => {
     const id = Math.random().toString(36).substr(2, 9);
@@ -273,7 +269,11 @@ const App: React.FC = () => {
       if (iRes.data) {
         setItems(iRes.data.map(i => ({
           ...i,
-          sortOrder: i.sort_order ?? 999 
+          sortOrder: i.sort_order ?? 999,
+          pictureUrl: i.picture_url || i.pictureUrl,
+          // 強化版價格映射，支持多種可能的鍵名
+          unitPrice: i.unit_price ?? i.unitPrice ?? i.unitprice ?? 0,
+          series: i.series || '通用'
         })).sort((a,b) => (a.sortOrder ?? 999) - (b.sortOrder ?? 999)));
       }
       if (sRes.data) {
@@ -290,6 +290,7 @@ const App: React.FC = () => {
         setApplications(mappedApps.filter(a => a.type === 'Material'));
         setCertAccountApps(mappedApps.filter(a => ['Certificate', 'Account', 'Exam'].includes(a.type)));
         setTqukApps(mappedApps.filter(a => a.type === 'TQUK'));
+        setPartsApps(mappedApps.filter(a => a.type === 'Part'));
       }
       if (distRes.data) {
         setDistributionRecords(distRes.data.map(mapDistribution));
@@ -298,7 +299,7 @@ const App: React.FC = () => {
         setMovements(movRes.data.map(mapMovement));
       }
 
-      if (isManual) addNotification("分校數據已同步至最新狀態", "success");
+      if (isManual) addNotification("數據已同步至最新狀態", "success");
     } catch (err: any) {
       console.error('Initial load error:', err);
       addNotification("雲端數據連接失敗，請檢查網路連線", "error");
@@ -335,6 +336,7 @@ const App: React.FC = () => {
 
         if (newApp.type === 'Material') setApplications(updateArray);
         else if (newApp.type === 'TQUK') setTqukApps(updateArray);
+        else if (newApp.type === 'Part') setPartsApps(updateArray);
         else if (['Certificate', 'Account', 'Exam'].includes(newApp.type)) setCertAccountApps(updateArray);
 
         if (payload.eventType === 'INSERT' && (currentUser.role === UserRole.MASTER || newApp.toBranchId === currentUser.branchId)) {
@@ -346,6 +348,7 @@ const App: React.FC = () => {
         setApplications(filterOut);
         setTqukApps(filterOut);
         setCertAccountApps(filterOut);
+        setPartsApps(filterOut);
       }
     };
 
@@ -426,29 +429,13 @@ const App: React.FC = () => {
       hideCancel: isMandatory, 
       onConfirm: async (vals: Record<string, string>) => {
         const { oldPwd, newPwd, confirmPwd } = vals;
-        
-        if (oldPwd !== currentUser.password) {
-          addNotification("目前密碼不正確", "error");
-          return false;
-        }
-        if (!newPwd || newPwd.length < 4) {
-          addNotification("新密碼至少需 4 位", "error");
-          return false;
-        }
-        if (newPwd === 'icancode') {
-          addNotification("不能使用預設密碼", "error");
-          return false;
-        }
-        if (newPwd !== confirmPwd) {
-          addNotification("兩次輸入密碼不相符", "error");
-          return false;
-        }
+        if (oldPwd !== currentUser.password) { addNotification("目前密碼不正確", "error"); return false; }
+        if (!newPwd || newPwd.length < 4) { addNotification("新密碼至少需 4 位", "error"); return false; }
+        if (newPwd === 'icancode') { addNotification("不能使用預設密碼", "error"); return false; }
+        if (newPwd !== confirmPwd) { addNotification("兩次輸入密碼不相符", "error"); return false; }
 
         const { error } = await supabase.from('users').update({ password: newPwd }).eq('id', currentUser.id);
-        if (error) {
-          handleSupabaseError(error, addNotification);
-          return false;
-        }
+        if (error) { handleSupabaseError(error, addNotification); return false; }
 
         setCurrentUser({ ...currentUser, password: newPwd });
         addNotification("密碼更新成功", "success");
@@ -501,10 +488,6 @@ const App: React.FC = () => {
       result_qty: movement.resultQty,
       note: movement.note
     };
-    
-    const mappedMov = mapMovement(newMovementPayload);
-    setMovements(prev => [mappedMov, ...prev].slice(0, 300));
-
     const { error } = await supabase.from('stock_movements').insert([newMovementPayload]);
     if (error) handleSupabaseError(error, addNotification);
   }, [currentUser, addNotification]);
@@ -550,7 +533,7 @@ const App: React.FC = () => {
         { name: '補貨申請', id: 'applications', icon: ClipboardCheck, roles: [UserRole.MASTER, UserRole.ADMIN], excludeBranchTypes: [BranchType.WAREHOUSE] },
         { name: '證書與帳戶', id: 'accountApps', icon: Smartphone, roles: [UserRole.MASTER, UserRole.ADMIN], excludeBranchTypes: [BranchType.WAREHOUSE] },
         { name: 'TQUK 課程登記', id: 'tqukApps', icon: GraduationCap, roles: [UserRole.MASTER, UserRole.ADMIN], excludeBranchTypes: [BranchType.WAREHOUSE] },
-        { name: '零件申請', id: 'partsApp', icon: Wrench, roles: [UserRole.MASTER, UserRole.ADMIN], excludeBranchTypes: [BranchType.WAREHOUSE] },
+        { name: '零件與配件', id: 'partsApp', icon: Wrench, roles: [UserRole.MASTER, UserRole.ADMIN], excludeBranchTypes: [BranchType.WAREHOUSE] },
       ]
     },
     {
@@ -570,20 +553,20 @@ const App: React.FC = () => {
       stocks, setStocks: updateStocksAndSync, branch: currentBranch, user: currentUser, items, notify: addNotification, showModal, recordMovement, movements, setMovements, distributionRecords, setDistributionRecords, branches, users, setUsers, setBranches, setItems
     };
     switch (activeTab) {
-      case 'dashboard': return <Dashboard stocks={stocks} branch={currentBranch} user={currentUser} records={[]} movements={movements} items={items} applications={[...applications, ...certAccountApps, ...tqukApps]} distributionRecords={distributionRecords} />;
+      case 'dashboard': return <Dashboard stocks={stocks} branch={currentBranch} user={currentUser} records={[]} movements={movements} items={items} applications={[...applications, ...certAccountApps, ...tqukApps, ...partsApps]} distributionRecords={distributionRecords} />;
       case 'inventory': return <Inventory {...props} />;
       case 'transfer': return <Transfer {...props} />;
       case 'sales': return <Sales {...props} />;
-      case 'distribution': return <Distribution {...props} applications={[...applications, ...certAccountApps, ...tqukApps]} setApplications={setApplications} setCertAccountApps={setCertAccountApps} setTqukApps={setTqukApps} />;
+      case 'distribution': return <Distribution {...props} applications={[...applications, ...certAccountApps, ...tqukApps, ...partsApps]} setApplications={setApplications} setCertAccountApps={setCertAccountApps} setTqukApps={setTqukApps} />;
       case 'applications': return <Applications {...props} applications={applications} setApplications={setApplications} />;
       case 'accountApps': return <AccountApps {...props} applications={certAccountApps} setApplications={setCertAccountApps} />;
       case 'tqukApps': return <TQUKApps {...props} applications={tqukApps} setApplications={setTqukApps} />;
-      case 'partsApp': return <ExternalForm url="https://forms.gle/JJWyC6aEn2pp9q2n6" title="零件與配件申請" description="ICanCode 分校零件補充專用表單" />;
+      case 'partsApp': return <PartsApps {...props} applications={partsApps} setApplications={setPartsApps} />;
       case 'stocktake': return <Stocktake {...props} />;
       case 'movements': return <Movements {...props} />;
       case 'itemManagement': return <ItemManagement {...props} />;
       case 'userManagement': return <UserManagement {...props} />;
-      default: return <Dashboard stocks={stocks} branch={currentBranch} user={currentUser} records={[]} movements={movements} items={items} applications={[...applications, ...certAccountApps, ...tqukApps]} distributionRecords={distributionRecords} />;
+      default: return <Dashboard {...props} records={[]} applications={[...applications, ...certAccountApps, ...tqukApps, ...partsApps]} />;
     }
   };
 
@@ -591,10 +574,6 @@ const App: React.FC = () => {
     return (
       <div className={`min-h-screen flex items-center justify-center p-4 transition-colors duration-500 ${isDarkMode ? 'bg-dark-bg' : 'bg-gray-50'}`}>
         <StarBackground />
-        <div className="fixed top-8 right-8 z-50 flex items-center space-x-3 bg-white/10 backdrop-blur-md px-4 py-2 rounded-full border border-white/20">
-          <div className={`w-2.5 h-2.5 rounded-full ${isRealtimeActive ? 'bg-green-500 animate-pulse shadow-[0_0_8px_rgba(34,197,94,0.6)]' : 'bg-red-500'}`} />
-          <span className="text-[10px] font-black uppercase tracking-widest text-gray-400">{isRealtimeActive ? '伺服器連線正常' : '中斷'}</span>
-        </div>
         <Login users={users} onLogin={(u) => { setCurrentUser(u); setViewingBranchId(u.branchId); }} isDarkMode={isDarkMode} setIsDarkMode={setIsDarkMode} />
       </div>
     );
@@ -631,6 +610,7 @@ const App: React.FC = () => {
                     if (item.id === 'applications') count = pendingCounts.applications;
                     if (item.id === 'accountApps') count = pendingCounts.accountApps;
                     if (item.id === 'tqukApps') count = pendingCounts.tqukApps;
+                    if (item.id === 'partsApp') count = pendingCounts.partsApps;
                     if (item.id === 'distribution') count = pendingCounts.distributions;
                     return (
                       <button key={item.id} onClick={() => { setActiveTab(item.id); setIsSidebarOpen(false); }} className={`w-full flex items-center justify-between px-4 py-3 rounded-2xl transition-all font-bold text-sm ${isActive ? 'bg-brand-blue text-white shadow-lg shadow-brand-blue/20 translate-x-2' : 'text-gray-500 hover:bg-gray-100 dark:hover:bg-dark-bg/50 hover:translate-x-1'}`}>
