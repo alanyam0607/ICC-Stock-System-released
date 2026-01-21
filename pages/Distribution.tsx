@@ -23,7 +23,10 @@ import {
   UserCheck,
   MessageSquare,
   FileText,
-  PenTool
+  PenTool,
+  CalendarDays,
+  RotateCcw,
+  XCircle
 } from 'lucide-react';
 import { DistributionRecord, Branch, User as UserType, InventoryItem, ApplicationRequest, UserRole, StockMovement, Stock } from '../types';
 import { supabase, handleSupabaseError } from '../supabase';
@@ -138,6 +141,7 @@ interface DistributionProps {
   showModal: (config: any) => void;
   recordMovement: (m: Omit<StockMovement, 'id' | 'date' | 'operator'>) => void;
   stocks: Stock[];
+  setStocks: React.Dispatch<React.SetStateAction<Stock[]>>;
 }
 
 const parseDateString = (str: string) => {
@@ -152,13 +156,15 @@ const parseDateString = (str: string) => {
 };
 
 const Distribution: React.FC<DistributionProps> = ({ 
-  distributionRecords, setDistributionRecords, branch, items, notify, user, applications, setApplications, setCertAccountApps, setTqukApps, showModal, recordMovement, stocks
+  distributionRecords, setDistributionRecords, branch, items, notify, user, applications, setApplications, setCertAccountApps, setTqukApps, showModal, recordMovement, stocks, setStocks
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
   const [activeTab, setActiveTab] = useState<'pending' | 'history'>('pending');
   const [sliderResets, setSliderResets] = useState<Record<string, number>>({});
   const [showPasswords, setShowPasswords] = useState<Record<string, boolean>>({});
   const [remarks, setRemarks] = useState<Record<string, string>>({});
+
+  const isManagement = user.role === UserRole.MASTER || user.role === UserRole.ADMIN;
 
   const filteredRecords = useMemo(() => {
     return distributionRecords
@@ -205,6 +211,33 @@ const Distribution: React.FC<DistributionProps> = ({
     }));
   }, [filteredRecords, activeTab]);
 
+  const handleEditDate = (record: DistributionRecord) => {
+    if (!isManagement) return;
+
+    showModal({
+      title: "修改預計派發日期",
+      message: `請為學員「${record.studentName}」設定新的預計領取/派發日期：`,
+      fields: [
+        { id: 'newDate', label: '預計日期', type: 'date', placeholder: '選擇日期...' }
+      ],
+      confirmLabel: "儲存日期",
+      onConfirm: async (vals: any) => {
+        const { newDate } = vals;
+        if (!newDate) return notify("請選擇有效日期", "error");
+
+        const { error } = await supabase
+          .from('distribution_records')
+          .update({ expected_date: newDate })
+          .eq('id', record.id);
+
+        if (!handleSupabaseError(error, notify)) {
+          setDistributionRecords(prev => prev.map(r => r.id === record.id ? { ...r, expectedDate: newDate } : r));
+          notify(`已將 ${record.studentName} 的日期更改為 ${newDate}`, "success");
+        }
+      }
+    });
+  };
+
   const handleConfirmDistribution = (id: string) => {
     const record = distributionRecords.find(r => r.id === id);
     if (!record) return;
@@ -213,9 +246,9 @@ const Distribution: React.FC<DistributionProps> = ({
     const userRemark = remarks[id]?.trim() || '';
 
     showModal({
-      title: "再三確認派發",
-      message: `請確認是否已將「${itemName}」派發給學生「${record.studentName}」？此動作將紀錄為已完成。${userRemark ? `\n\n備註：${userRemark}` : ''}`,
-      confirmLabel: "確認完成派發",
+      title: "確認完成領取",
+      message: `請確認是否已將「${itemName}」派發給學生「${record.studentName}」？`,
+      confirmLabel: "確認派發",
       onCancel: () => {
         setSliderResets(prev => ({ ...prev, [id]: (prev[id] || 0) + 1 }));
       },
@@ -223,7 +256,6 @@ const Distribution: React.FC<DistributionProps> = ({
         const distributedAt = `${new Date().toLocaleDateString('en-GB')} ${new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}`;
         const operator = user.username;
 
-        // 使用 snake_case 欄位名稱進行更新
         const { error: updateError } = await supabase
           .from('distribution_records')
           .update({ 
@@ -235,8 +267,7 @@ const Distribution: React.FC<DistributionProps> = ({
           .eq('id', id);
         
         if (!handleSupabaseError(updateError, notify)) {
-          setDistributionRecords(prev => prev.map(r => r.id === id ? { ...r, status: 'Distributed', distributedAt, operator, remarks: userRemark } : r));
-          
+          // 注意：庫存已在 Sales.tsx 結帳時扣除，此處僅記錄流水
           const currentStockQty = stocks.find(s => s.branchId === branch.id && s.itemId === record.itemId)?.quantity || 0;
           recordMovement({
             branchId: branch.id,
@@ -244,41 +275,71 @@ const Distribution: React.FC<DistributionProps> = ({
             type: 'Distribution',
             change: 0, 
             resultQty: currentStockQty,
-            note: `[派發] 學生 ${record.studentName} (${record.orderId})${userRemark ? ` : ${userRemark}` : ''}`
+            note: `[領取完成] 學生: ${record.studentName} (${record.orderId})`
           });
 
-          notify(`學生 ${record.studentName} 教材派發成功。`, "success");
+          setDistributionRecords(prev => prev.map(r => r.id === id ? { ...r, status: 'Distributed', distributedAt, operator, remarks: userRemark } : r));
+          notify(`學生 ${record.studentName} 派發確認完成。`, "success");
 
           if (record.application_id) {
-            try {
-              const { data: remainingTasks, error: queryError } = await supabase
-                .from('distribution_records')
-                .select('status')
-                .eq('application_id', record.application_id)
-                .eq('status', 'Pending');
+            const { data: remainingTasks } = await supabase
+              .from('distribution_records')
+              .select('status')
+              .eq('application_id', record.application_id)
+              .eq('status', 'Pending');
 
-              if (!queryError && remainingTasks) {
-                if (remainingTasks.length === 0) {
-                  const { error: appUpdateError } = await supabase
-                    .from('applications')
-                    .update({ status: 'Completed' })
-                    .eq('id', record.application_id);
-
-                  if (!appUpdateError) {
-                    const app = applications.find(a => a.id === record.application_id);
-                    if (app) {
-                      const updater = (prev: ApplicationRequest[]) => prev.map(a => a.id === record.application_id ? { ...a, status: 'Completed' as const } : a);
-                      if (app.type === 'Material' && setApplications) setApplications(updater);
-                      else if (app.type === 'TQUK' && setTqukApps) setTqukApps(updater);
-                      else if (setCertAccountApps) setCertAccountApps(updater);
-                    }
-                  }
-                }
+            if (remainingTasks && remainingTasks.length === 0) {
+              await supabase.from('applications').update({ status: 'Completed' }).eq('id', record.application_id);
+              const app = applications.find(a => a.id === record.application_id);
+              if (app) {
+                const updater = (prev: ApplicationRequest[]) => prev.map(a => a.id === record.application_id ? { ...a, status: 'Completed' as const } : a);
+                if (app.type === 'Material' && setApplications) setApplications(updater);
+                else if (app.type === 'TQUK' && setTqukApps) setTqukApps(updater);
+                else if (setCertAccountApps) setCertAccountApps(updater);
               }
-            } catch (err) {
-              console.error("Auto-close check failed:", err);
             }
           }
+        }
+      }
+    });
+  };
+
+  /**
+   * 撤回待派發功能 (僅限教材)：
+   * 1. 刪除派發紀錄
+   * 2. 將教材數量補回校區庫存
+   */
+  const handleCancelPendingMaterial = (record: DistributionRecord) => {
+    if (!isManagement) return;
+    const info = getItemInfo(record);
+    if (info.category !== 'Material') return;
+
+    showModal({
+      title: "撤回待派發教材",
+      message: `確定要取消學員「${record.studentName}」的這筆教材派發嗎？\n\n此操作將會：\n1. 移除此派發任務\n2. 將 ${record.qty} 份教材退回到「${branch.name}」的實時庫存中。`,
+      confirmLabel: "確認撤回並退庫",
+      onConfirm: async () => {
+        const { error } = await supabase.from('distribution_records').delete().eq('id', record.id);
+        
+        if (!handleSupabaseError(error, notify)) {
+          // 將教材數量補回庫存
+          setStocks(prev => {
+            const next = prev.map(s => (s.branchId === branch.id && s.itemId === record.itemId) ? { ...s, quantity: s.quantity + record.qty } : s);
+            const finalQty = next.find(s => s.branchId === branch.id && s.itemId === record.itemId)?.quantity || 0;
+            
+            recordMovement({
+              branchId: branch.id,
+              itemId: record.itemId,
+              type: 'Recovery',
+              change: record.qty, 
+              resultQty: finalQty,
+              note: `[撤回退庫] 學員取消教材需求: ${record.studentName} (${record.orderId})`
+            });
+            return next;
+          });
+
+          setDistributionRecords(prev => prev.filter(r => r.id !== record.id));
+          notify(`已撤回 ${record.studentName} 的待派發任務，教材已補回庫存。`, "info");
         }
       }
     });
@@ -290,7 +351,7 @@ const Distribution: React.FC<DistributionProps> = ({
 
     showModal({
       title: "刪除派發紀錄",
-      message: `您確定要永久移除學生「${record.studentName}」的這筆派發任務嗎？`,
+      message: `您確定要永久移除學生「${record.studentName}」的這筆派發紀錄嗎？此操作不會影響庫存數量。`,
       confirmLabel: "確認刪除",
       onConfirm: async () => {
         const { error } = await supabase.from('distribution_records').delete().eq('id', id);
@@ -354,12 +415,14 @@ const Distribution: React.FC<DistributionProps> = ({
         <div className="p-8 space-y-10">
           {groupedRecords.map((group) => (
             <div key={group.date} className="animate-in slide-in-from-bottom-4 duration-500">
-              <div className="flex items-center space-x-3 mb-6">
-                {group.isUnset ? <HelpCircle className="w-4 h-4 text-gray-400" /> : <Calendar className="w-4 h-4 text-brand-blue" />}
-                <h3 className={`text-sm font-black uppercase tracking-widest ${group.isUnset ? 'text-gray-400 italic' : 'text-gray-900 dark:text-gray-100'}`}>
-                  {group.date}
-                </h3>
-                <div className="h-px flex-1 bg-gray-100 dark:bg-dark-border ml-2" />
+              <div className="flex items-center justify-between mb-6">
+                <div className="flex items-center space-x-3">
+                  {group.isUnset ? <HelpCircle className="w-4 h-4 text-gray-400" /> : <Calendar className="w-4 h-4 text-brand-blue" />}
+                  <h3 className={`text-sm font-black uppercase tracking-widest ${group.isUnset ? 'text-gray-400 italic' : 'text-gray-900 dark:text-gray-100'}`}>
+                    {group.date}
+                  </h3>
+                </div>
+                <div className="h-px flex-1 bg-gray-100 dark:bg-dark-border mx-4" />
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
@@ -367,6 +430,7 @@ const Distribution: React.FC<DistributionProps> = ({
                   const info = getItemInfo(r);
                   const Icon = info.icon;
                   const isAccount = info.category === 'Account' || info.category === 'Exam';
+                  const isMaterial = info.category === 'Material';
                   
                   return (
                     <div key={r.id} className={`p-6 rounded-[2.5rem] border-[3px] transition-all shadow-xl flex flex-col h-full relative group hover:scale-[1.02] ${info.border} ${activeTab === 'pending' ? 'bg-white dark:bg-dark-card' : 'bg-gray-50 dark:bg-dark-bg/40 grayscale-[0.3]'}`}>
@@ -396,7 +460,6 @@ const Distribution: React.FC<DistributionProps> = ({
                         </span>
                       </div>
 
-                      {/* 實時帳號顯示區 (Account & Exam) */}
                       {isAccount && (activeTab === 'pending' || (r.accountUser)) && (
                         <div className={`mb-5 p-4 rounded-2xl border-2 animate-in zoom-in duration-300 ${info.category === 'Exam' ? 'bg-brand-teal/5 border-brand-teal/20' : 'bg-brand-blue/5 border-brand-blue/20'}`}>
                           <div className="flex items-center justify-between mb-3 pb-2 border-b border-black/5 dark:border-white/5">
@@ -441,18 +504,40 @@ const Distribution: React.FC<DistributionProps> = ({
 
                       <div className="flex flex-col space-y-4 mt-auto">
                         <div className="flex items-center justify-between px-1">
-                           <div className="flex items-center text-[9px] font-black text-gray-400">
-                             <Clock className="w-3.5 h-3.5 mr-1.5" />
-                             {r.createdAt.split(' ')[0]}
+                           <div className="flex flex-col">
+                             <div className="flex items-center text-[9px] font-black text-gray-400">
+                               <Clock className="w-3.5 h-3.5 mr-1.5" />
+                               建立：{r.createdAt.split(' ')[0]}
+                             </div>
+                             {activeTab === 'pending' && isManagement && (
+                               <button 
+                                 onClick={() => handleEditDate(r)}
+                                 className="flex items-center text-[9px] font-black text-brand-blue hover:underline mt-1"
+                               >
+                                 <CalendarDays className="w-3 h-3 mr-1" />
+                                 修改派發日期
+                               </button>
+                             )}
                            </div>
-                           {(user.role === UserRole.MASTER) && (
-                             <button 
-                               onClick={() => handleDeleteRecord(r.id)}
-                               className="p-1.5 text-gray-300 hover:text-red-500 transition-colors"
-                             >
-                               <Trash2 className="w-4 h-4" />
-                             </button>
-                           )}
+                           <div className="flex items-center space-x-1">
+                             {activeTab === 'pending' && isManagement && isMaterial && (
+                               <button 
+                                 onClick={() => handleCancelPendingMaterial(r)}
+                                 className="p-2 bg-red-50 dark:bg-red-900/20 text-red-500 hover:bg-red-500 hover:text-white rounded-xl transition-all"
+                                 title="撤回派發並退回庫存"
+                               >
+                                 <RotateCcw className="w-4 h-4" />
+                               </button>
+                             )}
+                             {(user.role === UserRole.MASTER) && (
+                               <button 
+                                 onClick={() => handleDeleteRecord(r.id)}
+                                 className="p-1.5 text-gray-300 hover:text-red-500 transition-colors"
+                               >
+                                 <Trash2 className="w-4 h-4" />
+                               </button>
+                             )}
+                           </div>
                         </div>
 
                         {activeTab === 'pending' ? (

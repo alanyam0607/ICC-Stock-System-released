@@ -68,7 +68,7 @@ const Applications: React.FC<ApplicationsProps> = ({
 }) => {
   const appItems = useMemo(() => 
     items
-      .filter(i => !['Certificate', 'Account', 'Non-Stock'].includes(i.category))
+      .filter(i => !['Certificate', 'Account', 'Non-Stock', 'Part'].includes(i.category))
       .sort((a, b) => (a.sortOrder ?? 999) - (b.sortOrder ?? 999)),
     [items]
   );

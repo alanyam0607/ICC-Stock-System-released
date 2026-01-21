@@ -1,25 +1,26 @@
+
 import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { 
   Search, 
   Package, 
-  Box,
-  AlertCircle,
-  ChevronRight,
-  RotateCcw,
-  ShieldCheck,
-  Bell,
-  BellOff,
-  Download,
+  Box, 
+  AlertCircle, 
+  ChevronRight, 
+  RotateCcw, 
+  ShieldCheck, 
+  Bell, 
+  BellOff, 
+  Download, 
   Filter, 
-  ChevronDown,
-  Plus,
-  Minus,
-  BookOpen,
-  LayoutGrid,
-  Check,
-  Square,
-  CheckSquare,
-  X
+  ChevronDown, 
+  Plus, 
+  Minus, 
+  BookOpen, 
+  LayoutGrid, 
+  Check, 
+  Square, 
+  CheckSquare, 
+  X 
 } from 'lucide-react';
 import { Stock, Branch, User, InventoryItem, UserRole, StockMovement } from '../types';
 
@@ -89,9 +90,11 @@ const Inventory: React.FC<InventoryProps> = ({
 
   const categories = useMemo(() => {
     const cats = new Set(items.map(i => i.category));
+    // 排除不屬於實時庫存監控範圍的類別
     cats.delete('Certificate');
     cats.delete('Account');
     cats.delete('Non-Stock');
+    cats.delete('Part'); 
     return Array.from(cats).sort();
   }, [items]);
 
@@ -108,7 +111,8 @@ const Inventory: React.FC<InventoryProps> = ({
   const filteredItems = useMemo(() => {
     return items
       .filter(item => {
-        if (['Certificate', 'Account', 'Non-Stock'].includes(item.category)) return false;
+        // 排除零件、證書、帳號及非監管項目
+        if (['Certificate', 'Account', 'Non-Stock', 'Part'].includes(item.category)) return false;
         const matchesSearch = item.name.toLowerCase().includes(searchTerm.toLowerCase()) || 
                               item.sku.toLowerCase().includes(searchTerm.toLowerCase());
         const matchesCategory = selectedCategories.length === 0 || selectedCategories.includes(item.category);
@@ -165,14 +169,12 @@ const Inventory: React.FC<InventoryProps> = ({
         if (password === user.password) {
           setStocks(prev => {
             const next = [...prev];
-            // 遍歷所有輸入的暫存值，確保即使新分校沒有該行紀錄也能正確處理
             Object.entries(tempValues).forEach(([itemId, newQty]) => {
               const stockIdx = next.findIndex(s => s.branchId === branch.id && s.itemId === itemId);
               
               if (stockIdx !== -1) {
                 const oldQty = next[stockIdx].quantity;
                 if (newQty !== oldQty) {
-                  // Fix: Explicitly cast newQty to number to avoid "The left-hand side of an arithmetic operation must be of type 'any', 'number', 'bigint' or an enum type."
                   recordMovement({
                     branchId: branch.id, itemId, type: 'Stocktake',
                     change: (newQty as number) - oldQty, resultQty: newQty as number, note: isMaster ? "校長直接修訂" : "批量初始化"
@@ -180,7 +182,6 @@ const Inventory: React.FC<InventoryProps> = ({
                   next[stockIdx] = { ...next[stockIdx], quantity: newQty as number };
                 }
               } else {
-                // 如果是全新分校尚未有該品項紀錄
                 recordMovement({
                   branchId: branch.id, itemId, type: 'Stocktake',
                   change: newQty as number, resultQty: newQty as number, note: "新分校初始化入庫"
@@ -287,7 +288,6 @@ const Inventory: React.FC<InventoryProps> = ({
         </div>
       </div>
 
-      {/* Desktop Table View */}
       <div className="hidden lg:block bg-white dark:bg-dark-card rounded-[3rem] border-2 dark:border-dark-border shadow-2xl overflow-hidden animate-in slide-in-from-bottom-6 duration-700">
         <div className="overflow-x-auto">
           <table className="w-full text-left">
@@ -309,7 +309,7 @@ const Inventory: React.FC<InventoryProps> = ({
 
                 return (
                   <tr key={item.id} className="hover:bg-gray-50/30 dark:hover:bg-dark-bg/30 transition-all group">
-                    <td className="px-10 py-6"><div className="flex items-center space-x-4"><div className={`w-12 h-12 rounded-2xl flex items-center justify-center shadow-inner transition-colors ${isLow ? 'bg-brand-pink/10 text-brand-pink' : 'bg-gray-100 dark:bg-dark-bg text-gray-400 group-hover:bg-brand-blue group-hover:text-white'}`}><Box className="w-6 h-6" /></div><div><p className="font-black text-gray-900 dark:text-gray-100 text-base tracking-tight leading-tight">{item.name}</p><p className="text-[10px] font-black text-gray-400 uppercase tracking-widest mt-1">{item.sku}</p></div></div></td>
+                    <td className="px-10 py-6"><div className="flex items-center space-x-4"><div className={`w-12 h-12 rounded-2xl flex items-center justify-center shadow-inner transition-colors ${isLow ? 'bg-brand-pink/10 text-brand-pink' : 'bg-gray-100 dark:bg-dark-bg text-gray-400 group-hover:bg-brand-blue group-hover:text-white'}`}><Box className="w-6 h-6" /></div><div><p className="font-black text-gray-900 dark:text-gray-100 text-base tracking-tight masonry-title leading-tight">{item.name}</p><p className="text-[10px] font-black text-gray-400 uppercase tracking-widest mt-1">{item.sku}</p></div></div></td>
                     <td className="px-10 py-6 text-center"><span className={`px-3 py-1.5 rounded-xl text-[9px] font-black uppercase tracking-widest ${isLow ? 'bg-brand-pink/10 text-brand-pink' : 'bg-brand-teal/10 text-brand-teal'}`}>{isLow ? '庫存偏低' : '存量正常'}</span></td>
                     <td className="px-10 py-6 text-center">
                       {isInitMode ? (
@@ -333,7 +333,6 @@ const Inventory: React.FC<InventoryProps> = ({
         </div>
       </div>
 
-      {/* Mobile Card View */}
       <div className="lg:hidden space-y-4 px-1">
         {filteredItems.map((item) => {
           const s = stocks.find(s => s.branchId === branch.id && s.itemId === item.id);

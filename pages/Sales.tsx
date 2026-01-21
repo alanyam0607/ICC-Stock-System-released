@@ -30,7 +30,7 @@ const Sales: React.FC<SalesProps> = ({ stocks, setStocks, branch, user, notify, 
   
   const stockableItems = useMemo(() => 
     items
-      .filter(i => !['Certificate', 'Account', 'Non-Stock'].includes(i.category))
+      .filter(i => !['Certificate', 'Account', 'Non-Stock', 'Part'].includes(i.category))
       .sort((a, b) => (a.sortOrder ?? 999) - (b.sortOrder ?? 999)),
     [items]
   );
@@ -64,7 +64,7 @@ const Sales: React.FC<SalesProps> = ({ stocks, setStocks, branch, user, notify, 
   const processCheckout = async () => {
     const timestamp = `${new Date().toLocaleDateString('en-GB')} ${new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}`;
     
-    // 統一使用 snake_case 欄位名稱寫入資料庫
+    // 建立派發紀錄
     const newDistDataForDB = basket.map(bi => ({
       id: `DIST-${Date.now()}-${Math.random().toString(36).substr(2, 5)}`,
       studentName: studentName.trim(), 
@@ -80,6 +80,7 @@ const Sales: React.FC<SalesProps> = ({ stocks, setStocks, branch, user, notify, 
     const { error } = await supabase.from('distribution_records').insert(newDistDataForDB);
     
     if (!handleSupabaseError(error, notify)) {
+      // 教材銷售時直接扣除庫存 (待領取教材現在已不屬於架上存量)
       setStocks(prev => {
         const next = prev.map(s => {
           if (s.branchId === branch.id) {
@@ -91,16 +92,24 @@ const Sales: React.FC<SalesProps> = ({ stocks, setStocks, branch, user, notify, 
           }
           return s;
         });
+
         const uniqueItems = Array.from(new Set(basket.map(bi => bi.itemId)));
         uniqueItems.forEach(uId => {
           const totalQty = basket.filter(bi => bi.itemId === uId).reduce((sum, bi) => sum + bi.qty, 0);
           const finalQty = next.find(s => s.branchId === branch.id && s.itemId === uId)?.quantity || 0;
-          recordMovement({ branchId: branch.id, itemId: uId, type: 'Sale', change: -totalQty, resultQty: finalQty, note: `銷售: ${studentName} (${orderId})` });
+          recordMovement({ 
+            branchId: branch.id, 
+            itemId: uId, 
+            type: 'Sale', 
+            change: -totalQty, 
+            resultQty: finalQty, 
+            note: `銷售: ${studentName} (${orderId})` 
+          });
         });
         return next;
       });
 
-      // 同步到本地狀態 (維持 camelCase 供 UI 顯示)
+      // 同步到本地狀態
       const mappedForState: DistributionRecord[] = newDistDataForDB.map(d => ({
         id: d.id,
         studentName: d.studentName,
@@ -114,7 +123,7 @@ const Sales: React.FC<SalesProps> = ({ stocks, setStocks, branch, user, notify, 
       }));
 
       setDistributionRecords(prev => [...mappedForState, ...prev]);
-      notify(`結帳完成，已產生派發任務`, "success");
+      notify(`結帳完成，教材已從庫存扣除並轉入待派發清單`, "success");
       setBasket([]); setStudentName(''); setOrderId(''); setExpectedDate('');
     }
   };

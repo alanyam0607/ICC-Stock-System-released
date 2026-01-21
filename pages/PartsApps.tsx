@@ -138,11 +138,11 @@ const PartsApps: React.FC<PartsAppsProps> = ({
     });
   };
 
-  // Master 功能：CSV 匯入
+  // Master 功能：CSV 匯入 (覆蓋模式)
   const downloadTemplate = () => {
     const headers = ["Series", "Part Picture", "Part Name / Code", "Code", "Price"];
     const exampleRow = ["Aikrio", "https://irp-cdn.multiscreensite.com/cdddcfe3/dms3rep/multi/logo.svg", "M2 Screw", "P-SCR-01", "0.5"];
-    const csvContent = "\uFEFF" + [headers.join(","), exampleRow.join(",")].join("\n");
+    const csvContent = "\uFEFF" + [headers.join(","), ...[exampleRow.join(",")]].join("\n");
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
     const link = document.createElement("a");
     link.href = URL.createObjectURL(blob);
@@ -162,15 +162,12 @@ const PartsApps: React.FC<PartsAppsProps> = ({
       const lines = text.split(/\r?\n/).filter(line => line.trim() !== '');
       const rows = lines.slice(1);
       
-      // 使用 Map 進行前端去重 (Deduplication)
-      // 如果 CSV 中有重複 SKU，以後者為準
       const itemsMap = new Map<string, any>();
-      
       rows.forEach((row, idx) => {
         const cols = row.split(',').map(c => c.trim().replace(/^"|"$/g, ''));
         if (cols.length < 5) return;
         const [series, pic, name, code, price] = cols;
-        if (!code) return; // 跳過無 SKU 的行
+        if (!code) return; 
         
         const cleanPrice = parseFloat(price.replace(/[^0-9.]/g, '')) || 0;
 
@@ -195,36 +192,55 @@ const PartsApps: React.FC<PartsAppsProps> = ({
       }
 
       showModal({
-        title: "批量同步零件數據",
-        message: `偵測到 ${uniqueItems.length} 個唯一項目（已排除重複編號）。系統將更新現有項目的價格與圖片，並新增不存在的項目。`,
-        confirmLabel: "執行同步",
+        title: "⚠️ 重新重置並替換零件庫",
+        message: `此操作將會「刪除目前系統內所有的零件項目」並以 CSV 的 ${uniqueItems.length} 項內容完全取代。確定要繼續嗎？`,
+        confirmLabel: "徹底重置並替換",
         onConfirm: async () => {
-          const { data: upsertedData, error: itemError } = await supabase
-            .from('inventory_items')
-            .upsert(uniqueItems, { onConflict: 'sku' })
-            .select();
-          
-          if (!handleSupabaseError(itemError, notify) && upsertedData) {
-            const initialStocks: any[] = [];
-            branches.forEach(b => {
-              upsertedData.forEach(ni => {
-                initialStocks.push({
-                  branch_id: b.id,
-                  item_id: ni.id,
-                  quantity: 0,
-                  min_threshold: 10,
-                  is_threshold_enabled: true
-                });
-              });
-            });
+          try {
+            // 1. 刪除現有的所有類別為 Part 的項目
+            // 注意：如果 stocks 表有外鍵約束且未開啟 CASCADE，這裡可能會失敗。
+            // 因此我們先手動清理相關類別的庫存紀錄。
+            const partIdsResult = await supabase.from('inventory_items').select('id').eq('category', 'Part');
+            const partIds = (partIdsResult.data || []).map(i => i.id);
 
-            if (initialStocks.length > 0) {
-              const { error: stockError } = await supabase
-                .from('stocks')
-                .upsert(initialStocks, { onConflict: 'branch_id,item_id', ignoreDuplicates: true });
-              if (stockError) console.warn("Stock init warning:", stockError);
+            if (partIds.length > 0) {
+              await supabase.from('stocks').delete().in('item_id', partIds);
+              const { error: deleteError } = await supabase.from('inventory_items').delete().eq('category', 'Part');
+              if (deleteError) throw deleteError;
             }
 
+            // 2. 插入全新數據
+            const { data: insertedData, error: itemError } = await supabase
+              .from('inventory_items')
+              .insert(uniqueItems)
+              .select();
+            
+            if (itemError) throw itemError;
+
+            if (insertedData) {
+              // 3. 初始化各校區庫存為 0
+              const initialStocks: any[] = [];
+              branches.forEach(b => {
+                insertedData.forEach(ni => {
+                  initialStocks.push({
+                    branch_id: b.id,
+                    item_id: ni.id,
+                    quantity: 0,
+                    min_threshold: 10,
+                    is_threshold_enabled: true
+                  });
+                });
+              });
+
+              if (initialStocks.length > 0) {
+                const { error: stockError } = await supabase
+                  .from('stocks')
+                  .insert(initialStocks); // 使用 insert 因為前面已經清空相關 ID
+                if (stockError) console.warn("Stock init warning:", stockError);
+              }
+            }
+
+            // 4. 更新前端 State
             const { data: allItems } = await supabase.from('inventory_items').select('*');
             if (allItems) {
               setItems(allItems.map(i => ({
@@ -239,9 +255,14 @@ const PartsApps: React.FC<PartsAppsProps> = ({
               })).sort((a,b) => (a.sortOrder ?? 999) - (b.sortOrder ?? 999)));
             }
 
-            notify(`成功同步 ${uniqueItems.length} 項零件資料`, "success");
+            notify(`零件庫已成功重置，共匯入 ${uniqueItems.length} 項新零件。`, "success");
+            if (uniqueItems[0]) setActiveSeries(uniqueItems[0].series);
+
+          } catch (err: any) {
+            handleSupabaseError(err, notify);
+          } finally {
+            setIsImporting(false);
           }
-          setIsImporting(false);
         },
         onCancel: () => setIsImporting(false)
       });
