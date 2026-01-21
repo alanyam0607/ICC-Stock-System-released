@@ -478,7 +478,7 @@ const Distribution: React.FC<DistributionProps> = ({
                           </div>
                           <div className="space-y-2">
                             <div className="flex items-center justify-between">
-                              <span className="text-[9px] font-black text-gray-400 uppercase tracking-tighter">CODING ADVENTURE 帳號</span>
+                              <span className="text-[9px] font-black text-gray-400 uppercase tracking-tighter">帳號</span>
                               <span className="text-xs font-black text-gray-800 dark:text-gray-200 tabular-nums">{r.accountUser || '未提供'}</span>
                             </div>
                             {r.accountPass && (
