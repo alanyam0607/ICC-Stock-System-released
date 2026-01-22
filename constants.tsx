@@ -2,7 +2,7 @@
 import { Branch, BranchType, InventoryItem } from './types';
 
 export const BRANCHES: Branch[] = [
-  { id: 'kwai-chung', name: '葵涌倉庫', type: BranchType.WAREHOUSE },
+  { id: 'kwai-chung', name: '葵涌中央倉庫', type: BranchType.WAREHOUSE },
   { id: 'main', name: '總校', type: BranchType.MAIN },
   { id: 'fortress-hill', name: '炮台山分校', type: BranchType.BRANCH },
   { id: 'tseung-kwan-o', name: '將軍澳分校', type: BranchType.BRANCH },

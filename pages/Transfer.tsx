@@ -12,7 +12,8 @@ import {
   ShoppingBag,
   Truck,
   RotateCcw,
-  ArrowDownLeft
+  ArrowDownLeft,
+  Building2
 } from 'lucide-react';
 import { Stock, Branch, User, BranchType, StockMovement, InventoryItem } from '../types';
 import { BRANCHES } from '../constants';
@@ -27,9 +28,10 @@ interface TransferProps {
   recordMovement: (m: Omit<StockMovement, 'id' | 'date' | 'operator'>) => void;
   items: InventoryItem[];
   showModal: (config: any) => void;
+  branches: Branch[];
 }
 
-const Transfer: React.FC<TransferProps> = ({ stocks, setStocks, branch, notify, recordMovement, items, showModal }) => {
+const Transfer: React.FC<TransferProps> = ({ stocks, setStocks, branch, notify, recordMovement, items, showModal, branches }) => {
   const [activeMode, setActiveMode] = useState<'transfer' | 'restock' | 'pickup' | 'return'>('transfer');
   
   const stockableItems = useMemo(() => 
@@ -39,13 +41,21 @@ const Transfer: React.FC<TransferProps> = ({ stocks, setStocks, branch, notify, 
     [items]
   );
 
+  // 動態尋找倉庫資訊
+  const warehouseBranch = useMemo(() => 
+    branches.find(b => b.type === BranchType.WAREHOUSE) || branches.find(b => b.id === 'kwai-chung'),
+    [branches]
+  );
+  const warehouseId = warehouseBranch?.id || 'kwai-chung';
+  const warehouseName = warehouseBranch?.name || '葵涌中央倉庫';
+
   const [selectedItem, setSelectedItem] = useState(stockableItems[0]?.id || '');
   const [targetBranch, setTargetBranch] = useState('');
-  const [sourceBranch, setSourceBranch] = useState(''); // 用於退貨模式
+  const [sourceBranch, setSourceBranch] = useState(''); 
+  const [restockTarget, setRestockTarget] = useState<'current' | 'warehouse'>('current'); // 進貨目標
   const [amount, setAmount] = useState(1);
-  const [batchItems, setBatchItems] = useState<{itemId: string; name: string; qty: number;}[]>([]);
+  const [batchItems, setBatchItems] = useState<{itemId: string; name: string; qty: number; restockTo?: string}[]>([]);
 
-  // 權限與身份檢查
   const isMainBranch = branch.id === 'main';
   const canRestockRaw = branch.type === BranchType.WAREHOUSE || 
                         branch.type === BranchType.MAIN || 
@@ -58,37 +68,51 @@ const Transfer: React.FC<TransferProps> = ({ stocks, setStocks, branch, notify, 
     const item = stockableItems.find(i => i.id === selectedItem);
     if (!item) return;
 
-    setBatchItems(prev => [...prev, { itemId: selectedItem, name: item.name, qty: amount }]);
+    setBatchItems(prev => [...prev, { 
+      itemId: selectedItem, 
+      name: item.name, 
+      qty: amount,
+      restockTo: mode === 'restock' ? (restockTarget === 'warehouse' ? warehouseId : branch.id) : undefined
+    }]);
     notify(`已加入: ${item.name}`, "info");
     setAmount(1);
   };
 
   const processBatchSubmit = () => {
-    const warehouseId = 'kwai-chung';
-    const warehouseName = BRANCHES.find(b => b.id === warehouseId)?.name || '倉庫';
     const targetName = BRANCHES.find(b => b.id === targetBranch)?.name || '目的地';
     const sourceName = BRANCHES.find(b => b.id === sourceBranch)?.name || '來源分校';
 
     setStocks(prev => {
       let next = [...prev];
       batchItems.forEach(bi => {
+        // 輔助函數：確保 stock 存在，若不存在則初始化一筆 0
+        const ensureStock = (bId: string, iId: string) => {
+          if (!next.find(s => s.branchId === bId && s.itemId === iId)) {
+            next.push({ branchId: bId, itemId: iId, quantity: 0, minThreshold: 10, isThresholdEnabled: true });
+          }
+        };
+
         if (mode === 'restock') {
-          // 純入庫（供應商進貨）
-          next = next.map(s => (s.branchId === branch.id && s.itemId === bi.itemId) ? { ...s, quantity: s.quantity + bi.qty } : s);
-          recordMovement({ branchId: branch.id, itemId: bi.itemId, type: 'Restock', change: bi.qty, resultQty: next.find(s => s.branchId === branch.id && s.itemId === bi.itemId)?.quantity || 0, note: "批量進貨入庫" });
+          const actualTargetId = bi.restockTo || branch.id;
+          const actualTargetName = branches.find(b => b.id === actualTargetId)?.name || '指定校區';
+          ensureStock(actualTargetId, bi.itemId);
+          next = next.map(s => (s.branchId === actualTargetId && s.itemId === bi.itemId) ? { ...s, quantity: s.quantity + bi.qty } : s);
+          recordMovement({ branchId: actualTargetId, itemId: bi.itemId, type: 'Restock', change: bi.qty, resultQty: next.find(s => s.branchId === actualTargetId && s.itemId === bi.itemId)?.quantity || 0, note: `批量進貨入庫 (${actualTargetName})` });
         } 
         else if (mode === 'pickup') {
-          // 倉庫取貨：倉庫減，總校增
+          ensureStock(warehouseId, bi.itemId);
+          ensureStock('main', bi.itemId);
           next = next.map(s => {
             if (s.branchId === warehouseId && s.itemId === bi.itemId) return { ...s, quantity: s.quantity - bi.qty };
             if (s.branchId === 'main' && s.itemId === bi.itemId) return { ...s, quantity: s.quantity + bi.qty };
             return s;
           });
-          recordMovement({ branchId: warehouseId, itemId: bi.itemId, type: 'Transfer Out', change: -bi.qty, resultQty: next.find(s => s.branchId === warehouseId && s.itemId === bi.itemId)?.quantity || 0, note: `總校倉庫取貨 (自:${warehouseName})` });
-          recordMovement({ branchId: 'main', itemId: bi.itemId, type: 'Transfer In', change: bi.qty, resultQty: next.find(s => s.branchId === 'main' && s.itemId === bi.itemId)?.quantity || 0, note: `總校倉庫取貨 (入:${branch.name})` });
+          recordMovement({ branchId: warehouseId, itemId: bi.itemId, type: 'Transfer Out', change: -bi.qty, resultQty: next.find(s => s.branchId === warehouseId && s.itemId === bi.itemId)?.quantity || 0, note: `總校向中央倉庫取貨 (自:${warehouseName})` });
+          recordMovement({ branchId: 'main', itemId: bi.itemId, type: 'Transfer In', change: bi.qty, resultQty: next.find(s => s.branchId === 'main' && s.itemId === bi.itemId)?.quantity || 0, note: `${warehouseName}發貨入庫 (入:總校)` });
         }
         else if (mode === 'return') {
-          // 分校退貨：所選分校減，總校增
+          ensureStock(sourceBranch, bi.itemId);
+          ensureStock('main', bi.itemId);
           next = next.map(s => {
             if (s.branchId === sourceBranch && s.itemId === bi.itemId) return { ...s, quantity: s.quantity - bi.qty };
             if (s.branchId === 'main' && s.itemId === bi.itemId) return { ...s, quantity: s.quantity + bi.qty };
@@ -98,7 +122,8 @@ const Transfer: React.FC<TransferProps> = ({ stocks, setStocks, branch, notify, 
           recordMovement({ branchId: 'main', itemId: bi.itemId, type: 'Transfer In', change: bi.qty, resultQty: next.find(s => s.branchId === 'main' && s.itemId === bi.itemId)?.quantity || 0, note: `接收分校退回 (自:${sourceName})` });
         }
         else {
-          // 物流調配：目前校區減，目的地增
+          ensureStock(branch.id, bi.itemId);
+          ensureStock(targetBranch, bi.itemId);
           next = next.map(s => {
             if (s.branchId === branch.id && s.itemId === bi.itemId) return { ...s, quantity: s.quantity - bi.qty };
             if (s.branchId === targetBranch && s.itemId === bi.itemId) return { ...s, quantity: s.quantity + bi.qty };
@@ -121,27 +146,25 @@ const Transfer: React.FC<TransferProps> = ({ stocks, setStocks, branch, notify, 
     if (mode === 'transfer' && !targetBranch) { notify("請選擇目的地校區", "error"); return; }
     if (mode === 'return' && !sourceBranch) { notify("請選擇來源分校", "error"); return; }
     
-    // 檢查庫存是否充足
     const itemsGoingNegative: string[] = [];
     const batchTotals: Record<string, number> = {};
     batchItems.forEach(bi => {
       batchTotals[bi.itemId] = (batchTotals[bi.itemId] || 0) + bi.qty;
     });
 
-    // 確定扣除庫存的校區
     let sourceBranchIdForCheck = branch.id;
     let sourceNameForCheck = '本校';
     if (mode === 'pickup') {
-      sourceBranchIdForCheck = 'kwai-chung';
-      sourceNameForCheck = '葵涌倉庫';
+      sourceBranchIdForCheck = warehouseId;
+      sourceNameForCheck = warehouseName;
     } else if (mode === 'return') {
       sourceBranchIdForCheck = sourceBranch;
-      sourceNameForCheck = BRANCHES.find(b => b.id === sourceBranch)?.name || '分校';
+      sourceNameForCheck = branches.find(b => b.id === sourceBranch)?.name || '分校';
     }
 
     Object.entries(batchTotals).forEach(([itemId, totalQty]) => {
       const currentStock = stocks.find(s => s.branchId === sourceBranchIdForCheck && s.itemId === itemId)?.quantity || 0;
-      if (currentStock < totalQty) {
+      if (mode !== 'restock' && currentStock < totalQty) {
         const itemName = items.find(i => i.id === itemId)?.name || itemId;
         itemsGoingNegative.push(`${itemName} (${sourceNameForCheck}現有: ${currentStock}, 需扣除: ${totalQty})`);
       }
@@ -149,7 +172,7 @@ const Transfer: React.FC<TransferProps> = ({ stocks, setStocks, branch, notify, 
 
     if (itemsGoingNegative.length > 0) {
       showModal({
-        title: "⚠️ 庫存餘額不足警告",
+        title: "⚠️ 庫存不足警告",
         message: `以下項目在操作後，${sourceNameForCheck}的庫存將變為負數，是否仍要繼續？\n\n${itemsGoingNegative.join('\n')}`,
         confirmLabel: "確認並強制執行",
         onConfirm: processBatchSubmit
@@ -176,7 +199,7 @@ const Transfer: React.FC<TransferProps> = ({ stocks, setStocks, branch, notify, 
             className={`flex-1 py-3 font-black text-[10px] md:text-xs flex items-center justify-center space-x-2 rounded-xl transition-all ${mode === 'pickup' ? 'bg-brand-yellow text-gray-900 shadow-lg' : 'text-gray-400 dark:text-gray-500 hover:bg-gray-50 dark:hover:bg-dark-bg'}`}
           >
             <ShoppingBag className="w-4 h-4" />
-            <span className="uppercase tracking-widest">倉庫取貨</span>
+            <span className="uppercase tracking-widest">中央倉庫取貨</span>
           </button>
         )}
 
@@ -193,32 +216,41 @@ const Transfer: React.FC<TransferProps> = ({ stocks, setStocks, branch, notify, 
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
         <div className="lg:col-span-5 bg-white dark:bg-dark-card p-8 rounded-[2.5rem] border-2 dark:border-dark-border shadow-xl space-y-5 h-fit">
-          <div className="flex items-center space-x-4 mb-2">
-            <div className={`p-3 rounded-2xl shadow-inner ${
-              mode === 'restock' || mode === 'return' ? 'bg-brand-teal/10 text-brand-teal' : 
-              mode === 'pickup' ? 'bg-brand-yellow/10 text-brand-yellow' : 
-              'bg-brand-blue/10 text-brand-blue'
-            }`}>
-              {mode === 'restock' ? <PackagePlus className="w-6 h-6" /> : 
-               mode === 'return' ? <RotateCcw className="w-6 h-6" /> :
-               mode === 'pickup' ? <Truck className="w-6 h-6" /> : 
-               <Share2 className="w-6 h-6" />}
-            </div>
-            <div>
-              <h2 className="text-lg font-black text-gray-900 dark:text-gray-100 tracking-tight">
-                {mode === 'restock' ? '進貨與採購' : 
-                 mode === 'return' ? '分校物資退回' :
-                 mode === 'pickup' ? '從倉庫取貨' : '校區間調配'}
-              </h2>
-              {mode === 'pickup' && <p className="text-[10px] text-brand-yellow font-black uppercase tracking-widest">來源：葵涌倉庫 → 目標：總校</p>}
-              {mode === 'return' && <p className="text-[10px] text-brand-teal font-black uppercase tracking-widest">來源：指定分校 → 目標：總校</p>}
+          <div className="flex items-center justify-between mb-2">
+            <div className="flex items-center space-x-4">
+              <div className={`p-3 rounded-2xl shadow-inner ${
+                mode === 'restock' || mode === 'return' ? 'bg-brand-teal/10 text-brand-teal' : 
+                mode === 'pickup' ? 'bg-brand-yellow/10 text-brand-yellow' : 
+                'bg-brand-blue/10 text-brand-blue'
+              }`}>
+                {mode === 'restock' ? <PackagePlus className="w-6 h-6" /> : 
+                 mode === 'return' ? <RotateCcw className="w-6 h-6" /> :
+                 mode === 'pickup' ? <Truck className="w-6 h-6" /> : 
+                 <Share2 className="w-6 h-6" />}
+              </div>
+              <div>
+                <h2 className="text-lg font-black text-gray-900 dark:text-gray-100 tracking-tight">
+                  {mode === 'restock' ? '進貨與採購' : 
+                   mode === 'return' ? '分校物資退回' :
+                   mode === 'pickup' ? `從${warehouseName}取貨` : '校區間調配'}
+                </h2>
+                {mode === 'pickup' && <p className="text-[10px] text-brand-yellow font-black uppercase tracking-widest">來源：{warehouseName} → 目標：總校</p>}
+                {mode === 'return' && <p className="text-[10px] text-brand-teal font-black uppercase tracking-widest">來源：指定分校 → 目標：總校</p>}
+              </div>
             </div>
           </div>
+
+          {mode === 'restock' && isMainBranch && (
+            <div className="bg-gray-50 dark:bg-dark-bg p-1.5 rounded-2xl border-2 dark:border-dark-border flex">
+              <button onClick={() => setRestockTarget('current')} className={`flex-1 py-2 text-[10px] font-black uppercase tracking-widest rounded-xl transition-all ${restockTarget === 'current' ? 'bg-white dark:bg-dark-card text-brand-blue shadow-sm' : 'text-gray-400'}`}>入庫至總校</button>
+              <button onClick={() => setRestockTarget('warehouse')} className={`flex-1 py-2 text-[10px] font-black uppercase tracking-widest rounded-xl transition-all ${restockTarget === 'warehouse' ? 'bg-white dark:bg-dark-card text-brand-teal shadow-sm' : 'text-gray-400'}`}>入庫至中央倉庫</button>
+            </div>
+          )}
           
           {mode === 'transfer' && (
             <CustomSelect 
               placeholder="選擇目的地校區" 
-              options={BRANCHES.filter(b => b.id !== branch.id).map(b => ({ value: b.id, label: b.name }))} 
+              options={branches.filter(b => b.id !== branch.id).map(b => ({ value: b.id, label: b.name }))} 
               value={targetBranch} 
               onChange={setTargetBranch} 
             />
@@ -227,7 +259,7 @@ const Transfer: React.FC<TransferProps> = ({ stocks, setStocks, branch, notify, 
           {mode === 'return' && (
             <CustomSelect 
               placeholder="選擇來源分校" 
-              options={BRANCHES.filter(b => b.id !== 'main' && b.id !== 'kwai-chung').map(b => ({ value: b.id, label: b.name }))} 
+              options={branches.filter(b => b.id !== 'main' && b.type !== BranchType.WAREHOUSE).map(b => ({ value: b.id, label: b.name }))} 
               value={sourceBranch} 
               onChange={setSourceBranch} 
             />
@@ -237,8 +269,9 @@ const Transfer: React.FC<TransferProps> = ({ stocks, setStocks, branch, notify, 
             label="選擇物資項目" 
             options={stockableItems.map(i => {
               let sourceId = branch.id;
-              if (mode === 'pickup') sourceId = 'kwai-chung';
+              if (mode === 'pickup') sourceId = warehouseId;
               else if (mode === 'return') sourceId = sourceBranch;
+              else if (mode === 'restock' && restockTarget === 'warehouse') sourceId = warehouseId;
               
               const currentQty = stocks.find(s => s.branchId === sourceId && s.itemId === i.id)?.quantity || 0;
               return { value: i.id, label: `${i.name} (可用: ${currentQty})` };
@@ -263,6 +296,7 @@ const Transfer: React.FC<TransferProps> = ({ stocks, setStocks, branch, notify, 
             className={`w-full py-3.5 rounded-xl font-black text-sm shadow-lg transition-all flex items-center justify-center space-x-2 active:scale-95 ${
               mode === 'pickup' ? 'bg-brand-yellow text-gray-900 hover:brightness-105' : 
               mode === 'return' ? 'bg-brand-teal text-white hover:brightness-105' :
+              mode === 'restock' ? 'bg-brand-teal text-white hover:brightness-105' :
               'bg-gray-900 dark:bg-gray-100 dark:text-gray-900 text-white hover:bg-brand-blue hover:text-white'
             }`}
           >
@@ -281,30 +315,36 @@ const Transfer: React.FC<TransferProps> = ({ stocks, setStocks, branch, notify, 
             <span>待提交任務 ({batchItems.length})</span>
           </h3>
           <div className="flex-1 space-y-2 mb-6 overflow-y-auto max-h-[350px] pr-1 custom-scrollbar">
-            {batchItems.map((bi, idx) => (
-              <div key={idx} className={`bg-white dark:bg-dark-card p-4 rounded-xl border-2 flex items-center justify-between shadow-sm animate-in slide-in-from-right duration-300 ${
-                mode === 'return' ? 'border-brand-teal/20' : 'border-gray-100 dark:border-dark-border'
-              }`}>
-                <div className="flex items-center space-x-3">
-                  <div className={`w-8 h-8 rounded-lg flex items-center justify-center font-black text-[10px] ${
-                    mode === 'pickup' ? 'bg-brand-yellow text-gray-900' : 
-                    mode === 'return' ? 'bg-brand-teal/10 text-brand-teal' :
-                    'bg-brand-blue/10 text-brand-blue'
-                  }`}>
-                    {idx + 1}
+            {batchItems.map((bi, idx) => {
+               const targetName = bi.restockTo ? (branches.find(b=>b.id===bi.restockTo)?.name || '倉庫') : '';
+               return (
+                <div key={idx} className={`bg-white dark:bg-dark-card p-4 rounded-xl border-2 flex items-center justify-between shadow-sm animate-in slide-in-from-right duration-300 ${
+                  mode === 'return' ? 'border-brand-teal/20' : 'border-gray-100 dark:border-dark-border'
+                }`}>
+                  <div className="flex items-center space-x-3">
+                    <div className={`w-8 h-8 rounded-lg flex items-center justify-center font-black text-[10px] ${
+                      mode === 'pickup' ? 'bg-brand-yellow text-gray-900' : 
+                      mode === 'return' ? 'bg-brand-teal/10 text-brand-teal' :
+                      'bg-brand-blue/10 text-brand-blue'
+                    }`}>
+                      {idx + 1}
+                    </div>
+                    <div>
+                      <p className="font-black text-gray-800 dark:text-gray-200 text-sm leading-tight mb-0.5">{bi.name}</p>
+                      <div className="flex items-center space-x-2">
+                        <p className={`text-[9px] font-black uppercase tracking-widest ${
+                          mode === 'pickup' ? 'text-brand-yellow' : 
+                          mode === 'return' ? 'text-brand-teal' :
+                          'text-brand-teal'
+                        }`}>數量: {bi.qty}</p>
+                        {bi.restockTo && <span className="text-[8px] font-black px-1.5 py-0.5 bg-gray-100 dark:bg-dark-bg rounded text-gray-400">目標: {targetName}</span>}
+                      </div>
+                    </div>
                   </div>
-                  <div>
-                    <p className="font-black text-gray-800 dark:text-gray-200 text-sm leading-tight mb-0.5">{bi.name}</p>
-                    <p className={`text-[9px] font-black uppercase tracking-widest ${
-                      mode === 'pickup' ? 'text-brand-yellow' : 
-                      mode === 'return' ? 'text-brand-teal' :
-                      'text-brand-teal'
-                    }`}>數量: {bi.qty}</p>
-                  </div>
+                  <button onClick={() => setBatchItems(prev => prev.filter((_, i) => i !== idx))} className="text-gray-300 hover:text-red-500 transition-all p-1.5"><Trash2 className="w-4 h-4" /></button>
                 </div>
-                <button onClick={() => setBatchItems(prev => prev.filter((_, i) => i !== idx))} className="text-gray-300 hover:text-red-500 transition-all p-1.5"><Trash2 className="w-4 h-4" /></button>
-              </div>
-            ))}
+               );
+            })}
             {batchItems.length === 0 && (
               <div className="h-full flex flex-col items-center justify-center text-gray-300 dark:text-gray-700 opacity-20">
                 <Box className="w-16 h-16 mb-2" />
