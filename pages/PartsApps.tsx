@@ -129,6 +129,18 @@ const PartsApps: React.FC<PartsAppsProps> = ({
     );
   }, [partItems, activeSeries, searchTerm]);
 
+  // 處理圖片加載出錯
+  const handleImageError = (e: React.SyntheticEvent<HTMLImageElement, Event>) => {
+    e.currentTarget.style.display = 'none';
+    const parent = e.currentTarget.parentElement;
+    if (parent) {
+      const placeholder = document.createElement('div');
+      placeholder.className = "flex items-center justify-center w-full h-full text-gray-200";
+      placeholder.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-image"><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></svg>';
+      parent.appendChild(placeholder);
+    }
+  };
+
   const addToBasket = (itemId: string) => {
     setRequestBasket(prev => {
       const exists = prev.find(i => i.itemId === itemId);
@@ -377,7 +389,13 @@ const PartsApps: React.FC<PartsAppsProps> = ({
                 <div key={part.id} className="bg-white dark:bg-dark-card rounded-[2rem] border-2 dark:border-dark-border shadow-md overflow-hidden group hover:border-brand-blue/50 transition-all flex flex-col hover-lift">
                   <div className="aspect-square bg-gray-50 dark:bg-dark-bg relative overflow-hidden flex items-center justify-center border-b dark:border-dark-border">
                     {part.pictureUrl ? (
-                      <img src={part.pictureUrl} alt={part.name} className="w-full h-full object-contain group-hover:scale-110 transition-transform duration-500 p-4" />
+                      <img 
+                        src={part.pictureUrl} 
+                        alt={part.name} 
+                        className="w-full h-full object-contain group-hover:scale-110 transition-transform duration-500 p-4" 
+                        referrerPolicy="no-referrer"
+                        onError={handleImageError}
+                      />
                     ) : (
                       <ImageIcon className="w-12 h-12 text-gray-200" />
                     )}
@@ -394,7 +412,7 @@ const PartsApps: React.FC<PartsAppsProps> = ({
                         <DollarSign className="w-3 h-3" />
                         <span className="text-sm font-black">{part.unitPrice ?? 0}</span>
                       </div>
-                      <button onClick={() => addToBasket(part.id)} className="p-2.5 bg-gray-900 dark:bg-gray-100 text-white dark:text-gray-900 rounded-xl hover:bg-brand-blue hover:text-white transition-all active:scale-90 shadow-md"><Plus className="w-4 h-4" /></button>
+                      <button onClick={() => addToBasket(part.id)} className="p-2.5 bg-brand-blue text-white rounded-xl hover:bg-gray-900 dark:hover:bg-gray-100 dark:hover:text-gray-900 transition-all active:scale-90 shadow-md"><Plus className="w-4 h-4" /></button>
                     </div>
                   </div>
                 </div>
@@ -412,8 +430,17 @@ const PartsApps: React.FC<PartsAppsProps> = ({
                 const part = items.find(i => i.id === item.itemId);
                 return (
                   <div key={item.itemId} className="bg-white dark:bg-dark-card p-4 rounded-2xl border-2 border-gray-100 dark:border-dark-border flex items-center gap-3 shadow-sm group animate-in slide-in-from-right">
-                    <div className="w-12 h-12 rounded-xl bg-gray-50 dark:bg-dark-bg shrink-0 border dark:border-dark-border p-1">
-                      {part?.pictureUrl ? <img src={part.pictureUrl} className="w-full h-full object-contain" /> : <ImageIcon className="w-full h-full text-gray-200" />}
+                    <div className="w-12 h-12 rounded-xl bg-gray-50 dark:bg-dark-bg shrink-0 border dark:border-dark-border p-1 flex items-center justify-center">
+                      {part?.pictureUrl ? (
+                        <img 
+                          src={part.pictureUrl} 
+                          className="w-full h-full object-contain" 
+                          referrerPolicy="no-referrer"
+                          onError={handleImageError}
+                        />
+                      ) : (
+                        <ImageIcon className="w-full h-full text-gray-200" />
+                      )}
                     </div>
                     <div className="flex-1 min-w-0">
                       <p className="font-black text-[11px] text-gray-800 dark:text-gray-200 truncate leading-none mb-1">{part?.name}</p>
@@ -421,7 +448,7 @@ const PartsApps: React.FC<PartsAppsProps> = ({
                     </div>
                     <div className="flex items-center space-x-2">
                       <input type="number" className="w-12 py-1.5 bg-gray-50 dark:bg-dark-bg border dark:border-dark-border rounded-lg text-center font-black text-xs" value={item.qty} onChange={(e) => updateBasketQty(item.itemId, parseInt(e.target.value) || 0)} />
-                      <button onClick={() => updateBasketQty(item.itemId, 0)} className="text-gray-300 hover:text-red-500 transition-colors"><Trash2 className="w-4 h-4" /></button>
+                      <button onClick={() => updateBasketQty(item.itemId, 0)} className="text-gray-300 hover:text-brand-pink transition-colors"><Trash2 className="w-4 h-4" /></button>
                     </div>
                   </div>
                 );
@@ -473,10 +500,10 @@ const PartsApps: React.FC<PartsAppsProps> = ({
                     </div>
                   )}
                   {isMain && app.status === 'Pending Payment' && (
-                    <button onClick={() => handleMarkAsPaid(appId)} className="px-5 py-2 bg-brand-pink text-white rounded-lg text-xs font-black shadow-lg hover:brightness-110 transition-all active:scale-95 flex items-center gap-2"><CreditCard className="w-3.5 h-3.5" /><span>確認收款</span></button>
+                    <button onClick={() => handleMarkAsPaid(app.id)} className="px-5 py-2 bg-brand-pink text-white rounded-lg text-xs font-black shadow-lg hover:brightness-110 transition-all active:scale-95 flex items-center gap-2"><CreditCard className="w-3.5 h-3.5" /><span>確認收款</span></button>
                   )}
                   {isMain && app.status === 'Partially Confirmed' && (
-                    <button onClick={() => handleShip(appId)} className="px-5 py-2 bg-brand-teal text-white rounded-xl text-xs font-black shadow-lg hover:brightness-110 transition-all flex items-center gap-2"><Send className="w-3.5 h-3.5" /><span>確認發貨</span></button>
+                    <button onClick={() => handleShip(app.id)} className="px-5 py-2 bg-brand-teal text-white rounded-xl text-xs font-black shadow-lg hover:brightness-110 transition-all flex items-center gap-2"><Send className="w-3.5 h-3.5" /><span>確認發貨</span></button>
                   )}
                 </div>
               </div>
@@ -485,8 +512,17 @@ const PartsApps: React.FC<PartsAppsProps> = ({
                   const part = items.find(i => i.id === item.itemId);
                   return (
                     <div key={idx} className="bg-white dark:bg-dark-card p-4 rounded-3xl border-2 dark:border-dark-border flex items-center gap-3">
-                      <div className="w-10 h-10 rounded-xl bg-gray-50 dark:bg-dark-bg shrink-0 border dark:border-dark-border p-1">
-                        {part?.pictureUrl ? <img src={part.pictureUrl} className="w-full h-full object-contain" /> : <ImageIcon className="w-full h-full text-gray-200" />}
+                      <div className="w-10 h-10 rounded-xl bg-gray-50 dark:bg-dark-bg shrink-0 border dark:border-dark-border p-1 flex items-center justify-center">
+                        {part?.pictureUrl ? (
+                          <img 
+                            src={part.pictureUrl} 
+                            className="w-full h-full object-contain" 
+                            referrerPolicy="no-referrer"
+                            onError={handleImageError}
+                          />
+                        ) : (
+                          <ImageIcon className="w-full h-full text-gray-200" />
+                        )}
                       </div>
                       <div className="flex-1 min-w-0">
                         <p className="font-black text-[11px] text-gray-800 dark:text-gray-200 truncate mb-0.5">{part?.name || '未知零件'}</p>
