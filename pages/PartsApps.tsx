@@ -124,9 +124,12 @@ const PartsApps: React.FC<PartsAppsProps> = ({
   const [activeSeries, setActiveSeries] = useState(seriesList[0] || '通用零件');
 
   const displayedParts = useMemo(() => {
-    return partItems.filter(p => (p.series || '通用零件') === activeSeries && 
-      (p.name.toLowerCase().includes(searchTerm.toLowerCase()) || p.sku.toLowerCase().includes(searchTerm.toLowerCase()))
-    );
+    return partItems
+      .filter(p => (p.series || '通用零件') === activeSeries && 
+        (p.name.toLowerCase().includes(searchTerm.toLowerCase()) || p.sku.toLowerCase().includes(searchTerm.toLowerCase()))
+      )
+      // 確保顯示時嚴格遵循 sortOrder (CSV 行次序)
+      .sort((a, b) => (a.sortOrder ?? 999) - (b.sortOrder ?? 999));
   }, [partItems, activeSeries, searchTerm]);
 
   // 處理圖片加載出錯
@@ -234,7 +237,7 @@ const PartsApps: React.FC<PartsAppsProps> = ({
           series: series || '通用零件',
           picture_url: pic,
           unit_price: cleanPrice,
-          sort_order: 999
+          sort_order: idx // 使用 CSV 內的行數索引 idx 作為排序依據
         });
       });
 
@@ -246,7 +249,7 @@ const PartsApps: React.FC<PartsAppsProps> = ({
 
       showModal({
         title: "⚠️ 零件庫數據同步確認",
-        message: `解析結果統計：\n• CSV 總行數：${rows.length} 行\n• 預計匯入：${itemsToImport.length} 項零件\n\n注意：系統已自動處理重複編號，此操作將「清空現有零件庫」並以新數據取代。確定繼續？`,
+        message: `解析結果統計：\n• CSV 總行數：${rows.length} 行\n• 預計匯入：${itemsToImport.length} 項零件\n\n注意：系統將嚴格遵循 CSV 內的先後次序排列零件，此操作將「清空現有零件庫」並以新數據取代。確定繼續？`,
         confirmLabel: "徹底重置並匯入",
         onConfirm: async () => {
           try {
@@ -489,7 +492,7 @@ const PartsApps: React.FC<PartsAppsProps> = ({
                 <div className="flex flex-wrap items-center gap-3">
                   <span className={`px-3 py-1 rounded-full text-[9px] font-black uppercase tracking-[0.15em] ${app.status === 'Shipped' ? 'bg-brand-teal/10 text-brand-teal' : app.status === 'Pending Payment' ? 'bg-brand-pink/10 text-brand-pink' : 'bg-brand-blue/10 text-brand-blue'}`}>{getStatusLabel(app.status)}</span>
                   <span className="text-xs font-black text-gray-400 tracking-widest">#{app.id}</span>
-                  {app.referenceId && <span className="flex items-center gap-1.5 px-2.5 py-1 bg-gray-50 dark:bg-dark-bg border dark:border-dark-border rounded-lg text-[9px] font-black text-brand-blue uppercase tracking-wider"><Hash className="w-2.5 h-2.5" />單號: {app.referenceId}</span>}
+                  {app.referenceId && <span className="flex items-center gap-1.5 px-2.5 py-1 bg-gray-50 dark:bg-dark-bg border dark:border-dark-border rounded-lg text-[9px] font-black text-brand-blue uppercase tracking-wider animate-in zoom-in"><Hash className="w-2.5 h-2.5" />單號: {app.referenceId}</span>}
                   <span className="text-sm font-black text-gray-600 dark:text-gray-400 ml-1">{branches.find(b => b.id === app.fromBranchId)?.name}</span>
                 </div>
                 <div className="flex items-center space-x-3">
