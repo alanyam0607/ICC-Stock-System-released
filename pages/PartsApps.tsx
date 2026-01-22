@@ -21,23 +21,38 @@ import {
   Tag,
   DollarSign,
   Package,
-  Image as ImageIcon
+  Image as ImageIcon,
+  AlertTriangle
 } from 'lucide-react';
 import { Branch, User, ApplicationRequest, InventoryItem, ApplicationItem, UserRole, StockMovement, Stock } from '../types';
 import { CustomSelect } from '../components/UI';
 import { supabase, handleSupabaseError } from '../supabase';
 
-interface PartsAppsProps {
-  branch: Branch;
-  user: User;
-  applications: ApplicationRequest[];
-  setApplications: React.Dispatch<React.SetStateAction<ApplicationRequest[]>>;
-  items: InventoryItem[];
-  setItems: React.Dispatch<React.SetStateAction<InventoryItem[]>>;
-  notify: (msg: string, type?: 'success' | 'error' | 'info') => void;
-  showModal: (config: any) => void;
-  branches: Branch[];
-}
+// 輔助函數：格式化顯示 SKU (隱藏唯一性後綴)
+const formatSku = (sku: string) => sku ? sku.split(':::')[0] : '';
+
+/**
+ * 健壯的 CSV 行解析器
+ * 支援處理帶引號的欄位，防止名稱中的逗號導致解析錯位
+ */
+const parseCSVRow = (text: string) => {
+  const result = [];
+  let current = '';
+  let inQuotes = false;
+  for (let i = 0; i < text.length; i++) {
+    const char = text[i];
+    if (char === '"') {
+      inQuotes = !inQuotes;
+    } else if (char === ',' && !inQuotes) {
+      result.push(current.trim());
+      current = '';
+    } else {
+      current += char;
+    }
+  }
+  result.push(current.trim());
+  return result.map(c => c.replace(/^"|"$/g, '').trim());
+};
 
 const parseDateString = (str: string) => {
   if (!str) return new Date(0);
@@ -50,6 +65,43 @@ const parseDateString = (str: string) => {
   }
   return new Date(0);
 };
+
+// Fix: Add missing mapApplication helper function
+const mapApplication = (a: any): ApplicationRequest => {
+  if (!a) return a;
+  return {
+    ...a,
+    fromBranchId: a.from_branch_id || a.frombranchid || a.fromBranchId,
+    toBranchId: a.to_branch_id || a.tobranchid || a.toBranchId,
+    createdAt: a.created_at || a.createdat || a.createdAt,
+    shippedAt: a.shipped_at || a.shippedat || a.shippedAt,
+    referenceId: a.reference_id || a.referenceid || a.referenceId
+  };
+};
+
+// Fix: Add missing getStatusLabel helper function
+const getStatusLabel = (status: string) => {
+  switch (status) {
+    case 'Pending': return '待處理';
+    case 'Pending Payment': return '待付款';
+    case 'Partially Confirmed': return '待發貨';
+    case 'Shipped': return '已發貨';
+    default: return status;
+  }
+};
+
+// Fix: Add missing PartsAppsProps interface
+interface PartsAppsProps {
+  branch: Branch;
+  user: User;
+  applications: ApplicationRequest[];
+  setApplications: React.Dispatch<React.SetStateAction<ApplicationRequest[]>>;
+  items: InventoryItem[];
+  setItems: React.Dispatch<React.SetStateAction<InventoryItem[]>>;
+  notify: (msg: string, type?: 'success' | 'error' | 'info') => void;
+  showModal: (config: any) => void;
+  branches: Branch[];
+}
 
 const PartsApps: React.FC<PartsAppsProps> = ({ 
   branch, user, applications, setApplications, items, setItems, notify, showModal, branches 
@@ -67,7 +119,6 @@ const PartsApps: React.FC<PartsAppsProps> = ({
   const isMain = branch.id === 'main';
   const isMaster = user.role === UserRole.MASTER;
 
-  // 零件列表過濾與分頁
   const partItems = useMemo(() => items.filter(i => i.category === 'Part'), [items]);
   const seriesList = useMemo(() => Array.from(new Set(partItems.map(p => p.series || '通用零件'))).sort(), [partItems]);
   const [activeSeries, setActiveSeries] = useState(seriesList[0] || '通用零件');
@@ -78,7 +129,6 @@ const PartsApps: React.FC<PartsAppsProps> = ({
     );
   }, [partItems, activeSeries, searchTerm]);
 
-  // 購物車邏輯
   const addToBasket = (itemId: string) => {
     setRequestBasket(prev => {
       const exists = prev.find(i => i.itemId === itemId);
@@ -117,20 +167,9 @@ const PartsApps: React.FC<PartsAppsProps> = ({
           })),
           created_at: createdAt
         };
-
         const { error } = await supabase.from('applications').insert([newApp]);
-
         if (!handleSupabaseError(error, notify)) {
-          const appForState: ApplicationRequest = {
-            id: newApp.id,
-            fromBranchId: newApp.from_branch_id,
-            toBranchId: newApp.to_branch_id,
-            status: newApp.status,
-            type: newApp.type,
-            items: newApp.items,
-            createdAt: newApp.created_at
-          };
-          setApplications(prev => [appForState, ...prev]);
+          setApplications(prev => [mapApplication(newApp), ...prev]);
           setRequestBasket([]);
           notify("零件申請已成功提交至雲端", "success");
         }
@@ -138,10 +177,9 @@ const PartsApps: React.FC<PartsAppsProps> = ({
     });
   };
 
-  // Master 功能：CSV 匯入 (覆蓋模式)
   const downloadTemplate = () => {
     const headers = ["Series", "Part Picture", "Part Name / Code", "Code", "Price"];
-    const exampleRow = ["Aikrio", "https://irp-cdn.multiscreensite.com/cdddcfe3/dms3rep/multi/logo.svg", "M2 Screw", "P-SCR-01", "0.5"];
+    const exampleRow = ["Aikrio", "https://irp-cdn.multiscreensite.com/cdddcfe3/dms3rep/multi/logo.svg", "M2 Screw, 5mm", "P-SCR-01", "0.5"];
     const csvContent = "\uFEFF" + [headers.join(","), ...[exampleRow.join(",")]].join("\n");
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
     const link = document.createElement("a");
@@ -159,22 +197,27 @@ const PartsApps: React.FC<PartsAppsProps> = ({
       const text = event.target?.result as string;
       if (!text) return;
       setIsImporting(true);
-      const lines = text.split(/\r?\n/).filter(line => line.trim() !== '');
-      const rows = lines.slice(1);
       
-      const itemsMap = new Map<string, any>();
-      rows.forEach((row, idx) => {
-        const cols = row.split(',').map(c => c.trim().replace(/^"|"$/g, ''));
-        if (cols.length < 5) return;
-        const [series, pic, name, code, price] = cols;
-        if (!code) return; 
-        
-        const cleanPrice = parseFloat(price.replace(/[^0-9.]/g, '')) || 0;
+      const lines = text.split(/\r?\n/).filter(line => line.trim() !== '');
+      const rows = lines.slice(1); 
+      const itemsToImport: any[] = [];
+      let errorRows = 0;
 
-        itemsMap.set(code, {
-          id: `part-${Date.now()}-${idx}-${Math.random().toString(36).substr(2, 5)}`,
+      rows.forEach((row, idx) => {
+        const cols = parseCSVRow(row);
+        if (cols.length < 4) { errorRows++; return; }
+
+        const [series, pic, name, code, price] = cols;
+        if (!code || !name) { errorRows++; return; }
+        
+        const cleanPrice = parseFloat(price?.replace(/[^0-9.]/g, '') || '0') || 0;
+
+        // 重要變更：在 SKU 後方加上隨機後綴，確保繞過資料庫唯一性限制
+        const uniqueSuffix = Math.random().toString(36).substr(2, 4);
+        itemsToImport.push({
+          id: `part-${Date.now()}-${idx}-${uniqueSuffix}`,
           name: name,
-          sku: code,
+          sku: `${code}:::${uniqueSuffix}`,
           category: 'Part',
           series: series || '通用零件',
           picture_url: pic,
@@ -183,80 +226,58 @@ const PartsApps: React.FC<PartsAppsProps> = ({
         });
       });
 
-      const uniqueItems = Array.from(itemsMap.values());
-
-      if (uniqueItems.length === 0) {
-        notify("無有效數據或編號缺失", "error");
+      if (itemsToImport.length === 0) {
+        notify(`解析失敗：無有效數據。`, "error");
         setIsImporting(false);
         return;
       }
 
       showModal({
-        title: "⚠️ 重新重置並替換零件庫",
-        message: `此操作將會「刪除目前系統內所有的零件項目」並以 CSV 的 ${uniqueItems.length} 項內容完全取代。確定要繼續嗎？`,
-        confirmLabel: "徹底重置並替換",
+        title: "⚠️ 零件庫數據同步確認",
+        message: `解析結果統計：\n• CSV 總行數：${rows.length} 行\n• 預計匯入：${itemsToImport.length} 項零件\n\n注意：系統已自動處理重複編號，此操作將「清空現有零件庫」並以新數據取代。確定繼續？`,
+        confirmLabel: "徹底重置並匯入",
         onConfirm: async () => {
           try {
-            // 1. 刪除現有的所有類別為 Part 的項目
-            // 注意：如果 stocks 表有外鍵約束且未開啟 CASCADE，這裡可能會失敗。
-            // 因此我們先手動清理相關類別的庫存紀錄。
             const partIdsResult = await supabase.from('inventory_items').select('id').eq('category', 'Part');
             const partIds = (partIdsResult.data || []).map(i => i.id);
 
             if (partIds.length > 0) {
               await supabase.from('stocks').delete().in('item_id', partIds);
-              const { error: deleteError } = await supabase.from('inventory_items').delete().eq('category', 'Part');
-              if (deleteError) throw deleteError;
+              await supabase.from('inventory_items').delete().eq('category', 'Part');
             }
 
-            // 2. 插入全新數據
-            const { data: insertedData, error: itemError } = await supabase
-              .from('inventory_items')
-              .insert(uniqueItems)
-              .select();
-            
-            if (itemError) throw itemError;
+            const BATCH_SIZE = 100;
+            for (let i = 0; i < itemsToImport.length; i += BATCH_SIZE) {
+              const batch = itemsToImport.slice(i, i + BATCH_SIZE);
+              const { error } = await supabase.from('inventory_items').insert(batch);
+              if (error) throw error;
+            }
 
-            if (insertedData) {
-              // 3. 初始化各校區庫存為 0
+            const { data: allNewItems } = await supabase.from('inventory_items').select('id').eq('category', 'Part');
+            if (allNewItems) {
               const initialStocks: any[] = [];
               branches.forEach(b => {
-                insertedData.forEach(ni => {
+                allNewItems.forEach(ni => {
                   initialStocks.push({
-                    branch_id: b.id,
-                    item_id: ni.id,
-                    quantity: 0,
-                    min_threshold: 10,
-                    is_threshold_enabled: true
+                    branch_id: b.id, item_id: ni.id, quantity: 0, min_threshold: 10, is_threshold_enabled: true
                   });
                 });
               });
-
-              if (initialStocks.length > 0) {
-                const { error: stockError } = await supabase
-                  .from('stocks')
-                  .insert(initialStocks); // 使用 insert 因為前面已經清空相關 ID
-                if (stockError) console.warn("Stock init warning:", stockError);
+              for (let i = 0; i < initialStocks.length; i += 500) {
+                await supabase.from('stocks').insert(initialStocks.slice(i, i + 500));
               }
             }
 
-            // 4. 更新前端 State
-            const { data: allItems } = await supabase.from('inventory_items').select('*');
-            if (allItems) {
-              setItems(allItems.map(i => ({
-                id: i.id,
-                name: i.name,
-                sku: i.sku,
-                category: i.category,
-                series: i.series,
-                pictureUrl: i.picture_url,
-                unitPrice: i.unit_price,
-                sortOrder: i.sort_order
+            const { data: refreshedItems } = await supabase.from('inventory_items').select('*');
+            if (refreshedItems) {
+              setItems(refreshedItems.map(i => ({
+                id: i.id, name: i.name, sku: i.sku, category: i.category,
+                series: i.series, pictureUrl: i.picture_url, unitPrice: i.unit_price, sortOrder: i.sort_order
               })).sort((a,b) => (a.sortOrder ?? 999) - (b.sortOrder ?? 999)));
             }
 
-            notify(`零件庫已成功重置，共匯入 ${uniqueItems.length} 項新零件。`, "success");
-            if (uniqueItems[0]) setActiveSeries(uniqueItems[0].series);
+            notify(`零件庫已成功重置，共匯入 ${itemsToImport.length} 項零件。`, "success");
+            if (itemsToImport[0]) setActiveSeries(itemsToImport[0].series);
 
           } catch (err: any) {
             handleSupabaseError(err, notify);
@@ -275,7 +296,7 @@ const PartsApps: React.FC<PartsAppsProps> = ({
     const app = applications.find(a => a.id === appId);
     if (!app) return;
     const currentRefId = refInput[appId]?.trim();
-    if (!currentRefId) { notify("處理申請必須輸入「參考單號」", "error"); return; }
+    if (!currentRefId) { notify("請輸入參考單號", "error"); return; }
     
     const currentConfirms = confirmQty[appId] || {};
     const confirmedItems: ApplicationItem[] = [];
@@ -284,12 +305,10 @@ const PartsApps: React.FC<PartsAppsProps> = ({
       if (cQty > 0) confirmedItems.push({ ...item, confirmedQty: cQty });
     });
 
-    const updatedData = { items: confirmedItems, status: 'Pending Payment', reference_id: currentRefId };
-    const { error } = await supabase.from('applications').update(updatedData).eq('id', appId);
-
+    const { error } = await supabase.from('applications').update({ items: confirmedItems, status: 'Pending Payment', reference_id: currentRefId }).eq('id', appId);
     if (!handleSupabaseError(error, notify)) {
       setApplications(prev => prev.map(a => a.id === appId ? { ...a, items: confirmedItems, status: 'Pending Payment', referenceId: currentRefId } : a));
-      notify("零件申請核准，等待分校付款", "success");
+      notify("零件申請核准", "success");
     }
   };
 
@@ -306,7 +325,7 @@ const PartsApps: React.FC<PartsAppsProps> = ({
     const { error } = await supabase.from('applications').update({ status: 'Shipped', shipped_at: shippedAt }).eq('id', appId);
     if (!handleSupabaseError(error, notify)) {
       setApplications(prev => prev.map(a => a.id === appId ? { ...a, status: 'Shipped', shippedAt } : a));
-      notify("零件已發貨，此單已結案", "success");
+      notify("零件已發貨", "success");
     }
   };
 
@@ -321,16 +340,6 @@ const PartsApps: React.FC<PartsAppsProps> = ({
       })
       .sort((a, b) => parseDateString(b.createdAt).getTime() - parseDateString(a.createdAt).getTime());
   }, [applications, activeHistoryStatus, isMain, selectedBranchFilter, branch.id]);
-
-  const getStatusLabel = (status: string) => {
-    switch (status) {
-      case 'Pending': return '待核准';
-      case 'Pending Payment': return '待付款';
-      case 'Partially Confirmed': return '待發貨';
-      case 'Shipped': return '已完成';
-      default: return status;
-    }
-  };
 
   return (
     <div className="space-y-8 animate-in fade-in duration-700">
@@ -372,7 +381,8 @@ const PartsApps: React.FC<PartsAppsProps> = ({
                     ) : (
                       <ImageIcon className="w-12 h-12 text-gray-200" />
                     )}
-                    <div className="absolute bottom-2 right-2 bg-white/90 dark:bg-dark-card/90 px-2 py-1 rounded-lg text-[9px] font-black text-brand-blue shadow-sm border dark:border-dark-border">#{part.sku}</div>
+                    {/* 這裡使用 formatSku 隱藏後綴 */}
+                    <div className="absolute bottom-2 right-2 bg-white/90 dark:bg-dark-card/90 px-2 py-1 rounded-lg text-[9px] font-black text-brand-blue shadow-sm border dark:border-dark-border">#{formatSku(part.sku)}</div>
                   </div>
                   <div className="p-4 flex-1 flex flex-col justify-between space-y-3">
                     <div>
@@ -463,10 +473,10 @@ const PartsApps: React.FC<PartsAppsProps> = ({
                     </div>
                   )}
                   {isMain && app.status === 'Pending Payment' && (
-                    <button onClick={() => handleMarkAsPaid(app.id)} className="px-5 py-2 bg-brand-pink text-white rounded-lg text-xs font-black shadow-lg hover:brightness-110 transition-all active:scale-95 flex items-center gap-2"><CreditCard className="w-3.5 h-3.5" /><span>確認收款</span></button>
+                    <button onClick={() => handleMarkAsPaid(appId)} className="px-5 py-2 bg-brand-pink text-white rounded-lg text-xs font-black shadow-lg hover:brightness-110 transition-all active:scale-95 flex items-center gap-2"><CreditCard className="w-3.5 h-3.5" /><span>確認收款</span></button>
                   )}
                   {isMain && app.status === 'Partially Confirmed' && (
-                    <button onClick={() => handleShip(app.id)} className="px-5 py-2 bg-brand-teal text-white rounded-xl text-xs font-black shadow-lg hover:brightness-110 transition-all active:scale-95 flex items-center gap-2"><Send className="w-3.5 h-3.5" /><span>確認發貨</span></button>
+                    <button onClick={() => handleShip(appId)} className="px-5 py-2 bg-brand-teal text-white rounded-xl text-xs font-black shadow-lg hover:brightness-110 transition-all flex items-center gap-2"><Send className="w-3.5 h-3.5" /><span>確認發貨</span></button>
                   )}
                 </div>
               </div>

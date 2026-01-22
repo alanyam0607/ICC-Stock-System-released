@@ -24,16 +24,8 @@ import {
 } from 'lucide-react';
 import { Stock, Branch, User, InventoryItem, UserRole, StockMovement } from '../types';
 
-interface InventoryProps {
-  stocks: Stock[];
-  setStocks: React.Dispatch<React.SetStateAction<Stock[]>>;
-  branch: Branch;
-  user: User;
-  items: InventoryItem[];
-  notify: (msg: string, type?: 'success' | 'error' | 'info') => void;
-  showModal: (config: any) => void;
-  recordMovement: (m: Omit<StockMovement, 'id' | 'date' | 'operator'>) => void;
-}
+// 輔助函數：格式化顯示 SKU (隱藏唯一性後綴)
+const formatSku = (sku: string) => sku ? sku.split(':::')[0] : '';
 
 // 實時數字閃爍組件
 const StockNumber: React.FC<{ value: number; isLow: boolean }> = ({ value, isLow }) => {
@@ -61,6 +53,18 @@ const StockNumber: React.FC<{ value: number; isLow: boolean }> = ({ value, isLow
     </span>
   );
 };
+
+// Fix: Add missing InventoryProps interface
+interface InventoryProps {
+  stocks: Stock[];
+  setStocks: (newStocks: Stock[] | ((prev: Stock[]) => Stock[])) => void;
+  branch: Branch;
+  user: User;
+  items: InventoryItem[];
+  notify: (msg: string, type?: 'success' | 'error' | 'info') => void;
+  showModal: (config: any) => void;
+  recordMovement: (movement: Omit<StockMovement, 'id' | 'date' | 'operator'>) => Promise<void>;
+}
 
 const Inventory: React.FC<InventoryProps> = ({ 
   stocks, setStocks, branch, user, items, notify, showModal, recordMovement 
@@ -90,7 +94,6 @@ const Inventory: React.FC<InventoryProps> = ({
 
   const categories = useMemo(() => {
     const cats = new Set(items.map(i => i.category));
-    // 排除不屬於實時庫存監控範圍的類別
     cats.delete('Certificate');
     cats.delete('Account');
     cats.delete('Non-Stock');
@@ -111,7 +114,6 @@ const Inventory: React.FC<InventoryProps> = ({
   const filteredItems = useMemo(() => {
     return items
       .filter(item => {
-        // 排除零件、證書、帳號及非監管項目
         if (['Certificate', 'Account', 'Non-Stock', 'Part'].includes(item.category)) return false;
         const matchesSearch = item.name.toLowerCase().includes(searchTerm.toLowerCase()) || 
                               item.sku.toLowerCase().includes(searchTerm.toLowerCase());
@@ -188,7 +190,7 @@ const Inventory: React.FC<InventoryProps> = ({
                 });
                 next.push({
                   branchId: branch.id,
-                  itemId,
+                  itemId: itemId,
                   quantity: newQty as number,
                   minThreshold: 10,
                   isThresholdEnabled: true
@@ -218,7 +220,7 @@ const Inventory: React.FC<InventoryProps> = ({
         } else {
           next.push({
             branchId: branch.id,
-            itemId,
+            itemId: itemId,
             quantity: 0,
             minThreshold: threshold as number,
             isThresholdEnabled: isEnabled
@@ -242,7 +244,7 @@ const Inventory: React.FC<InventoryProps> = ({
       const qty = s?.quantity || 0;
       const threshold = s?.minThreshold ?? 10;
       const enabled = s?.isThresholdEnabled ?? true;
-      return [`"${item.name}"`, `"${item.sku}"`, `"${item.category}"`, qty, threshold, enabled ? "已啟用" : "已關閉"].join(",");
+      return [`"${item.name}"`, `"${formatSku(item.sku)}"`, `"${item.category}"`, qty, threshold, enabled ? "已啟用" : "已關閉"].join(",");
     });
     const csvContent = "\uFEFF" + [headers.join(","), ...rows].join("\n");
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
@@ -309,7 +311,7 @@ const Inventory: React.FC<InventoryProps> = ({
 
                 return (
                   <tr key={item.id} className="hover:bg-gray-50/30 dark:hover:bg-dark-bg/30 transition-all group">
-                    <td className="px-10 py-6"><div className="flex items-center space-x-4"><div className={`w-12 h-12 rounded-2xl flex items-center justify-center shadow-inner transition-colors ${isLow ? 'bg-brand-pink/10 text-brand-pink' : 'bg-gray-100 dark:bg-dark-bg text-gray-400 group-hover:bg-brand-blue group-hover:text-white'}`}><Box className="w-6 h-6" /></div><div><p className="font-black text-gray-900 dark:text-gray-100 text-base tracking-tight masonry-title leading-tight">{item.name}</p><p className="text-[10px] font-black text-gray-400 uppercase tracking-widest mt-1">{item.sku}</p></div></div></td>
+                    <td className="px-10 py-6"><div className="flex items-center space-x-4"><div className={`w-12 h-12 rounded-2xl flex items-center justify-center shadow-inner transition-colors ${isLow ? 'bg-brand-pink/10 text-brand-pink' : 'bg-gray-100 dark:bg-dark-bg text-gray-400 group-hover:bg-brand-blue group-hover:text-white'}`}><Box className="w-6 h-6" /></div><div><p className="font-black text-gray-900 dark:text-gray-100 text-base tracking-tight masonry-title leading-tight">{item.name}</p><p className="text-[10px] font-black text-gray-400 uppercase tracking-widest mt-1">{formatSku(item.sku)}</p></div></div></td>
                     <td className="px-10 py-6 text-center"><span className={`px-3 py-1.5 rounded-xl text-[9px] font-black uppercase tracking-widest ${isLow ? 'bg-brand-pink/10 text-brand-pink' : 'bg-brand-teal/10 text-brand-teal'}`}>{isLow ? '庫存偏低' : '存量正常'}</span></td>
                     <td className="px-10 py-6 text-center">
                       {isInitMode ? (
@@ -346,7 +348,7 @@ const Inventory: React.FC<InventoryProps> = ({
           return (
             <div key={item.id} className={`bg-white dark:bg-dark-card rounded-[2.5rem] border-2 shadow-xl p-5 transition-all relative overflow-hidden group ${isLow && !isEditing ? 'border-brand-pink ring-4 ring-brand-pink/5' : isEditing ? 'border-brand-blue ring-4 ring-brand-blue/5' : 'dark:border-dark-border'}`}>
               <div className="flex justify-between items-start mb-4">
-                <div className="flex items-center space-x-3"><div className={`p-3 rounded-2xl shadow-inner ${isLow ? 'bg-brand-pink/10 text-brand-pink' : 'bg-gray-100 dark:bg-dark-bg text-gray-400'}`}>{item.category === 'Equipment' ? <Package className="w-5 h-5" /> : <BookOpen className="w-5 h-5" />}</div><div className="min-w-0"><h3 className="font-black text-gray-900 dark:text-gray-100 text-sm leading-tight truncate pr-4">{item.name}</h3><p className="text-[9px] font-black text-gray-400 uppercase tracking-widest mt-0.5">{item.sku}</p></div></div>
+                <div className="flex items-center space-x-3"><div className={`p-3 rounded-2xl shadow-inner ${isLow ? 'bg-brand-pink/10 text-brand-pink' : 'bg-gray-100 dark:bg-dark-bg text-gray-400'}`}>{item.category === 'Equipment' ? <Package className="w-5 h-5" /> : <BookOpen className="w-5 h-5" />}</div><div className="min-w-0"><h3 className="font-black text-gray-900 dark:text-gray-100 text-sm leading-tight truncate pr-4">{item.name}</h3><p className="text-[9px] font-black text-gray-400 uppercase tracking-widest mt-0.5">{formatSku(item.sku)}</p></div></div>
                 {!isEditing && (<span className={`px-2.5 py-1 rounded-lg text-[8px] font-black uppercase tracking-widest whitespace-nowrap shadow-sm ${isLow ? 'bg-brand-pink text-white' : 'bg-brand-teal text-white'}`}>{isLow ? '低庫存' : '正常'}</span>)}
                 {isThresholdMode && (<button onClick={() => setTempEnabled({...tempEnabled, [item.id]: !tempEnabled[item.id]})} className={`p-2 rounded-xl shadow-md transition-all ${tempEnabled[item.id] ? 'bg-brand-blue text-white' : 'bg-gray-100 dark:bg-dark-bg text-gray-400'}`}>{tempEnabled[item.id] ? <Bell className="w-4 h-4" /> : <BellOff className="w-4 h-4" />}</button>)}
               </div>
