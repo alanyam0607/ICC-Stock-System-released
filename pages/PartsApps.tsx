@@ -73,11 +73,11 @@ const mapApplication = (a: any): ApplicationRequest => {
   if (!a) return a;
   return {
     ...a,
-    fromBranchId: a.from_branch_id || a.frombranchid || a.fromBranchId,
-    toBranchId: a.to_branch_id || a.tobranchid || a.toBranchId,
-    createdAt: a.created_at || a.createdat || a.createdAt,
-    shippedAt: a.shipped_at || a.shippedat || a.shippedAt,
-    referenceId: a.reference_id || a.referenceid || a.referenceId
+    fromBranchId: a.fromBranchId || a.from_branch_id || a.frombranchid,
+    toBranchId: a.toBranchId || a.to_branch_id || a.tobranchid,
+    createdAt: a.createdAt || a.created_at || a.createdat,
+    shippedAt: a.shippedAt || a.shipped_at || a.shippedat,
+    referenceId: a.referenceId || a.reference_id || a.referenceid
   };
 };
 
@@ -170,10 +170,11 @@ const PartsApps: React.FC<PartsAppsProps> = ({
       confirmLabel: "正式提交",
       onConfirm: async () => {
         const createdAt = `${new Date().toLocaleDateString('en-GB')} ${new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}`;
+        
         const newApp: any = {
           id: `PART-${Date.now().toString().slice(-6)}`,
-          from_branch_id: branch.id,
-          to_branch_id: 'main',
+          fromBranchId: branch.id,
+          toBranchId: 'main',
           status: 'Pending',
           type: 'Part',
           items: requestBasket.map(b => ({
@@ -181,8 +182,9 @@ const PartsApps: React.FC<PartsAppsProps> = ({
             requestedQty: b.qty,
             confirmedQty: 0
           })),
-          created_at: createdAt
+          createdAt: createdAt
         };
+
         const { error } = await supabase.from('applications').insert([newApp]);
         if (!handleSupabaseError(error, notify)) {
           setApplications(prev => [mapApplication(newApp), ...prev]);
@@ -319,7 +321,12 @@ const PartsApps: React.FC<PartsAppsProps> = ({
       if (cQty > 0) confirmedItems.push({ ...item, confirmedQty: cQty });
     });
 
-    const { error } = await supabase.from('applications').update({ items: confirmedItems, status: 'Pending Payment', reference_id: currentRefId }).eq('id', appId);
+    const { error } = await supabase.from('applications').update({ 
+      items: confirmedItems, 
+      status: 'Pending Payment', 
+      referenceId: currentRefId 
+    }).eq('id', appId);
+
     if (!handleSupabaseError(error, notify)) {
       setApplications(prev => prev.map(a => a.id === appId ? { ...a, items: confirmedItems, status: 'Pending Payment', referenceId: currentRefId } : a));
       notify("零件申請核准", "success");
@@ -336,11 +343,33 @@ const PartsApps: React.FC<PartsAppsProps> = ({
 
   const handleShip = async (appId: string) => {
     const shippedAt = `${new Date().toLocaleDateString('en-GB')} ${new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}`;
-    const { error } = await supabase.from('applications').update({ status: 'Shipped', shipped_at: shippedAt }).eq('id', appId);
+    
+    const { error } = await supabase.from('applications').update({ 
+      status: 'Shipped', 
+      shippedAt: shippedAt 
+    }).eq('id', appId);
+
     if (!handleSupabaseError(error, notify)) {
       setApplications(prev => prev.map(a => a.id === appId ? { ...a, status: 'Shipped', shippedAt } : a));
       notify("零件已發貨", "success");
     }
+  };
+
+  // 新增：Master 刪除申請紀錄功能
+  const handleDeleteApplication = (appId: string) => {
+    if (!isMaster) return;
+    showModal({
+      title: "安全刪除確認",
+      message: `您確定要永久移除零件申請單 #${appId} 嗎？此操作將會從雲端資料庫徹底刪除該筆歷史紀錄。`,
+      confirmLabel: "徹底刪除",
+      onConfirm: async () => {
+        const { error } = await supabase.from('applications').delete().eq('id', appId);
+        if (!handleSupabaseError(error, notify)) {
+          setApplications(prev => prev.filter(a => a.id !== appId));
+          notify(`申請單 #${appId} 已刪除`, "info");
+        }
+      }
+    });
   };
 
   const displayApps = useMemo(() => {
@@ -518,6 +547,17 @@ const PartsApps: React.FC<PartsAppsProps> = ({
                   <span className="text-sm font-black text-gray-600 dark:text-gray-400 ml-1">{branches.find(b => b.id === app.fromBranchId)?.name}</span>
                 </div>
                 <div className="flex items-center space-x-3">
+                  {/* Master 刪除按鈕 */}
+                  {isMaster && (
+                    <button 
+                      onClick={() => handleDeleteApplication(app.id)}
+                      className="p-2 text-gray-300 hover:text-red-500 transition-all hover:scale-110"
+                      title="永久刪除紀錄"
+                    >
+                      <Trash2 className="w-5 h-5" />
+                    </button>
+                  )}
+
                   {isMain && app.status === 'Pending' && (
                     <div className="flex items-center gap-2">
                       <input type="text" placeholder="輸入單號" className="px-3 py-2 bg-gray-50 dark:bg-dark-bg border dark:border-dark-border rounded-lg text-xs font-black outline-none w-28" value={refInput[app.id] || ''} onChange={(e) => setRefInput({...refInput, [app.id]: e.target.value})} />
