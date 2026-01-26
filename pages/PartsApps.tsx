@@ -22,7 +22,11 @@ import {
   DollarSign,
   Package,
   Image as ImageIcon,
-  AlertTriangle
+  AlertTriangle,
+  Eye,
+  EyeOff,
+  ChevronDown,
+  ChevronUp
 } from 'lucide-react';
 import { Branch, User, ApplicationRequest, InventoryItem, ApplicationItem, UserRole, StockMovement, Stock } from '../types';
 import { CustomSelect } from '../components/UI';
@@ -33,7 +37,6 @@ const formatSku = (sku: string) => sku ? sku.split(':::')[0] : '';
 
 /**
  * 健壯的 CSV 行解析器
- * 支援處理帶引號的欄位，防止名稱中的逗號導致解析錯位
  */
 const parseCSVRow = (text: string) => {
   const result = [];
@@ -66,7 +69,6 @@ const parseDateString = (str: string) => {
   return new Date(0);
 };
 
-// Fix: Add missing mapApplication helper function
 const mapApplication = (a: any): ApplicationRequest => {
   if (!a) return a;
   return {
@@ -79,7 +81,6 @@ const mapApplication = (a: any): ApplicationRequest => {
   };
 };
 
-// Fix: Add missing getStatusLabel helper function
 const getStatusLabel = (status: string) => {
   switch (status) {
     case 'Pending': return '待處理';
@@ -90,7 +91,6 @@ const getStatusLabel = (status: string) => {
   }
 };
 
-// Fix: Add missing PartsAppsProps interface
 interface PartsAppsProps {
   branch: Branch;
   user: User;
@@ -110,6 +110,7 @@ const PartsApps: React.FC<PartsAppsProps> = ({
   const [activeHistoryStatus, setActiveHistoryStatus] = useState<'ongoing' | 'completed'>('ongoing');
   const [selectedBranchFilter, setSelectedBranchFilter] = useState('All');
   const [isImporting, setIsImporting] = useState(false);
+  const [showCatalog, setShowCatalog] = useState(false); // 總校專用：是否顯示零件清單
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const [requestBasket, setRequestBasket] = useState<{itemId: string, qty: number}[]>([]);
@@ -128,11 +129,9 @@ const PartsApps: React.FC<PartsAppsProps> = ({
       .filter(p => (p.series || '通用零件') === activeSeries && 
         (p.name.toLowerCase().includes(searchTerm.toLowerCase()) || p.sku.toLowerCase().includes(searchTerm.toLowerCase()))
       )
-      // 確保顯示時嚴格遵循 sortOrder (CSV 行次序)
       .sort((a, b) => (a.sortOrder ?? 999) - (b.sortOrder ?? 999));
   }, [partItems, activeSeries, searchTerm]);
 
-  // 處理圖片加載出錯
   const handleImageError = (e: React.SyntheticEvent<HTMLImageElement, Event>) => {
     e.currentTarget.style.display = 'none';
     const parent = e.currentTarget.parentElement;
@@ -145,6 +144,7 @@ const PartsApps: React.FC<PartsAppsProps> = ({
   };
 
   const addToBasket = (itemId: string) => {
+    if (isMain) return; 
     setRequestBasket(prev => {
       const exists = prev.find(i => i.itemId === itemId);
       if (exists) return prev.map(i => i.itemId === itemId ? { ...i, qty: i.qty + 1 } : i);
@@ -226,8 +226,6 @@ const PartsApps: React.FC<PartsAppsProps> = ({
         if (!code || !name) { errorRows++; return; }
         
         const cleanPrice = parseFloat(price?.replace(/[^0-9.]/g, '') || '0') || 0;
-
-        // 重要變更：在 SKU 後方加上隨機後綴，確保繞過資料庫唯一性限制
         const uniqueSuffix = Math.random().toString(36).substr(2, 4);
         itemsToImport.push({
           id: `part-${Date.now()}-${idx}-${uniqueSuffix}`,
@@ -237,7 +235,7 @@ const PartsApps: React.FC<PartsAppsProps> = ({
           series: series || '通用零件',
           picture_url: pic,
           unit_price: cleanPrice,
-          sort_order: idx // 使用 CSV 內的行數索引 idx 作為排序依據
+          sort_order: idx 
         });
       });
 
@@ -249,7 +247,7 @@ const PartsApps: React.FC<PartsAppsProps> = ({
 
       showModal({
         title: "⚠️ 零件庫數據同步確認",
-        message: `解析結果統計：\n• CSV 總行數：${rows.length} 行\n• 預計匯入：${itemsToImport.length} 項零件\n\n注意：系統將嚴格遵循 CSV 內的先後次序排列零件，此操作將「清空現有零件庫」並以新數據取代。確定繼續？`,
+        message: `解析結果統計：\n• CSV 總行數：${rows.length} 行\n• 預計匯入：${itemsToImport.length} 項零件\n\n注意：此操作將「清空現有零件庫」並以新數據取代。確定繼續？`,
         confirmLabel: "徹底重置並匯入",
         onConfirm: async () => {
           try {
@@ -365,6 +363,15 @@ const PartsApps: React.FC<PartsAppsProps> = ({
             <div><h3 className="text-sm font-black text-gray-900 dark:text-gray-100 uppercase tracking-widest leading-none mb-2">零件庫批量維護</h3><p className="text-[10px] font-black text-gray-400 uppercase tracking-[0.15em]">管理零件清單與價格 (Price)</p></div>
           </div>
           <div className="flex items-center space-x-2">
+             {isMain && (
+               <button 
+                onClick={() => setShowCatalog(!showCatalog)} 
+                className={`px-5 py-3 border-2 rounded-xl text-[10px] font-black uppercase transition-all flex items-center gap-2 ${showCatalog ? 'bg-brand-blue border-brand-blue text-white shadow-lg' : 'bg-white dark:bg-dark-bg border-gray-100 dark:border-dark-border text-gray-500 hover:border-brand-blue hover:text-brand-blue'}`}
+               >
+                 {showCatalog ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                 <span>{showCatalog ? '隱藏零件清單' : '顯示零件圖鑑'}</span>
+               </button>
+             )}
              <button onClick={downloadTemplate} className="px-5 py-3 bg-gray-50 dark:bg-dark-bg border dark:border-dark-border text-gray-600 dark:text-gray-400 rounded-xl text-[10px] font-black uppercase hover:border-brand-blue hover:text-brand-blue transition-all flex items-center gap-2"><FileDown className="w-4 h-4" /><span>下載範本</span></button>
              <button onClick={() => fileInputRef.current?.click()} disabled={isImporting} className="px-6 py-3 bg-brand-blue text-white rounded-xl text-[10px] font-black uppercase shadow-lg shadow-brand-blue/20 hover:brightness-110 transition-all flex items-center gap-2">{isImporting ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />}<span>{isImporting ? '同步中' : '匯入 CSV'}</span></button>
              <input type="file" ref={fileInputRef} className="hidden" accept=".csv" onChange={handleImportCSV} />
@@ -372,10 +379,11 @@ const PartsApps: React.FC<PartsAppsProps> = ({
         </div>
       )}
 
-      {!isMain && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
-          <div className="lg:col-span-8 flex flex-col space-y-6">
-            <div className="bg-white/50 dark:bg-dark-card/50 backdrop-blur-md p-4 rounded-[2rem] border-2 dark:border-dark-border shadow-lg">
+      {/* 零件清單區域 (分校帳號或總校開啟圖鑑時顯示) */}
+      {(!isMain || showCatalog) && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 animate-in slide-in-from-top-4 duration-500">
+          <div className={`${isMain ? 'lg:col-span-12' : 'lg:col-span-8'} flex flex-col space-y-6`}>
+            <div className="bg-white/50 dark:bg-dark-card/50 backdrop-blur-md p-4 rounded-[2rem] border-2 dark:border-dark-border shadow-lg flex flex-col md:flex-row md:items-center justify-between gap-4">
               <div className="flex flex-wrap gap-2">
                 {seriesList.length > 0 ? seriesList.map(series => (
                   <button key={series} onClick={() => setActiveSeries(series)} className={`px-5 py-2.5 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all ${activeSeries === series ? 'bg-brand-blue text-white shadow-lg' : 'bg-gray-100 dark:bg-dark-bg text-gray-400 hover:text-brand-blue'}`}>
@@ -385,9 +393,13 @@ const PartsApps: React.FC<PartsAppsProps> = ({
                   <div className="px-4 py-2 text-gray-300 text-[10px] font-black italic">尚無零件資料</div>
                 )}
               </div>
+              <div className="relative">
+                <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
+                <input type="text" placeholder="快速搜尋零件..." className="pl-9 pr-4 py-2 bg-white dark:bg-dark-bg border-2 border-gray-100 dark:border-dark-border rounded-xl text-xs font-bold outline-none focus:border-brand-blue transition-all" value={searchTerm} onChange={(e) => setSearchTerm(e.target.value)} />
+              </div>
             </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 gap-4">
+            <div className={`grid grid-cols-2 sm:grid-cols-3 ${isMain ? 'xl:grid-cols-6 lg:grid-cols-4' : 'xl:grid-cols-4'} gap-4`}>
               {displayedParts.map(part => (
                 <div key={part.id} className="bg-white dark:bg-dark-card rounded-[2rem] border-2 dark:border-dark-border shadow-md overflow-hidden group hover:border-brand-blue/50 transition-all flex flex-col hover-lift">
                   <div className="aspect-square bg-gray-50 dark:bg-dark-bg relative overflow-hidden flex items-center justify-center border-b dark:border-dark-border">
@@ -402,7 +414,6 @@ const PartsApps: React.FC<PartsAppsProps> = ({
                     ) : (
                       <ImageIcon className="w-12 h-12 text-gray-200" />
                     )}
-                    {/* 這裡使用 formatSku 隱藏後綴 */}
                     <div className="absolute bottom-2 right-2 bg-white/90 dark:bg-dark-card/90 px-2 py-1 rounded-lg text-[9px] font-black text-brand-blue shadow-sm border dark:border-dark-border">#{formatSku(part.sku)}</div>
                   </div>
                   <div className="p-4 flex-1 flex flex-col justify-between space-y-3">
@@ -415,7 +426,9 @@ const PartsApps: React.FC<PartsAppsProps> = ({
                         <DollarSign className="w-3 h-3" />
                         <span className="text-sm font-black">{part.unitPrice ?? 0}</span>
                       </div>
-                      <button onClick={() => addToBasket(part.id)} className="p-2.5 bg-brand-blue text-white rounded-xl hover:bg-gray-900 dark:hover:bg-gray-100 dark:hover:text-gray-900 transition-all active:scale-90 shadow-md"><Plus className="w-4 h-4" /></button>
+                      {!isMain && (
+                        <button onClick={() => addToBasket(part.id)} className="p-2.5 bg-brand-blue text-white rounded-xl hover:bg-gray-900 dark:hover:bg-gray-100 dark:hover:text-gray-900 transition-all active:scale-90 shadow-md"><Plus className="w-4 h-4" /></button>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -423,56 +436,59 @@ const PartsApps: React.FC<PartsAppsProps> = ({
             </div>
           </div>
 
-          <div className="lg:col-span-4 bg-gray-50/50 dark:bg-dark-bg/20 p-8 rounded-[3rem] border-2 border-dashed border-gray-200 dark:border-dark-border flex flex-col min-h-[450px] shadow-inner">
-            <div className="flex items-center justify-between mb-6">
-              <h3 className="text-xs font-black text-gray-900 dark:text-gray-100 flex items-center space-x-2.5 uppercase tracking-widest"><ShoppingCart className="w-4 h-4 text-brand-blue" /><span>零件申請車 ({requestBasket.length})</span></h3>
-              {requestBasket.length > 0 && <button onClick={() => setRequestBasket([])} className="text-[10px] font-black text-red-500 hover:underline">清空</button>}
-            </div>
-            <div className="flex-1 space-y-3 mb-8 overflow-y-auto max-h-[400px] pr-2 custom-scrollbar">
-              {requestBasket.map(item => {
-                const part = items.find(i => i.id === item.itemId);
-                return (
-                  <div key={item.itemId} className="bg-white dark:bg-dark-card p-4 rounded-2xl border-2 border-gray-100 dark:border-dark-border flex items-center gap-3 shadow-sm group animate-in slide-in-from-right">
-                    <div className="w-12 h-12 rounded-xl bg-gray-50 dark:bg-dark-bg shrink-0 border dark:border-dark-border p-1 flex items-center justify-center">
-                      {part?.pictureUrl ? (
-                        <img 
-                          src={part.pictureUrl} 
-                          className="w-full h-full object-contain" 
-                          referrerPolicy="no-referrer"
-                          onError={handleImageError}
-                        />
-                      ) : (
-                        <ImageIcon className="w-full h-full text-gray-200" />
-                      )}
-                    </div>
-                    <div className="flex-1 min-w-0">
-                      <p className="font-black text-[11px] text-gray-800 dark:text-gray-200 truncate leading-none mb-1">{part?.name}</p>
-                      <p className="text-[9px] font-bold text-gray-400 uppercase tracking-tighter">價格: ${part?.unitPrice ?? 0}</p>
-                    </div>
-                    <div className="flex items-center space-x-2">
-                      <input type="number" className="w-12 py-1.5 bg-gray-50 dark:bg-dark-bg border dark:border-dark-border rounded-lg text-center font-black text-xs" value={item.qty} onChange={(e) => updateBasketQty(item.itemId, parseInt(e.target.value) || 0)} />
-                      <button onClick={() => updateBasketQty(item.itemId, 0)} className="text-gray-300 hover:text-brand-pink transition-colors"><Trash2 className="w-4 h-4" /></button>
-                    </div>
-                  </div>
-                );
-              })}
-              {requestBasket.length === 0 && <div className="h-full flex flex-col items-center justify-center text-gray-300 dark:text-gray-700 opacity-20"><ShoppingCart className="w-16 h-16 mb-2" /><p className="font-black italic text-sm">請從左側挑選零件</p></div>}
-            </div>
-            <div className="pt-4 border-t-2 border-dashed dark:border-dark-border mb-6">
-              <div className="flex justify-between items-center mb-2">
-                <span className="text-[10px] font-black text-gray-400 uppercase">總品項數量</span>
-                <span className="text-sm font-black text-gray-900 dark:text-gray-100">{requestBasket.reduce((sum, i) => sum + i.qty, 0)}</span>
+          {!isMain && (
+            <div className="lg:col-span-4 bg-gray-50/50 dark:bg-dark-bg/20 p-8 rounded-[3rem] border-2 border-dashed border-gray-200 dark:border-dark-border flex flex-col min-h-[450px] shadow-inner">
+              <div className="flex items-center justify-between mb-6">
+                <h3 className="text-xs font-black text-gray-900 dark:text-gray-100 flex items-center space-x-2.5 uppercase tracking-widest"><ShoppingCart className="w-4 h-4 text-brand-blue" /><span>零件申請車 ({requestBasket.length})</span></h3>
+                {requestBasket.length > 0 && <button onClick={() => setRequestBasket([])} className="text-[10px] font-black text-red-500 hover:underline">清空</button>}
               </div>
-              <div className="flex justify-between items-center">
-                <span className="text-[10px] font-black text-brand-blue uppercase">預計總金額</span>
-                <span className="text-base font-black text-brand-blue">$ {requestBasket.reduce((sum, i) => sum + (i.qty * (items.find(p=>p.id===i.itemId)?.unitPrice ?? 0)), 0).toFixed(1)}</span>
+              <div className="flex-1 space-y-3 mb-8 overflow-y-auto max-h-[400px] pr-2 custom-scrollbar">
+                {requestBasket.map(item => {
+                  const part = items.find(i => i.id === item.itemId);
+                  return (
+                    <div key={item.itemId} className="bg-white dark:bg-dark-card p-4 rounded-2xl border-2 border-gray-100 dark:border-dark-border flex items-center gap-3 shadow-sm group animate-in slide-in-from-right">
+                      <div className="w-12 h-12 rounded-xl bg-gray-50 dark:bg-dark-bg shrink-0 border dark:border-dark-border p-1 flex items-center justify-center">
+                        {part?.pictureUrl ? (
+                          <img 
+                            src={part.pictureUrl} 
+                            className="w-full h-full object-contain" 
+                            referrerPolicy="no-referrer"
+                            onError={handleImageError}
+                          />
+                        ) : (
+                          <ImageIcon className="w-full h-full text-gray-200" />
+                        )}
+                      </div>
+                      <div className="flex-1 min-w-0">
+                        <p className="font-black text-[11px] text-gray-800 dark:text-gray-200 truncate leading-none mb-1">{part?.name}</p>
+                        <p className="text-[9px] font-bold text-gray-400 uppercase tracking-tighter">價格: ${part?.unitPrice ?? 0}</p>
+                      </div>
+                      <div className="flex items-center space-x-2">
+                        <input type="number" className="w-12 py-1.5 bg-gray-50 dark:bg-dark-bg border dark:border-dark-border rounded-lg text-center font-black text-xs" value={item.qty} onChange={(e) => updateBasketQty(item.itemId, parseInt(e.target.value) || 0)} />
+                        <button onClick={() => updateBasketQty(item.itemId, 0)} className="text-gray-300 hover:text-brand-pink transition-colors"><Trash2 className="w-4 h-4" /></button>
+                      </div>
+                    </div>
+                  );
+                })}
+                {requestBasket.length === 0 && <div className="h-full flex flex-col items-center justify-center text-gray-300 dark:text-gray-700 opacity-20"><ShoppingCart className="w-16 h-16 mb-2" /><p className="font-black italic text-sm">請從左側挑選零件</p></div>}
               </div>
+              <div className="pt-4 border-t-2 border-dashed dark:border-dark-border mb-6">
+                <div className="flex justify-between items-center mb-2">
+                  <span className="text-[10px] font-black text-gray-400 uppercase">總品項數量</span>
+                  <span className="text-sm font-black text-gray-900 dark:text-gray-100">{requestBasket.reduce((sum, i) => sum + i.qty, 0)}</span>
+                </div>
+                <div className="flex justify-between items-center">
+                  <span className="text-[10px] font-black text-brand-blue uppercase">預計總金額</span>
+                  <span className="text-base font-black text-brand-blue">$ {requestBasket.reduce((sum, i) => sum + (i.qty * (items.find(p=>p.id===i.itemId)?.unitPrice ?? 0)), 0).toFixed(1)}</span>
+                </div>
+              </div>
+              <button onClick={handleSubmitApplication} disabled={requestBasket.length === 0} className="w-full py-4 bg-brand-blue text-white rounded-2xl font-black text-base shadow-xl disabled:opacity-30 hover:brightness-110 transition-all flex items-center justify-center space-x-2 active:scale-95"><Send className="w-5 h-5" /><span>正式遞交零件申請單</span></button>
             </div>
-            <button onClick={handleSubmitApplication} disabled={requestBasket.length === 0} className="w-full py-4 bg-brand-blue text-white rounded-2xl font-black text-base shadow-xl disabled:opacity-30 hover:brightness-110 transition-all flex items-center justify-center space-x-2 active:scale-95"><Send className="w-5 h-5" /><span>正式遞交零件申請單</span></button>
-          </div>
+          )}
         </div>
       )}
 
+      {/* 申請進度追蹤 (總校分校皆可見) */}
       <div className="bg-white dark:bg-dark-card p-8 rounded-[3rem] border-2 dark:border-dark-border shadow-2xl">
         <div className="flex flex-col md:flex-row md:items-center justify-between mb-8 gap-6">
           <h2 className="text-lg font-black text-gray-900 dark:text-gray-100 flex items-center space-x-3 tracking-tight leading-none"><Layers className="w-6 h-6 text-brand-teal" /><span>零件申請進度追蹤</span></h2>
@@ -506,7 +522,7 @@ const PartsApps: React.FC<PartsAppsProps> = ({
                     <button onClick={() => handleMarkAsPaid(app.id)} className="px-5 py-2 bg-brand-pink text-white rounded-lg text-xs font-black shadow-lg hover:brightness-110 transition-all active:scale-95 flex items-center gap-2"><CreditCard className="w-3.5 h-3.5" /><span>確認收款</span></button>
                   )}
                   {isMain && app.status === 'Partially Confirmed' && (
-                    <button onClick={() => handleShip(app.id)} className="px-5 py-2 bg-brand-teal text-white rounded-xl text-xs font-black shadow-lg hover:brightness-110 transition-all flex items-center gap-2"><Send className="w-3.5 h-3.5" /><span>確認發貨</span></button>
+                    <button onClick={() => handleShip(app.id)} className="px-5 py-2 bg-brand-teal text-white rounded-lg text-xs font-black shadow-lg hover:brightness-110 transition-all flex items-center gap-2"><Send className="w-3.5 h-3.5" /><span>確認發貨</span></button>
                   )}
                 </div>
               </div>
