@@ -26,7 +26,8 @@ import {
   Eye,
   EyeOff,
   ChevronDown,
-  ChevronUp
+  ChevronUp,
+  Receipt
 } from 'lucide-react';
 import { Branch, User, ApplicationRequest, InventoryItem, ApplicationItem, UserRole, StockMovement, Stock } from '../types';
 import { CustomSelect } from '../components/UI';
@@ -355,7 +356,6 @@ const PartsApps: React.FC<PartsAppsProps> = ({
     }
   };
 
-  // 新增：Master 刪除申請紀錄功能
   const handleDeleteApplication = (appId: string) => {
     if (!isMaster) return;
     showModal({
@@ -370,6 +370,17 @@ const PartsApps: React.FC<PartsAppsProps> = ({
         }
       }
     });
+  };
+
+  // 輔助函數：計算單筆申請的總金額
+  const calculateAppTotal = (app: ApplicationRequest) => {
+    return app.items.reduce((sum, item) => {
+      const part = items.find(i => i.id === item.itemId);
+      const qty = (isMain && app.status === 'Pending') 
+        ? (confirmQty[app.id]?.[item.itemId] ?? item.requestedQty) 
+        : (item.confirmedQty || item.requestedQty);
+      return sum + (qty * (part?.unitPrice || 0));
+    }, 0);
   };
 
   const displayApps = useMemo(() => {
@@ -537,70 +548,100 @@ const PartsApps: React.FC<PartsAppsProps> = ({
         </div>
 
         <div className="space-y-6">
-          {displayApps.map(app => (
-            <div key={app.id} className="border-2 border-gray-100 dark:border-dark-border rounded-[2.5rem] p-6 hover:bg-gray-50/50 dark:hover:bg-dark-bg/10 hover:border-brand-blue/30 transition-all shadow-sm">
-              <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-6 pb-6 border-b-2 dark:border-dark-border">
-                <div className="flex flex-wrap items-center gap-3">
-                  <span className={`px-3 py-1 rounded-full text-[9px] font-black uppercase tracking-[0.15em] ${app.status === 'Shipped' ? 'bg-brand-teal/10 text-brand-teal' : app.status === 'Pending Payment' ? 'bg-brand-pink/10 text-brand-pink' : 'bg-brand-blue/10 text-brand-blue'}`}>{getStatusLabel(app.status)}</span>
-                  <span className="text-xs font-black text-gray-400 tracking-widest">#{app.id}</span>
-                  {app.referenceId && <span className="flex items-center gap-1.5 px-2.5 py-1 bg-gray-50 dark:bg-dark-bg border dark:border-dark-border rounded-lg text-[9px] font-black text-brand-blue uppercase tracking-wider animate-in zoom-in"><Hash className="w-2.5 h-2.5" />單號: {app.referenceId}</span>}
-                  <span className="text-sm font-black text-gray-600 dark:text-gray-400 ml-1">{branches.find(b => b.id === app.fromBranchId)?.name}</span>
-                </div>
-                <div className="flex items-center space-x-3">
-                  {/* Master 刪除按鈕 */}
-                  {isMaster && (
-                    <button 
-                      onClick={() => handleDeleteApplication(app.id)}
-                      className="p-2 text-gray-300 hover:text-red-500 transition-all hover:scale-110"
-                      title="永久刪除紀錄"
-                    >
-                      <Trash2 className="w-5 h-5" />
-                    </button>
-                  )}
+          {displayApps.map(app => {
+            const appTotal = calculateAppTotal(app);
+            return (
+              <div key={app.id} className="border-2 border-gray-100 dark:border-dark-border rounded-[2.5rem] p-6 hover:bg-gray-50/50 dark:hover:bg-dark-bg/10 hover:border-brand-blue/30 transition-all shadow-sm">
+                <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-6 pb-6 border-b-2 dark:border-dark-border">
+                  <div className="flex flex-wrap items-center gap-3">
+                    <span className={`px-3 py-1 rounded-full text-[9px] font-black uppercase tracking-[0.15em] ${app.status === 'Shipped' ? 'bg-brand-teal/10 text-brand-teal' : app.status === 'Pending Payment' ? 'bg-brand-pink/10 text-brand-pink' : 'bg-brand-blue/10 text-brand-blue'}`}>{getStatusLabel(app.status)}</span>
+                    <span className="text-xs font-black text-gray-400 tracking-widest">#{app.id}</span>
+                    {app.referenceId && <span className="flex items-center gap-1.5 px-2.5 py-1 bg-gray-50 dark:bg-dark-bg border dark:border-dark-border rounded-lg text-[9px] font-black text-brand-blue uppercase tracking-wider animate-in zoom-in"><Hash className="w-2.5 h-2.5" />單號: {app.referenceId}</span>}
+                    <span className="text-sm font-black text-gray-600 dark:text-gray-400 ml-1">{branches.find(b => b.id === app.fromBranchId)?.name}</span>
+                    
+                    {/* 總校看到的全單總額標籤 */}
+                    {isMain && (
+                      <span className="flex items-center gap-1.5 px-3 py-1 bg-brand-teal text-white rounded-lg text-[10px] font-black uppercase tracking-wider animate-in fade-in">
+                        <Receipt className="w-3 h-3" />
+                        總金額: ${appTotal.toFixed(1)}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center space-x-3">
+                    {/* Master 刪除按鈕 */}
+                    {isMaster && (
+                      <button 
+                        onClick={() => handleDeleteApplication(app.id)}
+                        className="p-2 text-gray-300 hover:text-red-500 transition-all hover:scale-110"
+                        title="永久刪除紀錄"
+                      >
+                        <Trash2 className="w-5 h-5" />
+                      </button>
+                    )}
 
-                  {isMain && app.status === 'Pending' && (
-                    <div className="flex items-center gap-2">
-                      <input type="text" placeholder="輸入單號" className="px-3 py-2 bg-gray-50 dark:bg-dark-bg border dark:border-dark-border rounded-lg text-xs font-black outline-none w-28" value={refInput[app.id] || ''} onChange={(e) => setRefInput({...refInput, [app.id]: e.target.value})} />
-                      <button onClick={() => handleProcessConfirmation(app.id)} className="px-5 py-2 bg-brand-blue text-white rounded-xl text-xs font-black shadow-lg hover:brightness-110 transition-all active:scale-95">核准需求</button>
-                    </div>
-                  )}
-                  {isMain && app.status === 'Pending Payment' && (
-                    <button onClick={() => handleMarkAsPaid(app.id)} className="px-5 py-2 bg-brand-pink text-white rounded-lg text-xs font-black shadow-lg hover:brightness-110 transition-all active:scale-95 flex items-center gap-2"><CreditCard className="w-3.5 h-3.5" /><span>確認收款</span></button>
-                  )}
-                  {isMain && app.status === 'Partially Confirmed' && (
-                    <button onClick={() => handleShip(app.id)} className="px-5 py-2 bg-brand-teal text-white rounded-lg text-xs font-black shadow-lg hover:brightness-110 transition-all flex items-center gap-2"><Send className="w-3.5 h-3.5" /><span>確認發貨</span></button>
-                  )}
+                    {isMain && app.status === 'Pending' && (
+                      <div className="flex items-center gap-2">
+                        <input type="text" placeholder="輸入單號" className="px-3 py-2 bg-gray-50 dark:bg-dark-bg border dark:border-dark-border rounded-lg text-xs font-black outline-none w-28" value={refInput[app.id] || ''} onChange={(e) => setRefInput({...refInput, [app.id]: e.target.value})} />
+                        <button onClick={() => handleProcessConfirmation(app.id)} className="px-5 py-2 bg-brand-blue text-white rounded-xl text-xs font-black shadow-lg hover:brightness-110 transition-all active:scale-95">核准需求</button>
+                      </div>
+                    )}
+                    {isMain && app.status === 'Pending Payment' && (
+                      <button onClick={() => handleMarkAsPaid(app.id)} className="px-5 py-2 bg-brand-pink text-white rounded-lg text-xs font-black shadow-lg hover:brightness-110 transition-all active:scale-95 flex items-center gap-2"><CreditCard className="w-3.5 h-3.5" /><span>確認收款</span></button>
+                    )}
+                    {isMain && app.status === 'Partially Confirmed' && (
+                      <button onClick={() => handleShip(app.id)} className="px-5 py-2 bg-brand-teal text-white rounded-lg text-xs font-black shadow-lg hover:brightness-110 transition-all flex items-center gap-2"><Send className="w-3.5 h-3.5" /><span>確認發貨</span></button>
+                    )}
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+                  {app.items.map((item, idx) => {
+                    const part = items.find(i => i.id === item.itemId);
+                    const qty = (isMain && app.status === 'Pending') 
+                      ? (confirmQty[app.id]?.[item.itemId] ?? item.requestedQty) 
+                      : (item.confirmedQty || item.requestedQty);
+                    const subtotal = qty * (part?.unitPrice || 0);
+
+                    return (
+                      <div key={idx} className="bg-white dark:bg-dark-card p-4 rounded-3xl border-2 dark:border-dark-border flex flex-col gap-3 shadow-sm hover:border-brand-blue/30 transition-all">
+                        <div className="flex items-center gap-3">
+                          <div className="w-10 h-10 rounded-xl bg-gray-50 dark:bg-dark-bg shrink-0 border dark:border-dark-border p-1 flex items-center justify-center">
+                            {part?.pictureUrl ? (
+                              <img 
+                                src={part.pictureUrl} 
+                                className="w-full h-full object-contain" 
+                                referrerPolicy="no-referrer"
+                                onError={handleImageError}
+                              />
+                            ) : (
+                              <ImageIcon className="w-full h-full text-gray-200" />
+                            )}
+                          </div>
+                          <div className="flex-1 min-w-0">
+                            <p className="font-black text-[11px] text-gray-800 dark:text-gray-200 truncate mb-0.5">{part?.name || '未知零件'}</p>
+                            <div className="flex flex-col">
+                              <p className="text-[9px] font-black text-brand-blue uppercase tracking-tighter">
+                                {isMain && app.status === 'Pending' ? (
+                                  <span className="flex items-center gap-1.5">數量: <input type="number" className="w-10 bg-gray-50 dark:bg-dark-bg border rounded px-1" value={confirmQty[app.id]?.[item.itemId] ?? item.requestedQty} onChange={(e) => setConfirmQty({...confirmQty, [app.id]: {...(confirmQty[app.id]||{}), [item.itemId]: parseInt(e.target.value) || 0}})} /></span>
+                                ) : `數量: ${qty}`}
+                              </p>
+                              
+                              {/* 總校看到的明細 */}
+                              {isMain && (
+                                <div className="mt-1 flex items-center justify-between border-t border-gray-50 dark:border-dark-border/50 pt-1">
+                                  <span className="text-[8px] font-bold text-gray-400 uppercase">單價: ${part?.unitPrice || 0}</span>
+                                  <span className="text-[9px] font-black text-brand-teal">小計: ${subtotal.toFixed(1)}</span>
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
-                {app.items.map((item, idx) => {
-                  const part = items.find(i => i.id === item.itemId);
-                  return (
-                    <div key={idx} className="bg-white dark:bg-dark-card p-4 rounded-3xl border-2 dark:border-dark-border flex items-center gap-3">
-                      <div className="w-10 h-10 rounded-xl bg-gray-50 dark:bg-dark-bg shrink-0 border dark:border-dark-border p-1 flex items-center justify-center">
-                        {part?.pictureUrl ? (
-                          <img 
-                            src={part.pictureUrl} 
-                            className="w-full h-full object-contain" 
-                            referrerPolicy="no-referrer"
-                            onError={handleImageError}
-                          />
-                        ) : (
-                          <ImageIcon className="w-full h-full text-gray-200" />
-                        )}
-                      </div>
-                      <div className="flex-1 min-w-0">
-                        <p className="font-black text-[11px] text-gray-800 dark:text-gray-200 truncate mb-0.5">{part?.name || '未知零件'}</p>
-                        <p className="text-[9px] font-black text-brand-blue uppercase tracking-tighter">{isMain && app.status === 'Pending' ? (
-                          <span className="flex items-center gap-1.5">數量: <input type="number" className="w-10 bg-gray-50 dark:bg-dark-bg border rounded px-1" value={confirmQty[app.id]?.[item.itemId] ?? item.requestedQty} onChange={(e) => setConfirmQty({...confirmQty, [app.id]: {...(confirmQty[app.id]||{}), [item.itemId]: parseInt(e.target.value) || 0}})} /></span>
-                        ) : `需求數量: ${item.confirmedQty || item.requestedQty}`}</p>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          ))}
+            );
+          })}
           {displayApps.length === 0 && <div className="py-24 text-center text-gray-300 italic font-black text-sm uppercase tracking-widest border-2 border-dashed border-gray-100 dark:border-dark-border rounded-[2.8rem]">目前暫無零件申請紀錄</div>}
         </div>
       </div>
