@@ -119,6 +119,7 @@ const PartsApps: React.FC<PartsAppsProps> = ({
 
   const isMain = branch.id === 'main';
   const isMaster = user.role === UserRole.MASTER;
+  const isAdmin = user.role === UserRole.ADMIN;
 
   const partItems = useMemo(() => items.filter(i => i.category === 'Part'), [items]);
   const seriesList = useMemo(() => Array.from(new Set(partItems.map(p => p.series || '通用零件'))).sort(), [partItems]);
@@ -356,11 +357,12 @@ const PartsApps: React.FC<PartsAppsProps> = ({
 
   return (
     <div className="space-y-8 animate-in fade-in duration-700">
-      {isMaster && (
+      {/* 總校管理工具列 (Admin 與 Master 均可見) */}
+      {(isMaster || (isMain && isAdmin)) && (
         <div className="bg-white dark:bg-dark-card p-6 rounded-[2.5rem] border-2 border-brand-blue/20 shadow-xl flex flex-col md:flex-row md:items-center justify-between gap-6">
           <div className="flex items-center space-x-4">
             <div className="p-3 bg-brand-blue/10 rounded-2xl text-brand-blue shadow-inner shrink-0"><Database className="w-6 h-6" /></div>
-            <div><h3 className="text-sm font-black text-gray-900 dark:text-gray-100 uppercase tracking-widest leading-none mb-2">零件庫批量維護</h3><p className="text-[10px] font-black text-gray-400 uppercase tracking-[0.15em]">管理零件清單與價格 (Price)</p></div>
+            <div><h3 className="text-sm font-black text-gray-900 dark:text-gray-100 uppercase tracking-widest leading-none mb-2">零件庫管理工具</h3><p className="text-[10px] font-black text-gray-400 uppercase tracking-[0.15em]">管理零件清單與瀏覽圖鑑</p></div>
           </div>
           <div className="flex items-center space-x-2">
              {isMain && (
@@ -372,9 +374,13 @@ const PartsApps: React.FC<PartsAppsProps> = ({
                  <span>{showCatalog ? '隱藏零件清單' : '顯示零件圖鑑'}</span>
                </button>
              )}
-             <button onClick={downloadTemplate} className="px-5 py-3 bg-gray-50 dark:bg-dark-bg border dark:border-dark-border text-gray-600 dark:text-gray-400 rounded-xl text-[10px] font-black uppercase hover:border-brand-blue hover:text-brand-blue transition-all flex items-center gap-2"><FileDown className="w-4 h-4" /><span>下載範本</span></button>
-             <button onClick={() => fileInputRef.current?.click()} disabled={isImporting} className="px-6 py-3 bg-brand-blue text-white rounded-xl text-[10px] font-black uppercase shadow-lg shadow-brand-blue/20 hover:brightness-110 transition-all flex items-center gap-2">{isImporting ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />}<span>{isImporting ? '同步中' : '匯入 CSV'}</span></button>
-             <input type="file" ref={fileInputRef} className="hidden" accept=".csv" onChange={handleImportCSV} />
+             {isMaster && (
+               <>
+                <button onClick={downloadTemplate} className="px-5 py-3 bg-gray-50 dark:bg-dark-bg border dark:border-dark-border text-gray-600 dark:text-gray-400 rounded-xl text-[10px] font-black uppercase hover:border-brand-blue hover:text-brand-blue transition-all flex items-center gap-2"><FileDown className="w-4 h-4" /><span>下載範本</span></button>
+                <button onClick={() => fileInputRef.current?.click()} disabled={isImporting} className="px-6 py-3 bg-brand-blue text-white rounded-xl text-[10px] font-black uppercase shadow-lg shadow-brand-blue/20 hover:brightness-110 transition-all flex items-center gap-2">{isImporting ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />}<span>{isImporting ? '同步中' : '匯入 CSV'}</span></button>
+                <input type="file" ref={fileInputRef} className="hidden" accept=".csv" onChange={handleImportCSV} />
+               </>
+             )}
           </div>
         </div>
       )}
