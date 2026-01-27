@@ -1,4 +1,3 @@
-
 import React, { useState, useMemo } from 'react';
 import { 
   ShoppingCart, 
@@ -25,7 +24,8 @@ import {
   Package,
   Hash,
   BarChart3,
-  ChevronUp
+  ChevronUp,
+  RotateCcw
 } from 'lucide-react';
 import { 
   BarChart, 
@@ -37,7 +37,7 @@ import {
   ResponsiveContainer, 
   Cell 
 } from 'recharts';
-import { Stock, Branch, User, ApplicationRequest, InventoryItem, UserRole, ApplicationItem, StockMovement } from '../types';
+import { Stock, Branch, User, ApplicationRequest, InventoryItem, ApplicationItem, UserRole, StockMovement } from '../types';
 import { BRANCHES } from '../constants';
 import { CustomSelect } from '../components/UI';
 import { supabase, handleSupabaseError } from '../supabase';
@@ -130,12 +130,11 @@ const Applications: React.FC<ApplicationsProps> = ({
   const isMaster = user.role === UserRole.MASTER;
   const isMain = branch.id === 'main';
 
-  // 迷你圖表數據邏輯：分組合併名稱與顯示處理（包含 Level 隱藏邏輯）
+  // 迷你圖表數據邏輯
   const chartData = useMemo(() => {
     const COLORS = ['#01abd5', '#ffda00', '#ee88a2', '#14afad', '#6366f1'];
     const branchStocks = stocks.filter(s => s.branchId === branch.id);
     
-    // 1. 過濾核心項目並進行名稱拆分與「Level」字樣移除
     const coreItems = appItems
       .filter(i => i.category !== 'Textbook')
       .map(item => {
@@ -152,7 +151,6 @@ const Applications: React.FC<ApplicationsProps> = ({
           const potentialSub = fullName.substring(firstSpaceIdx + 1).trim();
           if (splitKeywords.some(k => potentialSub.includes(k))) {
             mainProject = potentialMain;
-            // 核心邏輯：隱藏「Level」字樣及其後的空格，僅顯示數字或其他部分
             subName = potentialSub.replace(/Level\s*/i, '').trim();
           }
         }
@@ -167,10 +165,8 @@ const Applications: React.FC<ApplicationsProps> = ({
       })
       .filter(d => d.qty > 0 || showInventoryPreview);
 
-    // 2. 按主系列排序
     coreItems.sort((a, b) => a.mainProject.localeCompare(b.mainProject));
 
-    // 3. 計算分組中心點並標記
     const finalData: any[] = [];
     const projects = Array.from(new Set(coreItems.map(p => p.mainProject)));
     
@@ -181,13 +177,11 @@ const Applications: React.FC<ApplicationsProps> = ({
       group.forEach((item, i) => {
         finalData.push({
           ...item,
-          // 用於 XAxis 的特殊 Key：子項名|主項名|是否為中心
           displayKey: `${item.subName}|${item.mainProject}|${i === midIdx}`,
           fill: COLORS[projIdx % COLORS.length]
         });
       });
       
-      // 在不同系列間加入透明間隔
       if (projIdx < projects.length - 1) {
         finalData.push({ id: `spacer-${projIdx}`, qty: 0, displayKey: `__spacer__`, isSpacer: true });
       }
@@ -226,16 +220,13 @@ const Applications: React.FC<ApplicationsProps> = ({
 
   const handleSubmitApplication = () => {
     if (requestBasket.length === 0) return;
-
     const summaryList = requestBasket.map(bi => `• ${bi.name} x${bi.qty} ${bi.isNonStock ? '[非庫存]' : ''}`).join('\n');
-
     showModal({
       title: "確認遞交補貨申請",
       message: `您即將遞交以下補貨清單予總校，請核對數量：\n\n${summaryList}\n\n確認無誤後請點擊遞交。`,
       confirmLabel: "確認無誤並遞交",
       onConfirm: async () => {
         const createdAt = `${new Date().toLocaleDateString('en-GB')} ${new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}`;
-        
         const newApp: ApplicationRequest = {
           id: `MAT-${Date.now().toString().slice(-6)}`,
           fromBranchId: branch.id,
@@ -251,9 +242,7 @@ const Applications: React.FC<ApplicationsProps> = ({
           })),
           createdAt
         };
-
         const { error } = await supabase.from('applications').insert([newApp]);
-
         if (!handleSupabaseError(error, notify)) {
           setApplications(prev => [newApp, ...prev]);
           setRequestBasket([]);
@@ -266,18 +255,11 @@ const Applications: React.FC<ApplicationsProps> = ({
   const handleEditItems = (appId: string) => {
     const app = applications.find(a => a.id === appId);
     if (!app || !isMaster) return;
-
     showModal({
       title: `追加/修改申請內容 #${appId}`,
       message: "您可以為此申請單追加非監管項目（從已定義名單中選擇）：",
       fields: [
-        { 
-          id: 'itemId', 
-          label: '選擇非監管項目', 
-          type: 'select', 
-          options: nonStockTemplateItems.map(i => ({ value: i.id, label: i.name })),
-          placeholder: '選擇項目...'
-        },
+        { id: 'itemId', label: '選擇非監管項目', type: 'select', options: nonStockTemplateItems.map(i => ({ value: i.id, label: i.name })), placeholder: '選擇項目...' },
         { id: 'itemQty', label: '追加數量', type: 'number', placeholder: '10' }
       ],
       confirmLabel: "確認追加",
@@ -286,18 +268,11 @@ const Applications: React.FC<ApplicationsProps> = ({
         const qtyNum = parseInt(itemQty);
         const itemTemplate = items.find(i => i.id === itemId);
         if (!itemTemplate || isNaN(qtyNum)) return;
-
         const newItem: ApplicationItem = {
-          itemId: itemTemplate.id,
-          requestedQty: qtyNum,
-          confirmedQty: 0,
-          isNonStock: true,
-          customName: itemTemplate.name
+          itemId: itemTemplate.id, requestedQty: qtyNum, confirmedQty: 0, isNonStock: true, customName: itemTemplate.name
         };
-
         const updatedItems = [...app.items, newItem];
         const { error } = await supabase.from('applications').update({ items: updatedItems }).eq('id', appId);
-        
         if (!handleSupabaseError(error, notify)) {
           setApplications(prev => prev.map(a => a.id === appId ? { ...a, items: updatedItems } : a));
           notify("項目已成功追加", "success");
@@ -327,43 +302,29 @@ const Applications: React.FC<ApplicationsProps> = ({
     if (!app) return;
     const currentRefId = refInput[appId]?.trim();
     if (!currentRefId) { notify("處理申請必須輸入「參考單號」", "error"); return; }
-    
     const currentConfirms = confirmQty[appId] || {};
     const confirmedItems: ApplicationItem[] = [];
     const remainingItems: ApplicationItem[] = [];
-    
     app.items.forEach(item => {
       const cQty = currentConfirms[item.itemId] ?? 0;
       const finalCQty = item.isNonStock ? (currentConfirms[item.itemId] ?? item.requestedQty) : cQty;
-
       if (finalCQty > 0) confirmedItems.push({ ...item, confirmedQty: finalCQty, requestedQty: finalCQty });
       if (item.requestedQty - finalCQty > 0) {
         remainingItems.push({ ...item, requestedQty: item.requestedQty - finalCQty, confirmedQty: 0 });
       }
     });
-
     if (confirmedItems.length === 0) { notify("請選擇至少一項物資的核准數量", "error"); return; }
-
     const updatedApp = { ...app, items: confirmedItems, status: 'Pending Payment' as const, referenceId: currentRefId };
     const { error } = await supabase.from('applications').update(updatedApp).eq('id', appId);
-    
     if (!handleSupabaseError(error, notify)) {
       setApplications(prev => {
         const updatedList = prev.map(a => a.id === appId ? updatedApp : a);
         if (remainingItems.length > 0) {
           const newId = `MAT-SPLIT-${Date.now().toString().slice(-4)}`;
-          const splitApp: ApplicationRequest = { 
-            ...app, 
-            id: newId, 
-            status: 'Pending', 
-            items: remainingItems,
-            referenceId: undefined 
-          };
-          
+          const splitApp: ApplicationRequest = { ...app, id: newId, status: 'Pending', items: remainingItems, referenceId: undefined };
           supabase.from('applications').insert([splitApp]).then(({ error: insertError }) => {
             if (insertError) handleSupabaseError(insertError, notify);
           });
-
           return [splitApp, ...updatedList];
         }
         return updatedList;
@@ -377,7 +338,6 @@ const Applications: React.FC<ApplicationsProps> = ({
   const handleMarkAsPaid = async (appId: string) => {
     const app = applications.find(a => a.id === appId);
     if (!app) return;
-
     showModal({
       title: "確認已付款",
       message: `確認該補貨申請單 #${appId} 已完成付款程序？確認後即可進行發貨。`,
@@ -395,7 +355,6 @@ const Applications: React.FC<ApplicationsProps> = ({
   const executeShip = async (app: ApplicationRequest) => {
     const shippedAt = `${new Date().toLocaleDateString('en-GB')} ${new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}`;
     const { error } = await supabase.from('applications').update({ status: 'Shipped', shippedAt }).eq('id', app.id);
-    
     if (!handleSupabaseError(error, notify)) {
       setStocks(prev => {
         const next = prev.map(s => {
@@ -406,36 +365,22 @@ const Applications: React.FC<ApplicationsProps> = ({
           }
           return s;
         });
-
-        // 為發貨動作補回流水帳紀錄
         const fromBranchName = branches.find(b => b.id === app.fromBranchId)?.name || app.fromBranchId;
         app.items.forEach(item => {
           if (item.isNonStock) return;
-
-          // 1. 紀錄總校端的減少 (Transfer Out)
           recordMovement({
-            branchId: app.toBranchId,
-            itemId: item.itemId,
-            type: 'Transfer Out',
-            change: -item.confirmedQty,
+            branchId: app.toBranchId, itemId: item.itemId, type: 'Transfer Out', change: -item.confirmedQty,
             resultQty: next.find(s => s.branchId === app.toBranchId && s.itemId === item.itemId)?.quantity || 0,
             note: `補貨發貨至 ${fromBranchName} (#${app.id})`
           });
-
-          // 2. 紀錄分校端的增加 (Transfer In)
           recordMovement({
-            branchId: app.fromBranchId,
-            itemId: item.itemId,
-            type: 'Transfer In',
-            change: item.confirmedQty,
+            branchId: app.fromBranchId, itemId: item.itemId, type: 'Transfer In', change: item.confirmedQty,
             resultQty: next.find(s => s.branchId === app.fromBranchId && s.itemId === item.itemId)?.quantity || 0,
             note: `收到總校補貨 (#${app.id})`
           });
         });
-
         return next;
       });
-
       setApplications(prev => prev.map(a => a.id === app.id ? { ...a, status: 'Shipped', shippedAt } : a));
       notify("發貨完成並已記錄流水帳", "success");
     }
@@ -444,7 +389,6 @@ const Applications: React.FC<ApplicationsProps> = ({
   const handleShip = async (appId: string) => {
     const app = applications.find(a => a.id === appId);
     if (!app) return;
-
     const itemsGoingNegative: string[] = [];
     app.items.forEach(item => {
       if (item.isNonStock) return; 
@@ -454,7 +398,6 @@ const Applications: React.FC<ApplicationsProps> = ({
         itemsGoingNegative.push(`${itemName} (現有: ${currentStock}, 需扣除: ${item.confirmedQty})`);
       }
     });
-
     if (itemsGoingNegative.length > 0) {
       showModal({
         title: "⚠️ 總校庫存不足警告",
@@ -467,16 +410,94 @@ const Applications: React.FC<ApplicationsProps> = ({
     }
   };
 
+  // 新增：Master 退回上一個階段功能
+  const handleRollbackStatus = (app: ApplicationRequest) => {
+    if (!isMaster) return;
+    
+    let prevStatus: ApplicationRequest['status'];
+    let message = "";
+    let requiresStockReversal = false;
+
+    if (app.status === 'Pending Payment') {
+      prevStatus = 'Pending';
+      message = "將狀態從「待付款」回溯至「待核准」。";
+    } else if (app.status === 'Partially Confirmed') {
+      prevStatus = 'Pending Payment';
+      message = "將狀態從「待發貨」回溯至「待付款」。";
+    } else if (app.status === 'Shipped') {
+      prevStatus = 'Partially Confirmed';
+      message = "將狀態從「已發貨」回溯至「待發貨」。\n\n⚠️ 重要：此操作將會執行「庫存逆向沖銷」，扣除分校已收物資並歸還總校庫存。";
+      requiresStockReversal = true;
+    } else {
+      return;
+    }
+
+    showModal({
+      title: "退回上一個階段",
+      message: `您確定要將申請單 #${app.id} 執行回溯嗎？\n\n${message}`,
+      confirmLabel: "確認執行回溯",
+      onConfirm: async () => {
+        const updateData: any = { status: prevStatus };
+        if (prevStatus === 'Pending') {
+          updateData.referenceId = null; 
+        }
+        if (app.status === 'Shipped') {
+          updateData.shippedAt = null;
+        }
+
+        const { error } = await supabase.from('applications').update(updateData).eq('id', app.id);
+        
+        if (!handleSupabaseError(error, notify)) {
+          if (requiresStockReversal) {
+            setStocks(prev => {
+              const next = prev.map(s => {
+                const itemConfig = app.items.find(i => i.itemId === s.itemId && !i.isNonStock);
+                if (itemConfig) {
+                  // 總校 (toBranchId): 補回庫存
+                  if (s.branchId === app.toBranchId) return { ...s, quantity: s.quantity + (itemConfig.confirmedQty || 0) };
+                  // 分校 (fromBranchId): 扣除已領取的庫存
+                  if (s.branchId === app.fromBranchId) return { ...s, quantity: s.quantity - (itemConfig.confirmedQty || 0) };
+                }
+                return s;
+              });
+              
+              app.items.forEach(item => {
+                if (item.isNonStock) return;
+                const qty = item.confirmedQty || 0;
+                recordMovement({
+                  branchId: app.toBranchId,
+                  itemId: item.itemId,
+                  type: 'Recovery',
+                  change: qty,
+                  resultQty: next.find(s => s.branchId === app.toBranchId && s.itemId === item.itemId)?.quantity || 0,
+                  note: `[退回發貨] 沖銷總校庫存回庫 (#${app.id})`
+                });
+                recordMovement({
+                  branchId: app.fromBranchId,
+                  itemId: item.itemId,
+                  type: 'Transfer Out',
+                  change: -qty,
+                  resultQty: next.find(s => s.branchId === app.fromBranchId && s.itemId === item.itemId)?.quantity || 0,
+                  note: `[退回發貨] 扣除分校庫存沖銷 (#${app.id})`
+                });
+              });
+              return next;
+            });
+          }
+
+          setApplications(prev => prev.map(a => a.id === app.id ? { ...a, ...updateData } : a));
+          notify(`申請單 #${app.id} 已回溯至「${getStatusLabel(prevStatus)}」`, "info");
+        }
+      }
+    });
+  };
+
   const handleExportCSV = () => {
     if (displayApps.length === 0) return;
     const headers = ["申請日期", "單號", "分校", "項目名稱", "類型", "申請數量", "核准數量", "狀態", "參考單號"];
     const rows = displayApps.flatMap(app => {
       const branchName = branches.find(b => b.id === app.fromBranchId)?.name || "未知";
-      let statusLabel = '待處理';
-      if (app.status === 'Pending Payment') statusLabel = '待付款';
-      else if (app.status === 'Partially Confirmed') statusLabel = '待發貨';
-      else if (app.status === 'Shipped') statusLabel = '已發貨';
-      
+      let statusLabel = getStatusLabel(app.status);
       return app.items.map(item => {
         const itemName = item.isNonStock ? item.customName : (items.find(i => i.id === item.itemId)?.name || "未知");
         return [
@@ -516,7 +537,7 @@ const Applications: React.FC<ApplicationsProps> = ({
     });
   }, [filteredApps, activeHistoryStatus]);
 
-  const getStatusLabel = (status: string) => {
+  function getStatusLabel(status: string) {
     switch (status) {
       case 'Pending': return '待處理';
       case 'Pending Payment': return '待付款';
@@ -524,7 +545,7 @@ const Applications: React.FC<ApplicationsProps> = ({
       case 'Shipped': return '已發貨';
       default: return status;
     }
-  };
+  }
 
   const getStatusStyle = (status: string) => {
     switch (status) {
@@ -541,52 +562,24 @@ const Applications: React.FC<ApplicationsProps> = ({
       {/* 迷你庫存預覽區塊 */}
       {!isMain && (
         <div className="bg-white dark:bg-dark-card rounded-[2.5rem] border-2 dark:border-dark-border shadow-xl overflow-hidden transition-all duration-500">
-          <button 
-            onClick={() => setShowInventoryPreview(!showInventoryPreview)}
-            className="w-full px-8 py-5 flex items-center justify-between hover:bg-gray-50 dark:hover:bg-dark-bg/30 transition-colors"
-          >
-            <div className="flex items-center space-x-3">
-              <div className="p-2 bg-brand-blue/10 text-brand-blue rounded-xl shadow-inner">
-                <BarChart3 className="w-5 h-5" />
-              </div>
-              <span className="font-black text-sm text-gray-900 dark:text-gray-100 uppercase tracking-widest">
-                本校核心物資現量分佈
-              </span>
-            </div>
-            <div className="flex items-center space-x-2 text-gray-400">
-               <span className="text-[10px] font-black uppercase">{showInventoryPreview ? '隱藏分析' : '顯示分析'}</span>
-               {showInventoryPreview ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
-            </div>
+          <button onClick={() => setShowInventoryPreview(!showInventoryPreview)} className="w-full px-8 py-5 flex items-center justify-between hover:bg-gray-50 dark:hover:bg-dark-bg/30 transition-colors">
+            <div className="flex items-center space-x-3"><div className="p-2 bg-brand-blue/10 text-brand-blue rounded-xl shadow-inner"><BarChart3 className="w-5 h-5" /></div><span className="font-black text-sm text-gray-900 dark:text-gray-100 uppercase tracking-widest">本校核心物資現量分佈</span></div>
+            <div className="flex items-center space-x-2 text-gray-400"><span className="text-[10px] font-black uppercase">{showInventoryPreview ? '隱藏分析' : '顯示分析'}</span>{showInventoryPreview ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}</div>
           </button>
-          
           {showInventoryPreview && (
             <div className="px-8 pb-8 pt-2 animate-in slide-in-from-top-4 duration-500">
               <div className="h-[240px] w-full">
                 <ResponsiveContainer width="100%" height="100%">
                   <BarChart data={chartData} barSize={32} margin={{ top: 10, right: 10, left: -20, bottom: 45 }}>
                     <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={isDark ? "#334155" : "#f1f5f9"} />
-                    <XAxis 
-                      dataKey="displayKey" 
-                      axisLine={false} 
-                      tickLine={false} 
-                      tick={<CustomAxisTick />}
-                      interval={0}
-                    />
+                    <XAxis dataKey="displayKey" axisLine={false} tickLine={false} tick={<CustomAxisTick />} interval={0} />
                     <YAxis axisLine={false} tickLine={false} tick={{fontSize: 10, fontWeight: 900, fill: '#94a3b8'}} />
-                    <Tooltip 
-                      cursor={{fill: isDark ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.02)'}} 
-                      contentStyle={{ backgroundColor: isDark ? '#1e293b' : '#fff', borderRadius: '12px', border: isDark ? '2px solid #334155' : '2px solid #f1f5f9', fontWeight: 900, fontSize: '11px' }}
-                      labelStyle={{ display: 'none' }}
-                    />
-                    <Bar dataKey="qty" radius={[8, 8, 0, 0]}>
-                      {chartData.map((entry, index) => <Cell key={`cell-${index}`} fill={entry.isSpacer ? 'transparent' : entry.fill} fillOpacity={0.9} />)}
-                    </Bar>
+                    <Tooltip cursor={{fill: isDark ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.02)'}} contentStyle={{ backgroundColor: isDark ? '#1e293b' : '#fff', borderRadius: '12px', border: isDark ? '2px solid #334155' : '2px solid #f1f5f9', fontWeight: 900, fontSize: '11px' }} labelStyle={{ display: 'none' }} />
+                    <Bar dataKey="qty" radius={[8, 8, 0, 0]}>{chartData.map((entry, index) => <Cell key={`cell-${index}`} fill={entry.isSpacer ? 'transparent' : entry.fill} fillOpacity={0.9} />)}</Bar>
                   </BarChart>
                 </ResponsiveContainer>
               </div>
-              <p className="text-[9px] text-center text-gray-400 font-bold uppercase tracking-widest mt-6">
-                提示：僅顯示核心硬體與套件，不包含 Workbook、證書、帳號及非監管項目
-              </p>
+              <p className="text-[9px] text-center text-gray-400 font-bold uppercase tracking-widest mt-6">提示：僅顯示核心硬體與套件，不包含 Workbook、證書、帳號及非監管項目</p>
             </div>
           )}
         </div>
@@ -595,50 +588,26 @@ const Applications: React.FC<ApplicationsProps> = ({
       {!isMain && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
           <div className="bg-white dark:bg-dark-card p-8 rounded-[2.5rem] border-2 dark:border-dark-border shadow-xl space-y-5">
-            <div className="flex items-center space-x-4 mb-2">
-              <div className="p-3 bg-brand-blue/10 rounded-2xl text-brand-blue shadow-inner"><Box className="w-6 h-6" /></div>
-              <div><h2 className="text-lg font-black text-gray-900 dark:text-gray-100 leading-none">補貨申請</h2><p className="text-[10px] text-gray-500 dark:text-gray-400 font-black uppercase tracking-widest mt-1.5">向總校提交教材需求</p></div>
-            </div>
-            
+            <div className="flex items-center space-x-4 mb-2"><div className="p-3 bg-brand-blue/10 rounded-2xl text-brand-blue shadow-inner"><Box className="w-6 h-6" /></div><div><h2 className="text-lg font-black text-gray-900 dark:text-gray-100 leading-none">補貨申請</h2><p className="text-[10px] text-gray-500 dark:text-gray-400 font-black uppercase tracking-widest mt-1.5">向總校提交教材需求</p></div></div>
             <div className="space-y-6">
               <div className="p-5 bg-gray-50 dark:bg-dark-bg/50 rounded-2xl border-2 dark:border-dark-border space-y-4">
                 <p className="text-[10px] font-black uppercase text-gray-400 tracking-widest flex items-center"><Layers className="w-3 h-3 mr-2 text-brand-blue" />標準教材選擇</p>
-                <CustomSelect 
-                  placeholder="選擇物資項目..." 
-                  options={appItems.map(i => {
-                    const s = stocks.find(st => st.branchId === branch.id && st.itemId === i.id);
-                    const qty = s ? s.quantity : 0;
-                    return { value: i.id, label: `${i.name} (現存: ${qty})` };
-                  })} 
-                  value={selectedItem} 
-                  onChange={setSelectedItem} 
-                />
-                <div className="flex items-center gap-3">
-                  <input type="number" className="flex-1 px-4 py-3 bg-white dark:bg-dark-bg border-2 border-gray-100 dark:border-dark-border rounded-xl font-black text-sm outline-none" value={qty} onFocus={(e) => e.target.select()} onChange={(e) => setQty(parseInt(e.target.value) || 0)} />
-                  <button onClick={() => addToRequestBasket(false)} className="px-6 py-3 bg-gray-900 dark:bg-gray-100 dark:text-gray-900 text-white rounded-xl font-black text-xs hover:bg-brand-blue hover:text-white transition-all">加入清單</button>
-                </div>
+                <CustomSelect placeholder="選擇物資項目..." options={appItems.map(i => { const s = stocks.find(st => st.branchId === branch.id && st.itemId === i.id); const qty = s ? s.quantity : 0; return { value: i.id, label: `${i.name} (現存: ${qty})` }; })} value={selectedItem} onChange={setSelectedItem} />
+                <div className="flex items-center gap-3"><input type="number" className="flex-1 px-4 py-3 bg-white dark:bg-dark-bg border-2 border-gray-100 dark:border-dark-border rounded-xl font-black text-sm outline-none" value={qty} onFocus={(e) => e.target.select()} onChange={(e) => setQty(parseInt(e.target.value) || 0)} /><button onClick={() => addToRequestBasket(false)} className="px-6 py-3 bg-gray-900 dark:bg-gray-100 dark:text-gray-900 text-white rounded-xl font-black text-xs hover:bg-brand-blue hover:text-white transition-all">加入清單</button></div>
               </div>
-
               <div className="p-5 bg-brand-teal/5 rounded-2xl border-2 border-brand-teal/20 space-y-4">
                 <p className="text-[10px] font-black uppercase text-brand-teal tracking-widest flex items-center"><FileText className="w-3 h-3 mr-2" />非監管項目 (由總校維護)</p>
                 <CustomSelect placeholder="選擇非庫存項目..." options={nonStockTemplateItems.map(i => ({ value: i.id, label: i.name }))} value={selectedNonStockItem} onChange={setSelectedNonStockItem} />
-                <div className="flex items-center gap-3">
-                  <input type="number" className="flex-1 px-4 py-3 bg-white dark:bg-dark-bg border-2 border-brand-teal/10 rounded-xl font-black text-sm outline-none" value={nonStockQty} onFocus={(e) => e.target.select()} onChange={(e) => setNonStockQty(parseInt(e.target.value) || 0)} />
-                  <button onClick={() => addToRequestBasket(true)} className="px-6 py-3 bg-brand-teal text-white rounded-xl font-black text-xs shadow-md transition-all">追加項目</button>
-                </div>
+                <div className="flex items-center gap-3"><input type="number" className="flex-1 px-4 py-3 bg-white dark:bg-dark-bg border-2 border-brand-teal/10 rounded-xl font-black text-sm outline-none" value={nonStockQty} onFocus={(e) => e.target.select()} onChange={(e) => setNonStockQty(parseInt(e.target.value) || 0)} /><button onClick={() => addToRequestBasket(true)} className="px-6 py-3 bg-brand-teal text-white rounded-xl font-black text-xs shadow-md transition-all">追加項目</button></div>
               </div>
             </div>
           </div>
-          
           <div className="bg-gray-50/50 dark:bg-dark-bg/20 p-8 rounded-[3rem] border-2 border-dashed border-gray-200 dark:border-dark-border flex flex-col min-h-[350px] shadow-inner">
             <h3 className="text-xs font-black text-gray-900 dark:text-gray-100 mb-6 flex items-center space-x-2.5 uppercase tracking-widest"><PackageCheck className="w-4 h-4 text-brand-teal" /><span>待提交 ({requestBasket.length})</span></h3>
             <div className="flex-1 space-y-2 mb-10 overflow-y-auto max-h-[300px] pr-1 custom-scrollbar">
               {requestBasket.map((bi, idx) => (
                 <div key={idx} className={`p-4 rounded-xl border-2 flex items-center justify-between shadow-sm animate-in slide-in-from-right duration-300 ${bi.isNonStock ? 'bg-brand-teal/5 border-brand-teal/20' : 'bg-white dark:bg-dark-card border-gray-100 dark:border-dark-border'}`}>
-                  <div>
-                    <span className="text-xs font-black text-gray-700 dark:text-gray-300">{bi.name} x{bi.qty}</span>
-                    {bi.isNonStock && <p className="text-[8px] font-black text-brand-teal uppercase tracking-tighter mt-0.5">非庫存</p>}
-                  </div>
+                  <div><span className="text-xs font-black text-gray-700 dark:text-gray-300">{bi.name} x{bi.qty}</span>{bi.isNonStock && <p className="text-[8px] font-black text-brand-teal uppercase tracking-tighter mt-0.5">非庫存</p>}</div>
                   <button onClick={() => removeFromRequestBasket(idx)} className="text-gray-300 hover:text-red-500 transition-all p-1"><Trash2 className="w-4 h-4" /></button>
                 </div>
               ))}
@@ -651,47 +620,15 @@ const Applications: React.FC<ApplicationsProps> = ({
 
       <div className="bg-white dark:bg-dark-card p-8 rounded-[3rem] border-2 dark:border-dark-border shadow-2xl relative">
         <div className="flex flex-col md:flex-row md:items-center justify-between mb-8 gap-6">
-          <h2 className="text-lg font-black text-gray-900 dark:text-gray-100 flex items-center space-x-3 tracking-tight">
-            <Truck className="w-6 h-6 text-brand-teal" />
-            <span>進度與紀錄追蹤</span>
-          </h2>
-          
+          <h2 className="text-lg font-black text-gray-900 dark:text-gray-100 flex items-center space-x-3 tracking-tight"><Truck className="w-6 h-6 text-brand-teal" /><span>進度與紀錄追蹤</span></h2>
           <div className="flex flex-wrap items-center gap-4">
-             {isMain && (
-               <div className="min-w-[200px]">
-                 <CustomSelect 
-                    placeholder="篩選分校"
-                    options={[{ value: 'All', label: '所有分校紀錄' }, ...branches.map(b => ({ value: b.id, label: b.name }))]}
-                    value={selectedBranchFilter}
-                    onChange={setSelectedBranchFilter}
-                 />
-               </div>
-             )}
-
+             {isMain && (<div className="min-w-[200px]"><CustomSelect placeholder="篩選分校" options={[{ value: 'All', label: '所有分校紀錄' }, ...branches.map(b => ({ value: b.id, label: b.name }))]} value={selectedBranchFilter} onChange={setSelectedBranchFilter} /></div>)}
              <div className="flex items-center bg-gray-100 dark:bg-dark-bg p-1.5 rounded-2xl">
-                <button 
-                  onClick={() => setActiveHistoryStatus('ongoing')} 
-                  className={`px-5 py-2.5 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all ${activeHistoryStatus === 'ongoing' ? 'bg-white dark:bg-dark-card text-brand-blue shadow-md' : 'text-gray-400'}`}
-                >
-                  正在處理
-                </button>
-                <button 
-                  onClick={() => setActiveHistoryStatus('pending_shipment')} 
-                  className={`px-5 py-2.5 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all ${activeHistoryStatus === 'pending_shipment' ? 'bg-white dark:bg-dark-card text-brand-yellow shadow-md' : 'text-gray-400'}`}
-                >
-                  待發貨
-                </button>
-                <button 
-                  onClick={() => setActiveHistoryStatus('completed')} 
-                  className={`px-5 py-2.5 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all ${activeHistoryStatus === 'completed' ? 'bg-white dark:bg-dark-card text-brand-teal shadow-md' : 'text-gray-400'}`}
-                >
-                  已完成
-                </button>
+                <button onClick={() => setActiveHistoryStatus('ongoing')} className={`px-5 py-2.5 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all ${activeHistoryStatus === 'ongoing' ? 'bg-white dark:bg-dark-card text-brand-blue shadow-md' : 'text-gray-400'}`}>正在處理</button>
+                <button onClick={() => setActiveHistoryStatus('pending_shipment')} className={`px-5 py-2.5 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all ${activeHistoryStatus === 'pending_shipment' ? 'bg-white dark:bg-dark-card text-brand-yellow shadow-md' : 'text-gray-400'}`}>待發貨</button>
+                <button onClick={() => setActiveHistoryStatus('completed')} className={`px-5 py-2.5 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all ${activeHistoryStatus === 'completed' ? 'bg-white dark:bg-dark-card text-brand-teal shadow-md' : 'text-gray-400'}`}>已完成</button>
              </div>
-             
-             {isMain && (
-               <button onClick={handleExportCSV} className="h-[48px] px-6 bg-gray-900 dark:bg-gray-100 dark:text-gray-900 text-white rounded-xl text-xs font-black hover:bg-brand-teal hover:text-white transition-all flex items-center justify-center shadow-lg active:scale-95"><Download className="w-4 h-4 mr-2" /><span>匯出</span></button>
-             )}
+             {isMain && (<button onClick={handleExportCSV} className="h-[48px] px-6 bg-gray-900 dark:bg-gray-100 dark:text-gray-900 text-white rounded-xl text-xs font-black hover:bg-brand-teal hover:text-white transition-all flex items-center justify-center shadow-lg active:scale-95"><Download className="w-4 h-4 mr-2" /><span>匯出</span></button>)}
           </div>
         </div>
 
@@ -699,98 +636,32 @@ const Applications: React.FC<ApplicationsProps> = ({
           {displayApps.map(app => (
             <div key={app.id} className="border-2 border-gray-100 dark:border-dark-border rounded-[2rem] p-5 hover:bg-gray-50/50 dark:hover:bg-dark-bg/20 transition-all animate-in slide-in-from-bottom-2">
               <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-5 pb-5 border-b-2 dark:border-dark-border">
-                <div className="flex flex-wrap items-center gap-2.5">
-                  <span className={`px-3 py-1 rounded-full text-[9px] font-black uppercase tracking-[0.15em] ${getStatusStyle(app.status)}`}>
-                    {getStatusLabel(app.status)}
-                  </span>
-                  <span className="text-xs font-black text-gray-400 dark:text-gray-500 tracking-widest uppercase">#{app.id}</span>
-                  {app.referenceId && (
-                    <span className="flex items-center gap-1.5 px-2.5 py-1 bg-gray-50 dark:bg-dark-bg border dark:border-dark-border rounded-lg text-[9px] font-black text-brand-blue uppercase tracking-wider animate-in zoom-in">
-                      <Hash className="w-2.5 h-2.5" />
-                      參考單號: {app.referenceId}
-                    </span>
-                  )}
-                  <span className="text-sm font-black text-gray-600 dark:text-gray-400 ml-1">{branches.find(b => b.id === app.fromBranchId)?.name}</span>
-                </div>
+                <div className="flex flex-wrap items-center gap-2.5"><span className={`px-3 py-1 rounded-full text-[9px] font-black uppercase tracking-[0.15em] ${getStatusStyle(app.status)}`}>{getStatusLabel(app.status)}</span><span className="text-xs font-black text-gray-400 dark:text-gray-500 tracking-widest uppercase">#{app.id}</span>{app.referenceId && (<span className="flex items-center gap-1.5 px-2.5 py-1 bg-gray-50 dark:bg-dark-bg border dark:border-dark-border rounded-lg text-[9px] font-black text-brand-blue uppercase tracking-wider animate-in zoom-in"><Hash className="w-2.5 h-2.5" />參考單號: {app.referenceId}</span>)}<span className="text-sm font-black text-gray-600 dark:text-gray-400 ml-1">{branches.find(b => b.id === app.fromBranchId)?.name}</span></div>
                 <div className="flex items-center space-x-2">
-                  {isMaster && app.status === 'Pending' && (
-                    <button onClick={() => handleEditItems(app.id)} className="p-2 text-gray-400 hover:text-brand-blue transition-all" title="追加項目">
-                      <Edit3 className="w-4 h-4" />
+                  {/* Master 退回功能 */}
+                  {isMaster && app.status !== 'Pending' && (
+                    /* Fix: Changed handleRevertStatus to handleRollbackStatus to match defined function name */
+                    <button onClick={() => handleRollbackStatus(app)} className="p-2 text-gray-300 hover:text-brand-yellow transition-all hover:rotate-[-45deg]" title="退回到上一個階段">
+                      <RotateCcw className="w-4 h-4" />
                     </button>
                   )}
-                  {isMaster && (
-                    <button onClick={() => handleDeleteApplication(app.id)} className="p-2 text-gray-300 hover:text-red-500 transition-colors"><Trash2 className="w-4 h-4" /></button>
-                  )}
+                  {isMaster && app.status === 'Pending' && (<button onClick={() => handleEditItems(app.id)} className="p-2 text-gray-400 hover:text-brand-blue transition-all" title="追加項目"><Edit3 className="w-4 h-4" /></button>)}
+                  {isMaster && (<button onClick={() => handleDeleteApplication(app.id)} className="p-2 text-gray-300 hover:text-red-500 transition-colors"><Trash2 className="w-4 h-4" /></button>)}
                   {isMain && app.status === 'Pending' && (
-                    <div className="flex items-center gap-2">
-                      <input 
-                        type="text" 
-                        placeholder="參考單號" 
-                        className={`px-3 py-2 bg-white dark:bg-dark-bg border-2 rounded-lg text-xs font-black outline-none w-28 shadow-inner transition-colors ${!refInput[app.id]?.trim() ? 'border-brand-pink/30 focus:border-brand-pink' : 'border-gray-100 dark:border-dark-border focus:border-brand-blue'}`} 
-                        value={refInput[app.id] || ''} 
-                        onChange={(e) => setRefInput({...refInput, [app.id]: e.target.value})} 
-                      />
-                      <button 
-                        onClick={() => handleProcessConfirmation(app.id)} 
-                        className="px-4 py-2 bg-gray-900 dark:bg-gray-100 dark:text-gray-900 text-white rounded-lg text-xs font-black hover:bg-brand-blue hover:text-white transition-all shadow-md active:scale-95"
-                      >
-                        核准
-                      </button>
-                    </div>
+                    <div className="flex items-center gap-2"><input type="text" placeholder="參考單號" className={`px-3 py-2 bg-white dark:bg-dark-bg border-2 rounded-lg text-xs font-black outline-none w-28 shadow-inner transition-colors ${!refInput[app.id]?.trim() ? 'border-brand-pink/30 focus:border-brand-pink' : 'border-gray-100 dark:border-dark-border focus:border-brand-blue'}`} value={refInput[app.id] || ''} onChange={(e) => setRefInput({...refInput, [app.id]: e.target.value})} /><button onClick={() => handleProcessConfirmation(app.id)} className="px-4 py-2 bg-gray-900 dark:bg-gray-100 dark:text-gray-900 text-white rounded-lg text-xs font-black hover:bg-brand-blue hover:text-white transition-all shadow-md active:scale-95">核准</button></div>
                   )}
-                  {isMain && app.status === 'Pending Payment' && (
-                    <button 
-                      onClick={() => handleMarkAsPaid(app.id)} 
-                      className="px-5 py-2 bg-brand-pink text-white rounded-lg text-xs font-black focus:ring-4 focus:ring-brand-pink/10 outline-none shadow-md active:scale-95 transition-all flex items-center space-x-2"
-                    >
-                      <CreditCard className="w-3.5 h-3.5" />
-                      <span>確認已付款</span>
-                    </button>
-                  )}
-                  {isMain && app.status === 'Partially Confirmed' && (
-                    <button onClick={() => handleShip(app.id)} className="px-5 py-2 bg-brand-teal text-white rounded-lg text-xs font-black hover:opacity-90 shadow-md active:scale-95 transition-all flex items-center space-x-2"><Send className="w-3.5 h-3.5" /><span>確認發貨</span></button>
-                  )}
+                  {isMain && app.status === 'Pending Payment' && (<button onClick={() => handleMarkAsPaid(app.id)} className="px-5 py-2 bg-brand-pink text-white rounded-lg text-xs font-black focus:ring-4 focus:ring-brand-pink/10 outline-none shadow-md active:scale-95 transition-all flex items-center space-x-2"><CreditCard className="w-3.5 h-3.5" /><span>確認已付款</span></button>)}
+                  {isMain && app.status === 'Partially Confirmed' && (<button onClick={() => handleShip(app.id)} className="px-5 py-2 bg-brand-teal text-white rounded-lg text-xs font-black hover:opacity-90 shadow-md active:scale-95 transition-all flex items-center space-x-2"><Send className="w-3.5 h-3.5" /><span>確認發貨</span></button>)}
                 </div>
               </div>
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
                 {app.items.map((item, idx) => (
                   <div key={idx} className={`p-4 rounded-xl border-2 flex items-center justify-between shadow-sm group transition-all ${item.isNonStock ? 'bg-brand-teal/5 border-brand-teal/10' : 'bg-white dark:bg-dark-bg border-gray-50 dark:border-dark-border hover:border-brand-blue/30'}`}>
-                    <div className="flex flex-col min-w-0">
-                      <span className="text-xs font-bold text-gray-700 dark:text-gray-300 truncate">{item.isNonStock ? item.customName : (items.find(i => i.id === item.itemId)?.name)}</span>
-                      <p className="text-[8px] font-black uppercase mt-0.5 tracking-tighter">
-                        <span className={item.isNonStock ? "text-brand-teal" : "text-gray-400"}>
-                          {item.isNonStock ? "非庫存 • " : ""}申請數量: {item.requestedQty}
-                        </span>
-                      </p>
-                    </div>
-                    <span className="text-lg font-black text-brand-blue shrink-0 tabular-nums ml-2">
-                      {isMain && app.status === 'Pending' ? (
-                        <input 
-                          type="number" 
-                          className="w-14 p-1 bg-gray-50 dark:bg-dark-card border-2 border-brand-blue rounded-lg text-center text-sm font-black focus:ring-4 focus:ring-brand-blue/10 outline-none" 
-                          max={item.requestedQty} 
-                          min={0} 
-                          value={confirmQty[app.id]?.[item.itemId] ?? 0} 
-                          onFocus={(e) => e.target.select()} 
-                          onChange={(e) => setConfirmQty(prev => ({ ...prev, [app.id]: { ...(prev[app.id] || {}), [item.itemId]: Math.min(item.requestedQty, parseInt(e.target.value) || 0) } }))} 
-                        />
-                      ) : (item.confirmedQty || item.requestedQty)}
-                    </span>
+                    <div className="flex flex-col min-w-0"><span className="text-xs font-bold text-gray-700 dark:text-gray-300 truncate">{item.isNonStock ? item.customName : (items.find(i => i.id === item.itemId)?.name)}</span><p className="text-[8px] font-black uppercase mt-0.5 tracking-tighter"><span className={item.isNonStock ? "text-brand-teal" : "text-gray-400"}>{item.isNonStock ? "非庫存 • " : ""}申請數量: {item.requestedQty}</span></p></div>
+                    <span className="text-lg font-black text-brand-blue shrink-0 tabular-nums ml-2">{isMain && app.status === 'Pending' ? (<input type="number" className="w-14 p-1 bg-gray-50 dark:bg-dark-card border-2 border-brand-blue rounded-lg text-center text-sm font-black focus:ring-4 focus:ring-brand-blue/10 outline-none" max={item.requestedQty} min={0} value={confirmQty[app.id]?.[item.itemId] ?? 0} onFocus={(e) => e.target.select()} onChange={(e) => setConfirmQty(prev => ({ ...prev, [app.id]: { ...(prev[app.id] || {}), [item.itemId]: Math.min(item.requestedQty, parseInt(e.target.value) || 0) } }))} />) : (item.confirmedQty || item.requestedQty)}</span>
                   </div>
                 ))}
               </div>
             </div>
           ))}
-          {displayApps.length === 0 && (
-            <div className="py-24 text-center border-2 border-dashed border-gray-100 dark:border-dark-border rounded-[2.8rem] flex flex-col items-center justify-center text-gray-300">
-               <Package className="w-12 h-12 mb-3 opacity-20" />
-               <p className="italic font-black text-sm uppercase tracking-widest">目前該分類下暫無紀錄</p>
-            </div>
-          )}
-        </div>
-      </div>
-    </div>
-  );
-};
-
-export default Applications;
+          {displayApps.length === 0 && <div className="py-24
