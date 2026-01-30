@@ -1,4 +1,3 @@
-
 import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { 
   GraduationCap, 
@@ -254,8 +253,7 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
           examDate: examDate
         }));
 
-        // 使用 'Shipped' 作為「已考試」狀態的標記
-        const { error } = await supabase.from('applications').update({ 
+        const { error = null } = await supabase.from('applications').update({ 
           status: 'Shipped',
           items: updatedItems 
         }).eq('id', appId);
@@ -270,11 +268,17 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
   };
 
   const handleDeleteApp = (appId: string) => {
-    if (!isMaster) return;
+    const app = applications.find(a => a.id === appId);
+    if (!app) return;
+
+    // 更新權限：Master 或 該分校自己且狀態為 Pending
+    const canDelete = isMaster || (!isMain && app.fromBranchId === branch.id && app.status === 'Pending');
+    if (!canDelete) return;
+
     showModal({
       title: "刪除登記紀錄",
-      message: `您確定要永久刪除 TQUK 登記單 #${appId} 嗎？此操作不可撤銷。`,
-      confirmLabel: "徹底刪除",
+      message: isMaster ? `您確定要永久刪除 TQUK 登記單 #${appId} 嗎？此操作不可撤銷。` : `您確定要撤回並刪除此筆待處理的 TQUK 登記申請嗎（單號 #${appId}）？`,
+      confirmLabel: "確認刪除",
       onConfirm: async () => {
         const { error } = await supabase.from('applications').delete().eq('id', appId);
         if (!handleSupabaseError(error, notify)) {
@@ -410,21 +414,17 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
 
   return (
     <div className="space-y-6 animate-in fade-in duration-700">
-      {/* Master 數據工具與考試管理列 */}
+      {/* Master 工具列 */}
       {isMaster && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 animate-in slide-in-from-top-4 duration-500">
           <div className="lg:col-span-5 bg-white dark:bg-dark-card p-6 md:p-8 rounded-[2.5rem] border-2 border-brand-teal/20 shadow-xl flex flex-col space-y-6">
              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                 <div className="flex items-center space-x-3 shrink-0">
-                   <div className="p-2.5 bg-brand-teal/10 rounded-xl text-brand-teal shadow-inner">
-                      <CalendarDays className="w-5 h-5" />
-                   </div>
+                   <div className="p-2.5 bg-brand-teal/10 rounded-xl text-brand-teal shadow-inner"><CalendarDays className="w-5 h-5" /></div>
                    <h3 className="text-sm font-black text-gray-900 dark:text-gray-100 uppercase tracking-widest leading-none">官方考試日期</h3>
                 </div>
                 <div className="flex items-center gap-2 flex-1 sm:max-w-[280px]">
-                  <div className="flex-1 min-w-[160px]">
-                    <CustomDatePicker value={newExamDate} onChange={setNewExamDate} />
-                  </div>
+                  <div className="flex-1 min-w-[160px]"><CustomDatePicker value={newExamDate} onChange={setNewExamDate} /></div>
                   <button onClick={handleAddExamDate} disabled={isSyncingExamDates || !newExamDate} className="p-3.5 bg-brand-teal text-white rounded-xl shadow-lg hover:scale-105 active:scale-95 transition-all disabled:opacity-30 shrink-0"><Plus className="w-5 h-5" /></button>
                 </div>
              </div>
@@ -448,24 +448,36 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
         </div>
       )}
 
-      {/* 新增登記區塊 (分校專用) */}
+      {/* 新增登記區塊 */}
       {!isMain && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
-          <div className="lg:col-span-5 bg-white dark:bg-dark-card p-8 rounded-[2.5rem] border-2 dark:border-dark-border shadow-xl space-y-5">
-            <div className="flex items-center space-x-4 mb-2"><div className="p-3 bg-brand-pink/10 rounded-2xl text-brand-pink shadow-inner"><GraduationCap className="w-6 h-6" /></div><h2 className="text-lg font-black text-gray-900 dark:text-gray-100 leading-none">學員課程登記表</h2></div>
+          <div className={`lg:col-span-5 bg-white dark:bg-dark-card p-8 rounded-[2.5rem] border-2 shadow-xl space-y-5 transition-all dark:border-dark-border`}>
+            <div className="flex items-center space-x-4 mb-2"><div className={`p-3 rounded-2xl bg-brand-pink/10 text-brand-pink`}><GraduationCap className="w-6 h-6" /></div><h2 className="text-lg font-black text-gray-900 dark:text-gray-100 leading-none">學員課程登記表</h2></div>
             <div className="grid grid-cols-2 gap-4">
-              <div className="space-y-1.5"><label className="text-[10px] font-black uppercase text-gray-400 ml-1">英文姓氏</label><input type="text" className="w-full px-4 py-3 bg-gray-50 dark:bg-dark-bg border-2 border-gray-100 dark:border-dark-border rounded-xl text-sm font-bold outline-none focus:border-brand-blue transition-colors" placeholder="CHAN" value={enLastName} onChange={(e) => setEnLastName(e.target.value.toUpperCase())} /></div>
-              <div className="space-y-1.5"><label className="text-[10px] font-black uppercase text-gray-400 ml-1">英文名字</label><input type="text" className="w-full px-4 py-3 bg-gray-50 dark:bg-dark-bg border-2 border-gray-100 dark:border-dark-border rounded-xl text-sm font-bold outline-none focus:border-brand-blue transition-colors" placeholder="TAI MAN" value={enFirstName} onChange={(e) => setEnFirstName(e.target.value.toUpperCase())} /></div>
+              <div className="space-y-1.5"><label className="text-[10px] font-black uppercase text-gray-400 ml-1">英文姓氏</label><input type="text" className="w-full px-4 py-3 bg-gray-50 dark:bg-dark-bg border-2 border-gray-100 dark:border-dark-border rounded-xl text-sm font-bold outline-none focus:border-brand-blue" placeholder="CHAN" value={enLastName} onChange={(e) => setEnLastName(e.target.value.toUpperCase())} /></div>
+              <div className="space-y-1.5"><label className="text-[10px] font-black uppercase text-gray-400 ml-1">英文名字</label><input type="text" className="w-full px-4 py-3 bg-gray-50 dark:bg-dark-bg border-2 border-gray-100 dark:border-dark-border rounded-xl text-sm font-bold outline-none focus:border-brand-blue" placeholder="TAI MAN" value={enFirstName} onChange={(e) => setEnFirstName(e.target.value.toUpperCase())} /></div>
             </div>
-            <div className="space-y-1.5"><label className="text-[10px] font-black uppercase text-gray-400 ml-1">中文姓名</label><input type="text" className="w-full px-4 py-3 bg-gray-50 dark:bg-dark-bg border-2 border-gray-100 dark:border-dark-border rounded-xl text-sm font-bold outline-none focus:border-brand-blue transition-colors" placeholder="陳大文" value={cnName} onChange={(e) => setCnName(e.target.value)} /></div>
+            <div className="space-y-1.5"><label className="text-[10px] font-black uppercase text-gray-400 ml-1">中文姓名</label><input type="text" className="w-full px-4 py-3 bg-gray-50 dark:bg-dark-bg border-2 border-gray-100 dark:border-dark-border rounded-xl text-sm font-bold outline-none focus:border-brand-blue" placeholder="陳大文" value={cnName} onChange={(e) => setCnName(e.target.value)} /></div>
             <CustomDatePicker label="出生日期" value={dob} onChange={setDob} /><CustomSelect label="選擇課程" options={TQUK_COURSES.map(c => ({ value: c, label: c }))} value={selectedCourse} onChange={setSelectedCourse} />
-            <button onClick={addToBasket} className="w-full py-4 bg-brand-pink text-white rounded-2xl font-black text-sm shadow-lg shadow-brand-pink/20 hover:bg-brand-blue transition-all active:scale-95">加入登記清單</button>
+            <div className="flex flex-col gap-2">
+              <button onClick={addToBasket} className={`w-full py-4 text-white rounded-2xl font-black text-sm shadow-lg active:scale-95 transition-all bg-brand-pink shadow-brand-pink/20 hover:bg-brand-blue`}>
+                加入登記清單
+              </button>
+            </div>
           </div>
           <div className="lg:col-span-7 bg-gray-50/50 dark:bg-dark-bg/20 p-8 rounded-[3rem] border-2 border-dashed border-gray-200 dark:border-dark-border flex flex-col min-h-[400px] shadow-inner">
             <h3 className="text-xs font-black text-gray-900 dark:text-gray-100 mb-6 flex items-center space-x-2.5 uppercase tracking-widest"><Layers className="w-4 h-4 text-brand-pink" /><span>待提交列表 ({requestBasket.length})</span></h3>
             <div className="flex-1 space-y-3 mb-10 overflow-y-auto max-h-[400px] custom-scrollbar">
               {requestBasket.map((item, idx) => (
-                <div key={idx} className="bg-white dark:bg-dark-card p-5 rounded-2xl border-2 border-gray-100 dark:border-dark-border flex items-center justify-between shadow-sm group animate-in slide-in-from-right"><div className="flex-1 mr-4"><div className="flex items-center space-x-2"><span className="font-black text-gray-900 dark:text-gray-100">{item.studentName}</span><span className="text-[10px] text-gray-400 uppercase font-bold">{item.enLastName} {item.enFirstName}</span></div><p className="text-[10px] font-black text-brand-pink mt-1">{item.courseName}</p></div><button onClick={() => removeFromBasket(idx)} className="text-gray-300 hover:text-red-500 transition-colors transform hover:scale-110"><Trash2 className="w-5 h-5" /></button></div>
+                <div key={idx} className={`bg-white dark:bg-dark-card p-5 rounded-2xl border-2 flex items-center justify-between shadow-sm group transition-all animate-in slide-in-from-right border-gray-100 dark:border-dark-border`}>
+                  <div className="flex-1 mr-4">
+                    <div className="flex items-center space-x-2"><span className="font-black text-gray-900 dark:text-gray-100">{item.studentName}</span><span className="text-[10px] text-gray-400 uppercase font-bold">{item.enLastName} {item.enFirstName}</span></div>
+                    <p className="text-[10px] font-black text-brand-pink mt-1">{item.courseName}</p>
+                  </div>
+                  <div className="flex items-center space-x-2">
+                    <button onClick={() => removeFromBasket(idx)} className="text-gray-300 hover:text-red-500 transition-colors p-1"><Trash2 className="w-5 h-5" /></button>
+                  </div>
+                </div>
               ))}
               {requestBasket.length === 0 && <div className="h-full flex flex-col items-center justify-center text-gray-300 dark:text-gray-700 opacity-20"><GraduationCap className="w-16 h-16 mb-2" /><p className="font-black italic text-sm">請填寫學員資料</p></div>}
             </div>
@@ -474,7 +486,7 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
         </div>
       )}
 
-      {/* 進度追蹤與智慧篩選 */}
+      {/* 進度追蹤 */}
       <div className="bg-white dark:bg-dark-card p-8 rounded-[3rem] border-2 dark:border-dark-border shadow-2xl">
         <div className="flex flex-col md:flex-row md:items-center justify-between mb-8 gap-6">
           <h2 className="text-lg font-black text-gray-900 dark:text-gray-100 flex items-center space-x-3 tracking-tight leading-none"><CheckCircle className="w-6 h-6 text-brand-teal" /><span>課程登記管理中心</span></h2>
@@ -491,7 +503,6 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
 
         {/* 智慧日期快速篩選條 */}
         <div className="mb-10 p-5 bg-gray-50/50 dark:bg-dark-bg/20 rounded-3xl border-2 border-dashed dark:border-dark-border">
-           <div className="flex flex-col md:flex-row md:items-center justify-between mb-4 px-2 gap-4"><div className="flex items-center space-x-2 text-[10px] font-black text-gray-400 uppercase tracking-widest"><Sparkles className="w-4 h-4 text-brand-teal" /><span>一鍵篩選考試學員 (預計完成日期 ≤ 考試日期)</span></div>{selectedExamDateFilter && (<div className="flex items-center space-x-3 bg-brand-teal/10 px-3 py-1.5 rounded-full border border-brand-teal/20"><div className="flex items-center space-x-2 text-[10px] font-black text-brand-teal uppercase"><AlertCircle className="w-3.5 h-3.5" /><span>顯示 {selectedExamDateFilter} 截止學員</span></div><button onClick={() => setSelectedExamDateFilter(null)} className="text-[10px] font-black text-brand-pink hover:underline flex items-center gap-1"><X className="w-3 h-3" /><span>清除</span></button></div>)}</div>
            <div className="flex items-center gap-3 overflow-x-auto pb-3 custom-scrollbar"><button onClick={() => setSelectedExamDateFilter(null)} className={`px-5 py-2.5 rounded-xl text-[10px] font-black whitespace-nowrap transition-all uppercase tracking-widest border-2 ${!selectedExamDateFilter ? 'bg-gray-900 dark:bg-gray-100 text-white dark:text-gray-900 border-gray-900' : 'bg-white dark:bg-dark-card text-gray-400 border-transparent'}`}>顯示全部</button>{examDates.map(date => (<button key={date} onClick={() => setSelectedExamDateFilter(date)} className={`px-5 py-2.5 rounded-xl text-[10px] font-black whitespace-nowrap transition-all uppercase tracking-widest border-2 flex items-center gap-2 ${selectedExamDateFilter === date ? 'bg-brand-teal text-white shadow-lg shadow-brand-teal/30 border-brand-teal scale-[1.02]' : 'bg-white dark:bg-dark-card text-gray-500 border-transparent hover:text-brand-teal'}`}><CalendarCheck className="w-4 h-4" /><span>{date} 考試</span></button>))}</div>
         </div>
 
@@ -507,8 +518,9 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
                   <span className="text-sm font-black text-gray-600 dark:text-gray-400">{branches.find(b => b.id === app.fromBranchId)?.name}</span>
                 </div>
                 <div className="flex items-center space-x-3">
-                  {isMaster && (
-                    <button onClick={() => handleDeleteApp(app.id)} className="p-2 text-gray-300 hover:text-red-500 transition-colors"><Trash2 className="w-5 h-5" /></button>
+                  {/* 更新權限：Master 或 分校在 Pending 狀態下可以刪除 */}
+                  {(isMaster || (!isMain && app.fromBranchId === branch.id && app.status === 'Pending')) && (
+                    <button onClick={() => handleDeleteApp(app.id)} className="p-2 text-gray-300 hover:text-red-500 transition-colors" title="刪除紀錄"><Trash2 className="w-5 h-5" /></button>
                   )}
                   {isMain && app.status === 'Pending' && (
                     <button onClick={() => handleConfirmApp(app.id)} className="px-6 py-2 bg-brand-blue text-white rounded-xl text-xs font-black shadow-lg hover:bg-brand-teal transition-all active:scale-95">確認登記完成</button>
@@ -526,7 +538,7 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
                 {app.items.map((item, idx) => {
                   const isFilteredMatch = selectedExamDateFilter && item.expectedCompletionDate && parseDateString(item.expectedCompletionDate).getTime() <= parseDateString(selectedExamDateFilter).getTime();
                   return (
-                    <div key={idx} className={`bg-white dark:bg-dark-card p-5 rounded-3xl border-2 shadow-sm flex flex-col transition-all ${isFilteredMatch ? 'border-brand-teal ring-4 ring-brand-teal/10 scale-[1.02]' : 'dark:border-dark-border hover:shadow-md'}`}>
+                    <div key={idx} className={`bg-white dark:bg-dark-card p-5 rounded-3xl border-2 shadow-sm flex flex-col transition-all relative group ${isFilteredMatch ? 'border-brand-teal ring-4 ring-brand-teal/10 scale-[1.02]' : 'dark:border-dark-border hover:shadow-md'}`}>
                       <div className="flex items-center justify-between mb-2"><span className="font-black text-gray-900 dark:text-gray-100 text-base leading-tight">{item.studentName}</span><span className="text-[9px] text-brand-pink font-black uppercase tracking-tighter shrink-0 ml-2">TQUK</span></div>
                       <div className="space-y-2 mt-2 pt-2 border-t dark:border-dark-border/50">
                          <div className="flex items-center text-[10px] text-gray-500 font-bold"><UserIcon className="w-3.5 h-3.5 mr-2" /><span className="uppercase">{item.enLastName} {item.enFirstName}</span></div>
@@ -535,7 +547,7 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
                       </div>
 
                       {isMain && app.status === 'Pending' && (
-                        <div className="mt-4 pt-4 border-t-2 border-dashed dark:border-dark-border space-y-4 animate-in slide-in-from-top-2">
+                        <div className="mt-4 pt-4 border-t-2 border-dashed dark:border-dark-border space-y-4">
                           <div className="space-y-1">
                              <label className="text-[10px] font-black text-brand-teal uppercase flex items-center mb-1.5 ml-1"><CalendarCheck className="w-3.5 h-3.5 mr-1.5" /> 預計完成日期</label>
                              <div className="flex items-center gap-1.5"><div className="flex-1"><CustomDatePicker value={mainInputs[app.id]?.[idx]?.date || ''} onChange={(val) => setMainInputs(prev => ({...prev, [app.id]: {...(prev[app.id]||{}), [idx]: {...(prev[app.id]?.[idx]||{cn:''}), date: val}}}))} /></div>{examDates.length > 0 && (<div className="relative group"><button type="button" className="p-2.5 bg-gray-100 dark:bg-dark-bg text-gray-400 rounded-xl hover:bg-brand-teal hover:text-white transition-all"><Layers className="w-4 h-4" /></button><div className="absolute right-0 top-full mt-2 w-40 bg-white dark:bg-dark-card border dark:border-dark-border rounded-2xl shadow-2xl opacity-0 invisible group-hover:opacity-100 group-hover:visible transition-all z-[60] p-2 space-y-1"><p className="text-[8px] font-black text-gray-400 uppercase text-center mb-1">官方日期</p>{examDates.map(ed => (<button key={ed} type="button" onClick={() => setMainInputs(prev => ({...prev, [app.id]: {...(prev[app.id]||{}), [idx]: {...(prev[app.id]?.[idx]||{cn:''}), date: ed}}}))} className="w-full text-left px-3 py-1.5 rounded-lg text-[10px] font-bold hover:bg-brand-teal/10 hover:text-brand-teal transition-all">{ed}</button>))}</div></div>)}</div>

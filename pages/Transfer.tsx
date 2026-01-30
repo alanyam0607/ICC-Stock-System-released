@@ -1,4 +1,3 @@
-
 import React, { useState, useMemo } from 'react';
 import { 
   PackagePlus, 
@@ -79,63 +78,95 @@ const Transfer: React.FC<TransferProps> = ({ stocks, setStocks, branch, notify, 
   };
 
   const processBatchSubmit = () => {
-    const targetName = BRANCHES.find(b => b.id === targetBranch)?.name || '目的地';
-    const sourceName = BRANCHES.find(b => b.id === sourceBranch)?.name || '來源分校';
+    const targetName = branches.find(b => b.id === targetBranch)?.name || '目的地';
+    const sourceName = branches.find(b => b.id === sourceBranch)?.name || '來源分校';
 
     setStocks(prev => {
       let next = [...prev];
+
       batchItems.forEach(bi => {
-        // 輔助函數：確保 stock 存在，若不存在則初始化一筆 0
-        const ensureStock = (bId: string, iId: string) => {
-          if (!next.find(s => s.branchId === bId && s.itemId === iId)) {
-            next.push({ branchId: bId, itemId: iId, quantity: 0, minThreshold: 10, isThresholdEnabled: true });
-          }
+        // 輔助函數：確保並獲取最新的庫存 index，若無則新增一筆
+        const ensureAndGetIdx = (bId: string, iId: string) => {
+          const idx = next.findIndex(s => s.branchId === bId && s.itemId === iId);
+          if (idx !== -1) return idx;
+          const newStock = { branchId: bId, itemId: iId, quantity: 0, minThreshold: 10, isThresholdEnabled: true };
+          next.push(newStock);
+          return next.length - 1;
         };
 
         if (mode === 'restock') {
           const actualTargetId = bi.restockTo || branch.id;
           const actualTargetName = branches.find(b => b.id === actualTargetId)?.name || '指定校區';
-          ensureStock(actualTargetId, bi.itemId);
-          next = next.map(s => (s.branchId === actualTargetId && s.itemId === bi.itemId) ? { ...s, quantity: s.quantity + bi.qty } : s);
-          recordMovement({ branchId: actualTargetId, itemId: bi.itemId, type: 'Restock', change: bi.qty, resultQty: next.find(s => s.branchId === actualTargetId && s.itemId === bi.itemId)?.quantity || 0, note: `批量進貨入庫 (${actualTargetName})` });
+          const idx = ensureAndGetIdx(actualTargetId, bi.itemId);
+          
+          next[idx] = { ...next[idx], quantity: next[idx].quantity + bi.qty };
+          
+          recordMovement({ 
+            branchId: actualTargetId, itemId: bi.itemId, type: 'Restock', 
+            change: bi.qty, resultQty: next[idx].quantity, 
+            note: `批量進貨入庫 (${actualTargetName})` 
+          });
         } 
         else if (mode === 'pickup') {
-          ensureStock(warehouseId, bi.itemId);
-          ensureStock('main', bi.itemId);
-          next = next.map(s => {
-            if (s.branchId === warehouseId && s.itemId === bi.itemId) return { ...s, quantity: s.quantity - bi.qty };
-            if (s.branchId === 'main' && s.itemId === bi.itemId) return { ...s, quantity: s.quantity + bi.qty };
-            return s;
+          const whIdx = ensureAndGetIdx(warehouseId, bi.itemId);
+          const mainIdx = ensureAndGetIdx('main', bi.itemId);
+
+          next[whIdx] = { ...next[whIdx], quantity: next[whIdx].quantity - bi.qty };
+          next[mainIdx] = { ...next[mainIdx], quantity: next[mainIdx].quantity + bi.qty };
+
+          recordMovement({ 
+            branchId: warehouseId, itemId: bi.itemId, type: 'Transfer Out', 
+            change: -bi.qty, resultQty: next[whIdx].quantity, 
+            note: `總校向中央倉庫取貨 (自:${warehouseName})` 
           });
-          recordMovement({ branchId: warehouseId, itemId: bi.itemId, type: 'Transfer Out', change: -bi.qty, resultQty: next.find(s => s.branchId === warehouseId && s.itemId === bi.itemId)?.quantity || 0, note: `總校向中央倉庫取貨 (自:${warehouseName})` });
-          recordMovement({ branchId: 'main', itemId: bi.itemId, type: 'Transfer In', change: bi.qty, resultQty: next.find(s => s.branchId === 'main' && s.itemId === bi.itemId)?.quantity || 0, note: `${warehouseName}發貨入庫 (入:總校)` });
+          recordMovement({ 
+            branchId: 'main', itemId: bi.itemId, type: 'Transfer In', 
+            change: bi.qty, resultQty: next[mainIdx].quantity, 
+            note: `${warehouseName}發貨入庫 (入:總校)` 
+          });
         }
         else if (mode === 'return') {
-          ensureStock(sourceBranch, bi.itemId);
-          ensureStock('main', bi.itemId);
-          next = next.map(s => {
-            if (s.branchId === sourceBranch && s.itemId === bi.itemId) return { ...s, quantity: s.quantity - bi.qty };
-            if (s.branchId === 'main' && s.itemId === bi.itemId) return { ...s, quantity: s.quantity + bi.qty };
-            return s;
+          const srcIdx = ensureAndGetIdx(sourceBranch, bi.itemId);
+          const mainIdx = ensureAndGetIdx('main', bi.itemId);
+
+          next[srcIdx] = { ...next[srcIdx], quantity: next[srcIdx].quantity - bi.qty };
+          next[mainIdx] = { ...next[mainIdx], quantity: next[mainIdx].quantity + bi.qty };
+
+          recordMovement({ 
+            branchId: sourceBranch, itemId: bi.itemId, type: 'Transfer Out', 
+            change: -bi.qty, resultQty: next[srcIdx].quantity, 
+            note: `分校物資退回 (至:總校)` 
           });
-          recordMovement({ branchId: sourceBranch, itemId: bi.itemId, type: 'Transfer Out', change: -bi.qty, resultQty: next.find(s => s.branchId === sourceBranch && s.itemId === bi.itemId)?.quantity || 0, note: `分校物資退回 (至:總校)` });
-          recordMovement({ branchId: 'main', itemId: bi.itemId, type: 'Transfer In', change: bi.qty, resultQty: next.find(s => s.branchId === 'main' && s.itemId === bi.itemId)?.quantity || 0, note: `接收分校退回 (自:${sourceName})` });
+          recordMovement({ 
+            branchId: 'main', itemId: bi.itemId, type: 'Transfer In', 
+            change: bi.qty, resultQty: next[mainIdx].quantity, 
+            note: `接收分校退回 (自:${sourceName})` 
+          });
         }
         else {
-          ensureStock(branch.id, bi.itemId);
-          ensureStock(targetBranch, bi.itemId);
-          next = next.map(s => {
-            if (s.branchId === branch.id && s.itemId === bi.itemId) return { ...s, quantity: s.quantity - bi.qty };
-            if (s.branchId === targetBranch && s.itemId === bi.itemId) return { ...s, quantity: s.quantity + bi.qty };
-            return s;
+          // 一般調配 (Transfer)
+          const srcIdx = ensureAndGetIdx(branch.id, bi.itemId);
+          const tarIdx = ensureAndGetIdx(targetBranch, bi.itemId);
+
+          next[srcIdx] = { ...next[srcIdx], quantity: next[srcIdx].quantity - bi.qty };
+          next[tarIdx] = { ...next[tarIdx], quantity: next[tarIdx].quantity + bi.qty };
+
+          recordMovement({ 
+            branchId: branch.id, itemId: bi.itemId, type: 'Transfer Out', 
+            change: -bi.qty, resultQty: next[srcIdx].quantity, 
+            note: `調配至 ${targetName}` 
           });
-          recordMovement({ branchId: branch.id, itemId: bi.itemId, type: 'Transfer Out', change: -bi.qty, resultQty: next.find(s => s.branchId === branch.id && s.itemId === bi.itemId)?.quantity || 0, note: `調配至 ${targetName}` });
-          recordMovement({ branchId: targetBranch, itemId: bi.itemId, type: 'Transfer In', change: bi.qty, resultQty: next.find(s => s.branchId === targetBranch && s.itemId === bi.itemId)?.quantity || 0, note: `來自 ${branch.name} 調配` });
+          recordMovement({ 
+            branchId: targetBranch, itemId: bi.itemId, type: 'Transfer In', 
+            change: bi.qty, resultQty: next[tarIdx].quantity, 
+            note: `來自 ${branch.name} 調配` 
+          });
         }
       });
       return next;
     });
-    notify("提交成功", "success");
+
+    notify("批次操作已執行並同步", "success");
     setBatchItems([]); 
     setTargetBranch('');
     setSourceBranch('');

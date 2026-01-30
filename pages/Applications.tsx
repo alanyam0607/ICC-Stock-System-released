@@ -25,7 +25,8 @@ import {
   Hash,
   BarChart3,
   ChevronUp,
-  RotateCcw
+  RotateCcw,
+  Save
 } from 'lucide-react';
 import { 
   BarChart, 
@@ -63,7 +64,7 @@ interface ApplicationsProps {
   recordMovement: (m: Omit<StockMovement, 'id' | 'date' | 'operator'>) => void;
 }
 
-// X 軸自定義渲染：實現兩行顯示
+// X 軸自定義渲染
 const CustomAxisTick = (props: any) => {
   const { x, y, payload } = props;
   const isDark = document.documentElement.classList.contains('dark');
@@ -194,13 +195,7 @@ const Applications: React.FC<ApplicationsProps> = ({
       if (!selectedNonStockItem || nonStockQty <= 0) return;
       const itemTemplate = items.find(i => i.id === selectedNonStockItem);
       if (!itemTemplate) return;
-      
-      setRequestBasket(prev => [...prev, { 
-        itemId: itemTemplate.id, 
-        name: itemTemplate.name, 
-        qty: nonStockQty, 
-        isNonStock: true 
-      }]);
+      setRequestBasket(prev => [...prev, { itemId: itemTemplate.id, name: itemTemplate.name, qty: nonStockQty, isNonStock: true }]);
       notify(`加入非庫存項目：${itemTemplate.name}`, "info");
       setNonStockQty(1);
     } else {
@@ -251,12 +246,12 @@ const Applications: React.FC<ApplicationsProps> = ({
     });
   };
 
-  const handleEditItems = (appId: string) => {
+  const handleAddNonStockItems = (appId: string) => {
     const app = applications.find(a => a.id === appId);
     if (!app || !isMaster) return;
     showModal({
-      title: `追加/修改申請內容 #${appId}`,
-      message: "您可以為此申請單追加非監管項目（從已定義名單中選擇）：",
+      title: `追加非監管項目 #${appId}`,
+      message: "您可以為此申請單追加非監管項目：",
       fields: [
         { id: 'itemId', label: '選擇非監管項目', type: 'select', options: nonStockTemplateItems.map(i => ({ value: i.id, label: i.name })), placeholder: '選擇項目...' },
         { id: 'itemQty', label: '追加數量', type: 'number', placeholder: '10' }
@@ -281,10 +276,16 @@ const Applications: React.FC<ApplicationsProps> = ({
   };
 
   const handleDeleteApplication = (appId: string) => {
-    if (!isMaster) return;
+    const app = applications.find(a => a.id === appId);
+    if (!app) return;
+
+    // 開放權限：Master 或 該分校自己且狀態為 Pending
+    const canDelete = isMaster || (!isMain && app.fromBranchId === branch.id && app.status === 'Pending');
+    if (!canDelete) return;
+
     showModal({
       title: "刪除紀錄確認",
-      message: `您確定要永久移除單號 #${appId} 的歷史紀錄嗎？`,
+      message: isMaster ? `您確定要永久移除單號 #${appId} 的歷史紀錄嗎？` : `您確定要撤回並刪除此筆待核准的申請嗎（單號 #${appId}）？`,
       confirmLabel: "確認刪除",
       onConfirm: async () => {
         const { error } = await supabase.from('applications').delete().eq('id', appId);
@@ -356,24 +357,37 @@ const Applications: React.FC<ApplicationsProps> = ({
     const { error } = await supabase.from('applications').update({ status: 'Shipped', shippedAt }).eq('id', app.id);
     if (!handleSupabaseError(error, notify)) {
       setStocks(prev => {
-        const next = prev.map(s => {
-          const itemConfig = app.items.find(i => i.itemId === s.itemId && !i.isNonStock);
-          if (itemConfig) {
-            if (s.branchId === app.toBranchId) return { ...s, quantity: s.quantity - itemConfig.confirmedQty };
-            if (s.branchId === app.fromBranchId) return { ...s, quantity: s.quantity + itemConfig.confirmedQty };
-          }
-          return s;
-        });
+        const next = [...prev];
         const fromBranchName = branches.find(b => b.id === app.fromBranchId)?.name || app.fromBranchId;
+
         app.items.forEach(item => {
           if (item.isNonStock) return;
+          const qtyToMove = item.confirmedQty;
+
+          // 1. 扣除總校庫存
+          const toIdx = next.findIndex(s => s.branchId === app.toBranchId && s.itemId === item.itemId);
+          if (toIdx !== -1) {
+            next[toIdx] = { ...next[toIdx], quantity: next[toIdx].quantity - qtyToMove };
+          } else {
+            next.push({ branchId: app.toBranchId, itemId: item.itemId, quantity: -qtyToMove, minThreshold: 10, isThresholdEnabled: true });
+          }
+
+          // 2. 增加分校庫存
+          const fromIdx = next.findIndex(s => s.branchId === app.fromBranchId && s.itemId === item.itemId);
+          if (fromIdx !== -1) {
+            next[fromIdx] = { ...next[fromIdx], quantity: next[fromIdx].quantity + qtyToMove };
+          } else {
+            next.push({ branchId: app.fromBranchId, itemId: item.itemId, quantity: qtyToMove, minThreshold: 10, isThresholdEnabled: true });
+          }
+
+          // 3. 記錄流水帳
           recordMovement({
-            branchId: app.toBranchId, itemId: item.itemId, type: 'Transfer Out', change: -item.confirmedQty,
+            branchId: app.toBranchId, itemId: item.itemId, type: 'Transfer Out', change: -qtyToMove,
             resultQty: next.find(s => s.branchId === app.toBranchId && s.itemId === item.itemId)?.quantity || 0,
             note: `補貨發貨至 ${fromBranchName} (#${app.id})`
           });
           recordMovement({
-            branchId: app.fromBranchId, itemId: item.itemId, type: 'Transfer In', change: item.confirmedQty,
+            branchId: app.fromBranchId, itemId: item.itemId, type: 'Transfer In', change: qtyToMove,
             resultQty: next.find(s => s.branchId === app.fromBranchId && s.itemId === item.itemId)?.quantity || 0,
             note: `收到總校補貨 (#${app.id})`
           });
@@ -448,18 +462,20 @@ const Applications: React.FC<ApplicationsProps> = ({
         if (!handleSupabaseError(error, notify)) {
           if (requiresStockReversal) {
             setStocks(prev => {
-              const next = prev.map(s => {
-                const itemConfig = app.items.find(i => i.itemId === s.itemId && !i.isNonStock);
-                if (itemConfig) {
-                  if (s.branchId === app.toBranchId) return { ...s, quantity: s.quantity + (itemConfig.confirmedQty || 0) };
-                  if (s.branchId === app.fromBranchId) return { ...s, quantity: s.quantity - (itemConfig.confirmedQty || 0) };
-                }
-                return s;
-              });
+              const next = [...prev];
               
               app.items.forEach(item => {
                 if (item.isNonStock) return;
                 const qty = item.confirmedQty || 0;
+
+                // 總校回補
+                const toIdx = next.findIndex(s => s.branchId === app.toBranchId && s.itemId === item.itemId);
+                if (toIdx !== -1) next[toIdx] = { ...next[toIdx], quantity: next[toIdx].quantity + qty };
+
+                // 分校扣除
+                const fromIdx = next.findIndex(s => s.branchId === app.fromBranchId && s.itemId === item.itemId);
+                if (fromIdx !== -1) next[fromIdx] = { ...next[fromIdx], quantity: next[fromIdx].quantity - qty };
+
                 recordMovement({
                   branchId: app.toBranchId, itemId: item.itemId, type: 'Recovery', change: qty,
                   resultQty: next.find(s => s.branchId === app.toBranchId && s.itemId === item.itemId)?.quantity || 0,
@@ -480,6 +496,18 @@ const Applications: React.FC<ApplicationsProps> = ({
         }
       }
     });
+  };
+
+  const getStatusLabel = (status: string) => {
+    switch (status) {
+      case 'Pending': return '待核准';
+      case 'Pending Payment': return '待付款';
+      case 'Partially Confirmed': return '待發貨';
+      case 'Shipped': return '已發貨';
+      case 'Confirmed': return '已接收';
+      case 'Completed': return '已結案';
+      default: return status;
+    }
   };
 
   const handleExportCSV = () => {
@@ -526,16 +554,6 @@ const Applications: React.FC<ApplicationsProps> = ({
     });
   }, [filteredApps, activeHistoryStatus]);
 
-  function getStatusLabel(status: string) {
-    switch (status) {
-      case 'Pending': return '待處理';
-      case 'Pending Payment': return '待付款';
-      case 'Partially Confirmed': return '待發貨';
-      case 'Shipped': return '已發貨';
-      default: return status;
-    }
-  }
-
   const getStatusStyle = (status: string) => {
     switch (status) {
       case 'Pending': return 'bg-brand-blue/10 text-brand-blue';
@@ -575,18 +593,18 @@ const Applications: React.FC<ApplicationsProps> = ({
 
       {!isMain && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
-          <div className="bg-white dark:bg-dark-card p-8 rounded-[2.5rem] border-2 dark:border-dark-border shadow-xl space-y-5">
+          <div className="bg-white dark:bg-dark-card p-8 rounded-[2.5rem] border-2 dark:border-dark-border shadow-xl space-y-5 transition-all">
             <div className="flex items-center space-x-4 mb-2"><div className="p-3 bg-brand-blue/10 rounded-2xl text-brand-blue shadow-inner"><Box className="w-6 h-6" /></div><div><h2 className="text-lg font-black text-gray-900 dark:text-gray-100 leading-none">補貨申請</h2><p className="text-[10px] text-gray-500 dark:text-gray-400 font-black uppercase tracking-widest mt-1.5">向總校提交教材需求</p></div></div>
             <div className="space-y-6">
               <div className="p-5 bg-gray-50 dark:bg-dark-bg/50 rounded-2xl border-2 dark:border-dark-border space-y-4">
                 <p className="text-[10px] font-black uppercase text-gray-400 tracking-widest flex items-center"><Layers className="w-3 h-3 mr-2 text-brand-blue" />標準教材選擇</p>
                 <CustomSelect placeholder="選擇物資項目..." options={appItems.map(i => { const s = stocks.find(st => st.branchId === branch.id && st.itemId === i.id); const qty = s ? s.quantity : 0; return { value: i.id, label: `${i.name} (現存: ${qty})` }; })} value={selectedItem} onChange={setSelectedItem} />
-                <div className="flex items-center gap-3"><input type="number" className="flex-1 px-4 py-3 bg-white dark:bg-dark-bg border-2 border-gray-100 dark:border-dark-border rounded-xl font-black text-sm outline-none" value={qty} onFocus={(e) => e.target.select()} onChange={(e) => setQty(parseInt(e.target.value) || 0)} /><button onClick={() => addToRequestBasket(false)} className="px-6 py-3 bg-gray-900 dark:bg-gray-100 dark:text-gray-900 text-white rounded-xl font-black text-xs hover:bg-brand-blue hover:text-white transition-all">加入清單</button></div>
+                <div className="flex items-center gap-3"><input type="number" className="flex-1 px-4 py-3 bg-white dark:bg-dark-bg border-2 border-gray-100 dark:border-dark-border rounded-xl font-black text-sm outline-none focus:border-brand-blue" value={qty} onFocus={(e) => e.target.select()} onChange={(e) => setQty(parseInt(e.target.value) || 0)} /><button onClick={() => addToRequestBasket(false)} className="px-6 py-3 bg-gray-900 dark:bg-gray-100 dark:text-gray-900 text-white rounded-xl font-black text-xs hover:bg-brand-blue hover:text-white transition-all shadow-md active:scale-95">加入清單</button></div>
               </div>
               <div className="p-5 bg-brand-teal/5 rounded-2xl border-2 border-brand-teal/20 space-y-4">
                 <p className="text-[10px] font-black uppercase text-brand-teal tracking-widest flex items-center"><FileText className="w-3 h-3 mr-2" />非監管項目 (由總校維護)</p>
                 <CustomSelect placeholder="選擇非庫存項目..." options={nonStockTemplateItems.map(i => ({ value: i.id, label: i.name }))} value={selectedNonStockItem} onChange={setSelectedNonStockItem} />
-                <div className="flex items-center gap-3"><input type="number" className="flex-1 px-4 py-3 bg-white dark:bg-dark-bg border-2 border-brand-teal/10 rounded-xl font-black text-sm outline-none" value={nonStockQty} onFocus={(e) => e.target.select()} onChange={(e) => setNonStockQty(parseInt(e.target.value) || 0)} /><button onClick={() => addToRequestBasket(true)} className="px-6 py-3 bg-brand-teal text-white rounded-xl font-black text-xs shadow-md transition-all">追加項目</button></div>
+                <div className="flex items-center gap-3"><input type="number" className="flex-1 px-4 py-3 bg-white dark:bg-dark-bg border-2 border-brand-teal/10 rounded-xl font-black text-sm outline-none focus:border-brand-teal" value={nonStockQty} onFocus={(e) => e.target.select()} onChange={(e) => setNonStockQty(parseInt(e.target.value) || 0)} /><button onClick={() => addToRequestBasket(true)} className="px-6 py-3 bg-brand-teal text-white rounded-xl font-black text-xs shadow-md transition-all">追加項目</button></div>
               </div>
             </div>
           </div>
@@ -594,9 +612,11 @@ const Applications: React.FC<ApplicationsProps> = ({
             <h3 className="text-xs font-black text-gray-900 dark:text-gray-100 mb-6 flex items-center space-x-2.5 uppercase tracking-widest"><PackageCheck className="w-4 h-4 text-brand-teal" /><span>待提交 ({requestBasket.length})</span></h3>
             <div className="flex-1 space-y-2 mb-10 overflow-y-auto max-h-[300px] pr-1 custom-scrollbar">
               {requestBasket.map((bi, idx) => (
-                <div key={idx} className={`p-4 rounded-xl border-2 flex items-center justify-between shadow-sm animate-in slide-in-from-right duration-300 ${bi.isNonStock ? 'bg-brand-teal/5 border-brand-teal/20' : 'bg-white dark:bg-dark-card border-gray-100 dark:border-dark-border'}`}>
+                <div key={idx} className={`p-4 rounded-xl border-2 flex items-center justify-between shadow-sm animate-in slide-in-from-right duration-300 transition-all ${bi.isNonStock ? 'bg-brand-teal/5 border-brand-teal/20' : 'bg-white dark:bg-dark-card border-gray-100 dark:border-dark-border'}`}>
                   <div><span className="text-xs font-black text-gray-700 dark:text-gray-300">{bi.name} x{bi.qty}</span>{bi.isNonStock && <p className="text-[8px] font-black text-brand-teal uppercase tracking-tighter mt-0.5">非庫存</p>}</div>
-                  <button onClick={() => removeFromRequestBasket(idx)} className="text-gray-300 hover:text-red-500 transition-all p-1"><Trash2 className="w-4 h-4" /></button>
+                  <div className="flex items-center space-x-2">
+                    <button onClick={() => removeFromRequestBasket(idx)} className="text-gray-300 hover:text-red-500 transition-all p-1"><Trash2 className="w-4 h-4" /></button>
+                  </div>
                 </div>
               ))}
               {requestBasket.length === 0 && <div className="h-full flex flex-col items-center justify-center text-gray-300 dark:text-gray-700 opacity-20"><ShoppingCart className="w-12 h-12 mb-2" /><p className="font-black italic text-sm">清單目前為空</p></div>}
@@ -631,12 +651,20 @@ const Applications: React.FC<ApplicationsProps> = ({
                       <RotateCcw className="w-4 h-4" />
                     </button>
                   )}
-                  {isMaster && app.status === 'Pending' && (<button onClick={() => handleEditItems(app.id)} className="p-2 text-gray-400 hover:text-brand-blue transition-all" title="追加項目"><Edit3 className="w-4 h-4" /></button>)}
-                  {isMaster && (<button onClick={() => handleDeleteApplication(app.id)} className="p-2 text-gray-300 hover:text-red-500 transition-colors"><Trash2 className="w-4 h-4" /></button>)}
+                  {isMaster && app.status === 'Pending' && (
+                    <button onClick={() => handleAddNonStockItems(app.id)} className="p-2 text-gray-400 hover:text-brand-teal transition-all" title="追加非監管項目">
+                      <Plus className="w-4 h-4" />
+                    </button>
+                  )}
+                  {(isMaster || (!isMain && app.fromBranchId === branch.id && app.status === 'Pending')) && (
+                    <button onClick={() => handleDeleteApplication(app.id)} className="p-2 text-gray-300 hover:text-red-500 transition-colors" title="刪除紀錄">
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  )}
                   {isMain && app.status === 'Pending' && (
                     <div className="flex items-center gap-2"><input type="text" placeholder="參考單號" className={`px-3 py-2 bg-white dark:bg-dark-bg border-2 rounded-lg text-xs font-black outline-none w-28 shadow-inner transition-colors ${!refInput[app.id]?.trim() ? 'border-brand-pink/30 focus:border-brand-pink' : 'border-gray-100 dark:border-dark-border focus:border-brand-blue'}`} value={refInput[app.id] || ''} onChange={(e) => setRefInput({...refInput, [app.id]: e.target.value})} /><button onClick={() => handleProcessConfirmation(app.id)} className="px-4 py-2 bg-gray-900 dark:bg-gray-100 dark:text-gray-900 text-white rounded-lg text-xs font-black hover:bg-brand-blue hover:text-white transition-all shadow-md active:scale-95">核准</button></div>
                   )}
-                  {isMain && app.status === 'Pending Payment' && (<button onClick={() => handleMarkAsPaid(app.id)} className="px-5 py-2 bg-brand-pink text-white rounded-lg text-xs font-black shadow-md active:scale-95 flex items-center space-x-2"><CreditCard className="w-3.5 h-3.5" /><span>確認已付款</span></button>)}
+                  {isMain && app.status === 'Pending Payment' && (<button onClick={() => handleMarkAsPaid(app.id)} className="px-5 py-2 bg-brand-pink text-white rounded-lg text-xs font-black focus:ring-4 focus:ring-brand-pink/10 outline-none shadow-md active:scale-95 transition-all flex items-center space-x-2"><CreditCard className="w-3.5 h-3.5" /><span>確認已付款</span></button>)}
                   {isMain && app.status === 'Partially Confirmed' && (<button onClick={() => handleShip(app.id)} className="px-5 py-2 bg-brand-teal text-white rounded-lg text-xs font-black hover:opacity-90 shadow-md active:scale-95 transition-all flex items-center space-x-2"><Send className="w-3.5 h-3.5" /><span>確認發貨</span></button>)}
                 </div>
               </div>
