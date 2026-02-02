@@ -1,12 +1,10 @@
-
 import React, { useState, useMemo } from 'react';
 import { 
   History, Search, Download, Calendar, ArrowUpRight, ArrowDownRight, 
   User as UserIcon, Tag, MapPin, ClipboardList, XCircle, Trash2, AlertTriangle,
   Clock, MessageSquare, Hash, Link2
 } from 'lucide-react';
-import { StockMovement, InventoryItem, User, UserRole } from '../types';
-import { BRANCHES } from '../constants';
+import { StockMovement, InventoryItem, User, UserRole, Branch } from '../types';
 import { CustomSelect, CustomDatePicker } from '../components/UI';
 import { supabase, handleSupabaseError } from '../supabase';
 
@@ -17,6 +15,7 @@ interface MovementsProps {
   user: User;
   notify: (msg: string, type?: 'success' | 'error' | 'info') => void;
   showModal: (config: any) => void;
+  branches: Branch[];
 }
 
 const parseDateString = (str: string) => {
@@ -41,7 +40,6 @@ const extractReferenceId = (note?: string) => {
   
   if (match) {
     const refId = match[1] || match[2] || match[3] || match[4];
-    // 移除匹配到的部分，包括括號
     const cleanNote = note.replace(refPattern, '').replace(/\(\s*\)/g, '').trim();
     return { refId: refId.startsWith('#') ? refId.substring(1) : refId, cleanNote };
   }
@@ -49,7 +47,7 @@ const extractReferenceId = (note?: string) => {
   return { refId: null, cleanNote: note };
 };
 
-const Movements: React.FC<MovementsProps> = ({ movements, setMovements, items, user, notify, showModal }) => {
+const Movements: React.FC<MovementsProps> = ({ movements, setMovements, items, user, notify, showModal, branches }) => {
   const [searchTerm, setSearchTerm] = useState('');
   const [typeFilter, setTypeFilter] = useState('All');
   const [startDate, setStartDate] = useState('');
@@ -123,7 +121,7 @@ const Movements: React.FC<MovementsProps> = ({ movements, setMovements, items, u
       const { refId } = extractReferenceId(m.note);
       return [
         m.date, items.find(i => i.id === m.itemId)?.name || "未知", 
-        BRANCHES.find(b => b.id === m.branchId)?.name || "未知", 
+        branches.find(b => b.id === m.branchId)?.name || "未知", 
         refId || "N/A",
         m.type, m.change, m.operator, `"${m.note || ''}"`
       ].join(",");
@@ -185,13 +183,13 @@ const Movements: React.FC<MovementsProps> = ({ movements, setMovements, items, u
             </div>
           </div>
           <CustomSelect label="變動類型" options={[{ value: 'All', label: '全部類型' }, { value: 'Restock', label: '進貨' }, { value: 'Transfer In', label: '轉入' }, { value: 'Transfer Out', label: '轉出' }, { value: 'Sale', label: '銷售' }, { value: 'Stocktake', label: '盤點修正' }]} value={typeFilter} onChange={setTypeFilter} />
-          {user.role === UserRole.MASTER && <CustomSelect label="篩選校區" options={[{ value: 'All', label: '全港校區' }, ...BRANCHES.map(b => ({ value: b.id, label: b.name }))]} value={branchFilter} onChange={setBranchFilter} />}
+          {user.role === UserRole.MASTER && <CustomSelect label="篩選校區" options={[{ value: 'All', label: '全港校區' }, ...branches.map(b => ({ value: b.id, label: b.name }))]} value={branchFilter} onChange={setBranchFilter} />}
           <CustomDatePicker label="起始日期" value={startDate} onChange={setStartDate} />
           <CustomDatePicker label="結束日期" value={endDate} onChange={setEndDate} />
         </div>
       </div>
 
-      {/* Desktop Table View - lg 以上顯示 */}
+      {/* Desktop Table View */}
       <div className="hidden lg:block bg-white dark:bg-dark-card rounded-[3rem] border-2 dark:border-dark-border shadow-2xl overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-left">
@@ -237,7 +235,7 @@ const Movements: React.FC<MovementsProps> = ({ movements, setMovements, items, u
                     </td>
                     {user.role === UserRole.MASTER && (
                       <td className="px-8 py-4 text-[10px] font-black text-gray-400 uppercase tracking-tighter">
-                        {BRANCHES.find(b => b.id === m.branchId)?.name}
+                        {branches.find(b => b.id === m.branchId)?.name}
                       </td>
                     )}
                     <td className="px-8 py-4 text-center">
@@ -263,7 +261,7 @@ const Movements: React.FC<MovementsProps> = ({ movements, setMovements, items, u
         </div>
       </div>
 
-      {/* Mobile Card View - lg 以下顯示 */}
+      {/* Mobile Card View */}
       <div className="lg:hidden space-y-4">
         {filteredMovements.map((m) => {
           const { refId, cleanNote } = extractReferenceId(m.note);
@@ -306,7 +304,7 @@ const Movements: React.FC<MovementsProps> = ({ movements, setMovements, items, u
                   {isMaster && (
                     <div className="flex items-center space-x-1 text-brand-teal mt-2">
                       <MapPin className="w-3 h-3" />
-                      <span className="text-[10px] font-black uppercase tracking-tighter">{BRANCHES.find(b => b.id === m.branchId)?.name}</span>
+                      <span className="text-[10px] font-black uppercase tracking-tighter">{branches.find(b => b.id === m.branchId)?.name}</span>
                     </div>
                   )}
                 </div>

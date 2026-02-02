@@ -30,7 +30,8 @@ import {
   PenTool,
   GraduationCap,
   Edit3,
-  Edit2
+  Edit2,
+  RotateCcw
 } from 'lucide-react';
 import { Stock, Branch, User, ApplicationRequest, InventoryItem, ApplicationItem, UserRole, DistributionRecord } from '../types';
 import { CustomSelect, CustomDatePicker } from '../components/UI';
@@ -315,8 +316,8 @@ const AccountApps: React.FC<AccountAppsProps> = ({
         created_at: shippedAt,
         application_id: app.id,
         expected_date: (app.type === 'Exam') ? item.metaDate : (item.expectedDate && item.expectedDate !== '' ? item.expectedDate : '未定'),
-        account_user: item.accountUser,
-        account_pass: item.accountPass,
+        account_user: item.account_user,
+        account_pass: item.account_pass,
         remarks: (app.type === 'Exam') ? `考試課程: ${item.courseName}` : undefined
       }));
       const { error: distError } = await supabase.from('distribution_records').insert(distDataForDB);
@@ -349,6 +350,48 @@ const AccountApps: React.FC<AccountAppsProps> = ({
         if (!handleSupabaseError(error, notify)) {
           setApplications(prev => prev.filter(a => a.id !== appId));
           notify("申請紀錄已刪除", "info");
+        }
+      }
+    });
+  };
+
+  const handleRollbackStatus = (app: ApplicationRequest) => {
+    if (!isMaster) return;
+    
+    let prevStatus: ApplicationRequest['status'];
+    let message = "";
+
+    if (app.status === 'Pending Payment') {
+      prevStatus = 'Pending';
+      message = "將狀態從「待付款」回溯至「待核准」。參考單號將被清除。";
+    } else if (app.status === 'Partially Confirmed') {
+      prevStatus = 'Pending Payment';
+      message = "將狀態從「待發送」回溯至「待付款」。";
+    } else if (app.status === 'Shipped') {
+      prevStatus = 'Partially Confirmed';
+      message = "將狀態從「已發送」回溯至「待發送」。\n\n⚠️ 注意：此操作僅更改狀態，已生成的派發紀錄需手動於派發中心處理或刪除。";
+    } else {
+      return;
+    }
+
+    showModal({
+      title: "退回上一個階段",
+      message: `您確定要將申請單 #${app.id} 執行回溯嗎？\n\n${message}`,
+      confirmLabel: "確認回溯",
+      onConfirm: async () => {
+        const updateData: any = { status: prevStatus };
+        if (prevStatus === 'Pending') {
+          updateData.referenceId = null; 
+        }
+        if (app.status === 'Shipped') {
+          updateData.shippedAt = null;
+        }
+
+        const { error } = await supabase.from('applications').update(updateData).eq('id', app.id);
+        
+        if (!handleSupabaseError(error, notify)) {
+          setApplications(prev => prev.map(a => a.id === app.id ? { ...a, ...updateData } : a));
+          notify(`申請單 #${app.id} 已回溯完成`, "info");
         }
       }
     });
@@ -459,7 +502,7 @@ const AccountApps: React.FC<AccountAppsProps> = ({
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                    <div className="space-y-1.5">
                      <label className="text-[10px] font-black uppercase text-gray-400 ml-1">學生英文名</label>
-                     <input type="text" className="w-full px-4 py-3 bg-gray-50 dark:bg-dark-bg border-2 border-gray-100 dark:border-dark-border rounded-xl text-sm font-bold outline-none focus:border-brand-teal transition-colors uppercase" placeholder="CHAN TAI MAN" value={studentEnName} onChange={(e) => setStudentEnName(e.target.value)} />
+                     <input type="text" className="w-full px-4 py-3 bg-gray-50 dark:bg-dark-bg border-2 border-gray-100 dark:border-dark-border rounded-xl text-sm font-bold outline-none focus:border-brand-teal transition-colors uppercase" placeholder="CHAN TAI MAN" value={studentEnName} onChange={(e) => setStudentEnName(e.target.value.toUpperCase())} />
                    </div>
                    <div className="space-y-1.5">
                      <label className="text-[10px] font-black uppercase text-gray-400 ml-1">CODING ADVENTURE 帳號</label>
@@ -535,7 +578,11 @@ const AccountApps: React.FC<AccountAppsProps> = ({
               <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-6 pb-6 border-b-2 dark:border-dark-border">
                 <div className="flex flex-wrap items-center gap-3"><span className={`px-3 py-1 rounded-full text-[9px] font-black uppercase tracking-[0.15em] ${getStatusStyle(app.status)}`}>{getStatusLabel(app.status, app.type)}</span><span className="text-xs font-black text-gray-400 tracking-widest">#{app.id}</span>{app.referenceId && (<span className="flex items-center gap-1.5 px-2.5 py-1 bg-gray-50 dark:bg-dark-bg border dark:border-dark-border rounded-lg text-[9px] font-black text-brand-blue uppercase tracking-wider animate-in zoom-in"><Hash className="w-2.5 h-2.5" />參考單號: {app.referenceId}</span>)}<span className="text-sm font-black text-gray-600 dark:text-gray-400 ml-1">{branches.find(b => b.id === app.fromBranchId)?.name}</span></div>
                 <div className="flex items-center space-x-3">
-                  {/* 更新權限：Master 或 所屬分校在 Pending 狀態下可以刪除 */}
+                  {isMaster && app.status !== 'Pending' && (
+                    <button onClick={() => handleRollbackStatus(app)} className="p-2 text-gray-300 hover:text-brand-yellow transition-all hover:rotate-[-45deg]" title="退回到上一個階段">
+                      <RotateCcw className="w-4 h-4" />
+                    </button>
+                  )}
                   {(isMaster || (!isMain && app.fromBranchId === branch.id && app.status === 'Pending')) && (
                     <button onClick={() => handleDeleteApplication(app.id)} className="p-2 text-gray-300 hover:text-red-500 transition-colors" title="刪除紀錄">
                       <Trash2 className="w-4 h-4" />
