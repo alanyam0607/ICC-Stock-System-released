@@ -1,4 +1,3 @@
-
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { 
   LayoutDashboard, 
@@ -24,7 +23,9 @@ import {
   RefreshCw,
   Database,
   GraduationCap,
-  Wrench
+  Wrench,
+  Zap,
+  AlertTriangle
 } from 'lucide-react';
 import { 
   User, 
@@ -168,6 +169,7 @@ const App: React.FC = () => {
   const [isLoading, setIsLoading] = useState(true);
   const [isSyncing, setIsSyncing] = useState(false); 
   const [isRealtimeActive, setIsRealtimeActive] = useState(false);
+  const [isSystemUpdating, setIsSystemUpdating] = useState(false); // 全校強制更新狀態
   const [branches, setBranches] = useState<Branch[]>([]);
   const [users, setUsers] = useState<User[]>([]);
   const [currentUser, setCurrentUser] = useState<User | null>(null);
@@ -188,6 +190,8 @@ const App: React.FC = () => {
 
   const [notifications, setNotifications] = useState<Notification[]>([]);
   const [modalConfig, setModalConfig] = useState<ModalConfig | null>(null);
+  
+  const realtimeChannelRef = useRef<any>(null);
 
   const currentBranch = useMemo(() => {
     const targetId = (currentUser?.role === UserRole.MASTER && viewingBranchId) ? viewingBranchId : currentUser?.branchId;
@@ -271,7 +275,6 @@ const App: React.FC = () => {
           ...i,
           sortOrder: i.sort_order ?? 999,
           pictureUrl: i.picture_url || i.pictureUrl,
-          // 強化版價格映射，支持多種可能的鍵名
           unitPrice: i.unit_price ?? i.unitPrice ?? i.unitprice ?? 0,
           series: i.series || '通用'
         })).sort((a,b) => (a.sortOrder ?? 999) - (b.sortOrder ?? 999)));
@@ -354,9 +357,8 @@ const App: React.FC = () => {
 
     const handleDistributionChange = (payload: any) => {
       if (!currentUser) return;
-      const newDist = payload.new as any;
+      const record = mapDistribution(payload.new);
       if (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') {
-        const record = mapDistribution(newDist);
         setDistributionRecords(prev => {
           const exists = prev.find(r => r.id === record.id);
           return exists ? prev.map(r => r.id === record.id ? record : r) : [record, ...prev];
@@ -400,9 +402,19 @@ const App: React.FC = () => {
       .on('postgres_changes', { event: '*', schema: 'public', table: 'distribution_records' }, handleDistributionChange)
       .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'stock_movements' }, handleMovementChange)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'stocks' }, handleStockChange)
+      // 監聽 Master 發送的全校更新廣播
+      .on('broadcast', { event: 'SYSTEM_UPDATE' }, ({ payload }) => {
+        console.log('Received system update broadcast', payload);
+        setIsSystemUpdating(true);
+        setTimeout(() => {
+          window.location.reload();
+        }, 3000);
+      })
       .subscribe((status) => {
         setIsRealtimeActive(status === 'SUBSCRIBED');
       });
+    
+    realtimeChannelRef.current = channel;
 
     return () => {
       supabase.removeChannel(channel);
@@ -412,6 +424,27 @@ const App: React.FC = () => {
   useEffect(() => {
     loadData();
   }, [loadData]);
+
+  const handleGlobalUpdatePush = useCallback(() => {
+    if (!realtimeChannelRef.current || currentUser?.role !== UserRole.MASTER) return;
+
+    showModal({
+      title: "🚀 推送系統即時更新",
+      message: "此操作將強制「全港所有在線分校」即時重新整理頁面。這通常用於您推送了新的程式碼或修正後，確保所有人都在使用最新版本。確定執行？",
+      confirmLabel: "立即全校更新",
+      onConfirm: async () => {
+        await realtimeChannelRef.current.send({
+          type: 'broadcast',
+          event: 'SYSTEM_UPDATE',
+          payload: { 
+            pusher: currentUser.username, 
+            timestamp: Date.now() 
+          }
+        });
+        addNotification("更新指令已發送至全港校區", "success");
+      }
+    });
+  }, [currentUser, showModal, addNotification]);
 
   const handleChangePassword = useCallback((isMandatory: boolean = false) => {
     if (!currentUser) return;
@@ -582,6 +615,21 @@ const App: React.FC = () => {
   return (
     <div className={`min-h-screen flex flex-col md:flex-row transition-colors duration-500 ${isDarkMode ? 'bg-dark-bg text-gray-100' : 'bg-gray-50 text-gray-900'}`}>
       <StarBackground />
+      {/* 系統強制更新遮罩 */}
+      {isSystemUpdating && (
+        <div className="fixed inset-0 z-[1000] bg-gray-900/95 backdrop-blur-2xl flex flex-col items-center justify-center text-white p-8 text-center animate-in fade-in duration-500">
+           <div className="w-24 h-24 bg-brand-blue/20 rounded-full flex items-center justify-center mb-8 animate-pulse">
+              <Zap className="w-12 h-12 text-brand-blue animate-bounce" />
+           </div>
+           <h2 className="text-3xl font-black mb-4 tracking-tight">總校正在推送系統更新</h2>
+           <p className="text-lg text-gray-400 font-bold max-w-md mx-auto mb-8">為了確保數據同步與功能運作正常，頁面將在 3 秒後自動重新整理...</p>
+           <div className="flex items-center space-x-2 bg-white/10 px-4 py-2 rounded-xl">
+              <RefreshCw className="w-4 h-4 animate-spin text-brand-teal" />
+              <span className="text-xs font-black uppercase tracking-widest">正在載入最新資源檔</span>
+           </div>
+        </div>
+      )}
+
       {isSidebarOpen && <div className="fixed inset-0 bg-black/60 backdrop-blur-md z-40 md:hidden" onClick={() => setIsSidebarOpen(false)} />}
       <div className={`fixed inset-y-0 left-0 z-50 transform md:translate-x-0 transition-transform duration-300 w-72 bg-white/80 dark:bg-dark-card/80 backdrop-blur-xl border-r dark:border-dark-border flex flex-col ${isSidebarOpen ? 'translate-x-0' : '-translate-x-full'}`}>
         <div className="p-8 flex items-center justify-between md:block">
@@ -643,21 +691,28 @@ const App: React.FC = () => {
             <button onClick={() => setIsSidebarOpen(true)} className="md:hidden p-3 bg-white dark:bg-dark-card rounded-2xl border dark:border-dark-border shadow-sm text-gray-600 dark:text-gray-300 active:scale-95 transition-all"><Menu className="w-6 h-6" /></button>
           </div>
           <div className="flex items-center space-x-3 bg-white/50 dark:bg-dark-card/50 backdrop-blur-md p-1.5 rounded-2xl border dark:border-dark-border shadow-sm">
-            <div className="flex items-center px-4 py-2 space-x-2"><div className={`w-2.5 h-2.5 rounded-full ${isRealtimeActive ? 'bg-green-500 animate-pulse shadow-[0_0_8px_rgba(34,197,94,0.6)]' : 'bg-red-500'}`} /><span className="text-[10px] font-black uppercase tracking-widest text-gray-500">{isRealtimeActive ? '伺服器連線正常' : '中斷'}</span></div>
-            <button onClick={() => loadData(true)} disabled={isSyncing} className={`p-2.5 rounded-xl hover:bg-gray-100 dark:hover:bg-dark-bg transition-all ${isSyncing ? 'opacity-50' : ''}`}><RefreshCw className={`w-5 h-5 text-brand-teal ${isSyncing ? 'animate-spin' : ''}`} /></button>
-            <button onClick={() => setIsDarkMode(!isDarkMode)} className="p-2.5 rounded-xl hover:bg-gray-100 dark:hover:bg-dark-bg transition-all">{isDarkMode ? <Sun className="w-5 h-5 text-brand-yellow" /> : <Moon className="w-5 h-5 text-brand-blue" />}</button>
+            <div className="flex items-center px-4 py-2 space-x-2"><div className={`w-2.5 h-2.5 rounded-full ${isRealtimeActive ? 'bg-green-500 animate-pulse shadow-[0_0_8px_rgba(34,197,94,0.6)]' : 'bg-red-500'}`} /><span className="text-[10px] font-black uppercase tracking-widest text-gray-500">{isRealtimeActive ? '連線正常' : '中斷'}</span></div>
+            <button onClick={() => loadData(true)} disabled={isSyncing} className={`p-2.5 rounded-xl hover:bg-gray-100 dark:hover:bg-dark-bg transition-all ${isSyncing ? 'opacity-50' : ''}`} title="重整數據"><RefreshCw className={`w-5 h-5 text-brand-teal ${isSyncing ? 'animate-spin' : ''}`} /></button>
+            <button onClick={() => setIsDarkMode(!isDarkMode)} className="p-2.5 rounded-xl hover:bg-gray-100 dark:hover:bg-dark-bg transition-all" title="切換深淺模式">{isDarkMode ? <Sun className="w-5 h-5 text-brand-yellow" /> : <Moon className="w-5 h-5 text-brand-blue" />}</button>
+            
+            {/* Master 專用工具 */}
             {currentUser.role === UserRole.MASTER && (
-              <div className="relative" ref={branchMenuRef}>
-                <button onClick={() => setIsBranchMenuOpen(!isBranchMenuOpen)} className={`flex items-center space-x-2 px-4 py-2 rounded-xl transition-all ${isBranchMenuOpen ? 'bg-brand-blue/10 ring-1 ring-brand-blue/30' : 'hover:bg-gray-100 dark:hover:bg-dark-bg'}`}><Database className="w-4 h-4 text-brand-blue" /><span className="text-[10px] font-black uppercase tracking-widest">切換分校</span><ChevronDown className={`w-3 h-3 transition-transform ${isBranchMenuOpen ? 'rotate-180' : ''}`} /></button>
-                {isBranchMenuOpen && (
-                  <div className="absolute top-full right-0 mt-3 w-64 glass-morphism bg-white/95 dark:bg-slate-900/95 border dark:border-dark-border shadow-2xl rounded-[2rem] p-3 z-[100] animate-in fade-in slide-in-from-top-2">
-                    <div className="max-h-64 overflow-y-auto custom-scrollbar space-y-1">
-                      {branches.map(b => (
-                        <button key={b.id} onClick={() => { setViewingBranchId(b.id); setIsBranchMenuOpen(false); addNotification(`切換至 ${b.name}`, 'info'); }} className={`w-full flex items-center justify-between px-4 py-3 rounded-xl transition-all ${viewingBranchId === b.id ? 'bg-brand-blue text-white' : 'hover:bg-brand-blue/10 text-gray-600 dark:text-gray-300'}`}><div className="flex items-center space-x-3"><Building2 className="w-4 h-4" /><span className="text-xs font-black">{b.name}</span></div>{viewingBranchId === b.id && <Check className="w-4 h-4" />}</button>
-                      ))}
+              <div className="flex items-center space-x-1.5 border-l dark:border-dark-border pl-1.5 ml-1.5">
+                 <button onClick={handleGlobalUpdatePush} className="p-2.5 rounded-xl bg-red-50 dark:bg-red-900/20 text-red-500 hover:bg-red-500 hover:text-white transition-all shadow-sm" title="推送全校強制更新">
+                    <Zap className="w-5 h-5" />
+                 </button>
+                 <div className="relative" ref={branchMenuRef}>
+                  <button onClick={() => setIsBranchMenuOpen(!isBranchMenuOpen)} className={`flex items-center space-x-2 px-4 py-2 rounded-xl transition-all ${isBranchMenuOpen ? 'bg-brand-blue/10 ring-1 ring-brand-blue/30' : 'hover:bg-gray-100 dark:hover:bg-dark-bg'}`}><Database className="w-4 h-4 text-brand-blue" /><span className="text-[10px] font-black uppercase tracking-widest">切換分校</span><ChevronDown className={`w-3 h-3 transition-transform ${isBranchMenuOpen ? 'rotate-180' : ''}`} /></button>
+                  {isBranchMenuOpen && (
+                    <div className="absolute top-full right-0 mt-3 w-64 glass-morphism bg-white/95 dark:bg-slate-900/95 border dark:border-dark-border shadow-2xl rounded-[2rem] p-3 z-[100] animate-in fade-in slide-in-from-top-2">
+                      <div className="max-h-64 overflow-y-auto custom-scrollbar space-y-1">
+                        {branches.map(b => (
+                          <button key={b.id} onClick={() => { setViewingBranchId(b.id); setIsBranchMenuOpen(false); addNotification(`切換至 ${b.name}`, 'info'); }} className={`w-full flex items-center justify-between px-4 py-3 rounded-xl transition-all ${viewingBranchId === b.id ? 'bg-brand-blue text-white' : 'hover:bg-brand-blue/10 text-gray-600 dark:text-gray-300'}`}><div className="flex items-center space-x-3"><Building2 className="w-4 h-4" /><span className="text-xs font-black">{b.name}</span></div>{viewingBranchId === b.id && <Check className="w-4 h-4" />}</button>
+                        ))}
+                      </div>
                     </div>
-                  </div>
-                )}
+                  )}
+                </div>
               </div>
             )}
           </div>
