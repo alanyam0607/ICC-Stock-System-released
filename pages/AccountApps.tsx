@@ -18,10 +18,11 @@ import {
   CreditCard,
   User as UserIcon,
   Key,
-  Eye,
+  Eye, 
   EyeOff,
   Lock,
   AlertCircle,
+  AlertTriangle,
   Layers,
   FileCheck,
   LayoutGrid,
@@ -31,7 +32,8 @@ import {
   GraduationCap,
   Edit3,
   Edit2,
-  RotateCcw
+  RotateCcw,
+  Wrench
 } from 'lucide-react';
 import { Stock, Branch, User, ApplicationRequest, InventoryItem, ApplicationItem, UserRole, DistributionRecord } from '../types';
 import { CustomSelect, CustomDatePicker } from '../components/UI';
@@ -77,7 +79,7 @@ const AccountApps: React.FC<AccountAppsProps> = ({
 }) => {
   const [activeSubTab, setActiveSubTab] = useState<'Certificate' | 'Account' | 'Exam'>('Certificate');
   const [selectedBranchFilter, setSelectedBranchFilter] = useState('All');
-  const [activeHistoryStatus, setActiveHistoryStatus] = useState<'ongoing' | 'completed' | 'examined'>('ongoing');
+  const [activeHistoryStatus, setActiveHistoryStatus] = useState<'ongoing' | 'pending_shipment' | 'completed'>('ongoing');
   
   const [selectedItemId, setSelectedItemId] = useState('');
   const [selectedCourse, setSelectedCourse] = useState(EXAM_COURSES[0]);
@@ -94,6 +96,51 @@ const AccountApps: React.FC<AccountAppsProps> = ({
   const [refInput, setRefInput] = useState<Record<string, string>>({});
   const [accCredentials, setAccCredentials] = useState<Record<string, Record<number, { u: string, p: string }>>>({});
   const [showPasswords, setShowPasswords] = useState<Record<string, boolean>>({});
+
+  /**
+   * 智慧 ID 處理：確保寫入資料庫的 ID 絕對存在，防止外鍵報錯
+   */
+  const getSafeItemId = (preferredId: string, category: string) => {
+    if (items.some(i => i.id === preferredId)) return preferredId;
+    const fallback = items.find(i => i.category === category);
+    if (fallback) return fallback.id;
+    if (items.length > 0) return items[0].id;
+    return preferredId;
+  };
+
+  const getStatusLabel = (status: string, type?: string) => {
+    if (type === 'Exam' || activeSubTab === 'Exam') {
+      switch (status) {
+        case 'Pending': return '總校登記中';
+        case 'Pending Payment': return '待付款';
+        case 'Partially Confirmed': return '待處理';
+        case 'Shipped': return '已登記';
+        case 'Confirmed': case 'Completed': return '已考試';
+        default: return status;
+      }
+    }
+    switch (status) {
+      case 'Pending': return '待核准';
+      case 'Pending Payment': return '待付款';
+      case 'Partially Confirmed': return '處理中';
+      case 'Shipped': return '已發送';
+      case 'Confirmed': return '已領取';
+      case 'Completed': return '已結案';
+      default: return status;
+    }
+  };
+
+  const getStatusStyle = (status: string) => {
+    switch (status) {
+      case 'Pending': return 'bg-brand-blue/10 text-brand-blue';
+      case 'Pending Payment': return 'bg-brand-pink/10 text-brand-pink';
+      case 'Partially Confirmed': return 'bg-brand-yellow/10 text-brand-yellow';
+      case 'Shipped': return 'bg-brand-teal/10 text-brand-teal';
+      case 'Confirmed': return 'bg-green-500/10 text-green-500';
+      case 'Completed': return 'bg-gray-100 text-gray-400';
+      default: return 'bg-gray-100 text-gray-400';
+    }
+  };
 
   const filteredItems = items.filter(i => i.category === activeSubTab);
   const isMaster = user.role === UserRole.MASTER;
@@ -121,11 +168,11 @@ const AccountApps: React.FC<AccountAppsProps> = ({
     
     if (activeSubTab === 'Exam') {
       if (!studentEnName.trim() || !adventureAccount.trim() || !metaDate) {
-        notify("請填寫所有報名必填欄位", "error");
+        notify("請填寫所有登記資料", "error");
         return;
       }
       newItem = {
-        itemId: 'EXAM-REG',
+        itemId: 'EXAM-REG', 
         requestedQty: 1,
         confirmedQty: 1,
         studentName: studentEnName.trim(), 
@@ -198,6 +245,53 @@ const AccountApps: React.FC<AccountAppsProps> = ({
     });
   };
 
+  const executeDistributionForApp = async (appId: string, itemsToProcess: ApplicationItem[]) => {
+    const app = applications.find(a => a.id === appId);
+    if (!app) return;
+
+    const timestamp = `${new Date().toLocaleDateString('en-GB')} ${new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}`;
+    
+    const sanitizedItems = itemsToProcess.map(item => ({
+      ...item,
+      itemId: getSafeItemId(item.itemId, app.type)
+    }));
+
+    const distRecordsForDB = sanitizedItems.map(item => ({
+      id: `DIST-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
+      studentName: item.studentName,
+      orderId: app.id,
+      item_id: item.itemId,
+      branch_id: app.fromBranchId,
+      qty: item.confirmedQty || item.requestedQty || 1,
+      status: 'Pending',
+      created_at: timestamp,
+      application_id: app.id,
+      remarks: app.type === 'Exam' ? `考試課程: ${item.courseName}` : undefined,
+      expected_date: (app.type === 'Exam') ? item.metaDate : (item.expectedDate && item.expectedDate !== '' ? item.expectedDate : '未定'),
+      account_user: item.accountUser,
+      account_pass: item.accountPass
+    }));
+
+    const { error: distError } = await supabase.from('distribution_records').insert(distRecordsForDB);
+    if (handleSupabaseError(distError, notify)) return;
+
+    const { error: appError } = await supabase.from('applications').update({ 
+      status: 'Shipped',
+      shippedAt: timestamp,
+      items: sanitizedItems 
+    }).eq('id', appId);
+
+    if (!handleSupabaseError(appError, notify)) {
+      setApplications(prev => prev.map(a => a.id === appId ? { ...a, status: 'Shipped', shippedAt: timestamp, items: sanitizedItems } : a));
+      
+      const mappedForState: DistributionRecord[] = distRecordsForDB.map(d => ({
+        id: d.id, studentName: d.studentName, orderId: d.orderId, itemId: d.item_id, branchId: d.branch_id, qty: d.qty, status: 'Pending' as const, createdAt: d.created_at, application_id: d.application_id, remarks: d.remarks, expectedDate: d.expected_date, accountUser: d.account_user, accountPass: d.account_pass
+      }));
+      setDistributionRecords(prev => [...mappedForState, ...prev]);
+      notify(app.type === 'Exam' ? "已完成考試登記並發送至派發中心" : "已成功發送到派發中心", "success");
+    }
+  };
+
   const handleSendExamToDistribution = (appId: string) => {
     const app = applications.find(a => a.id === appId);
     if (!app || app.type !== 'Exam') return;
@@ -206,37 +300,7 @@ const AccountApps: React.FC<AccountAppsProps> = ({
       title: "發送到派發中心",
       message: `確定要將考試報名 #${appId} 的學員名單發送到「教材派發」頁面，以便導師記錄報名完成？`,
       confirmLabel: "確認發送",
-      onConfirm: async () => {
-        const timestamp = `${new Date().toLocaleDateString('en-GB')} ${new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}`;
-        
-        const distRecordsForDB = app.items.map(item => ({
-          id: `DIST-EXAM-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
-          studentName: item.studentName,
-          orderId: app.id,
-          item_id: 'EXAM-REG',
-          branch_id: app.fromBranchId,
-          qty: 1,
-          status: 'Pending',
-          created_at: timestamp,
-          application_id: app.id,
-          remarks: `考試課程: ${item.courseName}`,
-          expected_date: item.metaDate || '未定'
-        }));
-
-        const { error: distError } = await supabase.from('distribution_records').insert(distRecordsForDB);
-        if (handleSupabaseError(distError, notify)) return;
-
-        const { error: appError } = await supabase.from('applications').update({ status: 'Completed' }).eq('id', appId);
-        if (!handleSupabaseError(appError, notify)) {
-          setApplications(prev => prev.map(a => a.id === appId ? { ...a, status: 'Completed' } : a));
-          
-          const mappedForState: DistributionRecord[] = distRecordsForDB.map(d => ({
-            id: d.id, studentName: d.studentName, orderId: d.orderId, itemId: d.item_id, branchId: d.branch_id, qty: d.qty, status: 'Pending' as const, createdAt: d.created_at, application_id: d.application_id, remarks: d.remarks, expectedDate: d.expected_date
-          }));
-          setDistributionRecords(prev => [...mappedForState, ...prev]);
-          notify("已成功發送到派發中心", "success");
-        }
-      }
+      onConfirm: () => executeDistributionForApp(appId, app.items)
     });
   };
 
@@ -295,41 +359,15 @@ const AccountApps: React.FC<AccountAppsProps> = ({
   const handleShip = async (appId: string) => {
     const app = applications.find(a => a.id === appId);
     if (!app) return;
-    const shippedAt = `${new Date().toLocaleDateString('en-GB')} ${new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}`;
-    let finalItems = [...app.items];
+    
     if (app.type === 'Account') {
       const appCreds = accCredentials[appId] || {};
       const isMissing = app.items.some((_, idx) => !appCreds[idx]?.u?.trim() || !appCreds[idx]?.p?.trim());
       if (isMissing) { notify("請完整輸入所有學員的帳號與密碼", "error"); return; }
-      finalItems = app.items.map((item, idx) => ({ ...item, accountUser: appCreds[idx].u.trim(), accountPass: appCreds[idx].p.trim() }));
-    }
-    const { error } = await supabase.from('applications').update({ status: 'Shipped', shippedAt, items: finalItems }).eq('id', appId);
-    if (!handleSupabaseError(error, notify)) {
-      const distDataForDB = finalItems.map(item => ({
-        id: `DIST-${Date.now()}-${Math.random().toString(36).substr(2, 5)}`,
-        studentName: item.studentName,
-        orderId: app.id, 
-        item_id: item.itemId,
-        branch_id: app.fromBranchId, 
-        qty: item.confirmedQty || item.requestedQty,
-        status: 'Pending',
-        created_at: shippedAt,
-        application_id: app.id,
-        expected_date: (app.type === 'Exam') ? item.metaDate : (item.expectedDate && item.expectedDate !== '' ? item.expectedDate : '未定'),
-        account_user: item.account_user,
-        account_pass: item.account_pass,
-        remarks: (app.type === 'Exam') ? `考試課程: ${item.courseName}` : undefined
-      }));
-      const { error: distError } = await supabase.from('distribution_records').insert(distDataForDB);
-      if (!handleSupabaseError(distError, notify)) {
-        const mappedForState: DistributionRecord[] = distDataForDB.map(d => ({
-          id: d.id, studentName: d.studentName, orderId: d.orderId, itemId: d.item_id, branchId: d.branch_id, qty: d.qty, status: 'Pending' as const, createdAt: d.created_at, application_id: d.application_id, expectedDate: d.expected_date, accountUser: d.account_user, accountPass: d.account_pass, remarks: d.remarks
-        }));
-        setDistributionRecords(prev => [...mappedForState, ...prev]);
-        setApplications(prev => prev.map(a => a.id === app.id ? { ...a, status: 'Shipped', shippedAt, items: finalItems } : a));
-        notify(app.type === 'Exam' ? "已完成登記並發送到分校派發頁面" : "發送成功，學員領取任務已同步至分校「教材派發」區域", "success");
-        setAccCredentials(prev => { const next = {...prev}; delete next[appId]; return next; });
-      }
+      const finalItems = app.items.map((item, idx) => ({ ...item, accountUser: appCreds[idx].u.trim(), accountPass: appCreds[idx].p.trim() }));
+      executeDistributionForApp(appId, finalItems);
+    } else {
+      executeDistributionForApp(appId, app.items);
     }
   };
 
@@ -337,7 +375,6 @@ const AccountApps: React.FC<AccountAppsProps> = ({
     const app = applications.find(a => a.id === appId);
     if (!app) return;
 
-    // 開放權限：Master 或 該分校自己且狀態為 Pending
     const canDelete = isMaster || (!isMain && app.fromBranchId === branch.id && app.status === 'Pending');
     if (!canDelete) return;
 
@@ -366,10 +403,10 @@ const AccountApps: React.FC<AccountAppsProps> = ({
       message = "將狀態從「待付款」回溯至「待核准」。參考單號將被清除。";
     } else if (app.status === 'Partially Confirmed') {
       prevStatus = 'Pending Payment';
-      message = "將狀態從「待發送」回溯至「待付款」。";
+      message = "將狀態從「待處理」回溯至「待付款」。";
     } else if (app.status === 'Shipped') {
       prevStatus = 'Partially Confirmed';
-      message = "將狀態從「已發送」回溯至「待發送」。\n\n⚠️ 注意：此操作僅更改狀態，已生成的派發紀錄需手動於派發中心處理或刪除。";
+      message = "將狀態從「已完成」回溯至「待處理」。\n\n⚠️ 注意：已生成的派發紀錄需手動於派發中心處理。";
     } else {
       return;
     }
@@ -454,36 +491,12 @@ const AccountApps: React.FC<AccountAppsProps> = ({
     });
   }, [filteredApps, activeHistoryStatus]);
 
-  const getStatusLabel = (status: string, type?: string) => {
-    if (type === 'Exam' && status === 'Shipped') return '已登記';
-    switch (status) {
-      case 'Pending': return '待核准';
-      case 'Pending Payment': return '待付款';
-      case 'Partially Confirmed': return type === 'Exam' ? '待登記' : '待發送';
-      case 'Shipped': return type === 'Exam' ? '已登記' : '已發送';
-      case 'Confirmed': return '已接收';
-      case 'Completed': return '已結案';
-      default: return status;
-    }
-  };
-
-  const getStatusStyle = (status: string) => {
-    switch (status) {
-      case 'Pending': return 'bg-brand-blue/10 text-brand-blue';
-      case 'Pending Payment': return 'bg-brand-pink/10 text-brand-pink';
-      case 'Partially Confirmed': return 'bg-brand-yellow/10 text-brand-yellow';
-      case 'Shipped': return 'bg-brand-teal/10 text-brand-teal';
-      case 'Completed': case 'Confirmed': return 'bg-brand-teal/10 text-brand-teal';
-      default: return 'bg-gray-100 text-gray-400';
-    }
-  };
-
   return (
     <div className="space-y-6 animate-in fade-in duration-700">
       <div className="flex bg-white dark:bg-dark-card rounded-2xl border-2 dark:border-dark-border shadow-md p-1.5 transition-all">
-        <button onClick={() => { setActiveSubTab('Certificate'); }} className={`flex-1 py-3 font-black text-xs flex items-center justify-center space-x-2 rounded-xl transition-all ${activeSubTab === 'Certificate' ? 'bg-brand-pink text-white shadow-lg' : 'text-gray-400 hover:bg-gray-50'}`}><Award className="w-4 h-4" /><span>證書申請</span></button>
-        <button onClick={() => { setActiveSubTab('Account'); }} className={`flex-1 py-3 font-black text-xs flex items-center justify-center space-x-2 rounded-xl transition-all ${activeSubTab === 'Account' ? 'bg-brand-blue text-white shadow-lg' : 'text-gray-400 hover:bg-gray-50'}`}><Smartphone className="w-4 h-4" /><span>帳戶申請</span></button>
-        <button onClick={() => { setActiveSubTab('Exam'); }} className={`flex-1 py-3 font-black text-xs flex items-center justify-center space-x-2 rounded-xl transition-all ${activeSubTab === 'Exam' ? 'bg-brand-teal text-white shadow-lg' : 'text-gray-400 hover:bg-gray-50'}`}><PenTool className="w-4 h-4" /><span>考試報名</span></button>
+        <button onClick={() => { setActiveSubTab('Certificate'); setSelectedItemId(''); }} className={`flex-1 py-3 font-black text-xs flex items-center justify-center space-x-2 rounded-xl transition-all ${activeSubTab === 'Certificate' ? 'bg-brand-pink text-white shadow-lg' : 'text-gray-400 hover:bg-gray-50'}`}><Award className="w-4 h-4" /><span>證書申請</span></button>
+        <button onClick={() => { setActiveSubTab('Account'); setSelectedItemId(''); }} className={`flex-1 py-3 font-black text-xs flex items-center justify-center space-x-2 rounded-xl transition-all ${activeSubTab === 'Account' ? 'bg-brand-blue text-white shadow-lg' : 'text-gray-400 hover:bg-gray-50'}`}><Smartphone className="w-4 h-4" /><span>帳戶申請</span></button>
+        <button onClick={() => { setActiveSubTab('Exam'); setSelectedItemId(''); }} className={`flex-1 py-3 font-black text-xs flex items-center justify-center space-x-2 rounded-xl transition-all ${activeSubTab === 'Exam' ? 'bg-brand-teal text-white shadow-lg' : 'text-gray-400 hover:bg-gray-50'}`}><PenTool className="w-4 h-4" /><span>考試報名</span></button>
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
@@ -496,6 +509,10 @@ const AccountApps: React.FC<AccountAppsProps> = ({
             </div>
           </div>
           <div className="space-y-4">
+            {activeSubTab !== 'Exam' && (
+              <CustomSelect label={`選擇項目`} options={filteredItems.map(i => ({ value: i.id, label: i.name }))} value={selectedItemId} onChange={setSelectedItemId} />
+            )}
+            
             {activeSubTab === 'Exam' ? (
               <>
                 <CustomSelect label="報考課程" options={EXAM_COURSES.map(c => ({ value: c, label: c }))} value={selectedCourse} onChange={setSelectedCourse} />
@@ -515,7 +532,6 @@ const AccountApps: React.FC<AccountAppsProps> = ({
               </>
             ) : (
               <>
-                <CustomSelect label="選擇項目" options={filteredItems.map(i => ({ value: i.id, label: i.name }))} value={selectedItemId} onChange={setSelectedItemId} />
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div className="space-y-1.5">
                     <label className="text-[10px] font-black uppercase text-gray-400 ml-1">學生姓名</label>
@@ -545,7 +561,7 @@ const AccountApps: React.FC<AccountAppsProps> = ({
               <div key={idx} className={`bg-white dark:bg-dark-card p-4 rounded-xl border-2 transition-all group flex items-center justify-between shadow-sm border-gray-100 dark:border-dark-border ${themeBorderHover}`}>
                 <div className="flex-1">
                   <p className="font-black text-gray-900 dark:text-gray-100 text-xs">{item.studentName}</p>
-                  <p className={`text-[9px] font-black uppercase mt-0.5 ${activeSubTab === 'Certificate' ? 'text-brand-pink' : activeSubTab === 'Account' ? 'text-brand-blue' : 'text-brand-teal'}`}>{activeSubTab === 'Exam' ? item.courseName : items.find(i => i.id === item.itemId)?.name} {item.isPhysical && "(實體版)"}</p>
+                  <p className={`text-[9px] font-black uppercase mt-0.5 ${activeSubTab === 'Certificate' ? 'text-brand-pink' : activeSubTab === 'Account' ? 'text-brand-blue' : 'text-brand-teal'}`}>{item.courseName || items.find(i => i.id === item.itemId)?.name || '考試報名'} {item.isPhysical && "(實體版)"}</p>
                 </div>
                 <div className="flex items-center space-x-2">
                    <button onClick={() => removeFromRequestBasket(idx)} className="text-gray-300 hover:text-red-500 transition-colors p-1"><Trash2 className="w-4 h-4" /></button>
@@ -565,7 +581,7 @@ const AccountApps: React.FC<AccountAppsProps> = ({
              {isMain && <div className="min-w-[200px]"><CustomSelect placeholder="篩選分校" options={[{ value: 'All', label: '所有分校' }, ...branches.map(b => ({ value: b.id, label: b.name }))]} value={selectedBranchFilter} onChange={setSelectedBranchFilter} /></div>}
              <div className="flex items-center bg-gray-100 dark:bg-dark-bg p-1.5 rounded-2xl">
                 <button onClick={() => setActiveHistoryStatus('ongoing')} className={`px-5 py-2 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all ${activeHistoryStatus === 'ongoing' ? 'bg-white dark:bg-dark-card text-brand-blue shadow-md' : 'text-gray-400'}`}>處理中</button>
-                <button onClick={() => setActiveHistoryStatus('pending_shipment')} className={`px-5 py-2 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all ${activeHistoryStatus === 'pending_shipment' ? 'bg-white dark:bg-dark-card text-brand-yellow shadow-md' : 'text-gray-400'}`}>{activeSubTab === 'Exam' ? '待登記' : '待發送'}</button>
+                <button onClick={() => setActiveHistoryStatus('pending_shipment')} className={`px-5 py-2 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all ${activeHistoryStatus === 'pending_shipment' ? 'bg-white dark:bg-dark-card text-brand-yellow shadow-md' : 'text-gray-400'}`}>{activeSubTab === 'Exam' ? '待發送' : '待發送'}</button>
                 <button onClick={() => setActiveHistoryStatus('completed')} className={`px-5 py-2 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all ${activeHistoryStatus === 'completed' ? 'bg-white dark:bg-dark-card text-brand-teal shadow-md' : 'text-gray-400'}`}>{activeSubTab === 'Exam' ? '已登記' : '已發送'}</button>
              </div>
              <button onClick={handleExportCSV} className="h-[48px] px-6 bg-gray-900 dark:bg-gray-100 dark:text-gray-900 text-white rounded-xl text-xs font-black hover:bg-brand-teal hover:text-white transition-all flex items-center justify-center shadow-lg active:scale-95 uppercase tracking-widest"><Download className="w-4 h-4 mr-2" /><span>匯出</span></button>
@@ -591,7 +607,7 @@ const AccountApps: React.FC<AccountAppsProps> = ({
                   {isMain && app.status === 'Pending' && (
                     <div className="flex items-center gap-2">
                       <input type="text" placeholder="參考單號" className={`px-3 py-2 bg-white dark:bg-dark-bg border-2 rounded-lg text-xs font-black outline-none w-28 shadow-inner transition-colors ${!refInput[app.id]?.trim() ? 'border-brand-pink/30 focus:border-brand-pink' : 'border-gray-100 dark:border-dark-border focus:border-brand-blue'}`} value={refInput[app.id] || ''} onChange={(e) => setRefInput({...refInput, [app.id]: e.target.value})} />
-                      <button onClick={() => handleProcessConfirmation(app.id)} className={`px-4 py-2 text-white rounded-lg text-xs font-black shadow-md active:scale-95 transition-all ${themeColor === 'brand-pink' ? 'bg-brand-pink' : themeColor === 'brand-blue' ? 'bg-brand-blue' : 'bg-brand-teal'} hover:brightness-110`}>核准登記</button>
+                      <button onClick={() => handleProcessConfirmation(app.id)} className={`px-4 py-2 text-white rounded-lg text-xs font-black shadow-md active:scale-95 transition-all ${themeColor === 'brand-pink' ? 'bg-brand-pink' : themeColor === 'brand-blue' ? 'bg-brand-blue' : themeColor === 'brand-teal' ? 'bg-brand-teal' : ''} hover:brightness-110`}>核准需求</button>
                     </div>
                   )}
                   {isMain && app.status === 'Pending Payment' && (
@@ -601,10 +617,18 @@ const AccountApps: React.FC<AccountAppsProps> = ({
                     <button onClick={() => handleShip(app.id)} className="px-5 py-2 bg-brand-teal text-white rounded-lg text-xs font-black shadow-md flex items-center space-x-2 hover:brightness-110 transition-all flex items-center justify-center min-w-[120px]"><Send className="w-3.5 h-3.5 mr-2" /><span>{app.type === 'Exam' ? '確認完成登記' : '發送憑證/帳戶'}</span></button>
                   )}
                   {!isMain && app.type === 'Exam' && app.status === 'Shipped' && (
-                    <button onClick={() => handleSendExamToDistribution(app.id)} className="px-5 py-2 bg-brand-teal text-white rounded-lg text-xs font-black shadow-md flex items-center space-x-2 hover:brightness-110 transition-all active:scale-95">
-                      <Send className="w-3.5 h-3.5" />
-                      <span>送到派發中心</span>
-                    </button>
+                    // 智慧邏輯：檢查此 Application ID 是否已存在於 distributionRecords 中
+                    distributionRecords.some(d => d.application_id === app.id) ? (
+                      <span className="flex items-center gap-1.5 px-4 py-2 bg-brand-teal/10 border border-brand-teal/20 text-brand-teal rounded-xl text-[10px] font-black uppercase animate-in zoom-in">
+                        <CheckCircle className="w-3.5 h-3.5" />
+                        已發送至派發
+                      </span>
+                    ) : (
+                      <button onClick={() => handleSendExamToDistribution(app.id)} className="px-5 py-2 bg-brand-teal text-white rounded-lg text-xs font-black shadow-md flex items-center space-x-2 hover:brightness-110 transition-all active:scale-95">
+                        <Send className="w-3.5 h-3.5" />
+                        <span>送到派發中心</span>
+                      </button>
+                    )
                   )}
                 </div>
               </div>
@@ -615,9 +639,10 @@ const AccountApps: React.FC<AccountAppsProps> = ({
                   const isVisibleCreds = ['Shipped', 'Confirmed', 'Completed'].includes(app.status);
                   const isSelected = isPending ? (confirmQty[app.id]?.[idx] !== 0) : true;
                   const itemKey = `${app.id}-${idx}`;
+                  
                   return (
                     <div key={idx} onClick={() => isPending && toggleItemSelection(app.id, idx, item.requestedQty)} className={`p-4 rounded-xl border-2 flex flex-col justify-between transition-all duration-300 relative overflow-hidden group hover:border-${themeColor}/40 ${isSelected ? `bg-white dark:bg-dark-card border-gray-50 dark:border-dark-border shadow-sm` : 'bg-gray-50 opacity-50 grayscale border-transparent'}`}>
-                      <div className="flex flex-col flex-1">
+                      <div className="flex flex-col flex-1 mt-1">
                         <div className="flex items-center justify-between mb-1">
                           <p className="font-black text-gray-900 dark:text-gray-100 text-xs leading-tight">{item.studentName}</p>
                           <div className="flex items-center space-x-1">
@@ -626,7 +651,7 @@ const AccountApps: React.FC<AccountAppsProps> = ({
                             )}
                           </div>
                         </div>
-                        <p className={`text-[9px] font-black uppercase mb-3 ${isSelected ? `text-${themeColor}` : 'text-gray-400'}`}>{item.courseName || items.find(i => i.id === item.itemId)?.name} {item.isPhysical && "(實體版)"}</p>
+                        <p className={`text-[9px] font-black uppercase mb-3 ${isSelected ? `text-${themeColor}` : 'text-gray-400'}`}>{item.courseName || items.find(i => i.id === item.itemId)?.name || '已登記'} {item.isPhysical && "(實體版)"}</p>
                         {(app.type === 'Account' || app.type === 'Exam') && (
                           <div className="mb-3 p-2.5 bg-gray-50 dark:bg-dark-bg/50 rounded-lg border dark:border-dark-border space-y-1.5 transition-colors">
                              <div className="flex items-center space-x-2"><UserIcon className="w-3 h-3 text-brand-blue" />{isInputtingCreds ? (<input type="text" placeholder="帳號" className="bg-transparent border-b border-gray-200 outline-none text-[10px] font-black w-full" value={accCredentials[app.id]?.[idx]?.u || ''} onClick={(e) => e.stopPropagation()} onChange={(e) => setAccCredentials(prev => ({ ...prev, [app.id]: { ...(prev[app.id] || {}), [idx]: { ...(prev[app.id]?.[idx] || {p:''}), u: e.target.value } } }))} />) : (<span className="text-[10px] font-black dark:text-gray-300 truncate">{item.accountUser || '未提供'}</span>)}</div>

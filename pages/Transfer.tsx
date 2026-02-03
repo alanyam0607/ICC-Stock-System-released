@@ -299,9 +299,14 @@ const Transfer: React.FC<TransferProps> = ({ stocks, setStocks, branch, notify, 
           <CustomSelect 
             label="選擇物資項目" 
             options={stockableItems.map(i => {
+              if (mode === 'pickup') {
+                const whQty = stocks.find(s => s.branchId === warehouseId && s.itemId === i.id)?.quantity || 0;
+                const mainQty = stocks.find(s => s.branchId === branch.id && s.itemId === i.id)?.quantity || 0;
+                return { value: i.id, label: `${i.name} (倉庫: ${whQty} | 總校: ${mainQty})` };
+              }
+              
               let sourceId = branch.id;
-              if (mode === 'pickup') sourceId = warehouseId;
-              else if (mode === 'return') sourceId = sourceBranch;
+              if (mode === 'return') sourceId = sourceBranch;
               else if (mode === 'restock' && restockTarget === 'warehouse') sourceId = warehouseId;
               
               const currentQty = stocks.find(s => s.branchId === sourceId && s.itemId === i.id)?.quantity || 0;
