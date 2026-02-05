@@ -1,3 +1,4 @@
+
 import React, { useState, useMemo } from 'react';
 import { 
   Smartphone, 
@@ -97,17 +98,6 @@ const AccountApps: React.FC<AccountAppsProps> = ({
   const [accCredentials, setAccCredentials] = useState<Record<string, Record<number, { u: string, p: string }>>>({});
   const [showPasswords, setShowPasswords] = useState<Record<string, boolean>>({});
 
-  /**
-   * 智慧 ID 處理：確保寫入資料庫的 ID 絕對存在，防止外鍵報錯
-   */
-  const getSafeItemId = (preferredId: string, category: string) => {
-    if (items.some(i => i.id === preferredId)) return preferredId;
-    const fallback = items.find(i => i.category === category);
-    if (fallback) return fallback.id;
-    if (items.length > 0) return items[0].id;
-    return preferredId;
-  };
-
   const getStatusLabel = (status: string, type?: string) => {
     if (type === 'Exam' || activeSubTab === 'Exam') {
       switch (status) {
@@ -171,6 +161,7 @@ const AccountApps: React.FC<AccountAppsProps> = ({
         notify("請填寫所有登記資料", "error");
         return;
       }
+      
       newItem = {
         itemId: 'EXAM-REG', 
         requestedQty: 1,
@@ -251,12 +242,7 @@ const AccountApps: React.FC<AccountAppsProps> = ({
 
     const timestamp = `${new Date().toLocaleDateString('en-GB')} ${new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}`;
     
-    const sanitizedItems = itemsToProcess.map(item => ({
-      ...item,
-      itemId: getSafeItemId(item.itemId, app.type)
-    }));
-
-    const distRecordsForDB = sanitizedItems.map(item => ({
+    const distRecordsForDB = itemsToProcess.map(item => ({
       id: `DIST-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
       studentName: item.studentName,
       orderId: app.id,
@@ -278,16 +264,12 @@ const AccountApps: React.FC<AccountAppsProps> = ({
     const { error: appError } = await supabase.from('applications').update({ 
       status: 'Shipped',
       shippedAt: timestamp,
-      items: sanitizedItems 
+      items: itemsToProcess 
     }).eq('id', appId);
 
     if (!handleSupabaseError(appError, notify)) {
-      setApplications(prev => prev.map(a => a.id === appId ? { ...a, status: 'Shipped', shippedAt: timestamp, items: sanitizedItems } : a));
-      
-      const mappedForState: DistributionRecord[] = distRecordsForDB.map(d => ({
-        id: d.id, studentName: d.studentName, orderId: d.orderId, itemId: d.item_id, branchId: d.branch_id, qty: d.qty, status: 'Pending' as const, createdAt: d.created_at, application_id: d.application_id, remarks: d.remarks, expectedDate: d.expected_date, accountUser: d.account_user, accountPass: d.account_pass
-      }));
-      setDistributionRecords(prev => [...mappedForState, ...prev]);
+      // 這裡不手動 setDistributionRecords，因為 App.tsx 的實時監聽會處理
+      setApplications(prev => prev.map(a => a.id === appId ? { ...a, status: 'Shipped', shippedAt: timestamp, items: itemsToProcess } : a));
       notify(app.type === 'Exam' ? "已完成考試登記並發送至派發中心" : "已成功發送到派發中心", "success");
     }
   };
@@ -617,7 +599,6 @@ const AccountApps: React.FC<AccountAppsProps> = ({
                     <button onClick={() => handleShip(app.id)} className="px-5 py-2 bg-brand-teal text-white rounded-lg text-xs font-black shadow-md flex items-center space-x-2 hover:brightness-110 transition-all flex items-center justify-center min-w-[120px]"><Send className="w-3.5 h-3.5 mr-2" /><span>{app.type === 'Exam' ? '確認完成登記' : '發送憑證/帳戶'}</span></button>
                   )}
                   {!isMain && app.type === 'Exam' && app.status === 'Shipped' && (
-                    // 智慧邏輯：檢查此 Application ID 是否已存在於 distributionRecords 中
                     distributionRecords.some(d => d.application_id === app.id) ? (
                       <span className="flex items-center gap-1.5 px-4 py-2 bg-brand-teal/10 border border-brand-teal/20 text-brand-teal rounded-xl text-[10px] font-black uppercase animate-in zoom-in">
                         <CheckCircle className="w-3.5 h-3.5" />
