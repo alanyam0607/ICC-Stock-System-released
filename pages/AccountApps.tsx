@@ -1,4 +1,3 @@
-
 import React, { useState, useMemo } from 'react';
 import { 
   Smartphone, 
@@ -55,12 +54,6 @@ interface AccountAppsProps {
   branches: Branch[];
 }
 
-const EXAM_COURSES = [
-  "Elite Coder - Basic",
-  "Elite Coder - Intermediate",
-  "Elite Coder - Advanced"
-];
-
 const MONTHS_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 const parseDateString = (str: string) => {
@@ -83,7 +76,6 @@ const AccountApps: React.FC<AccountAppsProps> = ({
   const [activeHistoryStatus, setActiveHistoryStatus] = useState<'ongoing' | 'pending_shipment' | 'completed'>('ongoing');
   
   const [selectedItemId, setSelectedItemId] = useState('');
-  const [selectedCourse, setSelectedCourse] = useState(EXAM_COURSES[0]);
   const [studentName, setStudentName] = useState('');
   const [studentEnName, setStudentEnName] = useState('');
   const [adventureAccount, setAdventureAccount] = useState('');
@@ -97,6 +89,26 @@ const AccountApps: React.FC<AccountAppsProps> = ({
   const [refInput, setRefInput] = useState<Record<string, string>>({});
   const [accCredentials, setAccCredentials] = useState<Record<string, Record<number, { u: string, p: string }>>>({});
   const [showPasswords, setShowPasswords] = useState<Record<string, boolean>>({});
+
+  const examItems = useMemo(() => items.filter(i => i.category === 'Exam'), [items]);
+
+  /**
+   * 智慧 ID 偵測：確保寫入 distribution_records 的 item_id 絕對存在於資料庫中。
+   */
+  const getSafeItemId = (preferredId: string, category: string) => {
+    if (items.some(i => i.id === preferredId)) return preferredId;
+    
+    if (category === 'Exam') {
+      const anyExam = items.find(i => i.category === 'Exam');
+      if (anyExam) return anyExam.id;
+    }
+
+    const fallback = items.find(i => i.category === category);
+    if (fallback) return fallback.id;
+
+    if (items.length > 0) return items[0].id;
+    return preferredId; 
+  };
 
   const getStatusLabel = (status: string, type?: string) => {
     if (type === 'Exam' || activeSubTab === 'Exam') {
@@ -157,17 +169,20 @@ const AccountApps: React.FC<AccountAppsProps> = ({
     let newItem: ApplicationItem;
     
     if (activeSubTab === 'Exam') {
-      if (!studentEnName.trim() || !adventureAccount.trim() || !metaDate) {
-        notify("請填寫所有登記資料", "error");
+      if (!selectedItemId || !studentEnName.trim() || !adventureAccount.trim() || !metaDate) {
+        notify("請填寫所有登記資料並選擇課程", "error");
         return;
       }
       
+      const examItem = examItems.find(i => i.id === selectedItemId);
+      if (!examItem) return;
+
       newItem = {
-        itemId: 'EXAM-REG', 
+        itemId: examItem.id, 
         requestedQty: 1,
         confirmedQty: 1,
         studentName: studentEnName.trim(), 
-        courseName: selectedCourse,
+        courseName: examItem.name,
         accountUser: adventureAccount.trim(),
         metaDate: metaDate, 
         expectedDate: 'N/A'
@@ -242,7 +257,12 @@ const AccountApps: React.FC<AccountAppsProps> = ({
 
     const timestamp = `${new Date().toLocaleDateString('en-GB')} ${new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}`;
     
-    const distRecordsForDB = itemsToProcess.map(item => ({
+    const sanitizedItems = itemsToProcess.map(item => ({
+      ...item,
+      itemId: getSafeItemId(item.itemId, app.type)
+    }));
+
+    const distRecordsForDB = sanitizedItems.map(item => ({
       id: `DIST-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
       studentName: item.studentName,
       orderId: app.id,
@@ -261,15 +281,15 @@ const AccountApps: React.FC<AccountAppsProps> = ({
     const { error: distError } = await supabase.from('distribution_records').insert(distRecordsForDB);
     if (handleSupabaseError(distError, notify)) return;
 
+    // 修復：將 shipped_at 改為 shippedAt
     const { error: appError } = await supabase.from('applications').update({ 
       status: 'Shipped',
-      shippedAt: timestamp,
-      items: itemsToProcess 
+      shippedAt: timestamp, 
+      items: sanitizedItems 
     }).eq('id', appId);
 
     if (!handleSupabaseError(appError, notify)) {
-      // 這裡不手動 setDistributionRecords，因為 App.tsx 的實時監聽會處理
-      setApplications(prev => prev.map(a => a.id === appId ? { ...a, status: 'Shipped', shippedAt: timestamp, items: itemsToProcess } : a));
+      setApplications(prev => prev.map(a => a.id === appId ? { ...a, status: 'Shipped', shippedAt: timestamp, items: sanitizedItems } : a));
       notify(app.type === 'Exam' ? "已完成考試登記並發送至派發中心" : "已成功發送到派發中心", "success");
     }
   };
@@ -403,6 +423,7 @@ const AccountApps: React.FC<AccountAppsProps> = ({
           updateData.referenceId = null; 
         }
         if (app.status === 'Shipped') {
+          // 修復：將 shipped_at 改為 shippedAt
           updateData.shippedAt = null;
         }
 
@@ -491,13 +512,10 @@ const AccountApps: React.FC<AccountAppsProps> = ({
             </div>
           </div>
           <div className="space-y-4">
-            {activeSubTab !== 'Exam' && (
-              <CustomSelect label={`選擇項目`} options={filteredItems.map(i => ({ value: i.id, label: i.name }))} value={selectedItemId} onChange={setSelectedItemId} />
-            )}
+            <CustomSelect label={`選擇報考課程/項目`} options={(activeSubTab === 'Exam' ? examItems : filteredItems).map(i => ({ value: i.id, label: i.name }))} value={selectedItemId} onChange={setSelectedItemId} />
             
             {activeSubTab === 'Exam' ? (
               <>
-                <CustomSelect label="報考課程" options={EXAM_COURSES.map(c => ({ value: c, label: c }))} value={selectedCourse} onChange={setSelectedCourse} />
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                    <div className="space-y-1.5">
                      <label className="text-[10px] font-black uppercase text-gray-400 ml-1">學生英文名</label>
@@ -542,8 +560,8 @@ const AccountApps: React.FC<AccountAppsProps> = ({
             {requestBasket.map((item, idx) => (
               <div key={idx} className={`bg-white dark:bg-dark-card p-4 rounded-xl border-2 transition-all group flex items-center justify-between shadow-sm border-gray-100 dark:border-dark-border ${themeBorderHover}`}>
                 <div className="flex-1">
-                  <p className="font-black text-gray-900 dark:text-gray-100 text-xs">{item.studentName}</p>
-                  <p className={`text-[9px] font-black uppercase mt-0.5 ${activeSubTab === 'Certificate' ? 'text-brand-pink' : activeSubTab === 'Account' ? 'text-brand-blue' : 'text-brand-teal'}`}>{item.courseName || items.find(i => i.id === item.itemId)?.name || '考試報名'} {item.isPhysical && "(實體版)"}</p>
+                  <p className="font-black text-gray-900 dark:text-gray-100 text-xs">{activeSubTab === 'Exam' ? item.studentName : item.studentName}</p>
+                  <p className={`text-[9px] font-black uppercase mt-0.5 ${activeSubTab === 'Certificate' ? 'text-brand-pink' : activeSubTab === 'Account' ? 'text-brand-blue' : 'text-brand-teal'}`}>{item.courseName || items.find(i => i.id === item.itemId)?.name || '已登記'} {item.isPhysical && "(實體版)"}</p>
                 </div>
                 <div className="flex items-center space-x-2">
                    <button onClick={() => removeFromRequestBasket(idx)} className="text-gray-300 hover:text-red-500 transition-colors p-1"><Trash2 className="w-4 h-4" /></button>

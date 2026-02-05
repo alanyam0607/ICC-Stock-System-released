@@ -169,7 +169,7 @@ const App: React.FC = () => {
   const [isLoading, setIsLoading] = useState(true);
   const [isSyncing, setIsSyncing] = useState(false); 
   const [isRealtimeActive, setIsRealtimeActive] = useState(false);
-  const [isSystemUpdating, setIsSystemUpdating] = useState(false); // 全校強制更新狀態
+  const [isSystemUpdating, setIsSystemUpdating] = useState(false); 
   const [branches, setBranches] = useState<Branch[]>([]);
   const [users, setUsers] = useState<User[]>([]);
   const [currentUser, setCurrentUser] = useState<User | null>(null);
@@ -223,6 +223,15 @@ const App: React.FC = () => {
   const addNotification = useCallback((message: string, type: Notification['type'] = 'info') => {
     const id = Math.random().toString(36).substr(2, 9);
     setNotifications(prev => [...prev, { id, message, type }]);
+
+    // 【自動複製錯誤訊息到剪貼簿】
+    // 使用 try-catch 包裹以防止非同步觸發時瀏覽器權限報錯
+    if (type === 'error' && navigator.clipboard) {
+      navigator.clipboard.writeText(message).catch(e => {
+        // 此處不彈出錯誤，僅在控制台紀錄。真正的複製將在點擊通知時由使用者觸發。
+        console.warn("Browser blocked auto-copy (User activation required). Click the notification to copy instead.");
+      });
+    }
   }, []);
 
   const closeNotification = useCallback((id: string) => {
@@ -402,9 +411,7 @@ const App: React.FC = () => {
       .on('postgres_changes', { event: '*', schema: 'public', table: 'distribution_records' }, handleDistributionChange)
       .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'stock_movements' }, handleMovementChange)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'stocks' }, handleStockChange)
-      // 監聽 Master 發送的全校更新廣播
       .on('broadcast', { event: 'SYSTEM_UPDATE' }, ({ payload }) => {
-        console.log('Received system update broadcast', payload);
         setIsSystemUpdating(true);
         setTimeout(() => {
           window.location.reload();
@@ -430,16 +437,13 @@ const App: React.FC = () => {
 
     showModal({
       title: "🚀 推送系統即時更新",
-      message: "此操作將強制「全港所有在線分校」即時重新整理頁面。這通常用於您推送了新的程式碼或修正後，確保所有人都在使用最新版本。確定執行？",
+      message: "此操作將強制「全港所有在線分校」即時重新整理頁面。確定執行？",
       confirmLabel: "立即全校更新",
       onConfirm: async () => {
         await realtimeChannelRef.current.send({
           type: 'broadcast',
           event: 'SYSTEM_UPDATE',
-          payload: { 
-            pusher: currentUser.username, 
-            timestamp: Date.now() 
-          }
+          payload: { pusher: currentUser.username, timestamp: Date.now() }
         });
         addNotification("更新指令已發送至全港校區", "success");
       }
@@ -450,9 +454,7 @@ const App: React.FC = () => {
     if (!currentUser) return;
     showModal({
       title: isMandatory ? "🚨 系統安全提示" : "修改登入密碼",
-      message: isMandatory 
-        ? "為了校區數據安全，初次登入必須修改預設密碼。" 
-        : "請設定您的新密碼：",
+      message: isMandatory ? "為了校區數據安全，初次登入必須修改預設密碼。" : "請設定您的新密碼：",
       fields: [
         { id: 'oldPwd', label: '目前密碼', type: 'password', placeholder: '輸入目前密碼' },
         { id: 'newPwd', label: '新密碼', type: 'password', placeholder: '輸入新密碼 (至少 4 位)' },
@@ -479,9 +481,7 @@ const App: React.FC = () => {
 
   useEffect(() => {
     if (currentUser && currentUser.password === 'icancode') {
-      const timer = setTimeout(() => {
-        handleChangePassword(true);
-      }, 1000);
+      const timer = setTimeout(() => handleChangePassword(true), 1000);
       return () => clearTimeout(timer);
     }
   }, [currentUser?.id, handleChangePassword]);
@@ -533,6 +533,7 @@ const App: React.FC = () => {
           branch_id: s.branchId,
           item_id: s.itemId,
           quantity: s.quantity,
+          // Fix: Use correct property names from Stock interface (minThreshold and isThresholdEnabled)
           min_threshold: s.minThreshold ?? 10,
           is_threshold_enabled: s.isThresholdEnabled ?? true
         }));
@@ -615,14 +616,13 @@ const App: React.FC = () => {
   return (
     <div className={`min-h-screen flex flex-col md:flex-row transition-colors duration-500 ${isDarkMode ? 'bg-dark-bg text-gray-100' : 'bg-gray-50 text-gray-900'}`}>
       <StarBackground />
-      {/* 系統強制更新遮罩 */}
       {isSystemUpdating && (
         <div className="fixed inset-0 z-[1000] bg-gray-900/95 backdrop-blur-2xl flex flex-col items-center justify-center text-white p-8 text-center animate-in fade-in duration-500">
            <div className="w-24 h-24 bg-brand-blue/20 rounded-full flex items-center justify-center mb-8 animate-pulse">
               <Zap className="w-12 h-12 text-brand-blue animate-bounce" />
            </div>
            <h2 className="text-3xl font-black mb-4 tracking-tight">總校正在推送系統更新</h2>
-           <p className="text-lg text-gray-400 font-bold max-w-md mx-auto mb-8">為了確保數據同步與功能運作正常，頁面將在 3 秒後自動重新整理...</p>
+           <p className="text-lg text-gray-400 font-bold max-w-md mx-auto mb-8">頁面將在 3 秒後自動重新整理...</p>
            <div className="flex items-center space-x-2 bg-white/10 px-4 py-2 rounded-xl">
               <RefreshCw className="w-4 h-4 animate-spin text-brand-teal" />
               <span className="text-xs font-black uppercase tracking-widest">正在載入最新資源檔</span>
@@ -694,8 +694,6 @@ const App: React.FC = () => {
             <div className="flex items-center px-4 py-2 space-x-2"><div className={`w-2.5 h-2.5 rounded-full ${isRealtimeActive ? 'bg-green-500 animate-pulse shadow-[0_0_8px_rgba(34,197,94,0.6)]' : 'bg-red-500'}`} /><span className="text-[10px] font-black uppercase tracking-widest text-gray-500">{isRealtimeActive ? '連線正常' : '中斷'}</span></div>
             <button onClick={() => loadData(true)} disabled={isSyncing} className={`p-2.5 rounded-xl hover:bg-gray-100 dark:hover:bg-dark-bg transition-all ${isSyncing ? 'opacity-50' : ''}`} title="重整數據"><RefreshCw className={`w-5 h-5 text-brand-teal ${isSyncing ? 'animate-spin' : ''}`} /></button>
             <button onClick={() => setIsDarkMode(!isDarkMode)} className="p-2.5 rounded-xl hover:bg-gray-100 dark:hover:bg-dark-bg transition-all" title="切換深淺模式">{isDarkMode ? <Sun className="w-5 h-5 text-brand-yellow" /> : <Moon className="w-5 h-5 text-brand-blue" />}</button>
-            
-            {/* Master 專用工具 */}
             {currentUser.role === UserRole.MASTER && (
               <div className="flex items-center space-x-1.5 border-l dark:border-dark-border pl-1.5 ml-1.5">
                  <button onClick={handleGlobalUpdatePush} className="p-2.5 rounded-xl bg-red-50 dark:bg-red-900/20 text-red-500 hover:bg-red-500 hover:text-white transition-all shadow-sm" title="推送全校強制更新">

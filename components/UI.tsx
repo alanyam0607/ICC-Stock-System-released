@@ -1,6 +1,5 @@
-
 import React, { useState, useRef, useEffect, useMemo } from 'react';
-import { ChevronDown, X, AlertCircle, CheckCircle, Info, Calendar as CalendarIcon, ChevronLeft, ChevronRight, RefreshCw } from 'lucide-react';
+import { ChevronDown, X, AlertCircle, CheckCircle, Info, Calendar as CalendarIcon, ChevronLeft, ChevronRight, RefreshCw, Copy } from 'lucide-react';
 
 export const CustomSelect: React.FC<{
   options: { value: string; label: string }[];
@@ -160,6 +159,7 @@ export interface Notification { id: string; message: string; type: 'success' | '
 
 export const NotificationToast: React.FC<{ notification: Notification; onClose: (id: string) => void }> = ({ notification, onClose }) => {
   const [isExiting, setIsExiting] = useState(false);
+  const [copied, setCopied] = useState(false);
 
   useEffect(() => {
     const timer = setTimeout(() => handleExit(), 5000);
@@ -170,6 +170,16 @@ export const NotificationToast: React.FC<{ notification: Notification; onClose: 
     if (isExiting) return;
     setIsExiting(true);
     setTimeout(() => onClose(notification.id), 350);
+  };
+
+  const handleCopyOnClick = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (navigator.clipboard) {
+      navigator.clipboard.writeText(notification.message).then(() => {
+        setCopied(true);
+        setTimeout(() => setCopied(false), 2000);
+      });
+    }
   };
 
   const icons = { 
@@ -186,10 +196,7 @@ export const NotificationToast: React.FC<{ notification: Notification; onClose: 
 
   return (
     <div 
-      onClick={(e) => {
-        e.stopPropagation();
-        handleExit();
-      }}
+      onClick={notification.type === 'error' ? handleCopyOnClick : handleExit}
       className={`
         flex items-center space-x-4 p-5 rounded-[2.5rem] border shadow-2xl mb-4 
         bg-white/40 dark:bg-black/50 backdrop-blur-2xl cursor-pointer select-none
@@ -207,11 +214,17 @@ export const NotificationToast: React.FC<{ notification: Notification; onClose: 
         <p className="text-[14px] font-black text-gray-800 dark:text-gray-100 leading-tight tracking-tight">
           {notification.message}
         </p>
-        <p className="text-[9px] font-black text-gray-400 dark:text-gray-600 mt-1 uppercase tracking-widest opacity-60">
-          按一下以立即關閉
-        </p>
+        <div className="flex items-center mt-1 space-x-2">
+           <p className="text-[9px] font-black text-gray-400 dark:text-gray-600 uppercase tracking-widest opacity-60">
+             {notification.type === 'error' ? (copied ? '✅ 已複製到剪貼簿' : '💡 點擊可複製錯誤代碼') : '按一下以立即關閉'}
+           </p>
+           {notification.type === 'error' && !copied && <Copy className="w-2.5 h-2.5 text-gray-400 opacity-40" />}
+        </div>
       </div>
-      <div className="p-1.5 rounded-lg hover:bg-black/5 dark:hover:bg-white/5 transition-colors">
+      <div 
+        onClick={(e) => { e.stopPropagation(); handleExit(); }}
+        className="p-1.5 rounded-lg hover:bg-black/5 dark:hover:bg-white/5 transition-colors"
+      >
         <X className="w-4 h-4 text-gray-400 dark:text-gray-600" />
       </div>
     </div>

@@ -1,4 +1,3 @@
-
 import { createClient } from '@supabase/supabase-js';
 
 const supabaseUrl = 'https://pocgwmobffznphahkdzi.supabase.co';
@@ -8,7 +7,6 @@ export const supabase = createClient(supabaseUrl, supabaseKey);
 
 /**
  * 輔助函數：執行資料庫操作時的錯誤處理
- * 確保分校 Admin 看到的是明確的操作提示，而非技術性的 [object Object]
  */
 export const handleSupabaseError = (error: any, notify: (msg: string, type: any) => void) => {
   if (error) {
@@ -16,7 +14,6 @@ export const handleSupabaseError = (error: any, notify: (msg: string, type: any)
     
     let errorDetail = '';
     
-    // 優先提取最直覺的錯誤訊息
     if (typeof error === 'string') {
       errorDetail = error;
     } else if (error.error_description) {
@@ -29,7 +26,6 @@ export const handleSupabaseError = (error: any, notify: (msg: string, type: any)
       errorDetail = error.hint;
     } else {
       try {
-        // 如果是複雜物件且無法直接解析，嘗試 JSON 化
         const stringified = JSON.stringify(error);
         errorDetail = stringified === '{}' ? '發生未知的操作異常' : stringified;
       } catch (e) {
@@ -37,23 +33,18 @@ export const handleSupabaseError = (error: any, notify: (msg: string, type: any)
       }
     }
 
-    // 最終防線：防止 [object Object]
     if (errorDetail === '[object Object]' || !errorDetail) {
-      errorDetail = error.code ? `系統處理失敗 (錯誤代碼: ${error.code})` : '連線逾時或權限不足';
+      errorDetail = error.code ? `系統處理失敗 (代碼: ${error.code})` : '連線逾時或權限不足';
     }
 
-    // 過濾掉對管理員無意義的底層資訊，轉換為較溫和的提示
+    // 針對外鍵約束錯誤進行友善化，但保留代碼
     const friendlyMsg = errorDetail.includes('violates foreign key constraint') 
-      ? '此項目目前受保護，無法執行該操作 (請檢查關聯數據)' 
+      ? `此項目目前受保護 (FK Error)，無法執行操作。請確保相關項目 ID 存在於總庫中。` 
       : errorDetail;
 
     const errMsg = `系統提示: ${friendlyMsg}`;
     
-    // 自動備份錯誤資訊至剪貼簿，方便管理員報修
-    if (navigator.clipboard && typeof errMsg === 'string') {
-      navigator.clipboard.writeText(errMsg).catch(() => {});
-    }
-    
+    // 此處僅負責通知，App.tsx 的 addNotification 會負責複製到剪貼簿
     notify(errMsg, 'error');
     return true;
   }
