@@ -1,4 +1,3 @@
-
 import React, { useMemo } from 'react';
 import { 
   Package, 
@@ -70,8 +69,8 @@ const Dashboard: React.FC<DashboardProps> = ({ stocks, branch, user, records, mo
   const currentBranchStocks = useMemo(() => {
     return stocks.filter(s => {
       const item = items.find(i => i.id === s.itemId);
-      // 核心修正：除了證書、帳號等，亦排除零件類別
-      return s.branchId === branch.id && item && !['Certificate', 'Account', 'Textbook', 'Non-Stock', 'Part'].includes(item.category);
+      // 排除非核心實體物資：證書、帳號、教材、非監管項目、零件、考試報名
+      return s.branchId === branch.id && item && !['Certificate', 'Account', 'Textbook', 'Non-Stock', 'Part', 'Exam'].includes(item.category);
     });
   }, [stocks, branch.id, items]);
 
@@ -93,7 +92,7 @@ const Dashboard: React.FC<DashboardProps> = ({ stocks, branch, user, records, mo
       if (!isMine) return false;
 
       if (a.type === 'Material') return !['Shipped', 'Completed'].includes(a.status);
-      if (a.type === 'Certificate' || a.type === 'Account') return !['Completed', 'Confirmed'].includes(a.status);
+      if (a.type === 'Certificate' || a.type === 'Account' || a.type === 'Exam') return !['Completed', 'Confirmed'].includes(a.status);
       if (a.type === 'TQUK') return a.status !== 'Completed';
       return true;
     }).length;
@@ -148,10 +147,10 @@ const Dashboard: React.FC<DashboardProps> = ({ stocks, branch, user, records, mo
   return (
     <div className="space-y-8 animate-in fade-in duration-700 pb-12">
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
-        <StatsCard title="核心物資總庫存" value={totalQuantity.toLocaleString()} icon={Package} color="text-brand-blue" bgColor="bg-brand-blue" description="排除零件、證書、帳號等" trend="+5.4%" large />
+        <StatsCard title="核心物資總庫存" value={totalQuantity.toLocaleString()} icon={Package} color="text-brand-blue" bgColor="bg-brand-blue" description="排除零件、考試、證書、帳號等" trend="+5.4%" large />
         <StatsCard title="物資低庫存預警" value={lowStockItems.length.toString()} icon={AlertCircle} color={lowStockItems.length > 5 ? "text-brand-pink" : "text-brand-yellow"} bgColor={lowStockItems.length > 5 ? "bg-brand-pink" : "bg-brand-yellow text-gray-900"} description={lowStockItems.length > 0 ? "部分核心物資急需補貨" : "核心存量充足"} trend={lowStockItems.length > 5 ? "警告" : "正常"} large />
         <StatsCard title="今日異動次數" value={totalMovements24h.toString()} icon={Zap} color="text-brand-teal" bgColor="bg-brand-teal" description="24小時內物資流轉次數" trend="熱絡" large />
-        <StatsCard title="待處理中事項" value={pendingItemsCount.toString()} icon={ClipboardList} color={pendingItemsCount > 0 ? "text-brand-pink" : "text-green-500"} bgColor={pendingItemsCount > 0 ? "bg-brand-pink" : "bg-green-500"} description="包含申請單與派發任務" trend={pendingItemsCount > 0 ? "待辦中" : "無待辦"} large />
+        <StatsCard title="待處理中事項" value={pendingItemsCount.toString()} icon={ClipboardList} color={pendingItemsCount > 0 ? "text-brand-pink" : "text-green-500"} bgColor={pendingItemsCount > 0 ? "bg-brand-pink" : "bg-green-500"} description="包含申請單、考試與派發任務" trend={pendingItemsCount > 0 ? "待辦中" : "無待辦"} large />
       </div>
 
       <div className="hidden md:block bg-white dark:bg-dark-card p-8 rounded-[3.5rem] border-2 dark:border-dark-border shadow-2xl transition-all min-h-[400px]">
@@ -161,7 +160,7 @@ const Dashboard: React.FC<DashboardProps> = ({ stocks, branch, user, records, mo
               <BarChart3 className="w-7 h-7 mr-3 text-brand-blue" />
               核心物資分佈圖
             </h3>
-            <p className="text-xs text-gray-400 font-bold mt-1 uppercase tracking-widest">排除零件、證書、帳號、Textbook 及非監管項目</p>
+            <p className="text-xs text-gray-400 font-bold mt-1 uppercase tracking-widest">排除零件、考試報名、證書、帳號、Textbook 及非監管項目</p>
           </div>
           <div className="flex items-center space-x-2 bg-gray-50 dark:bg-dark-bg px-4 py-2 rounded-2xl border dark:border-dark-border">
             <div className="w-2.5 h-2.5 rounded-full bg-brand-blue animate-pulse" />
@@ -187,8 +186,8 @@ const Dashboard: React.FC<DashboardProps> = ({ stocks, branch, user, records, mo
           <div className="h-[400px] flex flex-col items-center justify-center text-gray-300 space-y-4">
              <Layers className="w-20 h-20 opacity-10 animate-bounce" />
              <div className="text-center">
-                <p className="font-black text-sm uppercase tracking-widest italic mb-2">該校區目前暫無物資分配數據</p>
-                <p className="text-[10px] font-bold text-gray-400 uppercase tracking-[0.2em]">請確認已完成分校初始化或已有物資入庫</p>
+                <p className="font-black text-sm uppercase tracking-widest italic mb-2">該校區目前暫無核心物資分配數據</p>
+                <p className="text-[10px] font-bold text-gray-400 uppercase tracking-[0.2em]">請確認已完成分校初始化或已有實體物資入庫</p>
              </div>
           </div>
         )}

@@ -1,4 +1,3 @@
-
 import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { 
   Search, 
@@ -20,15 +19,18 @@ import {
   Check, 
   Square, 
   CheckSquare, 
-  X 
+  X,
+  Globe,
+  Layout,
+  Layers
 } from 'lucide-react';
-import { Stock, Branch, User, InventoryItem, UserRole, StockMovement } from '../types';
+import { Stock, Branch, User, InventoryItem, UserRole, StockMovement, BranchType } from '../types';
 
 // 輔助函數：格式化顯示 SKU (隱藏唯一性後綴)
 const formatSku = (sku: string) => sku ? sku.split(':::')[0] : '';
 
 // 實時數字閃爍組件
-const StockNumber: React.FC<{ value: number; isLow: boolean }> = ({ value, isLow }) => {
+const StockNumber: React.FC<{ value: number; isLow?: boolean; isHighlight?: boolean }> = ({ value, isLow, isHighlight }) => {
   const [isAnimating, setIsAnimating] = useState(false);
   const prevValue = useRef(value);
 
@@ -43,10 +45,10 @@ const StockNumber: React.FC<{ value: number; isLow: boolean }> = ({ value, isLow
 
   return (
     <span className={`
-      text-2xl font-black tabular-nums tracking-tighter transition-all duration-500
+      font-black tabular-nums tracking-tighter transition-all duration-500
       ${isAnimating 
         ? 'text-brand-blue scale-125' 
-        : (isLow ? 'text-brand-pink' : 'text-gray-900 dark:text-gray-100')
+        : (isLow ? 'text-brand-pink' : isHighlight ? 'text-brand-blue' : 'text-gray-900 dark:text-gray-100')
       }
     `}>
       {value}
@@ -54,7 +56,6 @@ const StockNumber: React.FC<{ value: number; isLow: boolean }> = ({ value, isLow
   );
 };
 
-// Fix: Add missing InventoryProps interface
 interface InventoryProps {
   stocks: Stock[];
   setStocks: (newStocks: Stock[] | ((prev: Stock[]) => Stock[])) => void;
@@ -64,16 +65,18 @@ interface InventoryProps {
   notify: (msg: string, type?: 'success' | 'error' | 'info') => void;
   showModal: (config: any) => void;
   recordMovement: (movement: Omit<StockMovement, 'id' | 'date' | 'operator'>) => Promise<void>;
+  branches: Branch[]; 
 }
 
 const Inventory: React.FC<InventoryProps> = ({ 
-  stocks, setStocks, branch, user, items, notify, showModal, recordMovement 
+  stocks, setStocks, branch, user, items, notify, showModal, recordMovement, branches 
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedCategories, setSelectedCategories] = useState<string[]>([]);
   const [isCatDropdownOpen, setIsCatDropdownOpen] = useState(false);
   const [isInitMode, setIsInitMode] = useState(false);
   const [isThresholdMode, setIsThresholdMode] = useState(false);
+  const [showAllBranches, setShowAllBranches] = useState(false); 
   
   const [tempValues, setTempValues] = useState<Record<string, number>>({});
   const [tempEnabled, setTempEnabled] = useState<Record<string, boolean>>({});
@@ -98,6 +101,7 @@ const Inventory: React.FC<InventoryProps> = ({
     cats.delete('Account');
     cats.delete('Non-Stock');
     cats.delete('Part'); 
+    cats.delete('Exam');
     return Array.from(cats).sort();
   }, [items]);
 
@@ -111,10 +115,41 @@ const Inventory: React.FC<InventoryProps> = ({
     setSelectedCategories(categories);
   };
 
+  /**
+   * 強化版排序邏輯：總校 > 葵涌中央倉庫 > 炮台山 > 其他分校
+   * 同時檢查 ID 與 名稱 以確保萬無一失
+   */
+  const sortedBranches = useMemo(() => {
+    return [...branches].sort((a, b) => {
+      const getPriority = (bObj: Branch) => {
+        const id = bObj.id.toLowerCase();
+        const name = bObj.name;
+
+        // 1. 總校
+        if (id === 'main' || name.includes('總校')) return 1;
+        
+        // 2. 葵涌中央倉庫 (優先檢查 ID, 其次檢查名稱關鍵字)
+        if (id === 'kwai-chung' || id === 'kwai_chung' || name.includes('葵涌') || name.includes('倉庫')) return 2;
+        
+        // 3. 炮台山
+        if (id === 'fortress-hill' || id === 'fortress_hill' || name.includes('炮台山')) return 3;
+        
+        // 其他
+        return 100;
+      };
+
+      const pA = getPriority(a);
+      const pB = getPriority(b);
+
+      if (pA !== pB) return pA - pB;
+      return a.name.localeCompare(b.name, 'zh-HK');
+    });
+  }, [branches]);
+
   const filteredItems = useMemo(() => {
     return items
       .filter(item => {
-        if (['Certificate', 'Account', 'Non-Stock', 'Part'].includes(item.category)) return false;
+        if (['Certificate', 'Account', 'Non-Stock', 'Part', 'Exam'].includes(item.category)) return false;
         const matchesSearch = item.name.toLowerCase().includes(searchTerm.toLowerCase()) || 
                               item.sku.toLowerCase().includes(searchTerm.toLowerCase());
         const matchesCategory = selectedCategories.length === 0 || selectedCategories.includes(item.category);
@@ -237,22 +272,39 @@ const Inventory: React.FC<InventoryProps> = ({
     if (filteredItems.length === 0) return;
     const now = new Date();
     const dateStr = `${now.getFullYear()}-${(now.getMonth() + 1).toString().padStart(2, '0')}-${now.getDate().toString().padStart(2, '0')}`;
-    const filename = `庫存報告_${dateStr}.csv`;
-    const headers = ["物資名稱", "SKU", "分類", "庫存量", "預警值", "預警狀態"];
-    const rows = filteredItems.map(item => {
-      const s = stocks.find(s => s.branchId === branch.id && s.itemId === item.id);
-      const qty = s?.quantity || 0;
-      const threshold = s?.minThreshold ?? 10;
-      const enabled = s?.isThresholdEnabled ?? true;
-      return [`"${item.name}"`, `"${formatSku(item.sku)}"`, `"${item.category}"`, qty, threshold, enabled ? "已啟用" : "已關閉"].join(",");
-    });
-    const csvContent = "\uFEFF" + [headers.join(","), ...rows].join("\n");
+    const filename = showAllBranches ? `全港分校庫存矩陣_${dateStr}.csv` : `${branch.name}_庫存報告_${dateStr}.csv`;
+    
+    let csvContent = "\uFEFF";
+    if (showAllBranches) {
+      const headers = ["物資名稱", "SKU", "分類", ...sortedBranches.map(b => b.name), "全港總計"];
+      const rows = filteredItems.map(item => {
+        let total = 0;
+        const branchQtys = sortedBranches.map(b => {
+          const qty = stocks.find(s => s.branchId === b.id && s.itemId === item.id)?.quantity || 0;
+          total += qty;
+          return qty;
+        });
+        return [`"${item.name}"`, `"${formatSku(item.sku)}"`, `"${item.category}"`, ...branchQtys, total].join(",");
+      });
+      csvContent += [headers.join(","), ...rows].join("\n");
+    } else {
+      const headers = ["物資名稱", "SKU", "分類", "庫存量", "預警值", "預警狀態"];
+      const rows = filteredItems.map(item => {
+        const s = stocks.find(s => s.branchId === branch.id && s.itemId === item.id);
+        const qty = s?.quantity || 0;
+        const threshold = s?.minThreshold ?? 10;
+        const enabled = s?.isThresholdEnabled ?? true;
+        return [`"${item.name}"`, `"${formatSku(item.sku)}"`, `"${item.category}"`, qty, threshold, enabled ? "已啟用" : "已關閉"].join(",");
+      });
+      csvContent += [headers.join(","), ...rows].join("\n");
+    }
+    
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
     const link = document.createElement("a");
     link.href = URL.createObjectURL(blob);
     link.download = filename;
     link.click();
-    notify(`庫存報告匯出成功`, "success");
+    notify(`報告匯出成功`, "success");
   };
 
   return (
@@ -260,15 +312,30 @@ const Inventory: React.FC<InventoryProps> = ({
       <div className="bg-white dark:bg-dark-card p-6 md:p-8 rounded-[2.5rem] md:rounded-[3rem] border-2 dark:border-dark-border shadow-2xl space-y-6 md:space-y-8">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-6">
           <div className="flex items-center space-x-4">
-            <div className="p-3 bg-brand-blue/10 rounded-2xl text-brand-blue shadow-inner"><Package className="w-7 h-7" /></div>
+            <div className={`p-3 rounded-2xl shadow-inner transition-colors ${showAllBranches ? 'bg-brand-teal/10 text-brand-teal' : 'bg-brand-blue/10 text-brand-blue'}`}>
+              {showAllBranches ? <Globe className="w-7 h-7" /> : <Package className="w-7 h-7" />}
+            </div>
             <div>
-              <h2 className="text-lg md:text-xl font-black text-gray-900 dark:text-gray-100 leading-none">實時庫存清單</h2>
-              <p className="text-[10px] text-gray-500 dark:text-gray-400 font-black uppercase tracking-widest mt-2">{branch.name} • 現量監控</p>
+              <h2 className="text-lg md:text-xl font-black text-gray-900 dark:text-gray-100 leading-none">
+                {showAllBranches ? '全港校區庫存矩陣' : '實時庫存清單'}
+              </h2>
+              <p className="text-[10px] text-gray-500 dark:text-gray-400 font-black uppercase tracking-widest mt-2">
+                {showAllBranches ? 'MASTER 視圖 • 全局數據總覽' : `${branch.name} • 現量監控`}
+              </p>
             </div>
           </div>
           <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 md:gap-3">
+            {isMaster && (
+              <button 
+                onClick={() => { setShowAllBranches(!showAllBranches); setIsInitMode(false); setIsThresholdMode(false); }} 
+                className={`px-4 py-3 rounded-2xl font-black text-[10px] md:text-xs flex items-center justify-center space-x-2 transition-all active:scale-95 shadow-md ${showAllBranches ? 'bg-brand-teal text-white' : 'bg-white dark:bg-dark-bg border-2 border-brand-teal/30 text-brand-teal hover:bg-brand-teal hover:text-white'}`}
+              >
+                {showAllBranches ? <Layout className="w-3.5 h-3.5" /> : <Globe className="w-3.5 h-3.5" />}
+                <span>{showAllBranches ? '切換單校視圖' : '全港庫存對照'}</span>
+              </button>
+            )}
             <button onClick={handleExportCSV} className="px-4 py-3 bg-gray-900 dark:bg-gray-100 dark:text-gray-900 text-white rounded-2xl font-black text-[10px] md:text-xs flex items-center justify-center space-x-2 shadow-lg hover:bg-brand-teal hover:text-white transition-all active:scale-95"><Download className="w-3.5 h-3.5" /><span>匯出報告</span></button>
-            {canModify && (
+            {canModify && !showAllBranches && (
               <>
                 <button onClick={toggleThresholdMode} className={`px-4 py-3 rounded-2xl font-black text-[10px] md:text-xs flex items-center justify-center space-x-2 transition-all active:scale-95 ${isThresholdMode ? 'bg-brand-pink text-white shadow-lg' : 'bg-white dark:bg-dark-bg border-2 dark:border-dark-border text-gray-500 hover:border-brand-pink hover:text-brand-pink'}`}><Bell className="w-3.5 h-3.5" /><span>預警設定</span></button>
                 <button onClick={toggleInitMode} className={`col-span-2 sm:col-auto px-4 py-3 rounded-2xl font-black text-[10px] md:text-xs flex items-center justify-center space-x-2 transition-all active:scale-95 ${isInitMode ? 'bg-brand-yellow text-gray-900 shadow-lg' : 'bg-white dark:bg-dark-bg border-2 dark:border-dark-border text-gray-500 hover:border-brand-yellow hover:text-brand-yellow'}`}><RotateCcw className="w-3.5 h-3.5" /><span>基準修訂</span></button>
@@ -290,77 +357,131 @@ const Inventory: React.FC<InventoryProps> = ({
         </div>
       </div>
 
-      <div className="hidden lg:block bg-white dark:bg-dark-card rounded-[3rem] border-2 dark:border-dark-border shadow-2xl overflow-hidden animate-in slide-in-from-bottom-6 duration-700">
-        <div className="overflow-x-auto">
+      <div className="bg-white dark:bg-dark-card rounded-[3rem] border-2 dark:border-dark-border shadow-2xl overflow-hidden animate-in slide-in-from-bottom-6 duration-700">
+        <div className="overflow-x-auto custom-scrollbar">
           <table className="w-full text-left">
             <thead className="bg-gray-50/50 dark:bg-dark-bg/40 text-gray-500 dark:text-gray-400 text-[10px] font-black uppercase tracking-[0.2em] border-b-2 dark:border-dark-border">
-              <tr>
-                <th className="px-10 py-5">教材物資描述</th>
-                <th className="px-10 py-5 text-center">狀態標籤</th>
-                <th className="px-10 py-5 text-center">實時存量</th>
-                <th className="px-10 py-5 text-right">校區預警</th>
-              </tr>
+              {showAllBranches ? (
+                <tr>
+                  <th className="px-8 py-5 min-w-[250px]">教材物資描述</th>
+                  {sortedBranches.map(b => {
+                    const isMain = b.id === 'main' || b.name.includes('總校');
+                    const isWH = b.id === 'kwai-chung' || b.name.includes('倉庫');
+                    return (
+                      <th key={b.id} className={`px-4 py-5 text-center min-w-[110px] ${isMain ? 'bg-brand-blue/5 text-brand-blue' : isWH ? 'bg-brand-teal/5 text-brand-teal' : ''}`}>
+                        {b.name.replace('分校', '').replace('校區', '').replace('中央', '')}
+                      </th>
+                    );
+                  })}
+                  <th className="px-8 py-5 text-center bg-gray-900 dark:bg-gray-100 text-white dark:text-gray-900 sticky right-0 z-10">全港總計</th>
+                </tr>
+              ) : (
+                <tr>
+                  <th className="px-10 py-5">教材物資描述</th>
+                  <th className="px-10 py-5 text-center">狀態標籤</th>
+                  <th className="px-10 py-5 text-center">實時存量</th>
+                  <th className="px-10 py-5 text-right">校區預警</th>
+                </tr>
+              )}
             </thead>
             <tbody className="divide-y-2 divide-gray-100 dark:divide-dark-border">
               {filteredItems.map((item) => {
-                const s = stocks.find(s => s.branchId === branch.id && s.itemId === item.id);
-                const qty = s?.quantity || 0;
-                const threshold = s?.minThreshold ?? 10;
-                const isEnabled = s?.isThresholdEnabled ?? true;
-                const isLow = isEnabled && qty < threshold;
+                if (showAllBranches) {
+                  let totalCount = 0;
+                  return (
+                    <tr key={item.id} className="hover:bg-gray-50/30 dark:hover:bg-dark-bg/30 transition-all group">
+                      <td className="px-8 py-4">
+                        <div className="flex items-center space-x-3">
+                          <div className="w-10 h-10 rounded-xl bg-gray-100 dark:bg-dark-bg flex items-center justify-center text-gray-400 shrink-0">
+                            <Box className="w-5 h-5" />
+                          </div>
+                          <div className="min-w-0">
+                            <p className="font-black text-gray-900 dark:text-gray-100 text-sm truncate leading-tight">{item.name}</p>
+                            <p className="text-[9px] font-black text-gray-400 uppercase mt-0.5">{formatSku(item.sku)}</p>
+                          </div>
+                        </div>
+                      </td>
+                      {sortedBranches.map(b => {
+                        const isMain = b.id === 'main' || b.name.includes('總校');
+                        const isWH = b.id === 'kwai-chung' || b.name.includes('倉庫');
+                        const qty = stocks.find(s => s.branchId === b.id && s.itemId === item.id)?.quantity || 0;
+                        totalCount += qty;
+                        return (
+                          <td key={b.id} className={`px-4 py-4 text-center text-sm font-black tabular-nums ${isMain ? 'bg-brand-blue/5' : isWH ? 'bg-brand-teal/5' : ''}`}>
+                            <StockNumber value={qty} isHighlight={isMain || isWH} />
+                          </td>
+                        );
+                      })}
+                      <td className="px-8 py-4 text-center bg-gray-50/80 dark:bg-dark-bg/80 sticky right-0 z-10 shadow-[-10px_0_15px_rgba(0,0,0,0.03)] border-l dark:border-dark-border">
+                        <div className="flex flex-col items-center">
+                          <span className="text-lg font-black text-brand-blue tabular-nums">{totalCount}</span>
+                          <div className="w-8 h-1 bg-brand-blue/20 rounded-full mt-1" />
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                } else {
+                  const s = stocks.find(s => s.branchId === branch.id && s.itemId === item.id);
+                  const qty = s?.quantity || 0;
+                  const threshold = s?.minThreshold ?? 10;
+                  const isEnabled = s?.isThresholdEnabled ?? true;
+                  const isLow = isEnabled && qty < threshold;
 
-                return (
-                  <tr key={item.id} className="hover:bg-gray-50/30 dark:hover:bg-dark-bg/30 transition-all group">
-                    <td className="px-10 py-6"><div className="flex items-center space-x-4"><div className={`w-12 h-12 rounded-2xl flex items-center justify-center shadow-inner transition-colors ${isLow ? 'bg-brand-pink/10 text-brand-pink' : 'bg-gray-100 dark:bg-dark-bg text-gray-400 group-hover:bg-brand-blue group-hover:text-white'}`}><Box className="w-6 h-6" /></div><div><p className="font-black text-gray-900 dark:text-gray-100 text-base tracking-tight masonry-title leading-tight">{item.name}</p><p className="text-[10px] font-black text-gray-400 uppercase tracking-widest mt-1">{formatSku(item.sku)}</p></div></div></td>
-                    <td className="px-10 py-6 text-center"><span className={`px-3 py-1.5 rounded-xl text-[9px] font-black uppercase tracking-widest ${isLow ? 'bg-brand-pink/10 text-brand-pink' : 'bg-brand-teal/10 text-brand-teal'}`}>{isLow ? '庫存偏低' : '存量正常'}</span></td>
-                    <td className="px-10 py-6 text-center">
-                      {isInitMode ? (
-                        <div className="inline-flex items-center bg-gray-100 dark:bg-dark-bg rounded-xl border-2 border-brand-yellow/30 p-1"><input type="number" className="w-16 bg-transparent text-center font-black text-lg outline-none dark:text-gray-100" value={tempValues[item.id] ?? 0} onChange={(e) => updateTempValue(item.id, parseInt(e.target.value) || 0)} /></div>
-                      ) : (
-                        <StockNumber value={qty} isLow={isLow} />
-                      )}
-                    </td>
-                    <td className="px-10 py-6 text-right">
-                      {isThresholdMode ? (
-                        <div className="flex items-center justify-end space-x-3"><button onClick={() => setTempEnabled({...tempEnabled, [item.id]: !tempEnabled[item.id]})} className={`p-2 rounded-xl transition-all ${tempEnabled[item.id] ? 'bg-brand-blue text-white shadow-lg' : 'bg-gray-100 dark:bg-dark-bg text-gray-400'}`}>{tempEnabled[item.id] ? <Bell className="w-4 h-4" /> : <BellOff className="w-4 h-4" />}</button><input type="number" className="w-16 p-2 bg-gray-50 dark:bg-dark-bg border-2 border-brand-pink/20 rounded-xl text-center font-black text-sm outline-none dark:text-gray-100" value={tempValues[item.id] ?? 10} onChange={(e) => updateTempValue(item.id, parseInt(e.target.value) || 0)} /></div>
-                      ) : (
-                        <div className="flex items-center justify-end space-x-2 text-gray-400">{isEnabled ? (<><AlertCircle className={`w-3.5 h-3.5 ${isLow ? 'text-brand-pink animate-pulse' : 'text-gray-300'}`} /><span className="text-[10px] font-black uppercase tracking-widest">閾值: {threshold}</span></>) : (<span className="text-[9px] font-black uppercase tracking-widest italic opacity-50">預警已關閉</span>)}</div>
-                      )}
-                    </td>
-                  </tr>
-                );
+                  return (
+                    <tr key={item.id} className="hover:bg-gray-50/30 dark:hover:bg-dark-bg/30 transition-colors group">
+                      <td className="px-10 py-6"><div className="flex items-center space-x-4"><div className={`w-12 h-12 rounded-2xl flex items-center justify-center shadow-inner transition-colors ${isLow ? 'bg-brand-pink/10 text-brand-pink' : 'bg-gray-100 dark:bg-dark-bg text-gray-400 group-hover:bg-brand-blue group-hover:text-white'}`}><Box className="w-6 h-6" /></div><div><p className="font-black text-gray-900 dark:text-gray-100 text-base tracking-tight masonry-title leading-tight">{item.name}</p><p className="text-[10px] font-black text-gray-400 uppercase tracking-widest mt-1">{formatSku(item.sku)}</p></div></div></td>
+                      <td className="px-10 py-6 text-center"><span className={`px-3 py-1.5 rounded-xl text-[9px] font-black uppercase tracking-widest ${isLow ? 'bg-brand-pink/10 text-brand-pink' : 'bg-brand-teal/10 text-brand-teal'}`}>{isLow ? '庫存偏低' : '存量正常'}</span></td>
+                      <td className="px-10 py-6 text-center">
+                        {isInitMode ? (
+                          <div className="inline-flex items-center bg-gray-100 dark:bg-dark-bg rounded-xl border-2 border-brand-yellow/30 p-1"><input type="number" className="w-16 bg-transparent text-center font-black text-lg outline-none dark:text-gray-100" value={tempValues[item.id] ?? 0} onChange={(e) => updateTempValue(item.id, parseInt(e.target.value) || 0)} /></div>
+                        ) : (
+                          <StockNumber value={qty} isLow={isLow} />
+                        )}
+                      </td>
+                      <td className="px-10 py-6 text-right">
+                        {isThresholdMode ? (
+                          <div className="flex items-center justify-end space-x-3"><button onClick={() => setTempEnabled({...tempEnabled, [item.id]: !tempEnabled[item.id]})} className={`p-2 rounded-xl transition-all ${tempEnabled[item.id] ? 'bg-brand-blue text-white shadow-lg' : 'bg-gray-100 dark:bg-dark-bg text-gray-400'}`}>{tempEnabled[item.id] ? <Bell className="w-4 h-4" /> : <BellOff className="w-4 h-4" />}</button><input type="number" className="w-16 p-2 bg-gray-50 dark:bg-dark-bg border-2 border-brand-pink/20 rounded-xl text-center font-black text-sm outline-none dark:text-gray-100" value={tempValues[item.id] ?? 10} onChange={(e) => updateTempValue(item.id, parseInt(e.target.value) || 0)} /></div>
+                        ) : (
+                          <div className="flex items-center justify-end space-x-2 text-gray-400">{isEnabled ? (<><AlertCircle className={`w-3.5 h-3.5 ${isLow ? 'text-brand-pink animate-pulse' : 'text-gray-300'}`} /><span className="text-[10px] font-black uppercase tracking-widest">閾值: {threshold}</span></>) : (<span className="text-[9px] font-black uppercase tracking-widest italic opacity-50">預警已關閉</span>)}</div>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                }
               })}
             </tbody>
           </table>
         </div>
       </div>
 
-      <div className="lg:hidden space-y-4 px-1">
-        {filteredItems.map((item) => {
-          const s = stocks.find(s => s.branchId === branch.id && s.itemId === item.id);
-          const qty = s?.quantity || 0;
-          const threshold = s?.minThreshold ?? 10;
-          const isEnabled = s?.isThresholdEnabled ?? true;
-          const isLow = isEnabled && qty < threshold;
-          const isEditing = isInitMode || isThresholdMode;
-          const currentEditValue = tempValues[item.id] ?? (isInitMode ? qty : threshold);
+      {!showAllBranches && (
+        <div className="lg:hidden space-y-4 px-1">
+          {filteredItems.map((item) => {
+            const s = stocks.find(s => s.branchId === branch.id && s.itemId === item.id);
+            const qty = s?.quantity || 0;
+            const threshold = s?.minThreshold ?? 10;
+            const isEnabled = s?.isThresholdEnabled ?? true;
+            const isLow = isEnabled && qty < threshold;
+            const isEditing = isInitMode || isThresholdMode;
+            const currentEditValue = tempValues[item.id] ?? (isInitMode ? qty : threshold);
 
-          return (
-            <div key={item.id} className={`bg-white dark:bg-dark-card rounded-[2.5rem] border-2 shadow-xl p-5 transition-all relative overflow-hidden group ${isLow && !isEditing ? 'border-brand-pink ring-4 ring-brand-pink/5' : isEditing ? 'border-brand-blue ring-4 ring-brand-blue/5' : 'dark:border-dark-border'}`}>
-              <div className="flex justify-between items-start mb-4">
-                <div className="flex items-center space-x-3"><div className={`p-3 rounded-2xl shadow-inner ${isLow ? 'bg-brand-pink/10 text-brand-pink' : 'bg-gray-100 dark:bg-dark-bg text-gray-400'}`}>{item.category === 'Equipment' ? <Package className="w-5 h-5" /> : <BookOpen className="w-5 h-5" />}</div><div className="min-w-0"><h3 className="font-black text-gray-900 dark:text-gray-100 text-sm leading-tight truncate pr-4">{item.name}</h3><p className="text-[9px] font-black text-gray-400 uppercase tracking-widest mt-0.5">{formatSku(item.sku)}</p></div></div>
-                {!isEditing && (<span className={`px-2.5 py-1 rounded-lg text-[8px] font-black uppercase tracking-widest whitespace-nowrap shadow-sm ${isLow ? 'bg-brand-pink text-white' : 'bg-brand-teal text-white'}`}>{isLow ? '低庫存' : '正常'}</span>)}
-                {isThresholdMode && (<button onClick={() => setTempEnabled({...tempEnabled, [item.id]: !tempEnabled[item.id]})} className={`p-2 rounded-xl shadow-md transition-all ${tempEnabled[item.id] ? 'bg-brand-blue text-white' : 'bg-gray-100 dark:bg-dark-bg text-gray-400'}`}>{tempEnabled[item.id] ? <Bell className="w-4 h-4" /> : <BellOff className="w-4 h-4" />}</button>)}
+            return (
+              <div key={item.id} className={`bg-white dark:bg-dark-card rounded-[2.5rem] border-2 shadow-xl p-5 transition-all relative overflow-hidden group ${isLow && !isEditing ? 'border-brand-pink ring-4 ring-brand-pink/5' : isEditing ? 'border-brand-blue ring-4 ring-brand-blue/5' : 'dark:border-dark-border'}`}>
+                <div className="flex justify-between items-start mb-4">
+                  <div className="flex items-center space-x-3"><div className={`p-3 rounded-2xl shadow-inner ${isLow ? 'bg-brand-pink/10 text-brand-pink' : 'bg-gray-100 dark:bg-dark-bg text-gray-400'}`}>{item.category === 'Equipment' ? <Package className="w-5 h-5" /> : <BookOpen className="w-5 h-5" />}</div><div className="min-w-0"><h3 className="font-black text-gray-900 dark:text-gray-100 text-sm leading-tight truncate pr-4">{item.name}</h3><p className="text-[9px] font-black text-gray-400 uppercase tracking-widest mt-0.5">{formatSku(item.sku)}</p></div></div>
+                  {!isEditing && (<span className={`px-2.5 py-1 rounded-lg text-[8px] font-black uppercase tracking-widest whitespace-nowrap shadow-sm ${isLow ? 'bg-brand-pink text-white' : 'bg-brand-teal text-white'}`}>{isLow ? '低庫存' : '正常'}</span>)}
+                  {isThresholdMode && (<button onClick={() => setTempEnabled({...tempEnabled, [item.id]: !tempEnabled[item.id]})} className={`p-2 rounded-xl shadow-md transition-all ${tempEnabled[item.id] ? 'bg-brand-blue text-white' : 'bg-gray-100 dark:bg-dark-bg text-gray-400'}`}>{tempEnabled[item.id] ? <Bell className="w-4 h-4" /> : <BellOff className="w-4 h-4" />}</button>)}
+                </div>
+                {!isEditing ? (
+                  <div className="flex items-end justify-between mt-6"><div className="space-y-1"><p className="text-[9px] font-black text-gray-400 uppercase tracking-widest flex items-center"><LayoutGrid className="w-2.5 h-2.5 mr-1" /> {item.category}</p>{isEnabled ? (<p className={`text-[10px] font-black uppercase ${isLow ? 'text-brand-pink' : 'text-gray-400'}`}>預警閾值: {threshold}</p>) : (<p className="text-[10px] font-black text-gray-300 uppercase italic">預警已關閉</p>)}</div><div className="text-right"><p className="text-[9px] font-black text-gray-400 uppercase tracking-widest mb-1">目前存量</p><StockNumber value={qty} isLow={isLow} /></div></div>
+                ) : (
+                  <div className="mt-4 space-y-3"><p className="text-[10px] font-black text-gray-400 uppercase tracking-widest text-center">{isInitMode ? '修訂基準現量' : '調整預警閾值'}</p><div className="flex items-center justify-between bg-gray-50 dark:bg-dark-bg/50 p-2 rounded-3xl border-2 dark:border-dark-border"><button onClick={() => updateTempValue(item.id, currentEditValue - 1)} className="w-14 h-14 flex items-center justify-center bg-white dark:bg-dark-card text-gray-900 dark:text-gray-100 rounded-2xl shadow-md active:scale-90 transition-all border dark:border-dark-border"><Minus className="w-6 h-6" /></button><div className="flex-1 px-4 text-center"><input type="number" className="w-full bg-transparent text-center font-black text-3xl outline-none text-brand-blue" value={currentEditValue} onChange={(e) => updateTempValue(item.id, parseInt(e.target.value) || 0)} /></div><button onClick={() => updateTempValue(item.id, currentEditValue + 1)} className="w-14 h-14 flex items-center justify-center bg-brand-blue text-white rounded-2xl shadow-lg active:scale-90 transition-all"><Plus className="w-6 h-6" /></button></div></div>
+                )}
               </div>
-              {!isEditing ? (
-                <div className="flex items-end justify-between mt-6"><div className="space-y-1"><p className="text-[9px] font-black text-gray-400 uppercase tracking-widest flex items-center"><LayoutGrid className="w-2.5 h-2.5 mr-1" /> {item.category}</p>{isEnabled ? (<p className={`text-[10px] font-black uppercase ${isLow ? 'text-brand-pink' : 'text-gray-400'}`}>預警閾值: {threshold}</p>) : (<p className="text-[10px] font-black text-gray-300 uppercase italic">預警已關閉</p>)}</div><div className="text-right"><p className="text-[9px] font-black text-gray-400 uppercase tracking-widest mb-1">目前存量</p><StockNumber value={qty} isLow={isLow} /></div></div>
-              ) : (
-                <div className="mt-4 space-y-3"><p className="text-[10px] font-black text-gray-400 uppercase tracking-widest text-center">{isInitMode ? '修訂基準現量' : '調整預警閾值'}</p><div className="flex items-center justify-between bg-gray-50 dark:bg-dark-bg/50 p-2 rounded-3xl border-2 dark:border-dark-border"><button onClick={() => updateTempValue(item.id, currentEditValue - 1)} className="w-14 h-14 flex items-center justify-center bg-white dark:bg-dark-card text-gray-900 dark:text-gray-100 rounded-2xl shadow-md active:scale-90 transition-all border dark:border-dark-border"><Minus className="w-6 h-6" /></button><div className="flex-1 px-4 text-center"><input type="number" className="w-full bg-transparent text-center font-black text-3xl outline-none text-brand-blue" value={currentEditValue} onChange={(e) => updateTempValue(item.id, parseInt(e.target.value) || 0)} /></div><button onClick={() => updateTempValue(item.id, currentEditValue + 1)} className="w-14 h-14 flex items-center justify-center bg-brand-blue text-white rounded-2xl shadow-lg active:scale-90 transition-all"><Plus className="w-6 h-6" /></button></div></div>
-              )}
-            </div>
-          );
-        })}
-      </div>
+            );
+          })}
+        </div>
+      )}
 
       {(isInitMode || isThresholdMode) && (
         <div className="fixed bottom-10 left-1/2 -translate-x-1/2 z-[100] animate-in slide-in-from-bottom-10 duration-500 w-[90%] max-w-md">
