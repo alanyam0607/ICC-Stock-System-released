@@ -224,11 +224,8 @@ const App: React.FC = () => {
     const id = Math.random().toString(36).substr(2, 9);
     setNotifications(prev => [...prev, { id, message, type }]);
 
-    // 【自動複製錯誤訊息到剪貼簿】
-    // 使用 try-catch 包裹以防止非同步觸發時瀏覽器權限報錯
     if (type === 'error' && navigator.clipboard) {
       navigator.clipboard.writeText(message).catch(e => {
-        // 此處不彈出錯誤，僅在控制台紀錄。真正的複製將在點擊通知時由使用者觸發。
         console.warn("Browser blocked auto-copy (User activation required). Click the notification to copy instead.");
       });
     }
@@ -320,6 +317,19 @@ const App: React.FC = () => {
       setIsSyncing(false);
     }
   }, [addNotification]);
+
+  // 【自動恢復機制】連線中斷超過 10 秒後自動重整頁面
+  useEffect(() => {
+    let recoveryTimer: any;
+    if (currentUser && !isRealtimeActive && !isLoading) {
+      recoveryTimer = setTimeout(() => {
+        if (!isRealtimeActive) {
+          window.location.reload();
+        }
+      }, 10000); 
+    }
+    return () => clearTimeout(recoveryTimer);
+  }, [isRealtimeActive, currentUser, isLoading]);
 
   // 全局實時更新引擎
   useEffect(() => {
@@ -533,7 +543,6 @@ const App: React.FC = () => {
           branch_id: s.branchId,
           item_id: s.itemId,
           quantity: s.quantity,
-          // Fix: Use correct property names from Stock interface (minThreshold and isThresholdEnabled)
           min_threshold: s.minThreshold ?? 10,
           is_threshold_enabled: s.isThresholdEnabled ?? true
         }));
