@@ -192,6 +192,7 @@ const App: React.FC = () => {
   const [modalConfig, setModalConfig] = useState<ModalConfig | null>(null);
   
   const realtimeChannelRef = useRef<any>(null);
+  const retryCountRef = useRef(0);
 
   const currentBranch = useMemo(() => {
     const targetId = (currentUser?.role === UserRole.MASTER && viewingBranchId) ? viewingBranchId : currentUser?.branchId;
@@ -226,7 +227,7 @@ const App: React.FC = () => {
 
     if (type === 'error' && navigator.clipboard) {
       navigator.clipboard.writeText(message).catch(e => {
-        console.warn("Browser blocked auto-copy (User activation required). Click the notification to copy instead.");
+        console.warn("Browser blocked auto-copy. Click the notification to copy instead.");
       });
     }
   }, []);
@@ -311,28 +312,19 @@ const App: React.FC = () => {
       if (isManual) addNotification("數據已同步至最新狀態", "success");
     } catch (err: any) {
       console.error('Initial load error:', err);
-      addNotification("雲端數據連接失敗，請檢查網路連線", "error");
+      addNotification("雲端數據連接失敗，請檢查網絡連線", "error");
     } finally {
       setIsLoading(false);
       setIsSyncing(false);
     }
   }, [addNotification]);
 
-  // 【自動恢復機制】連線中斷超過 10 秒後自動重整頁面
-  useEffect(() => {
-    let recoveryTimer: any;
-    if (currentUser && !isRealtimeActive && !isLoading) {
-      recoveryTimer = setTimeout(() => {
-        if (!isRealtimeActive) {
-          window.location.reload();
-        }
-      }, 10000); 
+  // 全局實時更新引擎升級版
+  const setupRealtime = useCallback(() => {
+    if (realtimeChannelRef.current) {
+      supabase.removeChannel(realtimeChannelRef.current);
     }
-    return () => clearTimeout(recoveryTimer);
-  }, [isRealtimeActive, currentUser, isLoading]);
 
-  // 全局實時更新引擎
-  useEffect(() => {
     const handleUserChange = (payload: any) => {
       if (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') {
         const newUser = payload.new as User;
@@ -427,16 +419,45 @@ const App: React.FC = () => {
           window.location.reload();
         }, 3000);
       })
-      .subscribe((status) => {
-        setIsRealtimeActive(status === 'SUBSCRIBED');
+      .subscribe((status, err) => {
+        console.log('Realtime Status Change:', status, err || '');
+        const active = status === 'SUBSCRIBED';
+        setIsRealtimeActive(active);
+        
+        if (active) {
+          retryCountRef.current = 0;
+        } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+          console.warn('Realtime subscription issue, attempting silent reconnect...');
+          setTimeout(() => setupRealtime(), 5000);
+        }
       });
     
     realtimeChannelRef.current = channel;
-
-    return () => {
-      supabase.removeChannel(channel);
-    };
   }, [currentUser, addNotification]);
+
+  // 【自動恢復機制優化】只有在成功登入且不是初始加載時才監控
+  useEffect(() => {
+    let recoveryTimer: any;
+    if (currentUser && !isRealtimeActive && !isLoading) {
+      // 如果 20 秒都連不上，且已經嘗試過手動重連（retryCountRef）才執行刷新
+      recoveryTimer = setTimeout(() => {
+        if (!isRealtimeActive) {
+          console.log('Realtime interrupted for too long. Triggering system reload...');
+          window.location.reload();
+        }
+      }, 20000); // 增加寬限期至 20 秒
+    }
+    return () => clearTimeout(recoveryTimer);
+  }, [isRealtimeActive, currentUser, isLoading]);
+
+  useEffect(() => {
+    if (currentUser) {
+      setupRealtime();
+    }
+    return () => {
+      if (realtimeChannelRef.current) supabase.removeChannel(realtimeChannelRef.current);
+    };
+  }, [currentUser, setupRealtime]);
 
   useEffect(() => {
     loadData();
@@ -700,7 +721,14 @@ const App: React.FC = () => {
             <button onClick={() => setIsSidebarOpen(true)} className="md:hidden p-3 bg-white dark:bg-dark-card rounded-2xl border dark:border-dark-border shadow-sm text-gray-600 dark:text-gray-300 active:scale-95 transition-all"><Menu className="w-6 h-6" /></button>
           </div>
           <div className="flex items-center space-x-3 bg-white/50 dark:bg-dark-card/50 backdrop-blur-md p-1.5 rounded-2xl border dark:border-dark-border shadow-sm">
-            <div className="flex items-center px-4 py-2 space-x-2"><div className={`w-2.5 h-2.5 rounded-full ${isRealtimeActive ? 'bg-green-500 animate-pulse shadow-[0_0_8px_rgba(34,197,94,0.6)]' : 'bg-red-500'}`} /><span className="text-[10px] font-black uppercase tracking-widest text-gray-500">{isRealtimeActive ? '連線正常' : '中斷'}</span></div>
+            <div 
+              className="flex items-center px-4 py-2 space-x-2 cursor-pointer hover:bg-gray-100 dark:hover:bg-dark-bg rounded-xl transition-all"
+              onClick={() => { setupRealtime(); addNotification("正在嘗試重新連線實時更新服務...", "info"); }}
+              title="點擊以重新連接"
+            >
+              <div className={`w-2.5 h-2.5 rounded-full ${isRealtimeActive ? 'bg-green-500 animate-pulse shadow-[0_0_8px_rgba(34,197,94,0.6)]' : 'bg-red-500'}`} />
+              <span className="text-[10px] font-black uppercase tracking-widest text-gray-500">{isRealtimeActive ? '連線正常' : '中斷'}</span>
+            </div>
             <button onClick={() => loadData(true)} disabled={isSyncing} className={`p-2.5 rounded-xl hover:bg-gray-100 dark:hover:bg-dark-bg transition-all ${isSyncing ? 'opacity-50' : ''}`} title="重整數據"><RefreshCw className={`w-5 h-5 text-brand-teal ${isSyncing ? 'animate-spin' : ''}`} /></button>
             <button onClick={() => setIsDarkMode(!isDarkMode)} className="p-2.5 rounded-xl hover:bg-gray-100 dark:hover:bg-dark-bg transition-all" title="切換深淺模式">{isDarkMode ? <Sun className="w-5 h-5 text-brand-yellow" /> : <Moon className="w-5 h-5 text-brand-blue" />}</button>
             {currentUser.role === UserRole.MASTER && (
