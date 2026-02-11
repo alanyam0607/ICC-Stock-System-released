@@ -201,8 +201,33 @@ const App: React.FC = () => {
   const [isSystemUpdating, setIsSystemUpdating] = useState(false); 
   const [branches, setBranches] = useState<Branch[]>([]);
   const [users, setUsers] = useState<User[]>([]);
-  const [currentUser, setCurrentUser] = useState<User | null>(null);
-  const [viewingBranchId, setViewingBranchId] = useState<string | null>(null);
+  
+  // 初始化時讀取本地會話
+  const [currentUser, setCurrentUser] = useState<User | null>(() => {
+    const savedUser = localStorage.getItem('user_session');
+    if (savedUser) {
+      try {
+        return JSON.parse(savedUser);
+      } catch (e) {
+        return null;
+      }
+    }
+    return null;
+  });
+
+  const [viewingBranchId, setViewingBranchId] = useState<string | null>(() => {
+    const savedUser = localStorage.getItem('user_session');
+    if (savedUser) {
+      try {
+        const u = JSON.parse(savedUser);
+        return u.branchId;
+      } catch (e) {
+        return null;
+      }
+    }
+    return null;
+  });
+
   const [activeTab, setActiveTab] = useState('dashboard');
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   const [isBranchMenuOpen, setIsBranchMenuOpen] = useState(false);
@@ -309,7 +334,15 @@ const App: React.FC = () => {
 
       if (bRes.data) setBranches(bRes.data);
       if (uRes.data) setUsers(uRes.data);
-      if (iRes.data) setItems(iRes.data.map(i => ({ ...i, sortOrder: i.sort_order ?? 999, unitPrice: i.unit_price || 0, series: i.series || '通用' })).sort((a,b) => (a.sortOrder ?? 999) - (b.sortOrder ?? 999)));
+      if (iRes.data) {
+        setItems(iRes.data.map(i => ({ 
+          ...i, 
+          sortOrder: i.sort_order ?? 999, 
+          unitPrice: i.unit_price || 0, 
+          series: i.series || '通用',
+          pictureUrl: i.picture_url // 關鍵修復：映射圖片連結
+        })).sort((a,b) => (a.sortOrder ?? 999) - (b.sortOrder ?? 999)));
+      }
       if (sRes.data) setStocks(sRes.data.map(s => ({ branchId: s.branch_id, itemId: s.item_id, quantity: s.quantity, minThreshold: s.min_threshold ?? 10, isThresholdEnabled: s.is_threshold_enabled ?? true })));
       if (appsRes.data) {
         const mappedApps = appsRes.data.map(mapApplication);
@@ -332,9 +365,7 @@ const App: React.FC = () => {
     }
   }, [addNotification]);
 
-  // 設定 全系統實時監聽 (Realtime Global Sync)
   const setupRealtime = useCallback(() => {
-    // 如果已有頻道，先移除，防止重複監聽
     if (realtimeChannelRef.current) {
       supabase.removeChannel(realtimeChannelRef.current);
     }
@@ -342,18 +373,15 @@ const App: React.FC = () => {
     console.log("正在啟動 ICanCode 全域實時同步服務...");
 
     const channel = supabase.channel('icc-core-sync')
-      // 廣播事件：強制所有端更新
       .on('broadcast', { event: 'FORCE_UPDATE' }, () => {
         setIsSystemUpdating(true);
         setTimeout(() => window.location.reload(), 2000);
       })
-      // 實時監聽：庫存變動
       .on('postgres_changes', { event: '*', schema: 'public', table: 'stocks' }, (payload) => {
         if (payload.eventType === 'UPDATE') {
           setStocks(prev => prev.map(s => (s.branchId === payload.new.branch_id && s.itemId === payload.new.item_id) ? { ...s, quantity: payload.new.quantity, minThreshold: payload.new.min_threshold, isThresholdEnabled: payload.new.is_threshold_enabled } : s));
         }
       })
-      // 實時監聽：補貨/證書/帳戶申請
       .on('postgres_changes', { event: '*', schema: 'public', table: 'applications' }, (payload) => {
         const mapped = mapApplication(payload.new || payload.old);
         if (payload.eventType === 'INSERT') {
@@ -377,19 +405,16 @@ const App: React.FC = () => {
           setCertAccountApps(prev => prev.filter(a => a.id !== id));
         }
       })
-      // 實時監聽：派發紀錄
       .on('postgres_changes', { event: '*', schema: 'public', table: 'distribution_records' }, (payload) => {
         if (payload.eventType === 'INSERT') setDistributionRecords(prev => [mapDistribution(payload.new), ...prev]);
         if (payload.eventType === 'UPDATE') setDistributionRecords(prev => prev.map(r => r.id === payload.new.id ? mapDistribution(payload.new) : r));
         if (payload.eventType === 'DELETE') setDistributionRecords(prev => prev.filter(r => r.id === payload.old.id));
       })
-      // 實時監聽：比賽項目
       .on('postgres_changes', { event: '*', schema: 'public', table: 'competitions' }, (payload) => {
         if (payload.eventType === 'INSERT') setCompetitions(prev => [...prev, mapCompetition(payload.new)]);
         if (payload.eventType === 'UPDATE') setCompetitions(prev => prev.map(c => c.id === payload.new.id ? mapCompetition(payload.new) : c));
         if (payload.eventType === 'DELETE') setCompetitions(prev => prev.filter(c => c.id === payload.old.id));
       })
-      // 實時監聽：比賽報名
       .on('postgres_changes', { event: '*', schema: 'public', table: 'competition_registrations' }, (payload) => {
         if (payload.eventType === 'INSERT') setRegistrations(prev => [mapRegistration(payload.new), ...prev]);
         if (payload.eventType === 'UPDATE') setRegistrations(prev => prev.map(r => r.id === payload.new.id ? mapRegistration(payload.new) : r));
@@ -398,8 +423,6 @@ const App: React.FC = () => {
       .subscribe((status) => {
         console.log(`[Supabase Realtime] 連線狀態: ${status}`);
         setIsRealtimeActive(status === 'SUBSCRIBED');
-        
-        // 如果連線失敗，5秒後嘗試重連
         if (status === 'CLOSED' || status === 'CHANNEL_ERROR') {
           setTimeout(() => setupRealtime(), 5000);
         }
@@ -429,8 +452,6 @@ const App: React.FC = () => {
     if (currentUser) {
       setupRealtime();
     }
-    
-    // 組件卸載時清理頻道
     return () => {
       if (realtimeChannelRef.current) {
         supabase.removeChannel(realtimeChannelRef.current);
@@ -476,6 +497,21 @@ const App: React.FC = () => {
     const { error } = await supabase.from('stock_movements').insert([newMovementPayload]);
     if (error) handleSupabaseError(error, addNotification);
   }, [currentUser, addNotification]);
+
+  const handleLogin = (user: User) => {
+    setCurrentUser(user);
+    setViewingBranchId(user.branchId);
+    // 持久化會話
+    localStorage.setItem('user_session', JSON.stringify(user));
+    addNotification(`${user.username}，歡迎回來 ICanCode Portal`, "success");
+  };
+
+  const handleLogout = () => {
+    setCurrentUser(null);
+    setViewingBranchId(null);
+    localStorage.removeItem('user_session');
+    addNotification("已成功登出系統", "info");
+  };
 
   const navGroups: NavigationGroup[] = [
     {
@@ -543,7 +579,7 @@ const App: React.FC = () => {
     return (
       <div className={`min-h-screen flex items-center justify-center p-4 transition-colors duration-500 ${isDarkMode ? 'bg-dark-bg' : 'bg-gray-50'}`}>
         <StarBackground />
-        <Login users={users} onLogin={(u) => { setCurrentUser(u); setViewingBranchId(u.branchId); }} isDarkMode={isDarkMode} setIsDarkMode={setIsDarkMode} />
+        <Login users={users} onLogin={handleLogin} isDarkMode={isDarkMode} setIsDarkMode={setIsDarkMode} />
       </div>
     );
   }
@@ -615,7 +651,7 @@ const App: React.FC = () => {
             <div className="w-10 h-10 rounded-xl bg-brand-blue text-white flex items-center justify-center font-black shadow-inner">{currentUser.username[0].toUpperCase()}</div>
             <div className="flex-1 min-w-0"><p className="text-sm font-black truncate">{currentUser.username}</p><p className="text-[10px] font-bold text-gray-400 uppercase tracking-tight">{branches.find(b => b.id === currentUser.branchId)?.name}</p></div>
           </div>
-          <button onClick={() => setCurrentUser(null)} className="w-full flex items-center justify-center space-x-2 py-3 text-red-500 font-black text-xs uppercase tracking-widest hover:bg-red-900/10 rounded-xl transition-all"><LogOut className="w-4 h-4" /><span>登出系統</span></button>
+          <button onClick={handleLogout} className="w-full flex items-center justify-center space-x-2 py-3 text-red-500 font-black text-xs uppercase tracking-widest hover:bg-red-900/10 rounded-xl transition-all"><LogOut className="w-4 h-4" /><span>登出系統</span></button>
         </div>
       </div>
       <main className="flex-1 md:ml-72 overflow-y-auto p-4 md:p-8 lg:p-12 relative z-10 custom-scrollbar">
