@@ -238,6 +238,7 @@ export interface ModalField {
   type: 'text' | 'password' | 'number' | 'select' | 'date';
   placeholder?: string;
   options?: { value: string; label: string }[];
+  defaultValue?: string;
 }
 
 export interface ModalConfig { 
@@ -255,6 +256,17 @@ export const CustomModal: React.FC<{ config: ModalConfig }> = ({ config }) => {
   const [inputValue, setInputValue] = useState('');
   const [fieldValues, setFieldValues] = useState<Record<string, string>>({});
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  // 初始化欄位值
+  useEffect(() => {
+    if (config.fields) {
+      const initialValues: Record<string, string> = {};
+      config.fields.forEach(f => {
+        initialValues[f.id] = f.defaultValue || '';
+      });
+      setFieldValues(initialValues);
+    }
+  }, [config.fields]);
 
   // 表單校驗邏輯：禁止未輸入前提交
   const isConfirmDisabled = useMemo(() => {

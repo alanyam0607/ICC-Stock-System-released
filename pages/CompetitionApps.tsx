@@ -25,7 +25,8 @@ import {
   Type,
   List,
   CalendarDays,
-  Download
+  Download,
+  Edit3
 } from 'lucide-react';
 import { Branch, User, Competition, CompetitionRegistration, UserRole, CompetitionField, CompetitionFieldType } from '../types';
 import { CustomSelect, CustomDatePicker } from '../components/UI';
@@ -215,6 +216,44 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
     });
   };
 
+  // --- Master 專用：編輯報名紀錄 ---
+  const handleEditRegistration = (reg: CompetitionRegistration) => {
+    const comp = competitions.find(c => c.id === reg.competitionId);
+    if (!comp) return;
+
+    const modalFields = [
+      { id: 'studentName', label: '學員姓名', type: 'text' as const, placeholder: '輸入姓名', required: true, defaultValue: reg.studentName },
+      ...comp.customFields.map(f => ({
+        id: f.id,
+        label: f.label,
+        type: f.type,
+        placeholder: f.type === 'select' ? '請選擇...' : `請輸入${f.label}`,
+        options: f.options?.map(opt => ({ value: opt, label: opt })),
+        required: f.required,
+        defaultValue: reg.fieldData[f.id] || ''
+      }))
+    ];
+
+    showModal({
+      title: "編輯報名資料 (MASTER)",
+      message: `正在修改學員「${reg.studentName}」的參賽資訊。注意：修改後將實時同步至雲端。`,
+      fields: modalFields,
+      confirmLabel: "儲存變更",
+      onConfirm: async (vals: any) => {
+        const { studentName, ...fieldData } = vals;
+        if (!studentName?.trim()) return notify("學員姓名不能為空", "error");
+
+        const { error } = await supabase.from('competition_registrations')
+          .update({ student_name: studentName.trim(), field_data: fieldData })
+          .eq('id', reg.id);
+
+        if (!handleSupabaseError(error, notify)) {
+          notify("資料更新成功", "success");
+        }
+      }
+    });
+  };
+
   const handleApproveRegistration = (reg: CompetitionRegistration) => {
     showModal({
       title: "核准報名申請",
@@ -247,6 +286,22 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
           
         if (!handleSupabaseError(error, notify)) {
           notify("報名流程已全數完成", "success");
+        }
+      }
+    });
+  };
+
+  const handleDeleteRegistration = (reg: CompetitionRegistration) => {
+    showModal({
+      title: isMaster ? "永久刪除報名紀錄" : "撤回報名申請",
+      message: isMaster 
+        ? `您確定要永久移除學員「${reg.studentName}」的這筆報名資料嗎？此操作不可逆。` 
+        : `確定要取消學員「${reg.studentName}」的報名申請嗎？`,
+      confirmLabel: "確認刪除",
+      onConfirm: async () => {
+        const { error } = await supabase.from('competition_registrations').delete().eq('id', reg.id);
+        if (!handleSupabaseError(error, notify)) {
+          notify(isMaster ? "紀錄已從雲端徹底刪除" : "報名申請已撤回", "info");
         }
       }
     });
@@ -516,17 +571,17 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
                             <td className="px-10 py-5 text-center">{reg.referenceId ? (<span className="px-3 py-1 bg-brand-blue/5 border border-brand-blue/20 rounded-xl text-[10px] font-black text-brand-blue font-mono"><Hash className="w-2.5 h-2.5 inline mr-1" />{reg.referenceId}</span>) : <span className="text-[10px] font-black text-gray-300 dark:text-gray-600 italic opacity-50">尚未核准</span>}</td>
                             <td className="px-10 py-5 text-right">
                                <div className="flex items-center justify-end space-x-2">
+                                  {isMaster && (
+                                    <button onClick={() => handleEditRegistration(reg)} className="p-2 text-gray-300 hover:text-brand-blue transition-all" title="編輯報名資料"><Edit3 className="w-4 h-4" /></button>
+                                  )}
                                   {isMaster && reg.status === 'Pending' && (
                                     <button onClick={() => handleApproveRegistration(reg)} className="px-4 py-2 bg-brand-blue text-white rounded-xl text-[10px] font-black shadow-md active:scale-95 transition-all">核准並給單號</button>
                                   )}
                                   {isMaster && reg.status === 'Pending Payment' && (
                                     <button onClick={() => handleConfirmPayment(reg)} className="px-4 py-2 bg-brand-teal text-white rounded-xl text-[10px] font-black shadow-md active:scale-95 transition-all">確認收款</button>
                                   )}
-                                  {reg.status === 'Pending' && (
-                                    <button onClick={async () => {
-                                      const { error } = await supabase.from('competition_registrations').delete().eq('id', reg.id);
-                                      if (!handleSupabaseError(error, notify)) notify("報名申請已撤回", "info");
-                                    }} className="p-2 text-gray-300 hover:text-red-500 transition-colors" title="撤回申請"><Trash2 className="w-4 h-4" /></button>
+                                  {(isMaster || reg.status === 'Pending') && (
+                                    <button onClick={() => handleDeleteRegistration(reg)} className="p-2 text-gray-300 hover:text-red-500 transition-colors" title={isMaster ? "永久刪除" : "撤回申請"}><Trash2 className="w-4 h-4" /></button>
                                   )}
                                   {reg.status === 'Registered' && <CheckCircle2 className="w-5 h-5 text-brand-teal" />}
                                </div>
