@@ -1,3 +1,4 @@
+
 import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { ChevronDown, X, AlertCircle, CheckCircle, Info, Calendar as CalendarIcon, ChevronLeft, ChevronRight, RefreshCw, Copy } from 'lucide-react';
 
@@ -111,7 +112,7 @@ export const CustomDatePicker: React.FC<{
       </div>
 
       {isOpen && (
-        <div className="absolute z-[100] mt-3 bg-white/90 dark:bg-dark-card/90 backdrop-blur-2xl border border-white/20 dark:border-dark-border rounded-[2.5rem] shadow-2xl p-7 w-80 animate-in fade-in slide-in-from-top-2">
+        <div className="absolute z-[200] left-0 md:left-auto mt-3 bg-white/90 dark:bg-dark-card/90 backdrop-blur-2xl border border-white/20 dark:border-dark-border rounded-[2.5rem] shadow-2xl p-7 w-80 animate-in fade-in slide-in-from-top-2">
           <div className="flex items-center justify-between mb-6">
             <button onClick={() => setViewDate(new Date(viewDate.getFullYear(), viewDate.getMonth() - 1, 1))} className="p-2.5 hover:bg-gray-100 dark:hover:bg-dark-bg rounded-xl dark:text-gray-300 transition-colors">
               <ChevronLeft className="w-5 h-5" />

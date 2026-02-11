@@ -23,9 +23,9 @@ export interface InventoryItem {
   sku: string;
   category: string;
   sortOrder?: number;
-  series?: string; // 零件系列
-  pictureUrl?: string; // 零件圖片 URL
-  unitPrice?: number; // 零件單價
+  series?: string;
+  pictureUrl?: string;
+  unitPrice?: number;
 }
 
 export interface Stock {
@@ -107,7 +107,6 @@ export interface DistributionRecord {
   remarks?: string;
 }
 
-// Fix: Add missing StocktakeRecord interface to resolve import errors
 export interface StocktakeRecord {
   id: string;
   sessionId: string;
@@ -119,4 +118,38 @@ export interface StocktakeRecord {
   monthlyVariance: number;
   cumulativeVariance: number;
   recoveryAmount: number;
+}
+
+// --- 比賽報名系統資料結構 ---
+
+export type CompetitionFieldType = 'text' | 'select' | 'date';
+
+export interface CompetitionField {
+  id: string;
+  label: string;
+  type: CompetitionFieldType;
+  options?: string[]; // 最終儲存的陣列
+  optionsText?: string; // 編輯時用的字串，解決逗號輸入問題
+  required: boolean;
+}
+
+export interface Competition {
+  id: string;
+  title: string;
+  deadline: string;
+  fee: number;
+  quota: number;
+  customFields: CompetitionField[];
+  createdAt: string;
+}
+
+export interface CompetitionRegistration {
+  id: string;
+  competitionId: string;
+  branchId: string;
+  studentName: string;
+  fieldData: Record<string, string>;
+  status: 'Pending' | 'Pending Payment' | 'Registered';
+  referenceId?: string;
+  createdAt: string;
 }

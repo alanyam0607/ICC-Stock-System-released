@@ -1,0 +1,548 @@
+
+import React, { useState, useMemo } from 'react';
+import { 
+  Trophy, 
+  Plus, 
+  Trash2, 
+  Search, 
+  Calendar, 
+  DollarSign, 
+  Users, 
+  Send, 
+  Hash,
+  History,
+  ClipboardList,
+  PlusCircle,
+  FileText,
+  UserCheck,
+  CreditCard,
+  ChevronRight,
+  AlertTriangle,
+  Layers,
+  CheckCircle2,
+  Filter,
+  X,
+  Type,
+  List,
+  CalendarDays,
+  Download
+} from 'lucide-react';
+import { Branch, User, Competition, CompetitionRegistration, UserRole, CompetitionField, CompetitionFieldType } from '../types';
+import { CustomSelect, CustomDatePicker } from '../components/UI';
+import { supabase, handleSupabaseError } from '../supabase';
+
+interface CompetitionAppsProps {
+  branch: Branch;
+  user: User;
+  notify: (msg: string, type?: 'success' | 'error' | 'info') => void;
+  showModal: (config: any) => void;
+  branches: Branch[];
+  competitions: Competition[];
+  setCompetitions: React.Dispatch<React.SetStateAction<Competition[]>>;
+  registrations: CompetitionRegistration[];
+  setRegistrations: React.Dispatch<React.SetStateAction<CompetitionRegistration[]>>;
+}
+
+const CompetitionApps: React.FC<CompetitionAppsProps> = ({ 
+  branch, user, notify, showModal, branches,
+  competitions, setCompetitions,
+  registrations, setRegistrations
+}) => {
+  const [activeTab, setActiveTab] = useState<'available' | 'history'>('available');
+  const [selectedCompId, setSelectedCompId] = useState<string | null>(null);
+  const [searchTerm, setSearchTerm] = useState('');
+  const [selectedBranchFilter, setSelectedBranchFilter] = useState('All');
+
+  // --- Master 專用：發佈比賽狀態 ---
+  const [isCreating, setIsCreating] = useState(false);
+  const [newComp, setNewComp] = useState<Omit<Competition, 'id' | 'createdAt'>>({
+    title: '',
+    deadline: '',
+    fee: 0,
+    quota: 50,
+    customFields: []
+  });
+
+  const isMaster = user.role === UserRole.MASTER;
+
+  // --- 欄位構建器功能 ---
+  const addField = () => {
+    const fieldId = `field-${Math.random().toString(36).substr(2, 5)}`;
+    setNewComp(prev => ({
+      ...prev,
+      customFields: [...prev.customFields, { id: fieldId, label: '', type: 'text', required: true, options: [], optionsText: '' }]
+    }));
+  };
+
+  const updateField = (id: string, updates: Partial<CompetitionField>) => {
+    setNewComp(prev => ({
+      ...prev,
+      customFields: prev.customFields.map(f => f.id === id ? { ...f, ...updates } : f)
+    }));
+  };
+
+  const removeField = (id: string) => {
+    setNewComp(prev => ({
+      ...prev,
+      customFields: prev.customFields.filter(f => f.id !== id)
+    }));
+  };
+
+  const handleSaveCompetition = async () => {
+    if (!newComp.title || !newComp.deadline) {
+      return notify("請填寫比賽名稱與截止日期", "error");
+    }
+    if (newComp.customFields.some(f => !f.label.trim())) {
+      return notify("請填寫所有欄位的名稱", "error");
+    }
+
+    const processedFields = newComp.customFields.map(f => ({
+      ...f,
+      options: f.type === 'select' 
+        ? (f.optionsText || '').split(',').map(s => s.trim()).filter(Boolean)
+        : []
+    }));
+
+    const competitionData = {
+      id: `COMP-${Date.now().toString().slice(-6)}`,
+      title: newComp.title,
+      deadline: newComp.deadline,
+      fee: newComp.fee,
+      quota: newComp.quota,
+      custom_fields: processedFields
+    };
+
+    const { error } = await supabase.from('competitions').insert([competitionData]);
+    if (!handleSupabaseError(error, notify)) {
+      notify("比賽項目已成功發佈至雲端", "success");
+      setIsCreating(false);
+      setNewComp({ title: '', deadline: '', fee: 0, quota: 50, customFields: [] });
+    }
+  };
+
+  // --- 匯出 CSV 功能 ---
+  const handleExportCSV = () => {
+    if (displayRegs.length === 0) {
+      return notify("目前沒有可匯出的報名紀錄", "error");
+    }
+
+    const targetComp = competitions.find(c => c.id === selectedCompId);
+    let headers: string[] = ["報名編號", "學生姓名", "分校", "狀態", "參考單號", "提交時間"];
+    
+    if (targetComp) {
+      const customLabels = targetComp.customFields.map(f => f.label);
+      headers.splice(2, 0, ...customLabels);
+    } else {
+      headers.splice(1, 0, "比賽項目");
+    }
+
+    const rows = displayRegs.map(reg => {
+      const comp = competitions.find(c => c.id === reg.competitionId);
+      const branchName = branches.find(b => b.id === reg.branchId)?.name || "未知分校";
+      const statusMap = { 'Pending': '待核准', 'Pending Payment': '待付款', 'Registered': '已報名' };
+      
+      let rowData: string[] = [
+        reg.id,
+        reg.studentName,
+        branchName,
+        statusMap[reg.status as keyof typeof statusMap] || reg.status,
+        reg.referenceId || "N/A",
+        new Date(reg.createdAt).toLocaleString('en-GB')
+      ];
+
+      if (targetComp) {
+        const customValues = targetComp.customFields.map(f => reg.fieldData[f.id] || "");
+        rowData.splice(2, 0, ...customValues);
+      } else {
+        rowData.splice(1, 0, comp?.title || "未知比賽");
+      }
+
+      return rowData.map(val => `"${val}"`).join(",");
+    });
+
+    const csvContent = "\uFEFF" + [headers.join(","), ...rows].join("\n");
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const link = document.createElement("a");
+    const fileName = targetComp ? `ICanCode_報名名單_${targetComp.title}.csv` : `ICanCode_全港報名總表.csv`;
+    link.href = URL.createObjectURL(blob);
+    link.download = fileName;
+    link.click();
+    notify("報名名單已匯出", "success");
+  };
+
+  // --- 分校功能：提交報名 ---
+  const handleRegisterStudent = (comp: Competition) => {
+    const regCount = registrations.filter(r => r.competitionId === comp.id).length;
+    if (regCount >= comp.quota) return notify("名額已滿，無法報名", "error");
+
+    const modalFields = [
+      { id: 'studentName', label: '學員姓名', type: 'text' as const, placeholder: '輸入學生姓名', required: true },
+      ...comp.customFields.map(f => ({
+        id: f.id,
+        label: f.label,
+        type: f.type, 
+        placeholder: f.type === 'select' ? '請選擇...' : `請輸入${f.label}`,
+        options: f.options?.map(opt => ({ value: opt, label: opt })),
+        required: f.required
+      }))
+    ];
+
+    showModal({
+      title: `學員報名 - ${comp.title}`,
+      message: `報名費用為 HKD ${comp.fee}。請填寫學員參賽資料：`,
+      fields: modalFields,
+      confirmLabel: "提交報名",
+      onConfirm: async (vals: any) => {
+        const { studentName, ...fieldData } = vals;
+        if (!studentName?.trim()) return notify("請輸入學員姓名", "error");
+
+        const regData = {
+          id: `REG-${Date.now().toString().slice(-6)}`,
+          competition_id: comp.id,
+          branch_id: branch.id,
+          student_name: studentName.trim(),
+          field_data: fieldData,
+          status: 'Pending'
+        };
+
+        const { error } = await supabase.from('competition_registrations').insert([regData]);
+        if (!handleSupabaseError(error, notify)) {
+          notify("報名已提交雲端，請等待總校核准", "success");
+          setActiveTab('history');
+          setSelectedCompId(comp.id);
+        }
+      }
+    });
+  };
+
+  const handleApproveRegistration = (reg: CompetitionRegistration) => {
+    showModal({
+      title: "核准報名申請",
+      message: `正在核准 ${reg.studentName} 的報名。請輸入參考單號以供分校對數：`,
+      inputType: 'text',
+      confirmLabel: "確認核准",
+      onConfirm: async (refId: string) => {
+        if (!refId.trim()) return notify("請輸入參考單號", "error");
+        
+        const { error } = await supabase.from('competition_registrations')
+          .update({ status: 'Pending Payment', reference_id: refId })
+          .eq('id', reg.id);
+          
+        if (!handleSupabaseError(error, notify)) {
+          notify("已核准報名，狀態轉為待付款", "success");
+        }
+      }
+    });
+  };
+
+  const handleConfirmPayment = (reg: CompetitionRegistration) => {
+    showModal({
+      title: "確認收款",
+      message: `確認已收到學員 ${reg.studentName} 的比賽報名費？確認後狀態將變更為「已報名」。`,
+      confirmLabel: "確認收款",
+      onConfirm: async () => {
+        const { error } = await supabase.from('competition_registrations')
+          .update({ status: 'Registered' })
+          .eq('id', reg.id);
+          
+        if (!handleSupabaseError(error, notify)) {
+          notify("報名流程已全數完成", "success");
+        }
+      }
+    });
+  };
+
+  const handleDeleteCompetition = (comp: Competition) => {
+    showModal({
+      title: "刪除比賽項目",
+      message: `確定要移除「${comp.title}」嗎？這將會同步清除雲端所有相關報名紀錄。`,
+      confirmLabel: "徹底刪除",
+      onConfirm: async () => {
+        const { error } = await supabase.from('competitions').delete().eq('id', comp.id);
+        if (!handleSupabaseError(error, notify)) {
+          notify("項目已從雲端移除", "info");
+          if (selectedCompId === comp.id) setSelectedCompId(null);
+        }
+      }
+    });
+  };
+
+  const displayComps = useMemo(() => 
+    competitions.filter(c => c.title.toLowerCase().includes(searchTerm.toLowerCase())),
+    [competitions, searchTerm]
+  );
+
+  const displayRegs = useMemo(() => {
+    return registrations.filter(r => {
+      const branchMatch = isMaster ? (selectedBranchFilter === 'All' || r.branchId === selectedBranchFilter) : (r.branchId === branch.id);
+      const compMatch = selectedCompId ? r.competitionId === selectedCompId : true;
+      return branchMatch && compMatch;
+    });
+  }, [registrations, selectedCompId, selectedBranchFilter, isMaster, branch.id]);
+
+  const getStatusStyle = (status: string) => {
+    switch (status) {
+      case 'Pending': return 'bg-brand-blue/10 text-brand-blue';
+      case 'Pending Payment': return 'bg-brand-pink/10 text-brand-pink';
+      case 'Registered': return 'bg-brand-teal/10 text-brand-teal';
+      default: return 'bg-gray-100 text-gray-400';
+    }
+  };
+
+  return (
+    <div className="space-y-6 animate-in fade-in duration-700 pb-20">
+      <div className="flex bg-white dark:bg-dark-card rounded-2xl border-2 dark:border-dark-border shadow-md p-1.5 transition-all">
+        <button onClick={() => { setActiveTab('available'); setIsCreating(false); }} className={`flex-1 py-3 font-black text-xs flex items-center justify-center space-x-2 rounded-xl transition-all ${activeTab === 'available' && !isCreating ? 'bg-brand-blue text-white shadow-lg' : 'text-gray-400 hover:bg-gray-50 dark:hover:bg-dark-bg'}`}>
+          <Trophy className="w-4 h-4" /><span>可報名比賽</span>
+        </button>
+        <button onClick={() => { setActiveTab('history'); setIsCreating(false); }} className={`flex-1 py-3 font-black text-xs flex items-center justify-center space-x-2 rounded-xl transition-all ${activeTab === 'history' ? 'bg-brand-teal text-white shadow-lg' : 'text-gray-400 hover:bg-gray-50 dark:hover:bg-dark-bg'}`}>
+          <History className="w-4 h-4" /><span>{isMaster ? '全港報名表' : '校內報名紀錄'}</span>
+        </button>
+      </div>
+
+      {activeTab === 'available' && (
+        <div className="space-y-6">
+          <div className="bg-white dark:bg-dark-card p-6 md:p-8 rounded-[2.5rem] border-2 dark:border-dark-border shadow-xl flex flex-col md:flex-row md:items-center justify-between gap-6">
+             <div className="flex items-center space-x-4">
+                <div className="p-3 bg-brand-blue/10 rounded-2xl text-brand-blue shadow-inner"><Trophy className="w-7 h-7" /></div>
+                <div>
+                  <h2 className="text-lg font-black text-gray-900 dark:text-gray-100 leading-none tracking-tight">比賽大廳</h2>
+                  <p className="text-[10px] text-gray-500 dark:text-gray-400 font-black uppercase tracking-widest mt-1.5">查看當前開放報名的全港賽事</p>
+                </div>
+             </div>
+             <div className="flex items-center space-x-3 w-full md:w-auto">
+                <div className="relative flex-1 md:w-64">
+                   <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
+                   <input type="text" placeholder="搜尋比賽名稱..." className="w-full pl-10 pr-4 py-3 bg-gray-50 dark:bg-dark-bg border dark:border-dark-border rounded-xl text-xs font-bold outline-none" value={searchTerm} onChange={(e)=>setSearchTerm(e.target.value)} />
+                </div>
+                {isMaster && !isCreating && (
+                  <button onClick={() => setIsCreating(true)} className="px-5 py-3 bg-brand-blue text-white rounded-xl text-xs font-black shadow-lg hover:scale-105 transition-all flex items-center gap-2"><PlusCircle className="w-4 h-4" /><span>發佈新比賽</span></button>
+                )}
+             </div>
+          </div>
+
+          {isCreating ? (
+            <div className="bg-white dark:bg-dark-card rounded-[3rem] border-2 border-brand-blue/30 shadow-2xl overflow-visible animate-in slide-in-from-top-4 duration-500">
+               <div className="p-8 border-b-2 dark:border-dark-border bg-brand-blue/5 flex items-center justify-between">
+                  <div className="flex items-center space-x-3">
+                    <div className="p-2.5 bg-brand-blue text-white rounded-xl shadow-lg"><Plus className="w-5 h-5" /></div>
+                    <h3 className="text-xl font-black text-gray-900 dark:text-gray-100">發佈全新賽事項目</h3>
+                  </div>
+                  <button onClick={() => setIsCreating(false)} className="p-2 hover:bg-gray-100 dark:hover:bg-dark-bg rounded-full transition-colors"><X className="w-6 h-6 text-gray-400" /></button>
+               </div>
+               <div className="p-8 grid grid-cols-1 lg:grid-cols-2 gap-10">
+                  <div className="space-y-6">
+                    <h4 className="text-xs font-black text-gray-400 uppercase tracking-widest flex items-center"><Layers className="w-4 h-4 mr-2" /> 基本資訊設定</h4>
+                    <div className="space-y-4">
+                      <div className="space-y-1.5"><label className="text-[10px] font-black uppercase text-gray-500 ml-1">比賽名稱</label><input type="text" className="w-full px-5 py-3.5 bg-gray-50 dark:bg-dark-bg border-2 border-gray-100 dark:border-dark-border rounded-2xl font-bold" placeholder="例如: ICanCode 2024 夏季賽" value={newComp.title} onChange={e => setNewComp({...newComp, title: e.target.value})} /></div>
+                      <div className="grid grid-cols-2 gap-4">
+                        <CustomDatePicker label="截止報名日期" value={newComp.deadline} onChange={val => setNewComp({...newComp, deadline: val})} />
+                        <div className="space-y-1.5"><label className="text-[10px] font-black uppercase text-gray-500 ml-1">名額上限</label><input type="number" className="w-full px-5 py-3.5 bg-gray-50 dark:bg-dark-bg border-2 border-gray-100 dark:border-dark-border rounded-2xl font-bold" value={newComp.quota} onChange={e => setNewComp({...newComp, quota: parseInt(e.target.value) || 0})} /></div>
+                      </div>
+                      <div className="space-y-1.5"><label className="text-[10px] font-black uppercase text-gray-500 ml-1">報名費用 (HKD)</label><div className="relative"><DollarSign className="absolute left-4 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" /><input type="number" className="w-full pl-10 pr-5 py-3.5 bg-gray-50 dark:bg-dark-bg border-2 border-gray-100 dark:border-dark-border rounded-2xl font-bold" value={newComp.fee} onChange={e => setNewComp({...newComp, fee: parseFloat(e.target.value) || 0})} /></div></div>
+                    </div>
+                  </div>
+
+                  <div className="space-y-6">
+                    <div className="flex items-center justify-between">
+                      <h4 className="text-xs font-black text-gray-400 uppercase tracking-widest flex items-center"><List className="w-4 h-4 mr-2" /> 分校必填欄位構建</h4>
+                      <button onClick={addField} className="flex items-center space-x-2 px-4 py-2 bg-brand-teal/10 text-brand-teal rounded-xl text-[10px] font-black hover:bg-brand-teal hover:text-white transition-all"><Plus className="w-3 h-3" /><span>新增項目</span></button>
+                    </div>
+                    <div className="space-y-3 max-h-[350px] overflow-y-auto pr-2 custom-scrollbar">
+                      {newComp.customFields.length === 0 ? (
+                        <div className="py-12 border-2 border-dashed border-gray-100 dark:border-dark-border rounded-[2rem] flex flex-col items-center justify-center text-gray-300">
+                          <PlusCircle className="w-10 h-10 mb-3 opacity-20" />
+                          <p className="text-[10px] font-black uppercase tracking-widest">點擊上方按鈕開始構建報名表</p>
+                        </div>
+                      ) : newComp.customFields.map((field, idx) => (
+                        <div key={field.id} className="p-5 bg-gray-50 dark:bg-dark-bg/50 rounded-2xl border-2 border-gray-100 dark:border-dark-border space-y-4 animate-in slide-in-from-right duration-300">
+                          <div className="flex items-center justify-between">
+                            <div className="flex items-center gap-2">
+                                <span className="text-[10px] font-black text-brand-blue uppercase">欄位 #{idx + 1}</span>
+                                <div className="flex items-center space-x-2 px-2 py-0.5 bg-brand-blue/10 rounded text-[8px] font-black text-brand-blue uppercase">必填</div>
+                            </div>
+                            <button onClick={() => removeField(field.id)} className="p-1.5 text-gray-300 hover:text-red-500 transition-colors"><Trash2 className="w-4 h-4" /></button>
+                          </div>
+                          <div className="grid grid-cols-2 gap-3">
+                            <div className="space-y-1">
+                               <label className="text-[9px] font-black uppercase text-gray-400 ml-1">欄位名稱</label>
+                               <input type="text" placeholder="例如: T-Shirt 尺寸" className="w-full px-4 py-2.5 bg-white dark:bg-dark-card border border-gray-100 dark:border-dark-border rounded-xl text-xs font-bold" value={field.label} onChange={e => updateField(field.id, { label: e.target.value })} />
+                            </div>
+                            <div className="space-y-1">
+                               <label className="text-[9px] font-black uppercase text-gray-400 ml-1">資料類型</label>
+                               <select className="w-full px-4 py-2.5 bg-white dark:bg-dark-card border border-gray-100 dark:border-dark-border rounded-xl text-xs font-bold outline-none" value={field.type} onChange={e => updateField(field.id, { type: e.target.value as CompetitionFieldType })}>
+                                  <option value="text">標準文字框 (Textbox)</option>
+                                  <option value="select">下拉選單 (Dropdown)</option>
+                                  <option value="date">日期選擇 (Date Picker)</option>
+                               </select>
+                            </div>
+                          </div>
+                          {field.type === 'select' && (
+                            <div className="animate-in fade-in duration-300">
+                               <label className="text-[9px] font-black uppercase text-gray-400 ml-1">選單選項 (請以逗號隔開)</label>
+                               <input 
+                                  type="text" 
+                                  placeholder="S, M, L, XL" 
+                                  className="w-full px-4 py-2.5 bg-white dark:bg-dark-card border border-brand-teal/20 rounded-xl text-xs font-bold" 
+                                  value={field.optionsText || ''} 
+                                  onChange={e => updateField(field.id, { optionsText: e.target.value })} 
+                               />
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+               </div>
+               <div className="p-8 bg-gray-50/50 dark:bg-dark-bg/50 border-t-2 dark:border-dark-border flex justify-end space-x-4">
+                  <button onClick={() => setIsCreating(false)} className="px-8 py-3 text-gray-400 font-black text-xs uppercase tracking-widest hover:bg-gray-100 dark:hover:bg-dark-bg rounded-xl transition-all">取消</button>
+                  <button onClick={handleSaveCompetition} className="px-10 py-3 bg-brand-blue text-white rounded-xl text-xs font-black shadow-xl hover:scale-105 transition-all">確認發佈比賽</button>
+               </div>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+              {displayComps.map(comp => {
+                const regCount = registrations.filter(r => r.competitionId === comp.id).length;
+                const isClosed = new Date(comp.deadline.split('/').reverse().join('-')) < new Date();
+                return (
+                  <div key={comp.id} className="bg-white dark:bg-dark-card rounded-[2.5rem] border-2 dark:border-dark-border shadow-xl p-6 flex flex-col hover-lift relative group overflow-hidden">
+                    {isMaster && (
+                      <button onClick={() => handleDeleteCompetition(comp)} className="absolute top-4 right-4 p-2 text-gray-300 hover:text-red-500 transition-colors z-10"><Trash2 className="w-4 h-4" /></button>
+                    )}
+                    <h3 className="text-lg font-black text-gray-900 dark:text-gray-100 mb-4 h-14 line-clamp-2 leading-tight pr-6">{comp.title}</h3>
+                    <div className="space-y-3 mb-6 flex-1">
+                      <div className="flex items-center justify-between p-3 bg-gray-50 dark:bg-dark-bg rounded-2xl">
+                        <div className="flex items-center space-x-2 text-gray-400"><Calendar className="w-4 h-4" /><span className="text-[9px] font-black uppercase tracking-widest">截止日期</span></div>
+                        <span className="text-xs font-black dark:text-gray-200">{comp.deadline}</span>
+                      </div>
+                      <div className="flex items-center justify-between p-3 bg-gray-50 dark:bg-dark-bg rounded-2xl">
+                        <div className="flex items-center space-x-2 text-gray-400"><Users className="w-4 h-4" /><span className="text-[9px] font-black uppercase tracking-widest">剩餘名額</span></div>
+                        <span className={`text-xs font-black ${regCount >= comp.quota ? 'text-red-500' : 'text-brand-teal'}`}>{Math.max(0, comp.quota - regCount)} / {comp.quota}</span>
+                      </div>
+                      <div className="flex items-center justify-between p-3 bg-brand-pink/5 rounded-2xl border border-brand-pink/10">
+                        <div className="flex items-center space-x-2 text-brand-pink"><DollarSign className="w-4 h-4" /><span className="text-[9px] font-black uppercase tracking-widest">報名費用</span></div>
+                        <span className="text-sm font-black text-brand-pink">$ {comp.fee}</span>
+                      </div>
+                    </div>
+                    <button 
+                      disabled={isClosed || regCount >= comp.quota}
+                      onClick={() => handleRegisterStudent(comp)}
+                      className={`w-full py-4 rounded-2xl font-black text-sm flex items-center justify-center space-x-2 transition-all active:scale-95 shadow-lg ${isClosed || regCount >= comp.quota ? 'bg-gray-100 dark:bg-dark-bg text-gray-400' : 'bg-brand-blue text-white shadow-brand-blue/20 hover:brightness-110'}`}
+                    >
+                      <Send className="w-4 h-4" />
+                      <span>{isClosed ? '已截止報名' : regCount >= comp.quota ? '名額已滿' : '立即報名'}</span>
+                    </button>
+                  </div>
+                );
+              })}
+              {displayComps.length === 0 && (
+                <div className="col-span-full py-32 text-center text-gray-300 dark:text-gray-700 font-black italic uppercase tracking-[0.2em]">目前暫無開放中的比賽項目</div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {activeTab === 'history' && (
+        <div className="space-y-6">
+          <div className="bg-white dark:bg-dark-card p-4 rounded-3xl border-2 dark:border-dark-border shadow-xl">
+             <div className="flex items-center gap-2 overflow-x-auto pb-2 custom-scrollbar">
+                <button onClick={() => setSelectedCompId(null)} className={`px-5 py-2.5 rounded-xl text-[10px] font-black uppercase whitespace-nowrap transition-all border-2 ${!selectedCompId ? 'bg-gray-900 dark:bg-gray-100 text-white dark:text-gray-900 border-gray-900' : 'bg-white dark:bg-dark-card text-gray-400 border-transparent hover:bg-gray-100'}`}>全部比賽</button>
+                {competitions.map(comp => (<button key={comp.id} onClick={() => setSelectedCompId(comp.id)} className={`px-5 py-2.5 rounded-xl text-[10px] font-black uppercase whitespace-nowrap transition-all border-2 flex items-center gap-2 ${selectedCompId === comp.id ? 'bg-brand-teal text-white border-brand-teal shadow-lg' : 'bg-white dark:bg-dark-card text-gray-400 border-transparent hover:bg-gray-100'}`}><Trophy className="w-3.5 h-3.5" />{comp.title}</button>))}
+             </div>
+          </div>
+
+          <div className="bg-white/50 dark:bg-dark-card/50 backdrop-blur-md p-6 rounded-[2.5rem] border-2 dark:border-dark-border shadow-lg flex flex-col md:flex-row md:items-center justify-between gap-6">
+             <div className="flex items-center space-x-3"><ClipboardList className="w-6 h-6 text-brand-teal" /><h2 className="text-lg font-black text-gray-900 dark:text-gray-100">{selectedCompId ? competitions.find(c => c.id === selectedCompId)?.title : '全項目報名清單'}</h2></div>
+             <div className="flex flex-wrap items-center gap-4">
+                {isMaster && (
+                  <div className="flex items-center space-x-4">
+                    <div className="flex items-center space-x-2 text-xs font-black text-gray-400 uppercase tracking-widest"><Filter className="w-4 h-4" /><span>篩選校區:</span></div>
+                    <select className="bg-gray-50 dark:bg-dark-bg border-2 border-gray-100 dark:border-dark-border rounded-xl px-4 py-2 text-xs font-bold outline-none" value={selectedBranchFilter} onChange={(e)=>setSelectedBranchFilter(e.target.value)}>
+                        <option value="All">全港校區</option>
+                        {branches.map(b => <option key={b.id} value={b.id}>{b.name}</option>)}
+                    </select>
+                  </div>
+                )}
+                <button 
+                  onClick={handleExportCSV} 
+                  className="px-6 py-2.5 bg-gray-900 dark:bg-gray-100 text-white dark:text-gray-900 rounded-xl text-[10px] font-black uppercase tracking-widest flex items-center gap-2 shadow-lg hover:bg-brand-blue hover:text-white transition-all active:scale-95"
+                >
+                  <Download className="w-4 h-4" />
+                  <span>匯出名單</span>
+                </button>
+             </div>
+          </div>
+
+          <div className="bg-white dark:bg-dark-card rounded-[3rem] border-2 dark:border-dark-border shadow-2xl overflow-hidden">
+             <div className="overflow-x-auto">
+                <table className="w-full text-left">
+                   <thead className="bg-gray-50/50 dark:bg-dark-bg/40 text-[10px] font-black text-gray-400 dark:text-gray-500 uppercase tracking-widest border-b-2 dark:border-dark-border">
+                      <tr>
+                         <th className="px-10 py-5">學員姓名</th>
+                         <th className="px-10 py-5">詳細報名資料</th>
+                         {isMaster && <th className="px-10 py-5">來源校區</th>}
+                         <th className="px-10 py-5 text-center">報名狀態</th>
+                         <th className="px-10 py-5 text-center">參考單號</th>
+                         <th className="px-10 py-5 text-right">操作管理</th>
+                      </tr>
+                   </thead>
+                   <tbody className="divide-y-2 divide-gray-100 dark:divide-dark-border">
+                      {displayRegs.map(reg => {
+                        const comp = competitions.find(c => c.id === reg.competitionId);
+                        return (
+                          <tr key={reg.id} className="hover:bg-gray-50/30 dark:hover:bg-dark-bg/30 transition-colors group">
+                            <td className="px-10 py-5">
+                               <p className="font-black text-gray-900 dark:text-gray-100 text-sm">{reg.studentName}</p>
+                               <p className="text-[10px] text-gray-400 font-bold mt-1 uppercase tracking-tighter">單號: #{reg.id}</p>
+                               {!selectedCompId && <p className="text-[9px] font-black text-brand-blue uppercase mt-1">項目: {comp?.title}</p>}
+                            </td>
+                            <td className="px-10 py-5">
+                               <div className="flex flex-wrap gap-2">
+                                 {Object.entries(reg.fieldData).map(([fid, val]) => {
+                                   const field = comp?.customFields.find(f => f.id === fid);
+                                   return (
+                                     <div key={fid} className="px-2 py-1 bg-gray-100 dark:bg-dark-bg rounded-lg text-[9px] font-black border dark:border-dark-border">
+                                       <span className="text-gray-400 uppercase mr-1">{field?.label || '未知欄位'}:</span>
+                                       <span className="text-gray-700 dark:text-gray-300">{val}</span>
+                                     </div>
+                                   );
+                                 })}
+                                 {Object.keys(reg.fieldData).length === 0 && <span className="text-gray-300 italic text-[10px]">無額外資料</span>}
+                               </div>
+                            </td>
+                            {isMaster && (<td className="px-10 py-5"><span className="text-[10px] font-black text-brand-blue uppercase">{branches.find(b => b.id === reg.branchId)?.name}</span></td>)}
+                            <td className="px-10 py-5 text-center"><span className={`px-4 py-1.5 rounded-full text-[9px] font-black uppercase tracking-widest ${getStatusStyle(reg.status)}`}>{reg.status === 'Pending' ? '待核准' : reg.status === 'Pending Payment' ? '待付款' : '報名完成'}</span></td>
+                            <td className="px-10 py-5 text-center">{reg.referenceId ? (<span className="px-3 py-1 bg-brand-blue/5 border border-brand-blue/20 rounded-xl text-[10px] font-black text-brand-blue font-mono"><Hash className="w-2.5 h-2.5 inline mr-1" />{reg.referenceId}</span>) : <span className="text-[10px] font-black text-gray-300 dark:text-gray-600 italic opacity-50">尚未核准</span>}</td>
+                            <td className="px-10 py-5 text-right">
+                               <div className="flex items-center justify-end space-x-2">
+                                  {isMaster && reg.status === 'Pending' && (
+                                    <button onClick={() => handleApproveRegistration(reg)} className="px-4 py-2 bg-brand-blue text-white rounded-xl text-[10px] font-black shadow-md active:scale-95 transition-all">核准並給單號</button>
+                                  )}
+                                  {isMaster && reg.status === 'Pending Payment' && (
+                                    <button onClick={() => handleConfirmPayment(reg)} className="px-4 py-2 bg-brand-teal text-white rounded-xl text-[10px] font-black shadow-md active:scale-95 transition-all">確認收款</button>
+                                  )}
+                                  {reg.status === 'Pending' && (
+                                    <button onClick={async () => {
+                                      const { error } = await supabase.from('competition_registrations').delete().eq('id', reg.id);
+                                      if (!handleSupabaseError(error, notify)) notify("報名申請已撤回", "info");
+                                    }} className="p-2 text-gray-300 hover:text-red-500 transition-colors" title="撤回申請"><Trash2 className="w-4 h-4" /></button>
+                                  )}
+                                  {reg.status === 'Registered' && <CheckCircle2 className="w-5 h-5 text-brand-teal" />}
+                               </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                   </tbody>
+                </table>
+                {displayRegs.length === 0 && (<div className="py-24 text-center text-gray-300 dark:text-gray-700 font-black italic text-sm">目前尚無報名紀錄</div>)}
+             </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
+export default CompetitionApps;
