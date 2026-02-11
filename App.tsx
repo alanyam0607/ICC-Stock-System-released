@@ -252,6 +252,7 @@ const App: React.FC = () => {
   const realtimeChannelRef = useRef<any>(null);
 
   const currentBranch = useMemo(() => {
+    if (branches.length === 0) return null;
     const targetId = (currentUser?.role === UserRole.MASTER && viewingBranchId) ? viewingBranchId : currentUser?.branchId;
     return branches.find(b => b.id === targetId) || branches[0];
   }, [branches, currentUser, viewingBranchId]);
@@ -580,6 +581,33 @@ const App: React.FC = () => {
       <div className={`min-h-screen flex items-center justify-center p-4 transition-colors duration-500 ${isDarkMode ? 'bg-dark-bg' : 'bg-gray-50'}`}>
         <StarBackground />
         <Login users={users} onLogin={handleLogin} isDarkMode={isDarkMode} setIsDarkMode={setIsDarkMode} />
+      </div>
+    );
+  }
+
+  // 守護邏輯：如果數據還在載入且 branches 是空的，顯示載入中
+  if (isLoading && branches.length === 0) {
+    return (
+      <div className={`min-h-screen flex items-center justify-center p-4 transition-colors duration-500 ${isDarkMode ? 'bg-dark-bg' : 'bg-gray-50'}`}>
+        <StarBackground />
+        <div className="flex flex-col items-center space-y-4">
+          <RefreshCw className="w-12 h-12 animate-spin text-brand-blue" />
+          <p className="font-black text-gray-400 uppercase tracking-widest text-xs">正在初始化雲端連線...</p>
+        </div>
+      </div>
+    );
+  }
+
+  // 額外檢查：如果 currentUser 存在但 currentBranch 因為數據未到位而為 null
+  if (!currentBranch) {
+    return (
+      <div className={`min-h-screen flex items-center justify-center p-4 transition-colors duration-500 ${isDarkMode ? 'bg-dark-bg' : 'bg-gray-50'}`}>
+        <StarBackground />
+        <div className="flex flex-col items-center space-y-4">
+          <AlertTriangle className="w-12 h-12 text-brand-yellow" />
+          <p className="font-black text-gray-400 uppercase tracking-widest text-xs">分校數據異常，請嘗試重新載入</p>
+          <button onClick={() => window.location.reload()} className="px-6 py-2 bg-brand-blue text-white rounded-xl font-black text-xs uppercase tracking-widest">刷新頁面</button>
+        </div>
       </div>
     );
   }
