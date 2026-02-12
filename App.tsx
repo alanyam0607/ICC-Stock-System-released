@@ -499,6 +499,27 @@ const App: React.FC = () => {
     if (error) handleSupabaseError(error, addNotification);
   }, [currentUser, addNotification]);
 
+  /**
+   * 批次紀錄流水帳，優化效能
+   */
+  const recordMovements = useCallback(async (movementsToRecord: Omit<StockMovement, 'id' | 'date' | 'operator'>[]) => {
+    if (!currentUser || movementsToRecord.length === 0) return;
+    const timestamp = formatDateTime(new Date());
+    const payloads = movementsToRecord.map(m => ({
+      id: `MOV-${Date.now()}-${Math.random().toString(36).substr(2, 8)}`,
+      date: timestamp,
+      operator: currentUser.username,
+      branch_id: m.branchId,
+      item_id: m.itemId,
+      type: m.type,
+      change: m.change,
+      result_qty: m.resultQty,
+      note: m.note
+    }));
+    const { error } = await supabase.from('stock_movements').insert(payloads);
+    if (error) handleSupabaseError(error, addNotification);
+  }, [currentUser, addNotification]);
+
   const handleLogin = (user: User) => {
     setCurrentUser(user);
     setViewingBranchId(user.branchId);
@@ -554,7 +575,7 @@ const App: React.FC = () => {
   const renderTabContent = () => {
     if (!currentUser || !currentBranch) return null;
     const props = {
-      stocks, setStocks, branch: currentBranch, user: currentUser, items, notify: addNotification, showModal, recordMovement, movements, setMovements, distributionRecords, setDistributionRecords, branches, users, setUsers, setBranches, setItems,
+      stocks, setStocks, branch: currentBranch, user: currentUser, items, notify: addNotification, showModal, recordMovement, recordMovements, movements, setMovements, distributionRecords, setDistributionRecords, branches, users, setUsers, setBranches, setItems,
       competitions, setCompetitions, registrations, setRegistrations
     };
     switch (activeTab) {

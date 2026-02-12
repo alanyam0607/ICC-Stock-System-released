@@ -1,3 +1,4 @@
+
 import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { 
   Search, 
@@ -22,9 +23,11 @@ import {
   X,
   Globe,
   Layout,
-  Layers
+  Layers,
+  RefreshCw
 } from 'lucide-react';
 import { Stock, Branch, User, InventoryItem, UserRole, StockMovement, BranchType } from '../types';
+import { supabase, handleSupabaseError } from '../supabase';
 
 // 輔助函數：格式化顯示 SKU (隱藏唯一性後綴)
 const formatSku = (sku: string) => sku ? sku.split(':::')[0] : '';
@@ -64,12 +67,12 @@ interface InventoryProps {
   items: InventoryItem[];
   notify: (msg: string, type?: 'success' | 'error' | 'info') => void;
   showModal: (config: any) => void;
-  recordMovement: (movement: Omit<StockMovement, 'id' | 'date' | 'operator'>) => Promise<void>;
+  recordMovements: (movements: Omit<StockMovement, 'id' | 'date' | 'operator'>[]) => Promise<void>;
   branches: Branch[]; 
 }
 
 const Inventory: React.FC<InventoryProps> = ({ 
-  stocks, setStocks, branch, user, items, notify, showModal, recordMovement, branches 
+  stocks, setStocks, branch, user, items, notify, showModal, recordMovements, branches 
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedCategories, setSelectedCategories] = useState<string[]>([]);
@@ -77,6 +80,7 @@ const Inventory: React.FC<InventoryProps> = ({
   const [isInitMode, setIsInitMode] = useState(false);
   const [isThresholdMode, setIsThresholdMode] = useState(false);
   const [showAllBranches, setShowAllBranches] = useState(false); 
+  const [isSaving, setIsSaving] = useState(false);
   
   const [tempValues, setTempValues] = useState<Record<string, number>>({});
   const [tempEnabled, setTempEnabled] = useState<Record<string, boolean>>({});
@@ -115,32 +119,18 @@ const Inventory: React.FC<InventoryProps> = ({
     setSelectedCategories(categories);
   };
 
-  /**
-   * 強化版排序邏輯：總校 > 葵涌中央倉庫 > 炮台山 > 其他分校
-   * 同時檢查 ID 與 名稱 以確保萬無一失
-   */
   const sortedBranches = useMemo(() => {
     return [...branches].sort((a, b) => {
       const getPriority = (bObj: Branch) => {
         const id = bObj.id.toLowerCase();
         const name = bObj.name;
-
-        // 1. 總校
         if (id === 'main' || name.includes('總校')) return 1;
-        
-        // 2. 葵涌中央倉庫 (優先檢查 ID, 其次檢查名稱關鍵字)
         if (id === 'kwai-chung' || id === 'kwai_chung' || name.includes('葵涌') || name.includes('倉庫')) return 2;
-        
-        // 3. 炮台山
         if (id === 'fortress-hill' || id === 'fortress_hill' || name.includes('炮台山')) return 3;
-        
-        // 其他
         return 100;
       };
-
       const pA = getPriority(a);
       const pB = getPriority(b);
-
       if (pA !== pB) return pA - pB;
       return a.name.localeCompare(b.name, 'zh-HK');
     });
@@ -199,43 +189,51 @@ const Inventory: React.FC<InventoryProps> = ({
   const handleInitSubmit = () => {
     showModal({
       title: isMaster ? "校區庫存直接修訂" : "數據初始化驗證",
-      message: isMaster ? "作為校長，您正嘗試直接修改校區庫存基準。此操作將同步至雲端並產生異動標記。請輸入個人密碼執行：" : "此操作將會「強制重置」目前校區的所有庫庫存數量。請確認後輸入密碼執行：",
+      message: isMaster ? "作為校長，您正嘗試直接修改校區庫存基準。此操作將同步至雲端並產生異動標記。請輸入個人密碼執行：" : "此操作將會「強制重置」目前校區的所有庫存數量。請確認後輸入密碼執行：",
       inputType: 'password',
       confirmLabel: '執行同步',
-      onConfirm: (password: string) => {
+      onConfirm: async (password: string) => {
         if (password === user.password) {
-          setStocks(prev => {
-            const next = [...prev];
+          setIsSaving(true);
+          try {
+            const stockUpdates: any[] = [];
+            const movementsToLog: any[] = [];
+            const localNextStocks = [...stocks];
+
             Object.entries(tempValues).forEach(([itemId, newQty]) => {
-              const stockIdx = next.findIndex(s => s.branchId === branch.id && s.itemId === itemId);
+              const stockIdx = localNextStocks.findIndex(s => s.branchId === branch.id && s.itemId === itemId);
+              const oldQty = stockIdx !== -1 ? localNextStocks[stockIdx].quantity : 0;
               
-              if (stockIdx !== -1) {
-                const oldQty = next[stockIdx].quantity;
-                if (newQty !== oldQty) {
-                  recordMovement({
-                    branchId: branch.id, itemId, type: 'Stocktake',
-                    change: (newQty as number) - oldQty, resultQty: newQty as number, note: isMaster ? "校長直接修訂" : "批量初始化"
-                  });
-                  next[stockIdx] = { ...next[stockIdx], quantity: newQty as number };
-                }
-              } else {
-                recordMovement({
+              if (newQty !== oldQty) {
+                stockUpdates.push({ branch_id: branch.id, item_id: itemId, quantity: newQty });
+                movementsToLog.push({
                   branchId: branch.id, itemId, type: 'Stocktake',
-                  change: newQty as number, resultQty: newQty as number, note: "新分校初始化入庫"
+                  change: (newQty as number) - oldQty, resultQty: newQty as number, 
+                  note: isMaster ? "校長直接修訂" : "基準修訂"
                 });
-                next.push({
-                  branchId: branch.id,
-                  itemId: itemId,
-                  quantity: newQty as number,
-                  minThreshold: 10,
-                  isThresholdEnabled: true
-                });
+                
+                if (stockIdx !== -1) {
+                  localNextStocks[stockIdx] = { ...localNextStocks[stockIdx], quantity: newQty as number };
+                } else {
+                  localNextStocks.push({ branchId: branch.id, itemId, quantity: newQty as number, minThreshold: 10, isThresholdEnabled: true });
+                }
               }
             });
-            return next;
-          });
-          notify("庫存同步成功", "success");
-          setIsInitMode(false);
+
+            if (stockUpdates.length > 0) {
+              const { error: stockError } = await supabase.from('stocks').upsert(stockUpdates, { onConflict: 'branch_id,item_id' });
+              if (handleSupabaseError(stockError, notify)) throw stockError;
+              await recordMovements(movementsToLog);
+            }
+
+            setStocks(localNextStocks);
+            notify("庫存同步成功", "success");
+            setIsInitMode(false);
+          } catch (e) {
+            console.error(e);
+          } finally {
+            setIsSaving(false);
+          }
         } else {
           notify("驗證碼錯誤", "error");
         }
@@ -243,29 +241,43 @@ const Inventory: React.FC<InventoryProps> = ({
     });
   };
 
-  const handleThresholdSubmit = () => {
-    setStocks(prev => {
-      const next = [...prev];
+  const handleThresholdSubmit = async () => {
+    setIsSaving(true);
+    try {
+      const stockUpdates: any[] = [];
+      const localNextStocks = [...stocks];
+
       Object.entries(tempValues).forEach(([itemId, threshold]) => {
-        const stockIdx = next.findIndex(s => s.branchId === branch.id && s.itemId === itemId);
         const isEnabled = tempEnabled[itemId] ?? true;
+        const stockIdx = localNextStocks.findIndex(s => s.branchId === branch.id && s.itemId === itemId);
+        const currentQty = stockIdx !== -1 ? localNextStocks[stockIdx].quantity : 0;
+
+        stockUpdates.push({
+          branch_id: branch.id,
+          item_id: itemId,
+          quantity: currentQty, // 必須包含 quantity 以防 upsert 覆蓋
+          min_threshold: threshold,
+          is_threshold_enabled: isEnabled
+        });
 
         if (stockIdx !== -1) {
-          next[stockIdx] = { ...next[stockIdx], minThreshold: threshold as number, isThresholdEnabled: isEnabled };
+          localNextStocks[stockIdx] = { ...localNextStocks[stockIdx], minThreshold: threshold as number, isThresholdEnabled: isEnabled };
         } else {
-          next.push({
-            branchId: branch.id,
-            itemId: itemId,
-            quantity: 0,
-            minThreshold: threshold as number,
-            isThresholdEnabled: isEnabled
-          });
+          localNextStocks.push({ branchId: branch.id, itemId, quantity: 0, minThreshold: threshold as number, isThresholdEnabled: isEnabled });
         }
       });
-      return next;
-    });
-    notify("預警設定已更新並同步雲端", "success");
-    setIsThresholdMode(false);
+
+      const { error: stockError } = await supabase.from('stocks').upsert(stockUpdates, { onConflict: 'branch_id,item_id' });
+      if (handleSupabaseError(stockError, notify)) throw stockError;
+
+      setStocks(localNextStocks);
+      notify("預警設定已更新並同步雲端", "success");
+      setIsThresholdMode(false);
+    } catch (e) {
+      console.error(e);
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   const handleExportCSV = () => {
@@ -487,7 +499,7 @@ const Inventory: React.FC<InventoryProps> = ({
         <div className="fixed bottom-10 left-1/2 -translate-x-1/2 z-[100] animate-in slide-in-from-bottom-10 duration-500 w-[90%] max-w-md">
           <div className="bg-gray-900 dark:bg-gray-100 text-white dark:text-gray-900 px-6 md:px-8 py-4 md:py-5 rounded-[2rem] md:rounded-[2.5rem] shadow-2xl flex flex-col md:flex-row items-center justify-between gap-4 border-4 border-white dark:border-dark-bg">
             <div className="flex items-center space-x-3"><div className={`p-2 rounded-xl ${isInitMode ? 'bg-brand-yellow text-gray-900' : 'bg-brand-pink text-white'}`}>{isInitMode ? <ShieldCheck className="w-5 h-5" /> : <Bell className="w-5 h-5" />}</div><div className="hidden sm:block"><p className="text-xs font-black uppercase tracking-widest leading-none">正在編輯模式中</p><p className="text-[10px] font-bold opacity-60 mt-1">請點擊按鈕保存變更</p></div><p className="sm:hidden text-[10px] font-black uppercase tracking-widest">正在修訂模式</p></div>
-            <div className="flex items-center space-x-2 w-full md:w-auto"><button onClick={() => { setIsInitMode(false); setIsThresholdMode(false); }} className="flex-1 md:flex-none px-4 py-2.5 rounded-xl font-black text-[10px] uppercase tracking-widest hover:bg-white/10 dark:hover:bg-black/5 transition-all text-center">放棄</button><button onClick={isInitMode ? handleInitSubmit : handleThresholdSubmit} className={`flex-1 md:flex-none px-6 py-2.5 rounded-xl font-black text-[10px] uppercase tracking-widest shadow-lg hover:scale-105 active:scale-95 transition-all text-center ${isInitMode ? 'bg-brand-yellow text-gray-900' : 'bg-brand-pink text-white'}`}>保存變更</button></div>
+            <div className="flex items-center space-x-2 w-full md:w-auto"><button onClick={() => { setIsInitMode(false); setIsThresholdMode(false); }} className="flex-1 md:flex-none px-4 py-2.5 rounded-xl font-black text-[10px] uppercase tracking-widest hover:bg-white/10 dark:hover:bg-black/5 transition-all text-center">放棄</button><button onClick={isInitMode ? handleInitSubmit : handleThresholdSubmit} disabled={isSaving} className={`flex-1 md:flex-none px-6 py-2.5 rounded-xl font-black text-[10px] uppercase tracking-widest shadow-lg hover:scale-105 active:scale-95 transition-all text-center flex items-center justify-center gap-2 ${isInitMode ? 'bg-brand-yellow text-gray-900' : 'bg-brand-pink text-white'}`}>{isSaving ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : null}<span>{isSaving ? '同步中' : '保存變更'}</span></button></div>
           </div>
         </div>
       )}

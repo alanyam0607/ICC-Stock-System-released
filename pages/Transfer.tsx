@@ -12,11 +12,10 @@ import {
   ShoppingBag,
   Truck,
   RotateCcw,
-  ArrowDownLeft,
+  RefreshCw,
   Building2
 } from 'lucide-react';
 import { Stock, Branch, User, BranchType, StockMovement, InventoryItem } from '../types';
-import { BRANCHES } from '../constants';
 import { CustomSelect } from '../components/UI';
 import { supabase, handleSupabaseError } from '../supabase';
 
@@ -26,14 +25,15 @@ interface TransferProps {
   branch: Branch;
   user: User;
   notify: (msg: string, type?: 'success' | 'error' | 'info') => void;
-  recordMovement: (m: Omit<StockMovement, 'id' | 'date' | 'operator'>) => void;
+  recordMovements: (movements: Omit<StockMovement, 'id' | 'date' | 'operator'>[]) => Promise<void>;
   items: InventoryItem[];
   showModal: (config: any) => void;
   branches: Branch[];
 }
 
-const Transfer: React.FC<TransferProps> = ({ stocks, setStocks, branch, notify, recordMovement, items, showModal, branches }) => {
+const Transfer: React.FC<TransferProps> = ({ stocks, setStocks, branch, notify, recordMovements, items, showModal, branches }) => {
   const [activeMode, setActiveMode] = useState<'transfer' | 'restock' | 'pickup' | 'return'>('transfer');
+  const [isSubmitting, setIsSubmitting] = useState(false);
   
   const stockableItems = useMemo(() => 
     items
@@ -79,112 +79,120 @@ const Transfer: React.FC<TransferProps> = ({ stocks, setStocks, branch, notify, 
   };
 
   const processBatchSubmit = async () => {
+    if (isSubmitting) return;
+    setIsSubmitting(true);
+
     const targetName = branches.find(b => b.id === targetBranch)?.name || '目的地';
     const sourceName = branches.find(b => b.id === sourceBranch)?.name || '來源分校';
 
-    // 準備要更新到資料庫的資料
+    // 準備資料庫更新
     const stockUpdates: any[] = [];
+    const movementsToLog: Omit<StockMovement, 'id' | 'date' | 'operator'>[] = [];
     const localNextStocks = [...stocks];
 
-    batchItems.forEach(bi => {
-      const getStock = (bId: string, iId: string) => {
-        let s = localNextStocks.find(st => st.branchId === bId && st.itemId === iId);
-        if (!s) {
-          s = { branchId: bId, itemId: iId, quantity: 0, minThreshold: 10, isThresholdEnabled: true };
-          localNextStocks.push(s);
-        }
-        return s;
-      };
+    try {
+      batchItems.forEach(bi => {
+        const getLocalStock = (bId: string, iId: string) => {
+          let s = localNextStocks.find(st => st.branchId === bId && st.itemId === iId);
+          if (!s) {
+            s = { branchId: bId, itemId: iId, quantity: 0, minThreshold: 10, isThresholdEnabled: true };
+            localNextStocks.push(s);
+          }
+          return s;
+        };
 
-      const updateLocalAndCollect = (bId: string, iId: string, change: number) => {
-        const s = getStock(bId, iId);
-        s.quantity += change;
-        
-        // 收集待 upsert 的資料
-        const existingUpdate = stockUpdates.find(u => u.branch_id === bId && u.item_id === iId);
-        if (existingUpdate) {
-          existingUpdate.quantity = s.quantity;
-        } else {
-          stockUpdates.push({
-            branch_id: bId,
-            item_id: iId,
-            quantity: s.quantity
+        const updateStockLogic = (bId: string, iId: string, change: number) => {
+          const s = getLocalStock(bId, iId);
+          s.quantity += change;
+          
+          const existingUpdate = stockUpdates.find(u => u.branch_id === bId && u.item_id === iId);
+          if (existingUpdate) {
+            existingUpdate.quantity = s.quantity;
+          } else {
+            stockUpdates.push({ branch_id: bId, item_id: iId, quantity: s.quantity });
+          }
+          return s.quantity;
+        };
+
+        if (mode === 'restock') {
+          const actualTargetId = bi.restockTo || branch.id;
+          const finalQty = updateStockLogic(actualTargetId, bi.itemId, bi.qty);
+          movementsToLog.push({ 
+            branchId: actualTargetId, itemId: bi.itemId, type: 'Restock', 
+            change: bi.qty, resultQty: finalQty, 
+            note: `批量進貨入庫 (${branches.find(b => b.id === actualTargetId)?.name})` 
+          });
+        } 
+        else if (mode === 'pickup') {
+          const finalWHQty = updateStockLogic(warehouseId, bi.itemId, -bi.qty);
+          const finalMainQty = updateStockLogic('main', bi.itemId, bi.qty);
+
+          movementsToLog.push({ 
+            branchId: warehouseId, itemId: bi.itemId, type: 'Transfer Out', 
+            change: -bi.qty, resultQty: finalWHQty, 
+            note: `總校向中央倉庫取貨 (自:${warehouseName})` 
+          });
+          movementsToLog.push({ 
+            branchId: 'main', itemId: bi.itemId, type: 'Transfer In', 
+            change: bi.qty, resultQty: finalMainQty, 
+            note: `${warehouseName}發貨入庫 (入:總校)` 
           });
         }
-        return s.quantity;
-      };
+        else if (mode === 'return') {
+          const finalSrcQty = updateStockLogic(sourceBranch, bi.itemId, -bi.qty);
+          const finalMainQty = updateStockLogic('main', bi.itemId, bi.qty);
 
-      if (mode === 'restock') {
-        const actualTargetId = bi.restockTo || branch.id;
-        const finalQty = updateLocalAndCollect(actualTargetId, bi.itemId, bi.qty);
-        recordMovement({ 
-          branchId: actualTargetId, itemId: bi.itemId, type: 'Restock', 
-          change: bi.qty, resultQty: finalQty, 
-          note: `批量進貨入庫 (${branches.find(b => b.id === actualTargetId)?.name})` 
-        });
-      } 
-      else if (mode === 'pickup') {
-        const finalWHQty = updateLocalAndCollect(warehouseId, bi.itemId, -bi.qty);
-        const finalMainQty = updateLocalAndCollect('main', bi.itemId, bi.qty);
+          movementsToLog.push({ 
+            branchId: sourceBranch, itemId: bi.itemId, type: 'Transfer Out', 
+            change: -bi.qty, resultQty: finalSrcQty, 
+            note: `分校物資退回 (至:總校)` 
+          });
+          movementsToLog.push({ 
+            branchId: 'main', itemId: bi.itemId, type: 'Transfer In', 
+            change: bi.qty, resultQty: finalMainQty, 
+            note: `接收分校退回 (自:${sourceName})` 
+          });
+        }
+        else {
+          const finalSrcQty = updateStockLogic(branch.id, bi.itemId, -bi.qty);
+          const finalTarQty = updateStockLogic(targetBranch, bi.itemId, bi.qty);
 
-        recordMovement({ 
-          branchId: warehouseId, itemId: bi.itemId, type: 'Transfer Out', 
-          change: -bi.qty, resultQty: finalWHQty, 
-          note: `總校向中央倉庫取貨 (自:${warehouseName})` 
-        });
-        recordMovement({ 
-          branchId: 'main', itemId: bi.itemId, type: 'Transfer In', 
-          change: bi.qty, resultQty: finalMainQty, 
-          note: `${warehouseName}發貨入庫 (入:總校)` 
-        });
-      }
-      else if (mode === 'return') {
-        const finalSrcQty = updateLocalAndCollect(sourceBranch, bi.itemId, -bi.qty);
-        const finalMainQty = updateLocalAndCollect('main', bi.itemId, bi.qty);
+          movementsToLog.push({ 
+            branchId: branch.id, itemId: bi.itemId, type: 'Transfer Out', 
+            change: -bi.qty, resultQty: finalSrcQty, 
+            note: `調配至 ${targetName}` 
+          });
+          movementsToLog.push({ 
+            branchId: targetBranch, itemId: bi.itemId, type: 'Transfer In', 
+            change: bi.qty, resultQty: finalTarQty, 
+            note: `來自 ${branch.name} 調配` 
+          });
+        }
+      });
 
-        recordMovement({ 
-          branchId: sourceBranch, itemId: bi.itemId, type: 'Transfer Out', 
-          change: -bi.qty, resultQty: finalSrcQty, 
-          note: `分校物資退回 (至:總校)` 
-        });
-        recordMovement({ 
-          branchId: 'main', itemId: bi.itemId, type: 'Transfer In', 
-          change: bi.qty, resultQty: finalMainQty, 
-          note: `接收分校退回 (自:${sourceName})` 
-        });
-      }
-      else {
-        const finalSrcQty = updateLocalAndCollect(branch.id, bi.itemId, -bi.qty);
-        const finalTarQty = updateLocalAndCollect(targetBranch, bi.itemId, bi.qty);
+      // 1. 同步資料庫 stocks 表
+      const { error: stockError } = await supabase.from('stocks').upsert(stockUpdates, { onConflict: 'branch_id,item_id' });
+      if (handleSupabaseError(stockError, notify)) throw stockError;
 
-        recordMovement({ 
-          branchId: branch.id, itemId: bi.itemId, type: 'Transfer Out', 
-          change: -bi.qty, resultQty: finalSrcQty, 
-          note: `調配至 ${targetName}` 
-        });
-        recordMovement({ 
-          branchId: targetBranch, itemId: bi.itemId, type: 'Transfer In', 
-          change: bi.qty, resultQty: finalTarQty, 
-          note: `來自 ${branch.name} 調配` 
-        });
-      }
-    });
+      // 2. 同步流水帳
+      await recordMovements(movementsToLog);
 
-    // 關鍵修復：同步到雲端資料庫 stocks 表
-    if (stockUpdates.length > 0) {
-      const { error } = await supabase.from('stocks').upsert(stockUpdates, { onConflict: 'branch_id,item_id' });
-      if (handleSupabaseError(error, notify)) return;
+      // 3. 雲端成功後才更新本地狀態
+      setStocks(localNextStocks);
+      notify("批次操作已成功同步至雲端", "success");
+      setBatchItems([]); 
+      setTargetBranch('');
+      setSourceBranch('');
+    } catch (err) {
+      console.error("Batch update failed:", err);
+      notify("同步失敗，請檢查網路後重試", "error");
+    } finally {
+      setIsSubmitting(false);
     }
-
-    setStocks(localNextStocks);
-    notify("批次操作已成功同步至雲端", "success");
-    setBatchItems([]); 
-    setTargetBranch('');
-    setSourceBranch('');
   };
 
   const handleBatchSubmit = () => {
-    if (batchItems.length === 0) return;
+    if (batchItems.length === 0 || isSubmitting) return;
     if (mode === 'transfer' && !targetBranch) { notify("請選擇目的地校區", "error"); return; }
     if (mode === 'return' && !sourceBranch) { notify("請選擇來源分校", "error"); return; }
     
@@ -401,15 +409,15 @@ const Transfer: React.FC<TransferProps> = ({ stocks, setStocks, branch, notify, 
           </div>
           <button 
             onClick={handleBatchSubmit} 
-            disabled={batchItems.length === 0} 
+            disabled={batchItems.length === 0 || isSubmitting} 
             className={`w-full py-4 rounded-2xl font-black text-base shadow-xl disabled:opacity-30 flex items-center justify-center space-x-2 transition-all active:scale-95 ${
               mode === 'pickup' ? 'bg-brand-yellow text-gray-900' : 
               mode === 'return' ? 'bg-brand-teal text-white' :
               'bg-brand-blue text-white'
             }`}
           >
-            <Send className="w-5 h-5" />
-            <span>確認提交</span>
+            {isSubmitting ? <RefreshCw className="w-5 h-5 animate-spin" /> : <Send className="w-5 h-5" />}
+            <span>{isSubmitting ? '同步雲端中...' : '確認提交'}</span>
           </button>
         </div>
       </div>
