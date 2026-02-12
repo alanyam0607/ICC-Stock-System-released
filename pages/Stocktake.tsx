@@ -87,7 +87,6 @@ const Stocktake: React.FC<StocktakeProps> = ({ stocks, setStocks, branch, user, 
     return stocks
       .filter(s => {
         const item = items.find(i => i.id === s.itemId);
-        // 排除零件 (Part)、證書、帳戶及非監管項目
         return s.branchId === branch.id && item && !['Certificate', 'Account', 'Non-Stock', 'Part'].includes(item.category);
       })
       .sort((a, b) => getItemSortOrder(a.itemId) - getItemSortOrder(b.itemId));
@@ -170,19 +169,18 @@ const Stocktake: React.FC<StocktakeProps> = ({ stocks, setStocks, branch, user, 
     }
     showModal({
       title: "補錄門市銷售資料",
-      message: `針對「${item.name}」，請輸入當初漏記的銷售資訊。此操作會產生一筆派發紀錄並將此筆盤點的「累積差異數」數值補回。`,
+      message: `針對「${item.name}」，請輸入漏記銷售資訊。`,
       fields: [
         { id: 'studentName', label: '學生姓名', type: 'text' as const, placeholder: '輸入學生名稱' },
         { id: 'orderId', label: '訂單編號', type: 'text' as const, placeholder: '例如: INV-1234' },
-        { id: 'qty', label: '補錄數量', type: 'number' as const, placeholder: '漏記的數量' },
+        { id: 'qty', label: '補錄數量', type: 'number' as const, placeholder: '漏記數量' },
       ],
-      confirmLabel: "確認補錄並修正差異",
-      onCancel: () => {},
+      confirmLabel: "確認補錄",
       onConfirm: async (vals: any) => {
         const { studentName, orderId, qty } = vals;
         const recoveryQty = parseInt(qty);
         if (!studentName?.trim() || !orderId?.trim() || isNaN(recoveryQty) || recoveryQty <= 0) {
-          return notify("資料輸入不完整或數量無效", "error");
+          return notify("資料不完整", "error");
         }
         const now = new Date();
         const timestamp = `${now.toLocaleDateString('en-GB')} ${new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}`;
@@ -201,6 +199,7 @@ const Stocktake: React.FC<StocktakeProps> = ({ stocks, setStocks, branch, user, 
         };
         const { error: distError } = await supabase.from('distribution_records').insert([distRecordPayload]);
         if (handleSupabaseError(distError, notify)) return;
+        
         const updatedRecord = { 
           ...record, 
           recoveryAmount: record.recoveryAmount + recoveryQty,
@@ -210,10 +209,11 @@ const Stocktake: React.FC<StocktakeProps> = ({ stocks, setStocks, branch, user, 
           recoveryAmount: updatedRecord.recoveryAmount,
           cumulativeVariance: updatedRecord.cumulativeVariance
         }).eq('id', record.id);
+        
         if (!handleSupabaseError(recError, notify)) {
           setRecords(prev => prev.map(r => r.id === record.id ? updatedRecord : r));
           setDistributionRecords(prev => [{ ...distRecordPayload, expectedDate: distRecordPayload.expected_date } as DistributionRecord, ...prev]);
-          notify(`成功補錄「${studentName}」的銷售，差異量已抵銷 ${recoveryQty} 份。`, "success");
+          notify(`成功補錄，「${studentName}」差異已抵銷 ${recoveryQty} 份。`, "success");
         }
       }
     });
@@ -223,8 +223,8 @@ const Stocktake: React.FC<StocktakeProps> = ({ stocks, setStocks, branch, user, 
     if (!isMaster) return;
     showModal({
       title: "確認刪除盤點報表",
-      message: `您確定要永久刪除盤點批次 #${sessionId} 嗎？此操作將移除該次盤點的所有歷史數據，但不會還原已校準的實時庫存量。`,
-      confirmLabel: "徹底刪除",
+      message: `您確定要永久移除盤點批次 #${sessionId} 嗎？此操作不可撤銷。`,
+      confirmLabel: "確認刪除",
       onConfirm: async () => {
         const { error } = await supabase
           .from('stocktake_records')
@@ -233,42 +233,67 @@ const Stocktake: React.FC<StocktakeProps> = ({ stocks, setStocks, branch, user, 
         
         if (!handleSupabaseError(error, notify)) {
           setRecords(prev => prev.filter(r => r.sessionId !== sessionId));
-          notify(`盤點批次 #${sessionId} 已成功刪除。`, "info");
+          if (selectedSessionId === sessionId) setSelectedSessionId(null);
+          notify(`報表 #${sessionId} 已成功刪除`, "info");
         }
       }
     });
   };
 
   const handleExportSessionCSV = (sessionId: string) => {
-    const session = sessionSummaries.find(s => s.id === sessionId);
-    if (!session) return;
-    
-    const dateStr = session.date.split(' ')[0].replace(/\//g, '-');
-    const filename = `於 （${dateStr}）進行盤點的庫存報告.csv`;
-    
-    const sortedRecords = [...session.records].sort((a, b) => getItemSortOrder(a.itemId) - getItemSortOrder(b.itemId));
-    const headers = ["品項名稱", "SKU", "系統庫存", "盤點庫存", "本次盤點差異數", "已補錄銷售", "截至當日累積差異數"];
-    const rows = sortedRecords.map(r => {
-      const item = items.find(i => i.id === r.itemId);
-      return [
-        item?.name || "未知", 
-        item?.sku || "N/A", 
-        r.recordedQty, 
-        r.actualQty, 
-        r.monthlyVariance, 
-        r.recoveryAmount,
-        r.cumulativeVariance
-      ].join(",");
-    });
-    const blob = new Blob(["\uFEFF" + [headers.join(","), ...rows].join("\n")], { type: 'text/csv;charset=utf-8;' });
+    const sessionData = sessionSummaries.find(s => s.id === sessionId);
+    if (!sessionData) return;
+
+    const headers = ["物資品項", "SKU", "系統庫存", "實盤數量", "盤點差異", "累積差異", "補錄數量"];
+    const rows = sessionData.records
+      .sort((a, b) => getItemSortOrder(a.itemId) - getItemSortOrder(b.itemId))
+      .map(r => {
+        const item = items.find(i => i.id === r.itemId);
+        return [
+          `"${item?.name || '未知'}"`,
+          `"${item?.sku || ''}"`,
+          r.recordedQty,
+          r.actualQty,
+          r.monthlyVariance,
+          r.cumulativeVariance,
+          r.recoveryAmount
+        ].join(",");
+      });
+
+    const csvContent = "\uFEFF" + [headers.join(","), ...rows].join("\n");
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
     const link = document.createElement("a");
     link.href = URL.createObjectURL(blob);
-    link.download = filename;
+    link.download = `ICanCode_Stocktake_${sessionId}_${branch.name}.csv`;
     link.click();
     notify("報表匯出成功", "success");
   };
 
-  const fullSqlCode = `-- 1. 建立盤點歷史紀錄表 (如果不存在)
+  const fullSqlCode = `-- ⚠️ 緊急修復：修正 0 庫存轉貨失敗問題
+-- 1. 清理可能存在的重複數據 (保留物理上最新的行)
+DELETE FROM public.stocks a USING public.stocks b
+WHERE a.ctid < b.ctid 
+  AND a.branch_id = b.branch_id 
+  AND a.item_id = b.item_id;
+
+-- 2. 核心修正：強制添加物理唯一索引，確保 upsert 運作正常
+DO $$ 
+BEGIN 
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'stocks_branch_item_unique') THEN
+        ALTER TABLE public.stocks ADD CONSTRAINT stocks_branch_item_unique UNIQUE (branch_id, item_id);
+    END IF;
+END $$;
+
+-- 3. 核心修復：執行「全域零基準初始化」
+-- 為所有校區建立缺失的品項紀錄（設為 0），確保取貨時 upsert 有既有行可供更新
+INSERT INTO public.stocks (branch_id, item_id, quantity, min_threshold, is_threshold_enabled)
+SELECT b.id, i.id, 0, 10, true
+FROM public.branches b
+CROSS JOIN public.inventory_items i
+WHERE i.category NOT IN ('Certificate', 'Account', 'Part', 'Non-Stock')
+ON CONFLICT (branch_id, item_id) DO NOTHING;
+
+-- 4. 基礎表結構建立 (確保盤點紀錄表正確)
 CREATE TABLE IF NOT EXISTS public.stocktake_records (
     id TEXT PRIMARY KEY,
     "sessionId" TEXT NOT NULL,
@@ -282,35 +307,14 @@ CREATE TABLE IF NOT EXISTS public.stocktake_records (
     "recoveryAmount" INTEGER DEFAULT 0
 );
 
--- 2. 建立 TQUK 考試日期表 (ICanCode 專用)
-CREATE TABLE IF NOT EXISTS public.tquk_exam_dates (
-    date_str TEXT PRIMARY KEY,
-    created_at TIMESTAMPTZ DEFAULT NOW()
-);
-
--- 3. 核心修復：確保 stocks 表支援物理上的 upsert 操作
+-- 5. 確保派發紀錄表與 TQUK 日期表存在
 DO $$ 
 BEGIN 
-    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'stocks_branch_item_unique') THEN
-        ALTER TABLE public.stocks ADD CONSTRAINT stocks_branch_item_unique UNIQUE (branch_id, item_id);
-    END IF;
-END $$;
-
--- 4. 為派發紀錄表與申請單表新增欄位 (確保相容性)
-DO $$ 
-BEGIN 
-    -- 擴展派發紀錄表
     IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='distribution_records' AND column_name='expected_date') THEN
         ALTER TABLE public.distribution_records ADD COLUMN expected_date TEXT;
     END IF;
-    IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='distribution_records' AND column_name='remarks') THEN
-        ALTER TABLE public.distribution_records ADD COLUMN remarks TEXT;
-    END IF;
-    IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='distribution_records' AND column_name='account_user') THEN
-        ALTER TABLE public.distribution_records ADD COLUMN account_user TEXT;
-    END IF;
-    IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='distribution_records' AND column_name='account_pass') THEN
-        ALTER TABLE public.distribution_records ADD COLUMN account_pass TEXT;
+    IF NOT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_name='tquk_exam_dates') THEN
+        CREATE TABLE IF NOT EXISTS public.tquk_exam_dates (date_str TEXT PRIMARY KEY, created_at TIMESTAMPTZ DEFAULT NOW());
     END IF;
 END $$;`;
 
@@ -330,8 +334,8 @@ END $$;`;
           <div className="flex items-center space-x-4">
             <div className="p-3 bg-brand-yellow text-gray-900 rounded-2xl shadow-lg"><Terminal className="w-6 h-6" /></div>
             <div>
-              <h3 className="text-lg font-black text-gray-900 dark:text-brand-yellow leading-none">資料庫初始化</h3>
-              <p className="text-xs text-gray-600 dark:text-gray-400 font-bold mt-2">請執行 SQL 以支持完整功能。</p>
+              <h3 className="text-lg font-black text-gray-900 dark:text-brand-yellow leading-none">同步修正指令集</h3>
+              <p className="text-xs text-gray-600 dark:text-gray-400 font-bold mt-2">請於 Supabase SQL Editor 執行以下代碼，這將解決數據回彈與 0 庫存問題。</p>
             </div>
           </div>
           <div className="bg-gray-900 rounded-2xl p-5 relative group">

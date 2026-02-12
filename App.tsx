@@ -202,7 +202,6 @@ const App: React.FC = () => {
   const [branches, setBranches] = useState<Branch[]>([]);
   const [users, setUsers] = useState<User[]>([]);
   
-  // 初始化時讀取本地會話
   const [currentUser, setCurrentUser] = useState<User | null>(() => {
     const savedUser = localStorage.getItem('user_session');
     if (savedUser) {
@@ -242,7 +241,6 @@ const App: React.FC = () => {
   const [movements, setMovements] = useState<StockMovement[]>([]);
   const [distributionRecords, setDistributionRecords] = useState<DistributionRecord[]>([]);
 
-  // 比賽數據
   const [competitions, setCompetitions] = useState<Competition[]>([]);
   const [registrations, setRegistrations] = useState<CompetitionRegistration[]>([]);
 
@@ -341,7 +339,7 @@ const App: React.FC = () => {
           sortOrder: i.sort_order ?? 999, 
           unitPrice: i.unit_price || 0, 
           series: i.series || '通用',
-          pictureUrl: i.picture_url // 關鍵修復：映射圖片連結
+          pictureUrl: i.picture_url
         })).sort((a,b) => (a.sortOrder ?? 999) - (b.sortOrder ?? 999)));
       }
       if (sRes.data) setStocks(sRes.data.map(s => ({ branchId: s.branch_id, itemId: s.item_id, quantity: s.quantity, minThreshold: s.min_threshold ?? 10, isThresholdEnabled: s.is_threshold_enabled ?? true })));
@@ -371,8 +369,6 @@ const App: React.FC = () => {
       supabase.removeChannel(realtimeChannelRef.current);
     }
     
-    console.log("正在啟動 ICanCode 全域實時同步服務...");
-
     const channel = supabase.channel('icc-core-sync')
       .on('broadcast', { event: 'FORCE_UPDATE' }, () => {
         setIsSystemUpdating(true);
@@ -390,6 +386,7 @@ const App: React.FC = () => {
           isThresholdEnabled: newStockData.is_threshold_enabled
         };
 
+        // 核心修正：不管是 INSERT 還是 UPDATE，前端都執行合併邏輯
         if (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') {
           setStocks(prev => {
             const index = prev.findIndex(s => s.branchId === mappedStock.branchId && s.itemId === mappedStock.itemId);
@@ -430,22 +427,8 @@ const App: React.FC = () => {
         if (payload.eventType === 'UPDATE') setDistributionRecords(prev => prev.map(r => r.id === payload.new.id ? mapDistribution(payload.new) : r));
         if (payload.eventType === 'DELETE') setDistributionRecords(prev => prev.filter(r => r.id === payload.old.id));
       })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'competitions' }, (payload) => {
-        if (payload.eventType === 'INSERT') setCompetitions(prev => [...prev, mapCompetition(payload.new)]);
-        if (payload.eventType === 'UPDATE') setCompetitions(prev => prev.map(c => c.id === payload.new.id ? mapCompetition(payload.new) : c));
-        if (payload.eventType === 'DELETE') setCompetitions(prev => prev.filter(c => c.id === payload.old.id));
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'competition_registrations' }, (payload) => {
-        if (payload.eventType === 'INSERT') setRegistrations(prev => [mapRegistration(payload.new), ...prev]);
-        if (payload.eventType === 'UPDATE') setRegistrations(prev => prev.map(r => r.id === payload.new.id ? mapRegistration(payload.new) : r));
-        if (payload.eventType === 'DELETE') setRegistrations(prev => prev.filter(r => r.id === payload.old.id));
-      })
       .subscribe((status) => {
-        console.log(`[Supabase Realtime] 連線狀態: ${status}`);
         setIsRealtimeActive(status === 'SUBSCRIBED');
-        if (status === 'CLOSED' || status === 'CHANNEL_ERROR') {
-          setTimeout(() => setupRealtime(), 5000);
-        }
       });
     
     realtimeChannelRef.current = channel;
@@ -480,18 +463,6 @@ const App: React.FC = () => {
   }, [loadData, currentUser, setupRealtime]);
 
   useEffect(() => {
-    const handleClickOutside = (event: MouseEvent) => {
-      if (branchMenuRef.current && !branchMenuRef.current.contains(event.target as Node)) {
-        setIsBranchMenuOpen(false);
-      }
-    };
-    if (isBranchMenuOpen) {
-      document.addEventListener('mousedown', handleClickOutside);
-    }
-    return () => document.removeEventListener('mousedown', handleClickOutside);
-  }, [isBranchMenuOpen]);
-
-  useEffect(() => {
     if (isDarkMode) {
       document.documentElement.classList.add('dark');
       localStorage.setItem('theme', 'dark');
@@ -518,9 +489,6 @@ const App: React.FC = () => {
     if (error) handleSupabaseError(error, addNotification);
   }, [currentUser, addNotification]);
 
-  /**
-   * 批次紀錄流水帳，優化效能
-   */
   const recordMovements = useCallback(async (movementsToRecord: Omit<StockMovement, 'id' | 'date' | 'operator'>[]) => {
     if (!currentUser || movementsToRecord.length === 0) return;
     const timestamp = formatDateTime(new Date());
@@ -542,9 +510,8 @@ const App: React.FC = () => {
   const handleLogin = (user: User) => {
     setCurrentUser(user);
     setViewingBranchId(user.branchId);
-    // 持久化會話
     localStorage.setItem('user_session', JSON.stringify(user));
-    addNotification(`${user.username}，歡迎回來 ICanCode Portal`, "success");
+    addNotification(`${user.username}，歡迎回來`, "success");
   };
 
   const handleLogout = () => {
@@ -625,7 +592,6 @@ const App: React.FC = () => {
     );
   }
 
-  // 守護邏輯：如果數據還在載入且 branches 是空的，顯示載入中
   if (isLoading && branches.length === 0) {
     return (
       <div className={`min-h-screen flex items-center justify-center p-4 transition-colors duration-500 ${isDarkMode ? 'bg-dark-bg' : 'bg-gray-50'}`}>
@@ -638,20 +604,6 @@ const App: React.FC = () => {
     );
   }
 
-  // 額外檢查：如果 currentUser 存在但 currentBranch 因為數據未到位而為 null
-  if (!currentBranch) {
-    return (
-      <div className={`min-h-screen flex items-center justify-center p-4 transition-colors duration-500 ${isDarkMode ? 'bg-dark-bg' : 'bg-gray-50'}`}>
-        <StarBackground />
-        <div className="flex flex-col items-center space-y-4">
-          <AlertTriangle className="w-12 h-12 text-brand-yellow" />
-          <p className="font-black text-gray-400 uppercase tracking-widest text-xs">分校數據異常，請嘗試重新載入</p>
-          <button onClick={() => window.location.reload()} className="px-6 py-2 bg-brand-blue text-white rounded-xl font-black text-xs uppercase tracking-widest">刷新頁面</button>
-        </div>
-      </div>
-    );
-  }
-
   return (
     <div className={`min-h-screen flex flex-col md:flex-row transition-colors duration-500 ${isDarkMode ? 'bg-dark-bg text-gray-100' : 'bg-gray-50 text-gray-900'}`}>
       <StarBackground />
@@ -659,7 +611,6 @@ const App: React.FC = () => {
         <div className="fixed inset-0 z-[1000] bg-black/80 backdrop-blur-2xl flex flex-col items-center justify-center text-white p-8">
           <RefreshCw className="w-16 h-16 animate-spin text-brand-blue mb-6" />
           <h2 className="text-3xl font-black mb-2 tracking-tight">系統正在同步更新...</h2>
-          <p className="text-gray-400 font-bold uppercase tracking-widest text-center">總校廣播：正在重新獲取全港最新數據</p>
         </div>
       )}
 
@@ -706,15 +657,10 @@ const App: React.FC = () => {
         </nav>
         <div className="p-4 mt-auto border-t dark:border-dark-border space-y-1">
           {currentUser.role === UserRole.MASTER && (
-            <button 
-              onClick={broadcastPushUpdate} 
-              className="w-full flex items-center justify-center space-x-2 py-3 mb-2 bg-brand-pink/10 text-brand-pink font-black text-[10px] uppercase tracking-widest hover:bg-brand-pink hover:text-white rounded-xl transition-all border border-brand-pink/20"
-            >
-              <Radio className="w-4 h-4 animate-pulse" />
-              <span>分校推送更新</span>
+            <button onClick={broadcastPushUpdate} className="w-full flex items-center justify-center space-x-2 py-3 mb-2 bg-brand-pink/10 text-brand-pink font-black text-[10px] uppercase tracking-widest hover:bg-brand-pink hover:text-white rounded-xl transition-all border border-brand-pink/20">
+              <Radio className="w-4 h-4 animate-pulse" /><span>分校推送更新</span>
             </button>
           )}
-
           <div className="flex items-center space-x-3 p-4 bg-gray-50 dark:bg-dark-bg/30 rounded-2xl mb-3 shadow-sm border dark:border-dark-border">
             <div className="w-10 h-10 rounded-xl bg-brand-blue text-white flex items-center justify-center font-black shadow-inner">{currentUser.username[0].toUpperCase()}</div>
             <div className="flex-1 min-w-0"><p className="text-sm font-black truncate">{currentUser.username}</p><p className="text-[10px] font-bold text-gray-400 uppercase tracking-tight">{branches.find(b => b.id === currentUser.branchId)?.name}</p></div>
@@ -723,7 +669,7 @@ const App: React.FC = () => {
         </div>
       </div>
       <main className="flex-1 md:ml-72 overflow-y-auto p-4 md:p-8 lg:p-12 relative z-10 custom-scrollbar">
-        <header className="relative z-30 flex flex-col md:flex-row md:items-center justify-between mb-8 md:mb-12 gap-6 animate-in slide-in-from-top-4 duration-500">
+        <header className="relative z-30 flex flex-col md:flex-row md:items-center justify-between mb-8 md:mb-12 gap-6">
           <div>
             <h1 className="text-3xl md:text-4xl font-black tracking-tight mb-2 dark:text-gray-100">{navGroups.flatMap(g => g.items).find(i => i.id === activeTab)?.name || '儀表板'}</h1>
             <div className="flex items-center space-x-3 text-sm font-bold text-gray-400"><MapPin className="w-4 h-4 text-brand-teal" /><span>{currentBranch.name}</span><span className="opacity-30">•</span><span className="uppercase tracking-widest">{currentUser.role}</span></div>
@@ -733,40 +679,23 @@ const App: React.FC = () => {
               {isRealtimeActive ? (
                 <div className="flex items-center space-x-2 text-green-500">
                   <Wifi className="w-4 h-4 animate-pulse" />
-                  <span className="text-[10px] font-black uppercase tracking-widest">雲端連線中</span>
+                  <span className="text-[10px] font-black uppercase tracking-widest">雲端連線</span>
                 </div>
               ) : (
                 <div className="flex items-center space-x-2 text-red-500">
                   <WifiOff className="w-4 h-4" />
-                  <span className="text-[10px] font-black uppercase tracking-widest">本地模式</span>
+                  <span className="text-[10px] font-black uppercase tracking-widest">離線</span>
                 </div>
               )}
             </div>
-
             {currentUser.role === UserRole.MASTER && (
               <div className="relative" ref={branchMenuRef}>
-                <button 
-                  onClick={() => setIsBranchMenuOpen(!isBranchMenuOpen)}
-                  className={`p-2.5 rounded-xl transition-all flex items-center space-x-2 ${isBranchMenuOpen ? 'bg-brand-blue text-white shadow-lg' : 'hover:bg-gray-100 dark:hover:bg-dark-bg'}`}
-                >
-                  <Database className={`w-5 h-5 ${isBranchMenuOpen ? 'text-white' : 'text-brand-blue'}`} />
-                  <span className="text-xs font-black">切換視角</span>
-                  <ChevronDown className={`w-4 h-4 transition-transform duration-300 ${isBranchMenuOpen ? 'rotate-180' : 'text-gray-400'}`} />
+                <button onClick={() => setIsBranchMenuOpen(!isBranchMenuOpen)} className={`p-2.5 rounded-xl transition-all flex items-center space-x-2 ${isBranchMenuOpen ? 'bg-brand-blue text-white shadow-lg' : 'hover:bg-gray-100 dark:hover:bg-dark-bg'}`}>
+                  <Database className={`w-5 h-5 ${isBranchMenuOpen ? 'text-white' : 'text-brand-blue'}`} /><span className="text-xs font-black">切換視角</span><ChevronDown className={`w-4 h-4 transition-transform duration-300 ${isBranchMenuOpen ? 'rotate-180' : 'text-gray-400'}`} />
                 </button>
                 {isBranchMenuOpen && (
                   <div className="absolute right-0 top-full mt-2 w-56 bg-white dark:bg-dark-card border dark:border-dark-border rounded-2xl shadow-2xl z-50 p-2 max-h-80 overflow-y-auto custom-scrollbar animate-in fade-in slide-in-from-top-2">
-                    {branches.map(b => (
-                      <button 
-                        key={b.id} 
-                        onClick={() => {
-                          setViewingBranchId(b.id);
-                          setIsBranchMenuOpen(false);
-                        }} 
-                        className={`w-full text-left px-4 py-3 rounded-xl text-xs font-bold hover:bg-brand-blue/10 transition-all ${viewingBranchId === b.id ? 'bg-brand-blue text-white' : 'text-gray-600 dark:text-gray-300'}`}
-                      >
-                        {b.name}
-                      </button>
-                    ))}
+                    {branches.map(b => (<button key={b.id} onClick={() => { setViewingBranchId(b.id); setIsBranchMenuOpen(false); }} className={`w-full text-left px-4 py-3 rounded-xl text-xs font-bold hover:bg-brand-blue/10 transition-all ${viewingBranchId === b.id ? 'bg-brand-blue text-white' : 'text-gray-600 dark:text-gray-300'}`}>{b.name}</button>))}
                   </div>
                 )}
               </div>
