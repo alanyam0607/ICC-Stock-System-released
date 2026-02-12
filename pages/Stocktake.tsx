@@ -172,9 +172,9 @@ const Stocktake: React.FC<StocktakeProps> = ({ stocks, setStocks, branch, user, 
       title: "補錄門市銷售資料",
       message: `針對「${item.name}」，請輸入當初漏記的銷售資訊。此操作會產生一筆派發紀錄並將此筆盤點的「累積差異數」數值補回。`,
       fields: [
-        { id: 'studentName', label: '學生姓名', type: 'text', placeholder: '輸入學生名稱' },
-        { id: 'orderId', label: '訂單編號', type: 'text', placeholder: '例如: INV-1234' },
-        { id: 'qty', label: '補錄數量', type: 'number', placeholder: '漏記的數量' },
+        { id: 'studentName', label: '學生姓名', type: 'text' as const, placeholder: '輸入學生名稱' },
+        { id: 'orderId', label: '訂單編號', type: 'text' as const, placeholder: '例如: INV-1234' },
+        { id: 'qty', label: '補錄數量', type: 'number' as const, placeholder: '漏記的數量' },
       ],
       confirmLabel: "確認補錄並修正差異",
       onCancel: () => {},
@@ -288,7 +288,15 @@ CREATE TABLE IF NOT EXISTS public.tquk_exam_dates (
     created_at TIMESTAMPTZ DEFAULT NOW()
 );
 
--- 3. 為派發紀錄表與申請單表新增欄位 (確保相容性)
+-- 3. 核心修復：確保 stocks 表支援物理上的 upsert 操作
+DO $$ 
+BEGIN 
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'stocks_branch_item_unique') THEN
+        ALTER TABLE public.stocks ADD CONSTRAINT stocks_branch_item_unique UNIQUE (branch_id, item_id);
+    END IF;
+END $$;
+
+-- 4. 為派發紀錄表與申請單表新增欄位 (確保相容性)
 DO $$ 
 BEGIN 
     -- 擴展派發紀錄表
@@ -304,9 +312,6 @@ BEGIN
     IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='distribution_records' AND column_name='account_pass') THEN
         ALTER TABLE public.distribution_records ADD COLUMN account_pass TEXT;
     END IF;
-
-    -- 確保 applications 表的 type 欄位能處理 'Exam' (如果是 Enum 類型才需要)
-    -- ALTER TYPE application_type_enum ADD VALUE IF NOT EXISTS 'Exam';
 END $$;`;
 
   return (
@@ -336,7 +341,6 @@ END $$;`;
         </div>
       )}
       
-      {/* 保持頁面原有邏輯 ... */}
       {activeTab === 'process' && (
         <div className="space-y-6">
           <div className="bg-white dark:bg-dark-card p-6 md:p-8 rounded-[2.5rem] md:rounded-[3rem] border-2 dark:border-dark-border shadow-2xl flex flex-col md:flex-row md:items-center justify-between gap-6">

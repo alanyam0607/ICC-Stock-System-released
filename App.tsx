@@ -379,8 +379,27 @@ const App: React.FC = () => {
         setTimeout(() => window.location.reload(), 2000);
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'stocks' }, (payload) => {
-        if (payload.eventType === 'UPDATE') {
-          setStocks(prev => prev.map(s => (s.branchId === payload.new.branch_id && s.itemId === payload.new.item_id) ? { ...s, quantity: payload.new.quantity, minThreshold: payload.new.min_threshold, isThresholdEnabled: payload.new.is_threshold_enabled } : s));
+        const newStockData = payload.new || payload.old;
+        if (!newStockData) return;
+
+        const mappedStock: Stock = {
+          branchId: newStockData.branch_id,
+          itemId: newStockData.item_id,
+          quantity: newStockData.quantity,
+          minThreshold: newStockData.min_threshold,
+          isThresholdEnabled: newStockData.is_threshold_enabled
+        };
+
+        if (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') {
+          setStocks(prev => {
+            const index = prev.findIndex(s => s.branchId === mappedStock.branchId && s.itemId === mappedStock.itemId);
+            if (index !== -1) {
+              const next = [...prev];
+              next[index] = { ...next[index], ...mappedStock };
+              return next;
+            }
+            return [...prev, mappedStock];
+          });
         }
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'applications' }, (payload) => {
