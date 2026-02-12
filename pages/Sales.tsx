@@ -77,55 +77,66 @@ const Sales: React.FC<SalesProps> = ({ stocks, setStocks, branch, user, notify, 
       expected_date: bi.expectedDate
     }));
 
-    const { error } = await supabase.from('distribution_records').insert(newDistDataForDB);
-    
-    if (!handleSupabaseError(error, notify)) {
-      // 教材銷售時直接扣除庫存 (待領取教材現在已不屬於架上存量)
-      setStocks(prev => {
-        const next = prev.map(s => {
-          if (s.branchId === branch.id) {
-            const basketItems = basket.filter(bi => bi.itemId === s.itemId);
-            if (basketItems.length > 0) {
-              const totalDeduct = basketItems.reduce((sum, bi) => sum + bi.qty, 0);
-              return { ...s, quantity: s.quantity - totalDeduct };
-            }
-          }
-          return s;
-        });
+    // 準備庫存更新數據
+    const stockUpdates: any[] = [];
+    const localNextStocks = [...stocks];
+    const basketTotals: Record<string, number> = {};
+    basket.forEach(bi => {
+      basketTotals[bi.itemId] = (basketTotals[bi.itemId] || 0) + bi.qty;
+    });
 
-        const uniqueItems = Array.from(new Set(basket.map(bi => bi.itemId)));
-        uniqueItems.forEach(uId => {
-          const totalQty = basket.filter(bi => bi.itemId === uId).reduce((sum, bi) => sum + bi.qty, 0);
-          const finalQty = next.find(s => s.branchId === branch.id && s.itemId === uId)?.quantity || 0;
-          recordMovement({ 
-            branchId: branch.id, 
-            itemId: uId, 
-            type: 'Sale', 
-            change: -totalQty, 
-            resultQty: finalQty, 
-            note: `銷售: ${studentName} (${orderId})` 
-          });
-        });
-        return next;
+    Object.entries(basketTotals).forEach(([itemId, totalDeduct]) => {
+      const idx = localNextStocks.findIndex(s => s.branchId === branch.id && s.itemId === itemId);
+      let finalQty = 0;
+      if (idx !== -1) {
+        localNextStocks[idx].quantity -= totalDeduct;
+        finalQty = localNextStocks[idx].quantity;
+      } else {
+        finalQty = -totalDeduct;
+        localNextStocks.push({ branchId: branch.id, itemId, quantity: finalQty, minThreshold: 10, isThresholdEnabled: true });
+      }
+      
+      stockUpdates.push({
+        branch_id: branch.id,
+        item_id: itemId,
+        quantity: finalQty
       });
 
-      // 同步到本地狀態
-      const mappedForState: DistributionRecord[] = newDistDataForDB.map(d => ({
-        id: d.id,
-        studentName: d.studentName,
-        orderId: d.orderId,
-        itemId: d.item_id,
-        branchId: d.branch_id,
-        qty: d.qty,
-        status: 'Pending' as const,
-        createdAt: d.created_at,
-        expectedDate: d.expected_date
-      }));
+      // 紀錄流水帳
+      recordMovement({ 
+        branchId: branch.id, 
+        itemId: itemId, 
+        type: 'Sale', 
+        change: -totalDeduct, 
+        resultQty: finalQty, 
+        note: `銷售: ${studentName} (${orderId})` 
+      });
+    });
 
-      setDistributionRecords(prev => [...mappedForState, ...prev]);
-      notify(`結帳完成，教材已從庫存扣除並轉入待派發清單`, "success");
-      setBasket([]); setStudentName(''); setOrderId(''); setExpectedDate('');
-    }
+    // 先更新庫存，再更新派發紀錄
+    const { error: stockError } = await supabase.from('stocks').upsert(stockUpdates, { onConflict: 'branch_id,item_id' });
+    if (handleSupabaseError(stockError, notify)) return;
+
+    const { error: distError } = await supabase.from('distribution_records').insert(newDistDataForDB);
+    if (handleSupabaseError(distError, notify)) return;
+
+    // 同步到本地狀態
+    setStocks(localNextStocks);
+    const mappedForState: DistributionRecord[] = newDistDataForDB.map(d => ({
+      id: d.id,
+      studentName: d.studentName,
+      orderId: d.orderId,
+      itemId: d.item_id,
+      branchId: d.branch_id,
+      qty: d.qty,
+      status: 'Pending' as const,
+      createdAt: d.created_at,
+      expectedDate: d.expected_date
+    }));
+
+    setDistributionRecords(prev => [...mappedForState, ...prev]);
+    notify(`結帳完成，教材已從庫存扣除並同步雲端`, "success");
+    setBasket([]); setStudentName(''); setOrderId(''); setExpectedDate('');
   };
 
   const handleBatchCheckout = () => {

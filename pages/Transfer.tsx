@@ -1,3 +1,4 @@
+
 import React, { useState, useMemo } from 'react';
 import { 
   PackagePlus, 
@@ -17,6 +18,7 @@ import {
 import { Stock, Branch, User, BranchType, StockMovement, InventoryItem } from '../types';
 import { BRANCHES } from '../constants';
 import { CustomSelect } from '../components/UI';
+import { supabase, handleSupabaseError } from '../supabase';
 
 interface TransferProps {
   stocks: Stock[];
@@ -40,7 +42,6 @@ const Transfer: React.FC<TransferProps> = ({ stocks, setStocks, branch, notify, 
     [items]
   );
 
-  // 動態尋找倉庫資訊
   const warehouseBranch = useMemo(() => 
     branches.find(b => b.type === BranchType.WAREHOUSE) || branches.find(b => b.id === 'kwai-chung'),
     [branches]
@@ -51,7 +52,7 @@ const Transfer: React.FC<TransferProps> = ({ stocks, setStocks, branch, notify, 
   const [selectedItem, setSelectedItem] = useState(stockableItems[0]?.id || '');
   const [targetBranch, setTargetBranch] = useState('');
   const [sourceBranch, setSourceBranch] = useState(''); 
-  const [restockTarget, setRestockTarget] = useState<'current' | 'warehouse'>('current'); // 進貨目標
+  const [restockTarget, setRestockTarget] = useState<'current' | 'warehouse'>('current');
   const [amount, setAmount] = useState(1);
   const [batchItems, setBatchItems] = useState<{itemId: string; name: string; qty: number; restockTo?: string}[]>([]);
 
@@ -77,96 +78,106 @@ const Transfer: React.FC<TransferProps> = ({ stocks, setStocks, branch, notify, 
     setAmount(1);
   };
 
-  const processBatchSubmit = () => {
+  const processBatchSubmit = async () => {
     const targetName = branches.find(b => b.id === targetBranch)?.name || '目的地';
     const sourceName = branches.find(b => b.id === sourceBranch)?.name || '來源分校';
 
-    setStocks(prev => {
-      let next = [...prev];
+    // 準備要更新到資料庫的資料
+    const stockUpdates: any[] = [];
+    const localNextStocks = [...stocks];
 
-      batchItems.forEach(bi => {
-        // 輔助函數：確保並獲取最新的庫存 index，若無則新增一筆
-        const ensureAndGetIdx = (bId: string, iId: string) => {
-          const idx = next.findIndex(s => s.branchId === bId && s.itemId === iId);
-          if (idx !== -1) return idx;
-          const newStock = { branchId: bId, itemId: iId, quantity: 0, minThreshold: 10, isThresholdEnabled: true };
-          next.push(newStock);
-          return next.length - 1;
-        };
+    batchItems.forEach(bi => {
+      const getStock = (bId: string, iId: string) => {
+        let s = localNextStocks.find(st => st.branchId === bId && st.itemId === iId);
+        if (!s) {
+          s = { branchId: bId, itemId: iId, quantity: 0, minThreshold: 10, isThresholdEnabled: true };
+          localNextStocks.push(s);
+        }
+        return s;
+      };
 
-        if (mode === 'restock') {
-          const actualTargetId = bi.restockTo || branch.id;
-          const actualTargetName = branches.find(b => b.id === actualTargetId)?.name || '指定校區';
-          const idx = ensureAndGetIdx(actualTargetId, bi.itemId);
-          
-          next[idx] = { ...next[idx], quantity: next[idx].quantity + bi.qty };
-          
-          recordMovement({ 
-            branchId: actualTargetId, itemId: bi.itemId, type: 'Restock', 
-            change: bi.qty, resultQty: next[idx].quantity, 
-            note: `批量進貨入庫 (${actualTargetName})` 
-          });
-        } 
-        else if (mode === 'pickup') {
-          const whIdx = ensureAndGetIdx(warehouseId, bi.itemId);
-          const mainIdx = ensureAndGetIdx('main', bi.itemId);
-
-          next[whIdx] = { ...next[whIdx], quantity: next[whIdx].quantity - bi.qty };
-          next[mainIdx] = { ...next[mainIdx], quantity: next[mainIdx].quantity + bi.qty };
-
-          recordMovement({ 
-            branchId: warehouseId, itemId: bi.itemId, type: 'Transfer Out', 
-            change: -bi.qty, resultQty: next[whIdx].quantity, 
-            note: `總校向中央倉庫取貨 (自:${warehouseName})` 
-          });
-          recordMovement({ 
-            branchId: 'main', itemId: bi.itemId, type: 'Transfer In', 
-            change: bi.qty, resultQty: next[mainIdx].quantity, 
-            note: `${warehouseName}發貨入庫 (入:總校)` 
+      const updateLocalAndCollect = (bId: string, iId: string, change: number) => {
+        const s = getStock(bId, iId);
+        s.quantity += change;
+        
+        // 收集待 upsert 的資料
+        const existingUpdate = stockUpdates.find(u => u.branch_id === bId && u.item_id === iId);
+        if (existingUpdate) {
+          existingUpdate.quantity = s.quantity;
+        } else {
+          stockUpdates.push({
+            branch_id: bId,
+            item_id: iId,
+            quantity: s.quantity
           });
         }
-        else if (mode === 'return') {
-          const srcIdx = ensureAndGetIdx(sourceBranch, bi.itemId);
-          const mainIdx = ensureAndGetIdx('main', bi.itemId);
+        return s.quantity;
+      };
 
-          next[srcIdx] = { ...next[srcIdx], quantity: next[srcIdx].quantity - bi.qty };
-          next[mainIdx] = { ...next[mainIdx], quantity: next[mainIdx].quantity + bi.qty };
+      if (mode === 'restock') {
+        const actualTargetId = bi.restockTo || branch.id;
+        const finalQty = updateLocalAndCollect(actualTargetId, bi.itemId, bi.qty);
+        recordMovement({ 
+          branchId: actualTargetId, itemId: bi.itemId, type: 'Restock', 
+          change: bi.qty, resultQty: finalQty, 
+          note: `批量進貨入庫 (${branches.find(b => b.id === actualTargetId)?.name})` 
+        });
+      } 
+      else if (mode === 'pickup') {
+        const finalWHQty = updateLocalAndCollect(warehouseId, bi.itemId, -bi.qty);
+        const finalMainQty = updateLocalAndCollect('main', bi.itemId, bi.qty);
 
-          recordMovement({ 
-            branchId: sourceBranch, itemId: bi.itemId, type: 'Transfer Out', 
-            change: -bi.qty, resultQty: next[srcIdx].quantity, 
-            note: `分校物資退回 (至:總校)` 
-          });
-          recordMovement({ 
-            branchId: 'main', itemId: bi.itemId, type: 'Transfer In', 
-            change: bi.qty, resultQty: next[mainIdx].quantity, 
-            note: `接收分校退回 (自:${sourceName})` 
-          });
-        }
-        else {
-          // 一般調配 (Transfer)
-          const srcIdx = ensureAndGetIdx(branch.id, bi.itemId);
-          const tarIdx = ensureAndGetIdx(targetBranch, bi.itemId);
+        recordMovement({ 
+          branchId: warehouseId, itemId: bi.itemId, type: 'Transfer Out', 
+          change: -bi.qty, resultQty: finalWHQty, 
+          note: `總校向中央倉庫取貨 (自:${warehouseName})` 
+        });
+        recordMovement({ 
+          branchId: 'main', itemId: bi.itemId, type: 'Transfer In', 
+          change: bi.qty, resultQty: finalMainQty, 
+          note: `${warehouseName}發貨入庫 (入:總校)` 
+        });
+      }
+      else if (mode === 'return') {
+        const finalSrcQty = updateLocalAndCollect(sourceBranch, bi.itemId, -bi.qty);
+        const finalMainQty = updateLocalAndCollect('main', bi.itemId, bi.qty);
 
-          next[srcIdx] = { ...next[srcIdx], quantity: next[srcIdx].quantity - bi.qty };
-          next[tarIdx] = { ...next[tarIdx], quantity: next[tarIdx].quantity + bi.qty };
+        recordMovement({ 
+          branchId: sourceBranch, itemId: bi.itemId, type: 'Transfer Out', 
+          change: -bi.qty, resultQty: finalSrcQty, 
+          note: `分校物資退回 (至:總校)` 
+        });
+        recordMovement({ 
+          branchId: 'main', itemId: bi.itemId, type: 'Transfer In', 
+          change: bi.qty, resultQty: finalMainQty, 
+          note: `接收分校退回 (自:${sourceName})` 
+        });
+      }
+      else {
+        const finalSrcQty = updateLocalAndCollect(branch.id, bi.itemId, -bi.qty);
+        const finalTarQty = updateLocalAndCollect(targetBranch, bi.itemId, bi.qty);
 
-          recordMovement({ 
-            branchId: branch.id, itemId: bi.itemId, type: 'Transfer Out', 
-            change: -bi.qty, resultQty: next[srcIdx].quantity, 
-            note: `調配至 ${targetName}` 
-          });
-          recordMovement({ 
-            branchId: targetBranch, itemId: bi.itemId, type: 'Transfer In', 
-            change: bi.qty, resultQty: next[tarIdx].quantity, 
-            note: `來自 ${branch.name} 調配` 
-          });
-        }
-      });
-      return next;
+        recordMovement({ 
+          branchId: branch.id, itemId: bi.itemId, type: 'Transfer Out', 
+          change: -bi.qty, resultQty: finalSrcQty, 
+          note: `調配至 ${targetName}` 
+        });
+        recordMovement({ 
+          branchId: targetBranch, itemId: bi.itemId, type: 'Transfer In', 
+          change: bi.qty, resultQty: finalTarQty, 
+          note: `來自 ${branch.name} 調配` 
+        });
+      }
     });
 
-    notify("批次操作已執行並同步", "success");
+    // 關鍵修復：同步到雲端資料庫 stocks 表
+    if (stockUpdates.length > 0) {
+      const { error } = await supabase.from('stocks').upsert(stockUpdates, { onConflict: 'branch_id,item_id' });
+      if (handleSupabaseError(error, notify)) return;
+    }
+
+    setStocks(localNextStocks);
+    notify("批次操作已成功同步至雲端", "success");
     setBatchItems([]); 
     setTargetBranch('');
     setSourceBranch('');
