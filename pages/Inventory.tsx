@@ -1,4 +1,3 @@
-
 import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { 
   Search, 
@@ -226,12 +225,10 @@ const Inventory: React.FC<InventoryProps> = ({
         const thirtyDaysAgo = new Date();
         thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
 
-        // 分析每個品項的流量
         const flowContext = filteredItems.map(item => {
           const mainStock = stocks.find(s => s.branchId === mainId && s.itemId === item.id)?.quantity || 0;
           const warehouseStock = stocks.find(s => s.branchId === warehouseId && s.itemId === item.id)?.quantity || 0;
           
-          // 1. 分校領取流量 (Applications)
           const recentApps = applications.filter(a => a.type === 'Material' && a.status !== 'Pending' && new Date(a.createdAt.split(' ')[0].split('/').reverse().join('-')) >= thirtyDaysAgo);
           let branchFlowQty = 0;
           let branchFlowFreq = 0;
@@ -240,7 +237,6 @@ const Inventory: React.FC<InventoryProps> = ({
             if (matchItem) { branchFlowQty += (matchItem.confirmedQty || matchItem.requestedQty); branchFlowFreq += 1; }
           });
 
-          // 2. 總校銷售量 (Movements type: 'Sale')
           const mainSales = movements.filter(m => m.branchId === mainId && m.type === 'Sale' && m.itemId === item.id && parseDateString(m.date) >= thirtyDaysAgo);
           const mainSalesQty = mainSales.reduce((sum, m) => sum + Math.abs(m.change), 0);
 
@@ -264,23 +260,22 @@ const Inventory: React.FC<InventoryProps> = ({
           - 營運規劃：${aiPlanningText}
 
           分析指南：
-          1. 識別 Best Selling：哪些品項 branchFlowFreq(頻率) 或 totalOutFlow(總流量) 最顯著？
+          1. 識別 Best Selling：哪些品項 branchFlowFreq 或 totalOutFlow 最顯著？
           2. 下單決策：若倉庫空間允許（非已滿）且流量大，應優先「向韓國採購至倉庫」。
           3. 撥配決策：若總校銷量高但存量低，或分校頻繁領取，應優先「從倉庫撥配至總校」。
-          4. 忽視分校剩餘存量，專注於「流速」與「總校/倉庫現有水位」。
 
-          回覆格式：
-          - summary: 現狀分析精要，需涵蓋 Best Selling 品項的銷售走勢分析，約 100 字內。
-          - bestSellers: 列出 3 個熱賣品項。
-          - replenishmentList: 每一項包含建議量、target(向韓國採購至倉庫 / 從倉庫撥配至總校)、理由(需提及流速數據)。
-          - tips: 提供 2 點關於「如何預判下月銷售高峰」或「倉庫空間優化」的建議。
+          回覆格式 (JSON)：
+          - summary: 現狀分析精要 (100字內)
+          - bestSellers: 熱賣品項陣列
+          - replenishmentList: 建議清單
+          - tips: 建議陣列
         `;
       } else {
         const localContext = filteredItems.map(item => {
           const s = stocks.find(s => String(s.branchId).trim() === String(branch.id).trim() && String(s.itemId).trim() === String(item.id).trim());
           return { name: item.name, currentQty: s?.quantity || 0 };
         });
-        prompt = `你是一位物流顧問。分析分校: ${branch.name}。庫存: ${JSON.stringify(localContext)}。規劃: ${aiPlanningText}。請給出補貨建議。`;
+        prompt = `你是一位物流顧問。分析分校: ${branch.name}。庫存: ${JSON.stringify(localContext)}。規劃: ${aiPlanningText}。請給出補貨建議。回覆為JSON格式。`;
       }
 
       const response = await ai.models.generateContent({
@@ -314,12 +309,16 @@ const Inventory: React.FC<InventoryProps> = ({
         }
       });
 
-      const parsed = JSON.parse(response.text);
-      setAiResult(parsed);
-      notify("Gemini 趨勢分析完成", "success");
+      if (response.text) {
+        const parsed = JSON.parse(response.text);
+        setAiResult(parsed);
+        notify("Gemini 趨勢分析完成", "success");
+      } else {
+        throw new Error("Empty response from AI");
+      }
     } catch (err) {
       console.error("Gemini Error:", err);
-      notify("AI 分析連線失敗", "error");
+      notify("AI 分析連線失敗，請檢查網路或 API KEY 狀態", "error");
     } finally {
       setIsAiLoading(false);
     }

@@ -1,4 +1,3 @@
-
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { defineConfig, loadEnv } from 'vite';
@@ -17,8 +16,9 @@ export default defineConfig(({ mode }) => {
       },
       plugins: [react()],
       define: {
-        'process.env.API_KEY': JSON.stringify(env.GEMINI_API_KEY),
-        'process.env.GEMINI_API_KEY': JSON.stringify(env.GEMINI_API_KEY)
+        // 直接寫入提供的 API KEY 以確保 AI 功能正常運作
+        'process.env.API_KEY': JSON.stringify('AIzaSyBBX2SgPyi1jmt2lGW5Vq6mueFgbXVFbXk'),
+        'process.env.GEMINI_API_KEY': JSON.stringify('AIzaSyBBX2SgPyi1jmt2lGW5Vq6mueFgbXVFbXk')
       },
       resolve: {
         alias: {
