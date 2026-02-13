@@ -30,7 +30,8 @@ import {
   User as UserIcon,
   LayoutList,
   Download,
-  Coffee
+  Coffee,
+  Edit3
 } from 'lucide-react';
 import { Html5QrcodeScanner } from 'html5-qrcode';
 import { QRCodeSVG } from 'qrcode.react';
@@ -136,6 +137,8 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
     }
   }, [activeTab, scannedUser]);
 
+  const onScanFailure = (error: string) => {};
+
   const onScanSuccess = async (decodedText: string) => {
     if (isProcessing) return;
     try {
@@ -153,12 +156,11 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
         lastInTime: status === 'IN' ? lastLog[0].timestamp : undefined,
         lastPurpose: status === 'IN' ? lastLog[0].purpose : undefined
       });
-      setLunchDeduction(0);
+      // 簽退時預設 1 小時 (60分鐘)，簽到時不需預設
+      setLunchDeduction(status === 'IN' ? 60 : 0);
       if (scannerRef.current) scannerRef.current.clear().catch(e => console.error(e));
     } catch (e) { notify("無效的簽到碼", "error"); }
   };
-
-  const onScanFailure = () => {};
 
   const handleAttendance = async (purpose: string) => {
     if (!scannedUser) return;
@@ -176,6 +178,7 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
       
       if (nextType === 'OUT') {
         newLog.lunch_minutes = lunchDeduction;
+        // 簽退時自動繼承上次簽到的目的，加上簽退標籤
         newLog.purpose = `簽退 (${scannedUser.lastPurpose || '未知'})`;
       }
       
@@ -346,26 +349,49 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
                 </div>
 
                 {scannedUser.currentStatus === 'IN' ? (
-                  /* 簽退模式：顯示午餐扣除 + 單一按鈕 */
+                  /* 簽退模式：顯示午餐扣除 + 單一確認按鈕 (移除工作目的選擇) */
                   <div className="space-y-8 animate-in slide-in-from-bottom-4">
-                    <div className="bg-brand-yellow/5 p-6 rounded-[2.5rem] border-2 border-brand-yellow/20 space-y-4">
+                    <div className="bg-brand-yellow/5 p-8 rounded-[2.5rem] border-2 border-brand-yellow/20 space-y-6">
                       <p className="text-xs font-black text-gray-500 uppercase tracking-widest flex items-center justify-center">
-                        <Coffee className="w-4 h-4 mr-2 text-brand-yellow" /> 午餐時間扣除 (選填)
+                        <Coffee className="w-5 h-5 mr-2 text-brand-yellow" /> 午餐時間扣除 (選填)
                       </p>
-                      <div className="flex bg-white dark:bg-dark-bg p-1.5 rounded-2xl border dark:border-dark-border">
+                      
+                      {/* 快速選擇按鈕 */}
+                      <div className="grid grid-cols-3 gap-3">
                         {[
                           { label: '無扣除', val: 0 },
-                          { label: '0.5小時', val: 30 },
-                          { label: '1小時', val: 60 }
+                          { label: '1 小時', val: 60 },
+                          { label: '2 小時', val: 120 }
                         ].map(deduct => (
                           <button 
                             key={deduct.val} 
                             onClick={() => setLunchDeduction(deduct.val)}
-                            className={`flex-1 py-3 rounded-xl text-[10px] font-black uppercase transition-all ${lunchDeduction === deduct.val ? 'bg-brand-yellow text-gray-900 shadow-md scale-105' : 'text-gray-400 hover:text-gray-600'}`}
+                            className={`py-4 rounded-2xl text-[10px] font-black uppercase transition-all border-2 ${lunchDeduction === deduct.val ? 'bg-brand-yellow border-brand-yellow text-gray-900 shadow-md scale-105' : 'bg-white dark:bg-dark-bg border-gray-100 dark:border-dark-border text-gray-400'}`}
                           >
                             {deduct.label}
                           </button>
                         ))}
+                      </div>
+
+                      {/* 自定義輸入 */}
+                      <div className="pt-4 border-t border-brand-yellow/10">
+                        <div className="flex items-center justify-between bg-white dark:bg-dark-bg p-3 rounded-2xl border-2 border-dashed border-brand-yellow/30">
+                           <div className="flex items-center space-x-3 ml-2">
+                              <Edit3 className="w-4 h-4 text-brand-yellow" />
+                              <span className="text-[10px] font-black text-gray-400 uppercase">自定義扣除</span>
+                           </div>
+                           <div className="flex items-center space-x-2 mr-2">
+                             <input 
+                                type="number" 
+                                className="w-20 bg-transparent text-right font-black text-lg outline-none text-brand-yellow" 
+                                value={lunchDeduction} 
+                                onFocus={(e) => e.target.select()}
+                                onChange={(e) => setLunchDeduction(Math.max(0, parseInt(e.target.value) || 0))} 
+                             />
+                             <span className="text-[10px] font-black text-gray-400 uppercase">分鐘</span>
+                           </div>
+                        </div>
+                        <p className="text-[10px] font-bold text-brand-yellow/80 italic mt-3 text-center">系統將從本次工作總時數中扣除 {Math.floor(lunchDeduction/60)}h {lunchDeduction%60}m</p>
                       </div>
                     </div>
                     
