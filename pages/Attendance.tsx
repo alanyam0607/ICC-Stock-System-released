@@ -156,7 +156,7 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
         lastInTime: status === 'IN' ? lastLog[0].timestamp : undefined,
         lastPurpose: status === 'IN' ? lastLog[0].purpose : undefined
       });
-      // 簽退時預設 1 小時 (60分鐘)，簽到時不需預設
+      // 簽退時預設 1 小時 (60分鐘)
       setLunchDeduction(status === 'IN' ? 60 : 0);
       if (scannerRef.current) scannerRef.current.clear().catch(e => console.error(e));
     } catch (e) { notify("無效的簽到碼", "error"); }
@@ -178,7 +178,6 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
       
       if (nextType === 'OUT') {
         newLog.lunch_minutes = lunchDeduction;
-        // 簽退時自動繼承上次簽到的目的，加上簽退標籤
         newLog.purpose = `簽退 (${scannedUser.lastPurpose || '未知'})`;
       }
       
@@ -250,8 +249,18 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
       const targetId = isTutor ? user.id : selectedTutorId; const targetData = tutorSessionsMap[targetId];
       if (!targetData) return notify("無可匯出數據", "error");
       filename = `Attendance_Detail_${targetData.username}_${selectedMonth}.csv`;
-      headers = ["日期", "目的", "簽到時間", "簽退時間", "午餐扣除", "淨工時", "分校"];
-      rows = targetData.sessions.map(s => [new Date(s.in.timestamp).toLocaleDateString('zh-HK'), s.in.purpose, new Date(s.in.timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' }), s.out ? new Date(s.out.timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' }) : "遺失簽退", s.lunchMinutes > 0 ? `${s.lunchMinutes}m` : "無", s.isComplete ? formatDuration(s.durationMinutes || 0) : "異常", branches.find(b => b.id === s.in.branch_id)?.name || ""]);
+      // 更新：明細 CSV 中注明導師姓名
+      headers = ["導師姓名", "日期", "目的", "簽到時間", "簽退時間", "午餐扣除", "淨工時", "分校"];
+      rows = targetData.sessions.map(s => [
+        targetData.username,
+        new Date(s.in.timestamp).toLocaleDateString('zh-HK'), 
+        s.in.purpose, 
+        new Date(s.in.timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' }), 
+        s.out ? new Date(s.out.timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' }) : "遺失簽退", 
+        s.lunchMinutes > 0 ? `${s.lunchMinutes}m` : "無", 
+        s.isComplete ? formatDuration(s.durationMinutes || 0) : "異常", 
+        branches.find(b => b.id === s.in.branch_id)?.name || ""
+      ]);
     }
     const csvContent = "\uFEFF" + [headers.join(","), ...rows.map(r => r.map(v => `"${v}"`).join(","))].join("\n");
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
