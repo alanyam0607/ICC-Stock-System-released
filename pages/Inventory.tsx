@@ -24,7 +24,8 @@ import {
   Globe,
   Layout,
   Layers,
-  RefreshCw
+  RefreshCw,
+  Hash
 } from 'lucide-react';
 import { Stock, Branch, User, InventoryItem, UserRole, StockMovement, BranchType } from '../types';
 import { supabase, handleSupabaseError } from '../supabase';
@@ -158,7 +159,7 @@ const Inventory: React.FC<InventoryProps> = ({
     if (!isInitMode) {
       const currentValues: Record<string, number> = {};
       filteredItems.forEach(item => {
-        const s = stocks.find(s => s.branchId === branch.id && s.itemId === item.id);
+        const s = stocks.find(s => String(s.branchId).trim() === String(branch.id).trim() && String(s.itemId).trim() === String(item.id).trim());
         currentValues[item.id] = s?.quantity || 0;
       });
       setTempValues(currentValues);
@@ -172,7 +173,7 @@ const Inventory: React.FC<InventoryProps> = ({
       const currentThresholds: Record<string, number> = {};
       const currentEnabled: Record<string, boolean> = {};
       filteredItems.forEach(item => {
-        const s = stocks.find(s => s.branchId === branch.id && s.itemId === item.id);
+        const s = stocks.find(s => String(s.branchId).trim() === String(branch.id).trim() && String(s.itemId).trim() === String(item.id).trim());
         currentThresholds[item.id] = s?.minThreshold ?? 10;
         currentEnabled[item.id] = s?.isThresholdEnabled ?? true;
       });
@@ -201,7 +202,7 @@ const Inventory: React.FC<InventoryProps> = ({
             const localNextStocks = [...stocks];
 
             Object.entries(tempValues).forEach(([itemId, newQty]) => {
-              const stockIdx = localNextStocks.findIndex(s => s.branchId === branch.id && s.itemId === itemId);
+              const stockIdx = localNextStocks.findIndex(s => String(s.branchId).trim() === String(branch.id).trim() && String(s.itemId).trim() === String(itemId).trim());
               const oldQty = stockIdx !== -1 ? localNextStocks[stockIdx].quantity : 0;
               
               if (newQty !== oldQty) {
@@ -249,13 +250,13 @@ const Inventory: React.FC<InventoryProps> = ({
 
       Object.entries(tempValues).forEach(([itemId, threshold]) => {
         const isEnabled = tempEnabled[itemId] ?? true;
-        const stockIdx = localNextStocks.findIndex(s => s.branchId === branch.id && s.itemId === itemId);
+        const stockIdx = localNextStocks.findIndex(s => String(s.branchId).trim() === String(branch.id).trim() && String(s.itemId).trim() === String(itemId).trim());
         const currentQty = stockIdx !== -1 ? localNextStocks[stockIdx].quantity : 0;
 
         stockUpdates.push({
           branch_id: branch.id,
           item_id: itemId,
-          quantity: currentQty, // 必須包含 quantity 以防 upsert 覆蓋
+          quantity: currentQty, 
           min_threshold: threshold,
           is_threshold_enabled: isEnabled
         });
@@ -292,7 +293,7 @@ const Inventory: React.FC<InventoryProps> = ({
       const rows = filteredItems.map(item => {
         let total = 0;
         const branchQtys = sortedBranches.map(b => {
-          const qty = stocks.find(s => s.branchId === b.id && s.itemId === item.id)?.quantity || 0;
+          const qty = stocks.find(s => String(s.branchId).trim() === String(b.id).trim() && String(s.itemId).trim() === String(item.id).trim())?.quantity || 0;
           total += qty;
           return qty;
         });
@@ -302,7 +303,7 @@ const Inventory: React.FC<InventoryProps> = ({
     } else {
       const headers = ["物資名稱", "SKU", "分類", "庫存量", "預警值", "預警狀態"];
       const rows = filteredItems.map(item => {
-        const s = stocks.find(s => s.branchId === branch.id && s.itemId === item.id);
+        const s = stocks.find(s => String(s.branchId).trim() === String(branch.id).trim() && String(s.itemId).trim() === String(item.id).trim());
         const qty = s?.quantity || 0;
         const threshold = s?.minThreshold ?? 10;
         const enabled = s?.isThresholdEnabled ?? true;
@@ -409,14 +410,17 @@ const Inventory: React.FC<InventoryProps> = ({
                           </div>
                           <div className="min-w-0">
                             <p className="font-black text-gray-900 dark:text-gray-100 text-sm truncate leading-tight">{item.name}</p>
-                            <p className="text-[9px] font-black text-gray-400 uppercase mt-0.5">{formatSku(item.sku)}</p>
+                            <div className="flex items-center space-x-2 mt-0.5 opacity-60">
+                               <p className="text-[9px] font-black text-gray-400 uppercase">{formatSku(item.sku)}</p>
+                               <span className="text-[8px] px-1 bg-gray-100 dark:bg-gray-800 rounded flex items-center"><Hash className="w-2 h-2 mr-0.5" />{item.id}</span>
+                            </div>
                           </div>
                         </div>
                       </td>
                       {sortedBranches.map(b => {
                         const isMain = b.id === 'main' || b.name.includes('總校');
                         const isWH = b.id === 'kwai-chung' || b.name.includes('倉庫');
-                        const qty = stocks.find(s => s.branchId === b.id && s.itemId === item.id)?.quantity || 0;
+                        const qty = stocks.find(s => String(s.branchId).trim() === String(b.id).trim() && String(s.itemId).trim() === String(item.id).trim())?.quantity || 0;
                         totalCount += qty;
                         return (
                           <td key={b.id} className={`px-4 py-4 text-center text-sm font-black tabular-nums ${isMain ? 'bg-brand-blue/5' : isWH ? 'bg-brand-teal/5' : ''}`}>
@@ -433,7 +437,7 @@ const Inventory: React.FC<InventoryProps> = ({
                     </tr>
                   );
                 } else {
-                  const s = stocks.find(s => s.branchId === branch.id && s.itemId === item.id);
+                  const s = stocks.find(s => String(s.branchId).trim() === String(branch.id).trim() && String(s.itemId).trim() === String(item.id).trim());
                   const qty = s?.quantity || 0;
                   const threshold = s?.minThreshold ?? 10;
                   const isEnabled = s?.isThresholdEnabled ?? true;
@@ -441,7 +445,22 @@ const Inventory: React.FC<InventoryProps> = ({
 
                   return (
                     <tr key={item.id} className="hover:bg-gray-50/30 dark:hover:bg-dark-bg/30 transition-colors group">
-                      <td className="px-10 py-6"><div className="flex items-center space-x-4"><div className={`w-12 h-12 rounded-2xl flex items-center justify-center shadow-inner transition-colors ${isLow ? 'bg-brand-pink/10 text-brand-pink' : 'bg-gray-100 dark:bg-dark-bg text-gray-400 group-hover:bg-brand-blue group-hover:text-white'}`}><Box className="w-6 h-6" /></div><div><p className="font-black text-gray-900 dark:text-gray-100 text-base tracking-tight masonry-title leading-tight">{item.name}</p><p className="text-[10px] font-black text-gray-400 uppercase tracking-widest mt-1">{formatSku(item.sku)}</p></div></div></td>
+                      <td className="px-10 py-6">
+                        <div className="flex items-center space-x-4">
+                          <div className={`w-12 h-12 rounded-2xl flex items-center justify-center shadow-inner transition-colors ${isLow ? 'bg-brand-pink/10 text-brand-pink' : 'bg-gray-100 dark:bg-dark-bg text-gray-400 group-hover:bg-brand-blue group-hover:text-white'}`}>
+                            <Box className="w-6 h-6" />
+                          </div>
+                          <div>
+                            <p className="font-black text-gray-900 dark:text-gray-100 text-base tracking-tight masonry-title leading-tight">{item.name}</p>
+                            <div className="flex items-center space-x-3 mt-1.5 opacity-50">
+                               <p className="text-[10px] font-black text-gray-400 uppercase tracking-widest">{formatSku(item.sku)}</p>
+                               <span className="text-[9px] px-1.5 py-0.5 bg-gray-50 dark:bg-gray-800 rounded-md border dark:border-dark-border flex items-center font-mono">
+                                 <Hash className="w-2.5 h-2.5 mr-1" />{item.id}
+                               </span>
+                            </div>
+                          </div>
+                        </div>
+                      </td>
                       <td className="px-10 py-6 text-center"><span className={`px-3 py-1.5 rounded-xl text-[9px] font-black uppercase tracking-widest ${isLow ? 'bg-brand-pink/10 text-brand-pink' : 'bg-brand-teal/10 text-brand-teal'}`}>{isLow ? '庫存偏低' : '存量正常'}</span></td>
                       <td className="px-10 py-6 text-center">
                         {isInitMode ? (
@@ -465,11 +484,12 @@ const Inventory: React.FC<InventoryProps> = ({
           </table>
         </div>
       </div>
-
+      
+      {/* 行動端也加上 ID 顯示 */}
       {!showAllBranches && (
         <div className="lg:hidden space-y-4 px-1">
           {filteredItems.map((item) => {
-            const s = stocks.find(s => s.branchId === branch.id && s.itemId === item.id);
+            const s = stocks.find(s => String(s.branchId).trim() === String(branch.id).trim() && String(s.itemId).trim() === String(item.id).trim());
             const qty = s?.quantity || 0;
             const threshold = s?.minThreshold ?? 10;
             const isEnabled = s?.isThresholdEnabled ?? true;
@@ -480,10 +500,10 @@ const Inventory: React.FC<InventoryProps> = ({
             return (
               <div key={item.id} className={`bg-white dark:bg-dark-card rounded-[2.5rem] border-2 shadow-xl p-5 transition-all relative overflow-hidden group ${isLow && !isEditing ? 'border-brand-pink ring-4 ring-brand-pink/5' : isEditing ? 'border-brand-blue ring-4 ring-brand-blue/5' : 'dark:border-dark-border'}`}>
                 <div className="flex justify-between items-start mb-4">
-                  <div className="flex items-center space-x-3"><div className={`p-3 rounded-2xl shadow-inner ${isLow ? 'bg-brand-pink/10 text-brand-pink' : 'bg-gray-100 dark:bg-dark-bg text-gray-400'}`}>{item.category === 'Equipment' ? <Package className="w-5 h-5" /> : <BookOpen className="w-5 h-5" />}</div><div className="min-w-0"><h3 className="font-black text-gray-900 dark:text-gray-100 text-sm leading-tight truncate pr-4">{item.name}</h3><p className="text-[9px] font-black text-gray-400 uppercase tracking-widest mt-0.5">{formatSku(item.sku)}</p></div></div>
+                  <div className="flex items-center space-x-3"><div className={`p-3 rounded-2xl shadow-inner ${isLow ? 'bg-brand-pink/10 text-brand-pink' : 'bg-gray-100 dark:bg-dark-bg text-gray-400'}`}>{item.category === 'Equipment' ? <Package className="w-5 h-5" /> : <BookOpen className="w-5 h-5" />}</div><div className="min-w-0"><h3 className="font-black text-gray-900 dark:text-gray-100 text-sm leading-tight truncate pr-4">{item.name}</h3><p className="text-[8px] font-mono text-gray-400 uppercase mt-1">ID: {item.id}</p></div></div>
                   {!isEditing && (<span className={`px-2.5 py-1 rounded-lg text-[8px] font-black uppercase tracking-widest whitespace-nowrap shadow-sm ${isLow ? 'bg-brand-pink text-white' : 'bg-brand-teal text-white'}`}>{isLow ? '低庫存' : '正常'}</span>)}
-                  {isThresholdMode && (<button onClick={() => setTempEnabled({...tempEnabled, [item.id]: !tempEnabled[item.id]})} className={`p-2 rounded-xl shadow-md transition-all ${tempEnabled[item.id] ? 'bg-brand-blue text-white' : 'bg-gray-100 dark:bg-dark-bg text-gray-400'}`}>{tempEnabled[item.id] ? <Bell className="w-4 h-4" /> : <BellOff className="w-4 h-4" />}</button>)}
                 </div>
+                {/* ...其餘內容保持不變... */}
                 {!isEditing ? (
                   <div className="flex items-end justify-between mt-6"><div className="space-y-1"><p className="text-[9px] font-black text-gray-400 uppercase tracking-widest flex items-center"><LayoutGrid className="w-2.5 h-2.5 mr-1" /> {item.category}</p>{isEnabled ? (<p className={`text-[10px] font-black uppercase ${isLow ? 'text-brand-pink' : 'text-gray-400'}`}>預警閾值: {threshold}</p>) : (<p className="text-[10px] font-black text-gray-300 uppercase italic">預警已關閉</p>)}</div><div className="text-right"><p className="text-[9px] font-black text-gray-400 uppercase tracking-widest mb-1">目前存量</p><StockNumber value={qty} isLow={isLow} /></div></div>
                 ) : (

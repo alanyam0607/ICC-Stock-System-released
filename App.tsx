@@ -30,7 +30,8 @@ import {
   Trophy,
   Radio,
   Wifi,
-  WifiOff
+  WifiOff,
+  CloudLightning
 } from 'lucide-react';
 import { 
   User, 
@@ -97,7 +98,7 @@ const mapMovement = (m: any): StockMovement => {
     ...m,
     branchId: m.branch_id || m.branchid || m.branchId,
     itemId: m.item_id || m.itemid || m.itemId,
-    resultQty: m.result_qty !== undefined ? m.result_qty : (m.resultQty !== undefined ? m.resultQty : m.resultqty)
+    resultQty: m.result_qty !== undefined ? Number(m.result_qty) : (m.resultQty !== undefined ? Number(m.resultQty) : Number(m.resultqty))
   };
 };
 
@@ -337,12 +338,35 @@ const App: React.FC = () => {
         setItems(iRes.data.map(i => ({ 
           ...i, 
           sortOrder: i.sort_order ?? 999, 
-          unitPrice: i.unit_price || 0, 
+          unitPrice: Number(i.unit_price || 0), 
           series: i.series || '通用',
           pictureUrl: i.picture_url
         })).sort((a,b) => (a.sortOrder ?? 999) - (b.sortOrder ?? 999)));
       }
-      if (sRes.data) setStocks(sRes.data.map(s => ({ branchId: s.branch_id, itemId: s.item_id, quantity: s.quantity, minThreshold: s.min_threshold ?? 10, isThresholdEnabled: s.is_threshold_enabled ?? true })));
+      
+      // 核心修復：強制將數據轉換為 Number 並執行 Map 聚合去重。
+      // 如果資料庫裡有重複行，這裡會把它們加起來顯示，防止前端隨機抓到 0 的那一行。
+      if (sRes.data) {
+        const aggregatedMap = new Map<string, Stock>();
+        sRes.data.forEach(s => {
+          const key = `${String(s.branch_id).trim()}_${String(s.item_id).trim()}`;
+          const currentQty = Number(s.quantity);
+          const existing = aggregatedMap.get(key);
+          if (existing) {
+            existing.quantity += currentQty;
+          } else {
+            aggregatedMap.set(key, { 
+              branchId: s.branch_id, 
+              itemId: s.item_id, 
+              quantity: currentQty, 
+              minThreshold: Number(s.min_threshold ?? 10), 
+              isThresholdEnabled: s.is_threshold_enabled ?? true 
+            });
+          }
+        });
+        setStocks(Array.from(aggregatedMap.values()));
+      }
+
       if (appsRes.data) {
         const mappedApps = appsRes.data.map(mapApplication);
         setApplications(mappedApps.filter(a => a.type === 'Material'));
@@ -370,34 +394,32 @@ const App: React.FC = () => {
     }
     
     const channel = supabase.channel('icc-core-sync')
-      .on('broadcast', { event: 'FORCE_UPDATE' }, () => {
+      .on('broadcast', { event: 'FORCE_RELOAD' }, () => {
         setIsSystemUpdating(true);
-        setTimeout(() => window.location.reload(), 2000);
+        setTimeout(() => window.location.reload(), 1500);
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'stocks' }, (payload) => {
-        const newStockData = payload.new || payload.old;
-        if (!newStockData) return;
+        const newData = payload.new || payload.old;
+        if (!newData) return;
 
-        const mappedStock: Stock = {
-          branchId: newStockData.branch_id,
-          itemId: newStockData.item_id,
-          quantity: newStockData.quantity,
-          minThreshold: newStockData.min_threshold,
-          isThresholdEnabled: newStockData.is_threshold_enabled
+        const mapped: Stock = {
+          branchId: newData.branch_id,
+          itemId: newData.item_id,
+          quantity: Number(newData.quantity),
+          minThreshold: Number(newData.min_threshold),
+          isThresholdEnabled: newData.is_threshold_enabled
         };
 
-        // 核心修正：不管是 INSERT 還是 UPDATE，前端都執行合併邏輯
-        if (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') {
-          setStocks(prev => {
-            const index = prev.findIndex(s => s.branchId === mappedStock.branchId && s.itemId === mappedStock.itemId);
-            if (index !== -1) {
-              const next = [...prev];
-              next[index] = { ...next[index], ...mappedStock };
-              return next;
-            }
-            return [...prev, mappedStock];
-          });
-        }
+        // Real-time 更新修復：直接尋找並替換對應的本地狀態項
+        setStocks(prev => {
+          const next = [...prev];
+          const idx = next.findIndex(s => String(s.branchId).trim() === String(mapped.branchId).trim() && String(s.itemId).trim() === String(mapped.itemId).trim());
+          if (idx !== -1) {
+            next[idx] = mapped;
+            return next;
+          }
+          return [...next, mapped];
+        });
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'applications' }, (payload) => {
         const mapped = mapApplication(payload.new || payload.old);
@@ -434,18 +456,18 @@ const App: React.FC = () => {
     realtimeChannelRef.current = channel;
   }, []);
 
-  const broadcastPushUpdate = () => {
+  const broadcastForceReload = () => {
     if (!realtimeChannelRef.current) return;
     showModal({
-      title: "推送全港同步更新",
-      message: "此操作將發送雲端廣播信號，強制所有分校瀏覽器重新載入並獲取最新數據。確定執行？",
-      confirmLabel: "立即發送廣播",
+      title: "全港分校強制更新",
+      message: "此操作將發送訊號強制全港所有分校電腦重新載入 Portal，用於同步重大數據結構變更。確定執行？",
+      confirmLabel: "立即廣播更新",
       onConfirm: async () => {
         await realtimeChannelRef.current.send({
           type: 'broadcast',
-          event: 'FORCE_UPDATE'
+          event: 'FORCE_RELOAD'
         });
-        addNotification("同步廣播已發出", "success");
+        addNotification("更新指令已發出", "success");
       }
     });
   };
@@ -608,9 +630,10 @@ const App: React.FC = () => {
     <div className={`min-h-screen flex flex-col md:flex-row transition-colors duration-500 ${isDarkMode ? 'bg-dark-bg text-gray-100' : 'bg-gray-50 text-gray-900'}`}>
       <StarBackground />
       {isSystemUpdating && (
-        <div className="fixed inset-0 z-[1000] bg-black/80 backdrop-blur-2xl flex flex-col items-center justify-center text-white p-8">
-          <RefreshCw className="w-16 h-16 animate-spin text-brand-blue mb-6" />
-          <h2 className="text-3xl font-black mb-2 tracking-tight">系統正在同步更新...</h2>
+        <div className="fixed inset-0 z-[1000] bg-black/80 backdrop-blur-2xl flex flex-col items-center justify-center text-white p-8 animate-in fade-in">
+          <CloudLightning className="w-16 h-16 animate-bounce text-brand-blue mb-6" />
+          <h2 className="text-3xl font-black mb-2 tracking-tight">全港同步更新中...</h2>
+          <p className="text-gray-400 font-bold uppercase tracking-widest">總校已發出強制重新載入訊號</p>
         </div>
       )}
 
@@ -657,8 +680,8 @@ const App: React.FC = () => {
         </nav>
         <div className="p-4 mt-auto border-t dark:border-dark-border space-y-1">
           {currentUser.role === UserRole.MASTER && (
-            <button onClick={broadcastPushUpdate} className="w-full flex items-center justify-center space-x-2 py-3 mb-2 bg-brand-pink/10 text-brand-pink font-black text-[10px] uppercase tracking-widest hover:bg-brand-pink hover:text-white rounded-xl transition-all border border-brand-pink/20">
-              <Radio className="w-4 h-4 animate-pulse" /><span>分校推送更新</span>
+            <button onClick={broadcastForceReload} className="w-full flex items-center justify-center space-x-2 py-3 mb-2 bg-brand-pink/10 text-brand-pink font-black text-[10px] uppercase tracking-widest hover:bg-brand-pink hover:text-white rounded-xl transition-all border border-brand-pink/20">
+              <Radio className="w-4 h-4 animate-pulse" /><span>分校強制同步</span>
             </button>
           )}
           <div className="flex items-center space-x-3 p-4 bg-gray-50 dark:bg-dark-bg/30 rounded-2xl mb-3 shadow-sm border dark:border-dark-border">
@@ -679,12 +702,12 @@ const App: React.FC = () => {
               {isRealtimeActive ? (
                 <div className="flex items-center space-x-2 text-green-500">
                   <Wifi className="w-4 h-4 animate-pulse" />
-                  <span className="text-[10px] font-black uppercase tracking-widest">雲端連線</span>
+                  <span className="text-[10px] font-black uppercase tracking-widest">雲端已連線</span>
                 </div>
               ) : (
                 <div className="flex items-center space-x-2 text-red-500">
                   <WifiOff className="w-4 h-4" />
-                  <span className="text-[10px] font-black uppercase tracking-widest">離線</span>
+                  <span className="text-[10px] font-black uppercase tracking-widest">本地模式</span>
                 </div>
               )}
             </div>

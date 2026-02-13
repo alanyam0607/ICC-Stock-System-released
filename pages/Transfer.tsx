@@ -85,34 +85,36 @@ const Transfer: React.FC<TransferProps> = ({ stocks, setStocks, branch, notify, 
     const targetName = branches.find(b => b.id === targetBranch)?.name || '目的地';
     const sourceName = branches.find(b => b.id === sourceBranch)?.name || '來源分校';
 
-    // 建立本地庫存 Map 以供精確計算
-    const localStockMap = new Map<string, Stock>();
-    stocks.forEach(s => localStockMap.set(`${s.branchId}_${s.itemId}`, { ...s }));
-
+    // 1. 建立一個本次異動的 Map
+    const changedStocksMap = new Map<string, Stock>();
     const dbUpsertPayloads: any[] = [];
     const logs: Omit<StockMovement, 'id' | 'date' | 'operator'>[] = [];
 
     const calculateAndUpdate = (bId: string, iId: string, change: number) => {
       const key = `${bId}_${iId}`;
-      const current = localStockMap.get(key) || {
+      
+      // 先從原始數據尋找現量
+      const original = stocks.find(s => s.branchId === bId && s.itemId === iId);
+      // 如果本次 batch 已經改過，則以 Map 裡的為準
+      const current = changedStocksMap.get(key) || {
         branchId: bId,
         itemId: iId,
-        quantity: 0,
-        minThreshold: 10,
-        isThresholdEnabled: true
+        quantity: original?.quantity || 0,
+        minThreshold: original?.minThreshold || 10,
+        isThresholdEnabled: original?.isThresholdEnabled ?? true
       };
 
       current.quantity += change;
-      localStockMap.set(key, current);
+      changedStocksMap.set(key, { ...current });
 
-      // 準備資料庫載荷 (包含所有必要欄位以滿足約束)
+      // 準備 DB 載荷
       const existingIdx = dbUpsertPayloads.findIndex(p => p.branch_id === bId && p.item_id === iId);
       const payload = {
         branch_id: bId,
         item_id: iId,
         quantity: current.quantity,
-        min_threshold: current.minThreshold || 10,
-        is_threshold_enabled: current.isThresholdEnabled ?? true
+        min_threshold: current.minThreshold,
+        is_threshold_enabled: current.isThresholdEnabled
       };
 
       if (existingIdx > -1) dbUpsertPayloads[existingIdx] = payload;
@@ -124,9 +126,9 @@ const Transfer: React.FC<TransferProps> = ({ stocks, setStocks, branch, notify, 
     try {
       batchItems.forEach(bi => {
         if (mode === 'restock') {
-          const actualTargetId = bi.restockTo || branch.id;
-          const final = calculateAndUpdate(actualTargetId, bi.itemId, bi.qty);
-          logs.push({ branchId: actualTargetId, itemId: bi.itemId, type: 'Restock', change: bi.qty, resultQty: final, note: `入庫進貨` });
+          const actualId = bi.restockTo || branch.id;
+          const final = calculateAndUpdate(actualId, bi.itemId, bi.qty);
+          logs.push({ branchId: actualId, itemId: bi.itemId, type: 'Restock', change: bi.qty, resultQty: final, note: `批量進貨入庫` });
         } 
         else if (mode === 'pickup') {
           const finalWH = calculateAndUpdate(warehouseId, bi.itemId, -bi.qty);
@@ -137,7 +139,7 @@ const Transfer: React.FC<TransferProps> = ({ stocks, setStocks, branch, notify, 
         else if (mode === 'return') {
           const finalSrc = calculateAndUpdate(sourceBranch, bi.itemId, -bi.qty);
           const finalMain = calculateAndUpdate(branch.id, bi.itemId, bi.qty);
-          logs.push({ branchId: sourceBranch, itemId: bi.itemId, type: 'Transfer Out', change: -bi.qty, resultQty: finalSrc, note: `退貨回總校` });
+          logs.push({ branchId: sourceBranch, itemId: bi.itemId, type: 'Transfer Out', change: -bi.qty, resultQty: finalSrc, note: `退貨至總校` });
           logs.push({ branchId: branch.id, itemId: bi.itemId, type: 'Transfer In', change: bi.qty, resultQty: finalMain, note: `接收分校退貨` });
         }
         else {
@@ -148,25 +150,36 @@ const Transfer: React.FC<TransferProps> = ({ stocks, setStocks, branch, notify, 
         }
       });
 
-      // 1. 同步雲端資料庫 (核心：依賴 UNIQUE 約束執行 upsert)
+      // 1. 同步雲端 (upsert 會處理 INSERT 或 UPDATE)
       const { error: dbError } = await supabase
         .from('stocks')
         .upsert(dbUpsertPayloads, { onConflict: 'branch_id,item_id' });
       
       if (dbError) throw dbError;
 
-      // 2. 紀錄流水帳
+      // 2. 紀錄流水
       await recordMovements(logs);
 
-      // 3. 更新本地狀態
-      setStocks(Array.from(localStockMap.values()));
+      // 3. 重要修復：合併更新 React 狀態，而非替換
+      setStocks(prev => {
+        const next = [...prev];
+        changedStocksMap.forEach((updatedStock, key) => {
+          const idx = next.findIndex(s => `${s.branchId}_${s.itemId}` === key);
+          if (idx > -1) {
+            next[idx] = updatedStock;
+          } else {
+            next.push(updatedStock);
+          }
+        });
+        return next;
+      });
       
-      notify("雲端同步成功：總校庫存已更新", "success");
+      notify("雲端同步成功：數據已更新", "success");
       setBatchItems([]); 
       setTargetBranch('');
       setSourceBranch('');
     } catch (err: any) {
-      console.error("Submission error:", err);
+      console.error("Critical submission error:", err);
       handleSupabaseError(err, notify);
     } finally {
       setIsSubmitting(false);
@@ -177,8 +190,6 @@ const Transfer: React.FC<TransferProps> = ({ stocks, setStocks, branch, notify, 
     if (batchItems.length === 0 || isSubmitting) return;
     if (mode === 'transfer' && !targetBranch) { notify("請選擇目的地校區", "error"); return; }
     if (mode === 'return' && !sourceBranch) { notify("請選擇來源分校", "error"); return; }
-    
-    // 檢查庫存是否充足...
     processBatchSubmit();
   };
 
@@ -279,7 +290,7 @@ const Transfer: React.FC<TransferProps> = ({ stocks, setStocks, branch, notify, 
               else if (mode === 'restock' && restockTarget === 'warehouse') sourceId = warehouseId;
               
               const currentQty = stocks.find(s => s.branchId === sourceId && s.itemId === i.id)?.quantity || 0;
-              return { value: i.id, label: `${i.name} (可用: ${currentQty})` };
+              return { value: i.id, label: `${i.name} (現量: ${currentQty})` };
             })} 
             value={selectedItem} 
             onChange={setSelectedItem} 
