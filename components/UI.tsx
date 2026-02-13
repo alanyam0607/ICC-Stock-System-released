@@ -295,62 +295,69 @@ export const CustomModal: React.FC<{ config: ModalConfig }> = ({ config }) => {
   };
 
   return (
-    <div className="fixed inset-0 z-[150] flex items-center justify-center p-6 bg-black/40 backdrop-blur-md animate-in fade-in duration-300">
-      <div className="bg-white/90 dark:bg-dark-card/90 backdrop-blur-2xl rounded-[3rem] p-10 w-full max-w-lg shadow-2xl animate-in zoom-in duration-500 border border-white/30 dark:border-dark-border text-center">
-        <h3 className="text-2xl font-black mb-2 text-gray-900 dark:text-gray-100 tracking-tight">{config.title}</h3>
-        <p className="text-gray-500 dark:text-gray-400 font-bold text-sm mb-8 leading-relaxed whitespace-pre-line">{config.message}</p>
+    <div className="fixed inset-0 z-[150] flex items-center justify-center p-4 md:p-6 bg-black/40 backdrop-blur-md animate-in fade-in duration-300">
+      <div className="bg-white/95 dark:bg-dark-card/95 backdrop-blur-2xl rounded-[2.5rem] md:rounded-[3rem] p-6 md:p-10 w-full max-w-lg shadow-2xl animate-in zoom-in duration-500 border border-white/30 dark:border-dark-border text-center max-h-[90vh] flex flex-col">
         
-        {config.fields ? (
-          <div className="space-y-4 mb-8">
-            {config.fields.map((field) => (
-              <div key={field.id} className="text-left space-y-1.5">
-                {field.type === 'select' ? (
-                  <>
-                    <label className="text-[10px] font-black uppercase tracking-widest text-gray-400 dark:text-gray-500 ml-1">{field.label}</label>
-                    <CustomSelect
-                      options={field.options || []}
+        <div className="shrink-0 mb-6">
+          <h3 className="text-2xl font-black mb-2 text-gray-900 dark:text-gray-100 tracking-tight">{config.title}</h3>
+          <p className="text-gray-500 dark:text-gray-400 font-bold text-sm leading-relaxed whitespace-pre-line">{config.message}</p>
+        </div>
+        
+        <div className="flex-1 overflow-y-auto px-1 mb-8 custom-scrollbar">
+          {config.fields ? (
+            <div className="space-y-4 py-2">
+              {config.fields.map((field) => (
+                <div key={field.id} className="text-left space-y-1.5">
+                  {field.type === 'select' ? (
+                    <>
+                      <label className="text-[10px] font-black uppercase tracking-widest text-gray-400 dark:text-gray-500 ml-1">{field.label}</label>
+                      <CustomSelect
+                        options={field.options || []}
+                        value={fieldValues[field.id] || ''}
+                        onChange={(val) => setFieldValues(prev => ({ ...prev, [field.id]: val }))}
+                        placeholder={field.placeholder}
+                        className="text-left"
+                      />
+                    </>
+                  ) : field.type === 'date' ? (
+                    <CustomDatePicker
+                      label={field.label}
                       value={fieldValues[field.id] || ''}
                       onChange={(val) => setFieldValues(prev => ({ ...prev, [field.id]: val }))}
-                      placeholder={field.placeholder}
-                      className="text-left"
                     />
-                  </>
-                ) : field.type === 'date' ? (
-                  <CustomDatePicker
-                    label={field.label}
-                    value={fieldValues[field.id] || ''}
-                    onChange={(val) => setFieldValues(prev => ({ ...prev, [field.id]: val }))}
-                  />
-                ) : (
-                  <>
-                    <label className="text-[10px] font-black uppercase tracking-widest text-gray-400 dark:text-gray-500 ml-1">{field.label}</label>
-                    <input
-                      type={field.type}
-                      disabled={isSubmitting}
-                      className="w-full px-5 py-3.5 bg-gray-50/50 dark:bg-dark-bg/50 border-2 border-gray-100 dark:border-dark-border rounded-2xl outline-none focus:ring-4 focus:ring-brand-blue/10 focus:border-brand-blue font-bold text-base dark:text-gray-100 shadow-sm disabled:opacity-50"
-                      placeholder={field.placeholder || "..."}
-                      value={fieldValues[field.id] || ''}
-                      onChange={(e) => setFieldValues(prev => ({ ...prev, [field.id]: e.target.value }))}
-                    />
-                  </>
-                )}
-              </div>
-            ))}
-          </div>
-        ) : config.inputType && (
-          <input
-            autoFocus
-            disabled={isSubmitting}
-            type={config.inputType}
-            className="w-full p-6 bg-gray-50/50 dark:bg-dark-bg/50 border-2 border-gray-100 dark:border-dark-border rounded-3xl mb-8 outline-none focus:ring-4 focus:ring-brand-blue/10 focus:border-brand-blue font-black text-2xl dark:text-gray-100 text-center shadow-inner disabled:opacity-50"
-            placeholder="..."
-            value={inputValue}
-            onChange={(e) => setInputValue(e.target.value)}
-            onKeyDown={(e) => e.key === 'Enter' && handleConfirm()}
-          />
-        )}
+                  ) : (
+                    <>
+                      <label className="text-[10px] font-black uppercase tracking-widest text-gray-400 dark:text-gray-500 ml-1">{field.label}</label>
+                      <input
+                        type={field.type}
+                        disabled={isSubmitting}
+                        className="w-full px-5 py-3.5 bg-gray-50/50 dark:bg-dark-bg/50 border-2 border-gray-100 dark:border-dark-border rounded-2xl outline-none focus:ring-4 focus:ring-brand-blue/10 focus:border-brand-blue font-bold text-base dark:text-gray-100 shadow-sm disabled:opacity-50"
+                        placeholder={field.placeholder || "..."}
+                        value={fieldValues[field.id] || ''}
+                        onChange={(e) => setFieldValues(prev => ({ ...prev, [field.id]: e.target.value }))}
+                      />
+                    </>
+                  )}
+                </div>
+              ))}
+            </div>
+          ) : config.inputType && (
+            <div className="py-2">
+              <input
+                autoFocus
+                disabled={isSubmitting}
+                type={config.inputType}
+                className="w-full p-6 bg-gray-50/50 dark:bg-dark-bg/50 border-2 border-gray-100 dark:border-dark-border rounded-3xl outline-none focus:ring-4 focus:ring-brand-blue/10 focus:border-brand-blue font-black text-2xl dark:text-gray-100 text-center shadow-inner disabled:opacity-50"
+                placeholder="..."
+                value={inputValue}
+                onChange={(e) => setInputValue(e.target.value)}
+                onKeyDown={(e) => e.key === 'Enter' && handleConfirm()}
+              />
+            </div>
+          )}
+        </div>
         
-        <div className="flex space-x-4">
+        <div className="shrink-0 flex space-x-4">
           {!config.hideCancel && !isSubmitting && (
             <button onClick={config.onCancel} className="flex-1 py-4 text-gray-400 font-black hover:bg-gray-100 dark:hover:bg-dark-bg rounded-2xl transition-all text-sm uppercase tracking-widest">取消</button>
           )}
