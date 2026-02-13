@@ -81,7 +81,7 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
   const [selectedDate, setSelectedDate] = useState(new Date().toISOString().split('T')[0]);
   const [selectedMonth, setSelectedMonth] = useState(new Date().toISOString().slice(0, 7));
 
-  const [scannedUser, setScannedUser] = useState<{ userId: string, username: string, currentStatus: 'IN' | 'OUT', lastInTime?: string } | null>(null);
+  const [scannedUser, setScannedUser] = useState<{ userId: string, username: string, currentStatus: 'IN' | 'OUT', lastInTime?: string, lastPurpose?: string } | null>(null);
   const [lunchDeduction, setLunchDeduction] = useState<number>(0);
   const [isProcessing, setIsProcessing] = useState(false);
   const scannerRef = useRef<Html5QrcodeScanner | null>(null);
@@ -144,9 +144,15 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
         notify("簽到碼已過時，請導師刷新 QR Code", "error");
         return;
       }
-      const { data: lastLog } = await supabase.from('attendance_logs').select('type, timestamp').eq('user_id', data.userId).order('timestamp', { ascending: false }).limit(1);
+      const { data: lastLog } = await supabase.from('attendance_logs').select('type, timestamp, purpose').eq('user_id', data.userId).order('timestamp', { ascending: false }).limit(1);
       const status = (lastLog && lastLog[0]?.type === 'IN') ? 'IN' : 'OUT';
-      setScannedUser({ userId: data.userId, username: data.username, currentStatus: status, lastInTime: status === 'IN' ? lastLog[0].timestamp : undefined });
+      setScannedUser({ 
+        userId: data.userId, 
+        username: data.username, 
+        currentStatus: status, 
+        lastInTime: status === 'IN' ? lastLog[0].timestamp : undefined,
+        lastPurpose: status === 'IN' ? lastLog[0].purpose : undefined
+      });
       setLunchDeduction(0);
       if (scannerRef.current) scannerRef.current.clear().catch(e => console.error(e));
     } catch (e) { notify("無效的簽到碼", "error"); }
@@ -159,8 +165,20 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
     setIsProcessing(true);
     try {
       const nextType = scannedUser.currentStatus === 'IN' ? 'OUT' : 'IN';
-      const newLog: any = { user_id: scannedUser.userId, username: scannedUser.username, branch_id: branch.id, type: nextType, purpose, timestamp: new Date().toISOString() };
-      if (nextType === 'OUT') newLog.lunch_minutes = lunchDeduction;
+      const newLog: any = { 
+        user_id: scannedUser.userId, 
+        username: scannedUser.username, 
+        branch_id: branch.id, 
+        type: nextType, 
+        purpose, 
+        timestamp: new Date().toISOString() 
+      };
+      
+      if (nextType === 'OUT') {
+        newLog.lunch_minutes = lunchDeduction;
+        newLog.purpose = `簽退 (${scannedUser.lastPurpose || '未知'})`;
+      }
+      
       const { error } = await supabase.from('attendance_logs').insert([newLog]);
       if (error) handleSupabaseError(error, notify);
       else {
@@ -295,7 +313,7 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
       {activeTab === 'scanner' && (isTerminal || isManagement) && (
         <div className="max-w-2xl mx-auto">
           {!scannedUser ? (
-            /* 掃描狀態：僅顯示掃描器 */
+            /* 掃描狀態 */
             <div className="bg-white dark:bg-dark-card p-10 rounded-[3.5rem] border-2 dark:border-dark-border shadow-2xl text-center space-y-8 animate-in fade-in duration-300">
                 <div className="flex flex-col items-center">
                    <div className="w-16 h-16 bg-brand-blue/10 text-brand-blue rounded-2xl flex items-center justify-center mb-4"><Zap className="w-8 h-8 animate-pulse" /></div>
@@ -308,7 +326,7 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
                 </div>
             </div>
           ) : (
-            /* 操作狀態：顯示導師資訊與選項 */
+            /* 操作狀態 */
             <div className="bg-white dark:bg-dark-card p-8 rounded-[3.5rem] border-2 dark:border-dark-border shadow-2xl space-y-8 animate-in zoom-in duration-500">
                 <div className="flex flex-col items-center text-center">
                   <div className={`w-24 h-24 rounded-[2rem] flex items-center justify-center text-white shadow-2xl mb-5 transform ${scannedUser.currentStatus === 'IN' ? 'bg-brand-pink rotate-3' : 'bg-brand-teal -rotate-3'}`}>
@@ -316,7 +334,9 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
                   </div>
                   <h3 className="text-3xl font-black text-gray-900 dark:text-white tracking-tight">導師：{scannedUser.username}</h3>
                   <div className="mt-2 flex items-center space-x-2">
-                    <div className="px-4 py-1.5 bg-gray-100 dark:bg-dark-bg rounded-full text-[10px] font-black text-gray-400 uppercase tracking-widest border">{scannedUser.currentStatus === 'IN' ? '目前狀態：已簽到' : '目前狀態：已離開'}</div>
+                    <div className="px-4 py-1.5 bg-gray-100 dark:bg-dark-bg rounded-full text-[10px] font-black text-gray-400 uppercase tracking-widest border">
+                      {scannedUser.currentStatus === 'IN' ? '目前狀態：已在崗' : '目前狀態：已離崗'}
+                    </div>
                     {scannedUser.lastInTime && (
                       <div className="px-4 py-1.5 bg-brand-blue/10 text-brand-blue rounded-full text-[10px] font-black uppercase border border-brand-blue/20">
                         簽到時間: {new Date(scannedUser.lastInTime).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' })}
@@ -325,42 +345,52 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
                   </div>
                 </div>
 
-                {/* 簽退專用：午餐扣除區塊 */}
-                {scannedUser.currentStatus === 'IN' && (
-                  <div className="bg-brand-yellow/5 p-6 rounded-[2.5rem] border-2 border-brand-yellow/20 space-y-4">
-                    <p className="text-xs font-black text-gray-500 uppercase tracking-widest flex items-center justify-center">
-                      <Coffee className="w-4 h-4 mr-2 text-brand-yellow" /> 午餐時間扣除 (選填)
-                    </p>
-                    <div className="flex bg-white dark:bg-dark-bg p-1.5 rounded-2xl border dark:border-dark-border">
-                      {[
-                        { label: '無扣除', val: 0 },
-                        { label: '0.5小時', val: 30 },
-                        { label: '1小時', val: 60 }
-                      ].map(deduct => (
-                        <button 
-                          key={deduct.val} 
-                          onClick={() => setLunchDeduction(deduct.val)}
-                          className={`flex-1 py-3 rounded-xl text-[10px] font-black uppercase transition-all ${lunchDeduction === deduct.val ? 'bg-brand-yellow text-gray-900 shadow-md scale-105' : 'text-gray-400 hover:text-gray-600'}`}
-                        >
-                          {deduct.label}
+                {scannedUser.currentStatus === 'IN' ? (
+                  /* 簽退模式：顯示午餐扣除 + 單一按鈕 */
+                  <div className="space-y-8 animate-in slide-in-from-bottom-4">
+                    <div className="bg-brand-yellow/5 p-6 rounded-[2.5rem] border-2 border-brand-yellow/20 space-y-4">
+                      <p className="text-xs font-black text-gray-500 uppercase tracking-widest flex items-center justify-center">
+                        <Coffee className="w-4 h-4 mr-2 text-brand-yellow" /> 午餐時間扣除 (選填)
+                      </p>
+                      <div className="flex bg-white dark:bg-dark-bg p-1.5 rounded-2xl border dark:border-dark-border">
+                        {[
+                          { label: '無扣除', val: 0 },
+                          { label: '0.5小時', val: 30 },
+                          { label: '1小時', val: 60 }
+                        ].map(deduct => (
+                          <button 
+                            key={deduct.val} 
+                            onClick={() => setLunchDeduction(deduct.val)}
+                            className={`flex-1 py-3 rounded-xl text-[10px] font-black uppercase transition-all ${lunchDeduction === deduct.val ? 'bg-brand-yellow text-gray-900 shadow-md scale-105' : 'text-gray-400 hover:text-gray-600'}`}
+                          >
+                            {deduct.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    
+                    <button 
+                      onClick={() => handleAttendance('簽退')} 
+                      className="w-full py-6 bg-brand-blue text-white rounded-[2rem] font-black text-lg shadow-xl hover:bg-brand-blue/90 transition-all transform active:scale-95 flex items-center justify-center space-x-3"
+                    >
+                      <LogOut className="w-6 h-6" />
+                      <span>確認簽退 (Confirm Clock-out)</span>
+                    </button>
+                  </div>
+                ) : (
+                  /* 簽到模式：選擇工作目的 */
+                  <div className="space-y-4 animate-in slide-in-from-bottom-4">
+                    <p className="text-xs font-black text-gray-400 uppercase tracking-widest text-center">請選擇本次工作目的以開始簽到</p>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+                      {purposes.map(p => (
+                        <button key={p.name} onClick={() => handleAttendance(p.name)} className="group flex flex-col items-center space-y-3 p-5 bg-gray-50/50 dark:bg-dark-bg/50 border-2 border-transparent hover:border-brand-blue hover:bg-white dark:hover:bg-dark-card rounded-[2rem] transition-all shadow-sm hover:shadow-xl hover:-translate-y-1">
+                          <div className={`p-3 rounded-xl ${p.color} text-white group-hover:scale-110 transition-transform shadow-md`}><p.icon className="w-6 h-6" /></div>
+                          <span className="font-black text-xs text-gray-700 dark:text-gray-300 tracking-tight">{p.name}</span>
                         </button>
                       ))}
                     </div>
                   </div>
                 )}
-
-                {/* 目的選擇區塊 */}
-                <div className="space-y-4">
-                  <p className="text-xs font-black text-gray-400 uppercase tracking-widest text-center">請選擇本次工作目的以完成{scannedUser.currentStatus === 'IN' ? '簽退' : '簽到'}</p>
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
-                    {purposes.map(p => (
-                      <button key={p.name} onClick={() => handleAttendance(p.name)} className="group flex flex-col items-center space-y-3 p-5 bg-gray-50/50 dark:bg-dark-bg/50 border-2 border-transparent hover:border-brand-blue hover:bg-white dark:hover:bg-dark-card rounded-[2rem] transition-all shadow-sm hover:shadow-xl hover:-translate-y-1">
-                        <div className={`p-3 rounded-xl ${p.color} text-white group-hover:scale-110 transition-transform shadow-md`}><p.icon className="w-6 h-6" /></div>
-                        <span className="font-black text-xs text-gray-700 dark:text-gray-300 tracking-tight">{p.name}</span>
-                      </button>
-                    ))}
-                  </div>
-                </div>
 
                 <button onClick={resetScanner} className="px-8 py-3.5 bg-gray-900 dark:bg-gray-100 dark:text-gray-900 text-white rounded-xl font-black text-[10px] uppercase tracking-widest hover:bg-red-500 hover:text-white transition-all shadow-lg active:scale-95 flex items-center mx-auto"><X className="w-3.5 h-3.5 mr-2" /> 取消操作</button>
             </div>
