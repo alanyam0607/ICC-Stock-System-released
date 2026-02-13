@@ -14,7 +14,9 @@
     "recharts": "^3.6.0",
     "lucide-react": "^0.475.0",
     "@supabase/supabase-js": "^2.45.0",
-    "@google/genai": "^1.41.0"
+    "@google/genai": "^1.41.0",
+    "qrcode.react": "^4.1.0",
+    "html5-qrcode": "^2.3.8"
   },
   "devDependencies": {
     "@types/node": "^22.14.0",

@@ -30,7 +30,8 @@ import {
   Radio,
   Wifi,
   WifiOff,
-  CloudLightning
+  CloudLightning,
+  UserCheck
 } from 'lucide-react';
 import { User, UserRole, Branch, BranchType, Stock, ApplicationRequest, InventoryItem, StockMovement, DistributionRecord, Competition, CompetitionRegistration } from './types';
 import { APP_LOGO } from './constants';
@@ -49,6 +50,7 @@ import Distribution from './pages/Distribution';
 import ItemManagement from './pages/ItemManagement';
 import PartsApps from './pages/PartsApps';
 import CompetitionApps from './pages/CompetitionApps';
+import Attendance from './pages/Attendance';
 import Login from './pages/Login';
 import { Notification, NotificationToast, CustomModal, ModalConfig } from './components/UI';
 
@@ -517,6 +519,8 @@ const App: React.FC = () => {
       item_id: m.itemId,
       type: m.type,
       change: m.change,
+      // Fix: Property 'resultQty' should be used as it is part of Omit<StockMovement, ...>.
+      // result_qty is the target property in the DB payload.
       result_qty: m.resultQty,
       note: m.note
     }));
@@ -543,6 +547,7 @@ const App: React.FC = () => {
       category: '主要監控',
       items: [
         { name: '儀表板', id: 'dashboard', icon: LayoutDashboard, roles: [UserRole.MASTER, UserRole.ADMIN, UserRole.TUTOR, UserRole.TERMINAL] },
+        { name: '員工簽到 (測試中)', id: 'attendance', icon: UserCheck, roles: [UserRole.TERMINAL, UserRole.TUTOR, UserRole.ADMIN, UserRole.MASTER] },
         { name: '實時庫存', id: 'inventory', icon: Package, roles: [UserRole.MASTER, UserRole.ADMIN, UserRole.TUTOR, UserRole.TERMINAL] },
       ]
     },
@@ -584,6 +589,7 @@ const App: React.FC = () => {
     switch (activeTab) {
       case 'dashboard': return <Dashboard stocks={stocks} branch={currentBranch} user={currentUser} records={[]} movements={movements} items={items} applications={[...applications, ...certAccountApps, ...tqukApps, ...partsApps]} distributionRecords={distributionRecords} />;
       case 'inventory': return <Inventory {...props} applications={applications} />;
+      case 'attendance': return <Attendance {...props} />;
       case 'transfer': return <Transfer {...props} />;
       case 'sales': return <Sales {...props} />;
       case 'distribution': return <Distribution {...props} applications={[...applications, ...certAccountApps, ...tqukApps, ...partsApps]} />;
