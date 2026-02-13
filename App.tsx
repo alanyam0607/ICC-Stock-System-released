@@ -1,4 +1,3 @@
-
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { 
   LayoutDashboard, 
@@ -33,19 +32,7 @@ import {
   WifiOff,
   CloudLightning
 } from 'lucide-react';
-import { 
-  User, 
-  UserRole, 
-  Branch,
-  BranchType, 
-  Stock, 
-  ApplicationRequest, 
-  InventoryItem, 
-  StockMovement, 
-  DistributionRecord,
-  Competition,
-  CompetitionRegistration
-} from './types';
+import { User, UserRole, Branch, BranchType, Stock, ApplicationRequest, InventoryItem, StockMovement, DistributionRecord, Competition, CompetitionRegistration } from './types';
 import { APP_LOGO } from './constants';
 import { supabase, handleSupabaseError } from './supabase';
 import Dashboard from './pages/Dashboard';
@@ -530,6 +517,7 @@ const App: React.FC = () => {
       item_id: m.itemId,
       type: m.type,
       change: m.change,
+      // Fix: result_qty mapping to use correctly named property resultQty from the Omit type
       result_qty: m.resultQty,
       note: m.note
     }));
