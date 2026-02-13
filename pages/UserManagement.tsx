@@ -16,7 +16,8 @@ import {
   Users as UsersIcon,
   ChevronRight,
   RefreshCw,
-  Copy
+  Copy,
+  Monitor
 } from 'lucide-react';
 import { User, UserRole, Branch, BranchType, InventoryItem } from '../types';
 import { supabase, handleSupabaseError } from '../supabase';
@@ -63,6 +64,7 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
 
   const handleAddUser = () => {
     const roleOptions = [
+      { value: UserRole.TERMINAL, label: '中心終端 (Terminal)' },
       { value: UserRole.TUTOR, label: '導師 (Tutor)' },
       { value: UserRole.ADMIN, label: '管理員 (Admin)' }
     ];
@@ -168,11 +170,9 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
         const newBranch: Branch = { id: newId, name: name.trim(), type: BranchType.BRANCH };
         
         try {
-          // 1. 建立分校紀錄
           const { error: bError } = await supabase.from('branches').insert([newBranch]);
           if (bError) throw bError;
 
-          // 2. 自動初始化該分校的所有物資庫存 (設為 0)
           const initialStocks = items.map(item => ({
             branch_id: newBranch.id,
             item_id: item.id,
@@ -199,8 +199,6 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
 
   const handleDeleteBranch = (targetBranch: Branch) => {
     if (!isMaster) return;
-    
-    // 保護核心校區
     if (targetBranch.id === 'main' || targetBranch.id === 'kwai-chung') {
       notify("無法刪除系統核心校區", "error");
       return;
@@ -213,9 +211,7 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
       onConfirm: async () => {
         setIsProcessing(true);
         try {
-          // 先嘗試刪除與該分校相關的 stocks 以減少外鍵衝突
           await supabase.from('stocks').delete().eq('branch_id', targetBranch.id);
-          
           const { error } = await supabase.from('branches').delete().eq('id', targetBranch.id);
           if (!handleSupabaseError(error, notify)) {
             setBranches(prev => prev.filter(b => b.id !== targetBranch.id));
@@ -232,14 +228,23 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
 
   const roleStyles = { 
     [UserRole.MASTER]: "bg-brand-blue text-white", 
-    [UserRole.ADMIN]: "bg-brand-teal text-white", 
-    [UserRole.TUTOR]: "bg-brand-pink text-white" 
+    [UserRole.ADMIN]: "bg-brand-pink text-white", 
+    [UserRole.TUTOR]: "bg-gray-800 text-white",
+    [UserRole.TERMINAL]: "bg-brand-teal text-white" 
   };
   
   const roleIcons = { 
     [UserRole.MASTER]: <ShieldAlert className="w-3 h-3" />, 
     [UserRole.ADMIN]: <ShieldCheck className="w-3 h-3" />, 
-    [UserRole.TUTOR]: <GraduationCap className="w-3 h-3" /> 
+    [UserRole.TUTOR]: <GraduationCap className="w-3 h-3" />,
+    [UserRole.TERMINAL]: <Monitor className="w-3 h-3" /> 
+  };
+
+  const roleLabels = {
+    [UserRole.MASTER]: "校長",
+    [UserRole.ADMIN]: "管理員",
+    [UserRole.TUTOR]: "導師",
+    [UserRole.TERMINAL]: "中心終端"
   };
 
   return (
@@ -299,10 +304,10 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
                           
                           <div className="flex items-start justify-between mb-5">
                             <div className="w-12 h-12 bg-gray-50 dark:bg-dark-bg rounded-2xl flex items-center justify-center border dark:border-dark-border shadow-inner text-brand-blue transition-transform group-hover:scale-110">
-                              <UserCircle2 className="w-6 h-6" />
+                              {roleIcons[u.role] || <UserCircle2 className="w-6 h-6" />}
                             </div>
-                            <div className={`px-2.5 py-1 rounded-xl text-[8px] font-black uppercase tracking-[0.1em] flex items-center space-x-1 shadow-sm ${roleStyles[u.role]}`}>
-                              {roleIcons[u.role]}<span>{u.role}</span>
+                            <div className={`px-2.5 py-1 rounded-xl text-[8px] font-black uppercase tracking-[0.15em] flex items-center space-x-1 shadow-sm ${roleStyles[u.role] || 'bg-gray-500 text-white'}`}>
+                              {roleIcons[u.role]}<span>{roleLabels[u.role] || u.role}</span>
                             </div>
                           </div>
                           

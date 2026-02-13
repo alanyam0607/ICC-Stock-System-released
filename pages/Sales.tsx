@@ -120,21 +120,11 @@ const Sales: React.FC<SalesProps> = ({ stocks, setStocks, branch, user, notify, 
     const { error: distError } = await supabase.from('distribution_records').insert(newDistDataForDB);
     if (handleSupabaseError(distError, notify)) return;
 
-    // 同步到本地狀態
+    // 同步到本地庫存狀態
     setStocks(localNextStocks);
-    const mappedForState: DistributionRecord[] = newDistDataForDB.map(d => ({
-      id: d.id,
-      studentName: d.studentName,
-      orderId: d.orderId,
-      itemId: d.item_id,
-      branchId: d.branch_id,
-      qty: d.qty,
-      status: 'Pending' as const,
-      createdAt: d.created_at,
-      expectedDate: d.expected_date
-    }));
-
-    setDistributionRecords(prev => [...mappedForState, ...prev]);
+    
+    // 注意：這裡不再手動執行 setDistributionRecords，因為 App.tsx 的 Realtime 監聽器會自動捕捉到 INSERT 事件並更新 UI。
+    
     notify(`結帳完成，教材已從庫存扣除並同步雲端`, "success");
     setBasket([]); setStudentName(''); setOrderId(''); setExpectedDate('');
   };

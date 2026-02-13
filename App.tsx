@@ -344,8 +344,6 @@ const App: React.FC = () => {
         })).sort((a,b) => (a.sortOrder ?? 999) - (b.sortOrder ?? 999)));
       }
       
-      // 核心修復：強制將數據轉換為 Number 並執行 Map 聚合去重。
-      // 如果資料庫裡有重複行，這裡會把它們加起來顯示，防止前端隨機抓到 0 的那一行。
       if (sRes.data) {
         const aggregatedMap = new Map<string, Stock>();
         sRes.data.forEach(s => {
@@ -410,7 +408,6 @@ const App: React.FC = () => {
           isThresholdEnabled: newData.is_threshold_enabled
         };
 
-        // Real-time 更新修復：直接尋找並替換對應的本地狀態項
         setStocks(prev => {
           const next = [...prev];
           const idx = next.findIndex(s => String(s.branchId).trim() === String(mapped.branchId).trim() && String(s.itemId).trim() === String(mapped.itemId).trim());
@@ -445,9 +442,20 @@ const App: React.FC = () => {
         }
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'distribution_records' }, (payload) => {
-        if (payload.eventType === 'INSERT') setDistributionRecords(prev => [mapDistribution(payload.new), ...prev]);
-        if (payload.eventType === 'UPDATE') setDistributionRecords(prev => prev.map(r => r.id === payload.new.id ? mapDistribution(payload.new) : r));
-        if (payload.eventType === 'DELETE') setDistributionRecords(prev => prev.filter(r => r.id === payload.old.id));
+        if (payload.eventType === 'INSERT') {
+          const mapped = mapDistribution(payload.new);
+          setDistributionRecords(prev => {
+            if (prev.some(r => r.id === mapped.id)) return prev;
+            return [mapped, ...prev];
+          });
+        }
+        if (payload.eventType === 'UPDATE') {
+          const mapped = mapDistribution(payload.new);
+          setDistributionRecords(prev => prev.map(r => r.id === mapped.id ? mapped : r));
+        }
+        if (payload.eventType === 'DELETE') {
+          setDistributionRecords(prev => prev.filter(r => r.id !== payload.old.id));
+        }
       })
       .subscribe((status) => {
         setIsRealtimeActive(status === 'SUBSCRIBED');
@@ -547,8 +555,8 @@ const App: React.FC = () => {
     {
       category: '主要監控',
       items: [
-        { name: '儀表板', id: 'dashboard', icon: LayoutDashboard, roles: [UserRole.MASTER, UserRole.ADMIN, UserRole.TUTOR] },
-        { name: '實時庫存', id: 'inventory', icon: Package, roles: [UserRole.MASTER, UserRole.ADMIN, UserRole.TUTOR] },
+        { name: '儀表板', id: 'dashboard', icon: LayoutDashboard, roles: [UserRole.MASTER, UserRole.ADMIN, UserRole.TUTOR, UserRole.TERMINAL] },
+        { name: '實時庫存', id: 'inventory', icon: Package, roles: [UserRole.MASTER, UserRole.ADMIN, UserRole.TUTOR, UserRole.TERMINAL] },
       ]
     },
     {
@@ -556,7 +564,7 @@ const App: React.FC = () => {
       items: [
         { name: '進貨與調配', id: 'transfer', icon: ArrowLeftRight, roles: [UserRole.MASTER, UserRole.ADMIN], allowedBranchTypes: [BranchType.MAIN, BranchType.WAREHOUSE], allowedBranchIds: ['fortress-hill'] },
         { name: '教材銷售', id: 'sales', icon: ShoppingCart, roles: [UserRole.MASTER, UserRole.ADMIN], excludeBranchTypes: [BranchType.WAREHOUSE] },
-        { name: '教材派發', id: 'distribution', icon: Send, roles: [UserRole.MASTER, UserRole.ADMIN, UserRole.TUTOR], excludeBranchTypes: [BranchType.WAREHOUSE] },
+        { name: '教材派發', id: 'distribution', icon: Send, roles: [UserRole.MASTER, UserRole.ADMIN, UserRole.TUTOR, UserRole.TERMINAL], excludeBranchTypes: [BranchType.WAREHOUSE] },
       ]
     },
     {
@@ -584,11 +592,11 @@ const App: React.FC = () => {
     if (!currentUser || !currentBranch) return null;
     const props = {
       stocks, setStocks, branch: currentBranch, user: currentUser, items, notify: addNotification, showModal, recordMovement, recordMovements, movements, setMovements, distributionRecords, setDistributionRecords, branches, users, setUsers, setBranches, setItems,
-      competitions, setCompetitions, registrations, setRegistrations
+      competitions, setCompetitions, registrations, setRegistrations, applications
     };
     switch (activeTab) {
       case 'dashboard': return <Dashboard stocks={stocks} branch={currentBranch} user={currentUser} records={[]} movements={movements} items={items} applications={[...applications, ...certAccountApps, ...tqukApps, ...partsApps]} distributionRecords={distributionRecords} />;
-      case 'inventory': return <Inventory {...props} />;
+      case 'inventory': return <Inventory {...props} applications={applications} />;
       case 'transfer': return <Transfer {...props} />;
       case 'sales': return <Sales {...props} />;
       case 'distribution': return <Distribution {...props} applications={[...applications, ...certAccountApps, ...tqukApps, ...partsApps]} />;

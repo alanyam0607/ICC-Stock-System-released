@@ -5,6 +5,7 @@ import {
   Package, 
   Box, 
   AlertCircle, 
+  CheckCircle,
   ChevronRight, 
   RotateCcw, 
   ShieldCheck, 
@@ -25,13 +26,37 @@ import {
   Layout,
   Layers,
   RefreshCw,
-  Hash
+  Hash,
+  Sparkles,
+  Send,
+  BrainCircuit,
+  MessageSquareQuote,
+  Lightbulb,
+  ArrowRight,
+  ClipboardList,
+  CheckCircle2,
+  TrendingUp,
+  Truck,
+  Activity,
+  Gauge,
+  Flame,
+  LineChart
 } from 'lucide-react';
-import { Stock, Branch, User, InventoryItem, UserRole, StockMovement, BranchType } from '../types';
+import { Stock, Branch, User, InventoryItem, UserRole, StockMovement, BranchType, ApplicationRequest } from '../types';
 import { supabase, handleSupabaseError } from '../supabase';
+import { GoogleGenAI, Type } from "@google/genai";
 
 // 輔助函數：格式化顯示 SKU (隱藏唯一性後綴)
 const formatSku = (sku: string) => sku ? sku.split(':::')[0] : '';
+
+// 庫存狀態選項
+type StockStatus = 'Full' | 'Medium' | 'Empty';
+
+const STATUS_LABELS: Record<StockStatus, { label: string, color: string, icon: string, desc: string }> = {
+  Full: { label: '滿', color: 'bg-green-500', icon: '🟢', desc: '空間有限，應減緩進貨' },
+  Medium: { label: '中等', color: 'bg-brand-yellow', icon: '🟡', desc: '存量穩定，可正常調度' },
+  Empty: { label: '很空', color: 'bg-brand-pink', icon: '🔴', desc: '空間充足，建議大量進貨' }
+};
 
 // 實時數字閃爍組件
 const StockNumber: React.FC<{ value: number; isLow?: boolean; isHighlight?: boolean }> = ({ value, isLow, isHighlight }) => {
@@ -60,6 +85,19 @@ const StockNumber: React.FC<{ value: number; isLow?: boolean; isHighlight?: bool
   );
 };
 
+interface AiAnalysisResult {
+  summary: string;
+  bestSellers: string[];
+  replenishmentList: {
+    itemName: string;
+    suggestedQty: number;
+    target: string; 
+    reason: string;
+    isBestSeller?: boolean;
+  }[];
+  tips: string[];
+}
+
 interface InventoryProps {
   stocks: Stock[];
   setStocks: (newStocks: Stock[] | ((prev: Stock[]) => Stock[])) => void;
@@ -69,11 +107,13 @@ interface InventoryProps {
   notify: (msg: string, type?: 'success' | 'error' | 'info') => void;
   showModal: (config: any) => void;
   recordMovements: (movements: Omit<StockMovement, 'id' | 'date' | 'operator'>[]) => Promise<void>;
-  branches: Branch[]; 
+  branches: Branch[];
+  applications: ApplicationRequest[]; 
+  movements: StockMovement[];
 }
 
 const Inventory: React.FC<InventoryProps> = ({ 
-  stocks, setStocks, branch, user, items, notify, showModal, recordMovements, branches 
+  stocks, setStocks, branch, user, items, notify, showModal, recordMovements, branches, applications, movements
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedCategories, setSelectedCategories] = useState<string[]>([]);
@@ -83,12 +123,23 @@ const Inventory: React.FC<InventoryProps> = ({
   const [showAllBranches, setShowAllBranches] = useState(false); 
   const [isSaving, setIsSaving] = useState(false);
   
+  // Gemini 狀態
+  const [aiPlanningText, setAiPlanningText] = useState('');
+  const [aiResult, setAiResult] = useState<AiAnalysisResult | null>(null);
+  const [isAiLoading, setIsAiLoading] = useState(false);
+  const [showAiSection, setShowAiSection] = useState(false);
+  
+  // 體感庫存狀態
+  const [localStockStatus, setLocalStockStatus] = useState<StockStatus>('Medium');
+  const [warehouseStockStatus, setWarehouseStockStatus] = useState<StockStatus>('Medium');
+  
   const [tempValues, setTempValues] = useState<Record<string, number>>({});
   const [tempEnabled, setTempEnabled] = useState<Record<string, boolean>>({});
 
   const dropdownRef = useRef<HTMLDivElement>(null);
   const isMaster = user.role === UserRole.MASTER;
   const canModify = isMaster || user.role === UserRole.ADMIN;
+  const isMain = branch.id === 'main' || branch.type === BranchType.MAIN;
 
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
@@ -154,6 +205,148 @@ const Inventory: React.FC<InventoryProps> = ({
       });
   }, [items, searchTerm, selectedCategories]);
 
+  // Gemini 分析邏輯
+  const handleAskGemini = async () => {
+    if (!aiPlanningText.trim()) {
+      notify("請先輸入您的營運規劃或當前情況描述", "error");
+      return;
+    }
+
+    setIsAiLoading(true);
+    setAiResult(null);
+
+    try {
+      const ai = new GoogleGenAI({ apiKey: process.env.API_KEY });
+      let prompt = "";
+      const statusMap = { Full: "已滿", Medium: "中等", Empty: "很空(急需補貨)" };
+
+      if (isMain || isMaster) {
+        const warehouseId = branches.find(b => b.type === BranchType.WAREHOUSE)?.id || 'kwai-chung';
+        const mainId = 'main';
+        const thirtyDaysAgo = new Date();
+        thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
+
+        // 分析每個品項的流量
+        const flowContext = filteredItems.map(item => {
+          const mainStock = stocks.find(s => s.branchId === mainId && s.itemId === item.id)?.quantity || 0;
+          const warehouseStock = stocks.find(s => s.branchId === warehouseId && s.itemId === item.id)?.quantity || 0;
+          
+          // 1. 分校領取流量 (Applications)
+          const recentApps = applications.filter(a => a.type === 'Material' && a.status !== 'Pending' && new Date(a.createdAt.split(' ')[0].split('/').reverse().join('-')) >= thirtyDaysAgo);
+          let branchFlowQty = 0;
+          let branchFlowFreq = 0;
+          recentApps.forEach(app => {
+            const matchItem = app.items.find(ai => ai.itemId === item.id);
+            if (matchItem) { branchFlowQty += (matchItem.confirmedQty || matchItem.requestedQty); branchFlowFreq += 1; }
+          });
+
+          // 2. 總校銷售量 (Movements type: 'Sale')
+          const mainSales = movements.filter(m => m.branchId === mainId && m.type === 'Sale' && m.itemId === item.id && parseDateString(m.date) >= thirtyDaysAgo);
+          const mainSalesQty = mainSales.reduce((sum, m) => sum + Math.abs(m.change), 0);
+
+          return { 
+            name: item.name, 
+            mainStock, 
+            warehouseStock, 
+            branchFlowQty, 
+            branchFlowFreq,
+            mainSalesQty,
+            totalOutFlow: branchFlowQty + mainSalesQty 
+          };
+        });
+
+        prompt = `
+          你是一位 ICanCode 首席供應鏈顧問，負責向韓國採購與分校間的物資調度。
+          
+          當前戰略數據（過去30天）：
+          - 體感空間狀態：總校為「${statusMap[localStockStatus]}」，倉庫為「${statusMap[warehouseStockStatus]}」。
+          - 物資流量數據：${JSON.stringify(flowContext)}
+          - 營運規劃：${aiPlanningText}
+
+          分析指南：
+          1. 識別 Best Selling：哪些品項 branchFlowFreq(頻率) 或 totalOutFlow(總流量) 最顯著？
+          2. 下單決策：若倉庫空間允許（非已滿）且流量大，應優先「向韓國採購至倉庫」。
+          3. 撥配決策：若總校銷量高但存量低，或分校頻繁領取，應優先「從倉庫撥配至總校」。
+          4. 忽視分校剩餘存量，專注於「流速」與「總校/倉庫現有水位」。
+
+          回覆格式：
+          - summary: 現狀分析精要，需涵蓋 Best Selling 品項的銷售走勢分析，約 100 字內。
+          - bestSellers: 列出 3 個熱賣品項。
+          - replenishmentList: 每一項包含建議量、target(向韓國採購至倉庫 / 從倉庫撥配至總校)、理由(需提及流速數據)。
+          - tips: 提供 2 點關於「如何預判下月銷售高峰」或「倉庫空間優化」的建議。
+        `;
+      } else {
+        const localContext = filteredItems.map(item => {
+          const s = stocks.find(s => String(s.branchId).trim() === String(branch.id).trim() && String(s.itemId).trim() === String(item.id).trim());
+          return { name: item.name, currentQty: s?.quantity || 0 };
+        });
+        prompt = `你是一位物流顧問。分析分校: ${branch.name}。庫存: ${JSON.stringify(localContext)}。規劃: ${aiPlanningText}。請給出補貨建議。`;
+      }
+
+      const response = await ai.models.generateContent({
+        model: 'gemini-3-flash-preview',
+        contents: prompt,
+        config: {
+          responseMimeType: "application/json",
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              summary: { type: Type.STRING },
+              bestSellers: { type: Type.ARRAY, items: { type: Type.STRING } },
+              replenishmentList: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    itemName: { type: Type.STRING },
+                    suggestedQty: { type: Type.NUMBER },
+                    target: { type: Type.STRING },
+                    reason: { type: Type.STRING },
+                    isBestSeller: { type: Type.BOOLEAN }
+                  },
+                  required: ["itemName", "suggestedQty", "target", "reason"]
+                }
+              },
+              tips: { type: Type.ARRAY, items: { type: Type.STRING } }
+            },
+            required: ["summary", "replenishmentList", "tips"]
+          }
+        }
+      });
+
+      const parsed = JSON.parse(response.text);
+      setAiResult(parsed);
+      notify("Gemini 趨勢分析完成", "success");
+    } catch (err) {
+      console.error("Gemini Error:", err);
+      notify("AI 分析連線失敗", "error");
+    } finally {
+      setIsAiLoading(false);
+    }
+  };
+
+  const StatusSelector: React.FC<{ value: StockStatus, onChange: (s: StockStatus) => void, label: string }> = ({ value, onChange, label }) => (
+    <div className="space-y-2">
+      <p className="text-[10px] font-black text-gray-400 uppercase tracking-widest ml-1">{label}</p>
+      <div className="flex bg-gray-100 dark:bg-dark-bg p-1 rounded-2xl border-2 dark:border-dark-border">
+        {(['Full', 'Medium', 'Empty'] as StockStatus[]).map((s) => (
+          <button
+            key={s}
+            onClick={() => onChange(s)}
+            className={`flex-1 py-2 px-3 rounded-xl text-[10px] font-black transition-all flex flex-col items-center justify-center ${
+              value === s 
+                ? `${STATUS_LABELS[s].color} text-white shadow-lg scale-[1.02]` 
+                : 'text-gray-400 hover:text-gray-600'
+            }`}
+          >
+            <span className="mb-0.5">{STATUS_LABELS[s].icon} {STATUS_LABELS[s].label}</span>
+          </button>
+        ))}
+      </div>
+      {value && <p className="text-[9px] font-bold text-gray-400 text-center italic">{STATUS_LABELS[value].desc}</p>}
+    </div>
+  );
+
   const toggleInitMode = () => {
     if (isThresholdMode) setIsThresholdMode(false);
     if (!isInitMode) {
@@ -190,7 +383,7 @@ const Inventory: React.FC<InventoryProps> = ({
   const handleInitSubmit = () => {
     showModal({
       title: isMaster ? "校區庫存直接修訂" : "數據初始化驗證",
-      message: isMaster ? "作為校長，您正嘗試直接修改校區庫存基準。此操作將同步至雲端並產生異動標記。請輸入個人密碼執行：" : "此操作將會「強制重置」目前校區的所有庫存數量。請確認後輸入密碼執行：",
+      message: isMaster ? "作為校長，您正嘗試直接修改校區庫存基準。請輸入個人密碼執行：" : "此操作將會「強制重置」目前校區的所有庫存數量。請確認後輸入密碼執行：",
       inputType: 'password',
       confirmLabel: '執行同步',
       onConfirm: async (password: string) => {
@@ -200,44 +393,26 @@ const Inventory: React.FC<InventoryProps> = ({
             const stockUpdates: any[] = [];
             const movementsToLog: any[] = [];
             const localNextStocks = [...stocks];
-
             Object.entries(tempValues).forEach(([itemId, newQty]) => {
               const stockIdx = localNextStocks.findIndex(s => String(s.branchId).trim() === String(branch.id).trim() && String(s.itemId).trim() === String(itemId).trim());
               const oldQty = stockIdx !== -1 ? localNextStocks[stockIdx].quantity : 0;
-              
               if (newQty !== oldQty) {
                 stockUpdates.push({ branch_id: branch.id, item_id: itemId, quantity: newQty });
-                movementsToLog.push({
-                  branchId: branch.id, itemId, type: 'Stocktake',
-                  change: (newQty as number) - oldQty, resultQty: newQty as number, 
-                  note: isMaster ? "校長直接修訂" : "基準修訂"
-                });
-                
-                if (stockIdx !== -1) {
-                  localNextStocks[stockIdx] = { ...localNextStocks[stockIdx], quantity: newQty as number };
-                } else {
-                  localNextStocks.push({ branchId: branch.id, itemId, quantity: newQty as number, minThreshold: 10, isThresholdEnabled: true });
-                }
+                movementsToLog.push({ branchId: branch.id, itemId, type: 'Stocktake', change: (newQty as number) - oldQty, resultQty: newQty as number, note: isMaster ? "校長直接修訂" : "基準修訂" });
+                if (stockIdx !== -1) localNextStocks[stockIdx] = { ...localNextStocks[stockIdx], quantity: newQty as number };
+                else localNextStocks.push({ branchId: branch.id, itemId, quantity: newQty as number, minThreshold: 10, isThresholdEnabled: true });
               }
             });
-
             if (stockUpdates.length > 0) {
               const { error: stockError } = await supabase.from('stocks').upsert(stockUpdates, { onConflict: 'branch_id,item_id' });
               if (handleSupabaseError(stockError, notify)) throw stockError;
               await recordMovements(movementsToLog);
             }
-
             setStocks(localNextStocks);
             notify("庫存同步成功", "success");
             setIsInitMode(false);
-          } catch (e) {
-            console.error(e);
-          } finally {
-            setIsSaving(false);
-          }
-        } else {
-          notify("驗證碼錯誤", "error");
-        }
+          } catch (e) { console.error(e); } finally { setIsSaving(false); }
+        } else notify("驗證碼錯誤", "error");
       }
     });
   };
@@ -247,38 +422,20 @@ const Inventory: React.FC<InventoryProps> = ({
     try {
       const stockUpdates: any[] = [];
       const localNextStocks = [...stocks];
-
       Object.entries(tempValues).forEach(([itemId, threshold]) => {
         const isEnabled = tempEnabled[itemId] ?? true;
         const stockIdx = localNextStocks.findIndex(s => String(s.branchId).trim() === String(branch.id).trim() && String(s.itemId).trim() === String(itemId).trim());
         const currentQty = stockIdx !== -1 ? localNextStocks[stockIdx].quantity : 0;
-
-        stockUpdates.push({
-          branch_id: branch.id,
-          item_id: itemId,
-          quantity: currentQty, 
-          min_threshold: threshold,
-          is_threshold_enabled: isEnabled
-        });
-
-        if (stockIdx !== -1) {
-          localNextStocks[stockIdx] = { ...localNextStocks[stockIdx], minThreshold: threshold as number, isThresholdEnabled: isEnabled };
-        } else {
-          localNextStocks.push({ branchId: branch.id, itemId, quantity: 0, minThreshold: threshold as number, isThresholdEnabled: isEnabled });
-        }
+        stockUpdates.push({ branch_id: branch.id, item_id: itemId, quantity: currentQty, min_threshold: threshold, is_threshold_enabled: isEnabled });
+        if (stockIdx !== -1) localNextStocks[stockIdx] = { ...localNextStocks[stockIdx], minThreshold: threshold as number, isThresholdEnabled: isEnabled };
+        else localNextStocks.push({ branchId: branch.id, itemId, quantity: 0, minThreshold: threshold as number, isThresholdEnabled: isEnabled });
       });
-
       const { error: stockError } = await supabase.from('stocks').upsert(stockUpdates, { onConflict: 'branch_id,item_id' });
       if (handleSupabaseError(stockError, notify)) throw stockError;
-
       setStocks(localNextStocks);
-      notify("預警設定已更新並同步雲端", "success");
+      notify("預警設定已更新", "success");
       setIsThresholdMode(false);
-    } catch (e) {
-      console.error(e);
-    } finally {
-      setIsSaving(false);
-    }
+    } catch (e) { console.error(e); } finally { setIsSaving(false); }
   };
 
   const handleExportCSV = () => {
@@ -286,7 +443,6 @@ const Inventory: React.FC<InventoryProps> = ({
     const now = new Date();
     const dateStr = `${now.getFullYear()}-${(now.getMonth() + 1).toString().padStart(2, '0')}-${now.getDate().toString().padStart(2, '0')}`;
     const filename = showAllBranches ? `全港分校庫存矩陣_${dateStr}.csv` : `${branch.name}_庫存報告_${dateStr}.csv`;
-    
     let csvContent = "\uFEFF";
     if (showAllBranches) {
       const headers = ["物資名稱", "SKU", "分類", ...sortedBranches.map(b => b.name), "全港總計"];
@@ -311,7 +467,6 @@ const Inventory: React.FC<InventoryProps> = ({
       });
       csvContent += [headers.join(","), ...rows].join("\n");
     }
-    
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
     const link = document.createElement("a");
     link.href = URL.createObjectURL(blob);
@@ -320,8 +475,153 @@ const Inventory: React.FC<InventoryProps> = ({
     notify(`報告匯出成功`, "success");
   };
 
+  const parseDateString = (str: string) => {
+    if (!str) return new Date(0);
+    const [datePart] = str.split(' ');
+    const parts = datePart.split('/');
+    if (parts.length === 3) {
+      const [d, m, y] = parts.map(Number);
+      return new Date(y, m - 1, d);
+    }
+    return new Date(0);
+  };
+
   return (
-    <div className="space-y-6 animate-in fade-in duration-700">
+    <div className="space-y-6 animate-in fade-in duration-700 pb-12">
+      {/* Gemini AI 智能趨勢分析區塊 */}
+      {canModify && !showAllBranches && (
+        <div className="bg-white dark:bg-dark-card rounded-[2.5rem] md:rounded-[3rem] border-2 dark:border-dark-border shadow-2xl overflow-hidden transition-all duration-500">
+          <button 
+            onClick={() => setShowAiSection(!showAiSection)}
+            className={`w-full px-8 py-5 flex items-center justify-between transition-colors ${showAiSection ? 'bg-gradient-to-r from-brand-blue/10 to-brand-teal/10' : 'hover:bg-gray-50 dark:hover:bg-dark-bg/30'}`}
+          >
+            <div className="flex items-center space-x-3">
+              <div className="p-2 bg-gradient-to-br from-brand-blue to-brand-teal text-white rounded-xl shadow-lg animate-pulse">
+                <BrainCircuit className="w-5 h-5" />
+              </div>
+              <div className="text-left">
+                <span className="font-black text-sm text-gray-900 dark:text-gray-100 uppercase tracking-widest block">Gemini 數據流走勢顧問 (測試版)</span>
+                <p className="text-[10px] font-bold text-brand-teal uppercase tracking-widest mt-0.5">{isMain ? '總校模式：分析 Best Selling 與物流流速' : '分校模式：針對本校需求分析'}</p>
+              </div>
+            </div>
+            <div className="flex items-center space-x-2 text-gray-400">
+              <span className="text-[10px] font-black uppercase">{showAiSection ? '收起分析' : '開始銷售走勢分析'}</span>
+              <ChevronDown className={`w-4 h-4 transition-transform duration-500 ${showAiSection ? 'rotate-180' : ''}`} />
+            </div>
+          </button>
+
+          {showAiSection && (
+            <div className="p-8 border-t-2 dark:border-dark-border animate-in slide-in-from-top-4 duration-500 bg-gray-50/30 dark:bg-dark-bg/10">
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-10">
+                <div className="lg:col-span-4 space-y-6">
+                  {/* 體感空間狀態 */}
+                  <div className="bg-white dark:bg-dark-bg p-5 rounded-[2rem] border-2 border-gray-100 dark:border-dark-border shadow-sm space-y-5">
+                    <div className="flex items-center space-x-2 text-brand-blue mb-2">
+                      <Gauge className="w-4 h-4" />
+                      <h4 className="text-xs font-black uppercase tracking-widest">實體空間體感狀態</h4>
+                    </div>
+                    {isMain ? (
+                      <div className="grid grid-cols-1 gap-6">
+                        <StatusSelector label="總校 (Main) 空間" value={localStockStatus} onChange={setLocalStockStatus} />
+                        <StatusSelector label="倉庫 (Warehouse) 空間" value={warehouseStockStatus} onChange={setWarehouseStockStatus} />
+                      </div>
+                    ) : (
+                      <StatusSelector label="本校庫存空間" value={localStockStatus} onChange={setLocalStockStatus} />
+                    )}
+                  </div>
+
+                  <div className="flex items-center space-x-2 text-brand-blue mb-2">
+                    <LineChart className="w-5 h-5" />
+                    <h4 className="text-xs font-black uppercase tracking-widest">輸入近期營運規劃</h4>
+                  </div>
+                  <textarea 
+                    className="w-full h-32 p-5 bg-white dark:bg-dark-bg border-2 border-gray-100 dark:border-dark-border rounded-[2rem] text-sm font-bold outline-none focus:ring-4 focus:ring-brand-blue/10 focus:border-brand-blue transition-all shadow-inner resize-none dark:text-gray-100"
+                    placeholder={isMain ? "例如：下個月預期進入比賽季，UARO 消耗頻率將劇增..." : "例如：下個月有 20 名新學員報名..."}
+                    value={aiPlanningText}
+                    onChange={(e) => setAiPlanningText(e.target.value)}
+                  />
+                  <button 
+                    onClick={handleAskGemini} 
+                    disabled={isAiLoading}
+                    className="w-full py-4 bg-gray-900 dark:bg-gray-100 dark:text-gray-900 text-white rounded-2xl font-black text-sm flex items-center justify-center space-x-3 shadow-xl hover:bg-brand-blue hover:text-white transition-all transform active:scale-95 disabled:opacity-50"
+                  >
+                    {isAiLoading ? <RefreshCw className="w-5 h-5 animate-spin" /> : <Sparkles className="w-5 h-5" />}
+                    <span>{isAiLoading ? 'Gemini 正在分析銷量走勢...' : '開始深度戰略分析'}</span>
+                  </button>
+                </div>
+
+                <div className="lg:col-span-8">
+                  {!aiResult && !isAiLoading ? (
+                    <div className="h-full bg-white dark:bg-dark-card rounded-[2.5rem] border-2 border-dashed border-gray-200 dark:border-dark-border flex flex-col items-center justify-center text-center p-8 opacity-30">
+                      <TrendingUp className="w-16 h-16 text-gray-400 mb-4" />
+                      <p className="font-black italic text-sm uppercase tracking-widest leading-relaxed">提供規劃資訊以獲得<br/>基於「流速」與「空間」的戰略建議</p>
+                    </div>
+                  ) : isAiLoading ? (
+                    <div className="h-full bg-white dark:bg-dark-card rounded-[2.5rem] p-8 border-2 dark:border-dark-border space-y-6 animate-pulse">
+                      <div className="h-4 bg-gray-100 dark:bg-dark-bg rounded-full w-1/2" />
+                      <div className="grid grid-cols-2 gap-4"><div className="h-20 bg-gray-100 dark:bg-dark-bg rounded-2xl" /><div className="h-20 bg-gray-100 dark:bg-dark-bg rounded-2xl" /></div>
+                      <div className="h-32 bg-gray-100 dark:bg-dark-bg rounded-2xl w-full" />
+                    </div>
+                  ) : (
+                    <div className="space-y-6 animate-in fade-in duration-700">
+                      <div className="p-6 bg-brand-blue/5 rounded-3xl border border-brand-blue/10">
+                        <h4 className="text-[10px] font-black text-brand-blue uppercase tracking-widest mb-3 flex items-center"><CheckCircle2 className="w-4 h-4 mr-2" /> 供應鏈現狀分析精要 (銷量趨勢視角)</h4>
+                        <p className="text-sm font-bold text-gray-700 dark:text-gray-300 leading-relaxed">「{aiResult.summary}」</p>
+                      </div>
+
+                      {aiResult.bestSellers && aiResult.bestSellers.length > 0 && (
+                        <div className="flex flex-wrap gap-2">
+                           {aiResult.bestSellers.map((item, idx) => (
+                             <span key={idx} className="px-4 py-2 bg-brand-pink/10 text-brand-pink rounded-xl text-[10px] font-black uppercase border border-brand-pink/20 flex items-center">
+                               <Flame className="w-3.5 h-3.5 mr-1.5" /> Best Seller: {item}
+                             </span>
+                           ))}
+                        </div>
+                      )}
+
+                      <div className="bg-white dark:bg-dark-card rounded-[2rem] border-2 dark:border-dark-border shadow-md overflow-hidden">
+                        <div className="bg-gray-900 dark:bg-gray-100 text-white dark:text-gray-900 px-6 py-4 flex items-center justify-between">
+                          <div className="flex items-center space-x-2"><ClipboardList className="w-5 h-5" /><span className="text-xs font-black uppercase tracking-widest">戰略補貨與調配清單</span></div>
+                          <span className="text-[10px] font-black opacity-60 uppercase">AI 根據全港流速動能運算</span>
+                        </div>
+                        <div className="divide-y-2 dark:divide-dark-border max-h-[300px] overflow-y-auto custom-scrollbar">
+                          {aiResult.replenishmentList.map((rec, i) => (
+                            <div key={i} className="px-6 py-4 flex items-center justify-between group hover:bg-gray-50 dark:hover:bg-dark-bg/30 transition-colors">
+                              <div className="min-w-0 flex-1">
+                                <div className="flex items-center space-x-2 mb-1">
+                                  <p className="font-black text-sm text-gray-900 dark:text-gray-100 truncate">{rec.itemName}</p>
+                                  <span className={`px-2 py-0.5 text-[8px] font-black rounded uppercase border ${rec.target.includes('韓國') ? 'bg-brand-pink/10 text-brand-pink border-brand-pink/20' : 'bg-brand-teal/10 text-brand-teal border-brand-teal/20'}`}>{rec.target}</span>
+                                  {rec.isBestSeller && <span className="text-[8px] px-1.5 py-0.5 bg-brand-yellow text-gray-900 font-black rounded">HOT</span>}
+                                </div>
+                                <p className="text-[10px] font-bold text-gray-400 truncate">{rec.reason}</p>
+                              </div>
+                              <div className="flex flex-col items-end shrink-0 ml-6">
+                                <span className="text-[9px] font-black text-gray-400 uppercase tracking-tighter">建議量</span>
+                                <span className="text-2xl font-black text-brand-blue tabular-nums">+{rec.suggestedQty}</span>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                        {aiResult.tips.map((tip, i) => (
+                          <div key={i} className="flex items-start space-x-3 p-4 bg-brand-teal/5 rounded-2xl border border-brand-teal/10">
+                            <Truck className="w-4 h-4 text-brand-teal shrink-0 mt-0.5" />
+                            <p className="text-[11px] font-black text-gray-600 dark:text-gray-400 leading-tight italic">{tip}</p>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* 庫存清單標題與操作區 */}
       <div className="bg-white dark:bg-dark-card p-6 md:p-8 rounded-[2.5rem] md:rounded-[3rem] border-2 dark:border-dark-border shadow-2xl space-y-6 md:space-y-8">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-6">
           <div className="flex items-center space-x-4">
@@ -357,7 +657,7 @@ const Inventory: React.FC<InventoryProps> = ({
           </div>
         </div>
         <div className="flex flex-col md:flex-row gap-4">
-          <div className="relative flex-1"><Search className="absolute left-4 top-1/2 -translate-y-1/2 w-5 h-5 text-gray-300" /><input type="text" placeholder="搜尋名稱或 SKU..." className="w-full pl-12 pr-5 py-3.5 bg-gray-50 dark:bg-dark-bg border-2 border-gray-100 dark:border-dark-border rounded-2xl text-sm font-bold outline-none focus:ring-4 focus:ring-brand-blue/5 transition-all shadow-inner dark:text-gray-100" value={searchTerm} onChange={(e) => setSearchTerm(e.target.value)} /></div>
+          <div className="relative flex-1"><Search className="absolute left-4 top-1/2 -translate-y-1/2 w-5 h-5 text-gray-300" /><input type="text" placeholder="搜尋名稱或 SKU..." className="w-full pl-12 pr-5 py-3.5 bg-gray-50 dark:bg-dark-bg border-2 border-gray-100 dark:border-dark-border rounded-2xl text-sm font-bold outline-none focus:ring-4 focus:ring-brand-blue/10 focus:border-brand-blue transition-all shadow-inner dark:text-gray-100" value={searchTerm} onChange={(e) => setSearchTerm(e.target.value)} /></div>
           <div className="relative" ref={dropdownRef}>
             <button onClick={() => setIsCatDropdownOpen(!isCatDropdownOpen)} className={`h-full min-w-[180px] px-5 py-3.5 bg-white dark:bg-dark-bg border-2 rounded-2xl flex items-center justify-between transition-all group ${selectedCategories.length > 0 ? 'border-brand-blue ring-4 ring-brand-blue/5' : 'border-gray-100 dark:border-dark-border'}`}><div className="flex items-center space-x-2"><Filter className={`w-4 h-4 ${selectedCategories.length > 0 ? 'text-brand-blue' : 'text-gray-400'}`} /><span className={`text-xs font-black uppercase tracking-widest ${selectedCategories.length > 0 ? 'text-brand-blue' : 'text-gray-500 dark:text-gray-400'}`}>{selectedCategories.length === 0 ? '全部類別' : (selectedCategories.length === categories.length ? '已選全部' : `已選 ${selectedCategories.length} 項`)}</span></div><ChevronDown className={`w-4 h-4 transition-transform duration-300 ${isCatDropdownOpen ? 'rotate-180 text-brand-blue' : 'text-gray-400'}`} /></button>
             {isCatDropdownOpen && (
@@ -442,7 +742,6 @@ const Inventory: React.FC<InventoryProps> = ({
                   const threshold = s?.minThreshold ?? 10;
                   const isEnabled = s?.isThresholdEnabled ?? true;
                   const isLow = isEnabled && qty < threshold;
-
                   return (
                     <tr key={item.id} className="hover:bg-gray-50/30 dark:hover:bg-dark-bg/30 transition-colors group">
                       <td className="px-10 py-6">
@@ -451,7 +750,7 @@ const Inventory: React.FC<InventoryProps> = ({
                             <Box className="w-6 h-6" />
                           </div>
                           <div>
-                            <p className="font-black text-gray-900 dark:text-gray-100 text-base tracking-tight masonry-title leading-tight">{item.name}</p>
+                            <p className="font-black text-gray-900 dark:text-gray-100 text-base tracking-tight leading-tight">{item.name}</p>
                             <div className="flex items-center space-x-3 mt-1.5 opacity-50">
                                <p className="text-[10px] font-black text-gray-400 uppercase tracking-widest">{formatSku(item.sku)}</p>
                                <span className="text-[9px] px-1.5 py-0.5 bg-gray-50 dark:bg-gray-800 rounded-md border dark:border-dark-border flex items-center font-mono">
@@ -485,7 +784,6 @@ const Inventory: React.FC<InventoryProps> = ({
         </div>
       </div>
       
-      {/* 行動端也加上 ID 顯示 */}
       {!showAllBranches && (
         <div className="lg:hidden space-y-4 px-1">
           {filteredItems.map((item) => {
@@ -496,18 +794,16 @@ const Inventory: React.FC<InventoryProps> = ({
             const isLow = isEnabled && qty < threshold;
             const isEditing = isInitMode || isThresholdMode;
             const currentEditValue = tempValues[item.id] ?? (isInitMode ? qty : threshold);
-
             return (
               <div key={item.id} className={`bg-white dark:bg-dark-card rounded-[2.5rem] border-2 shadow-xl p-5 transition-all relative overflow-hidden group ${isLow && !isEditing ? 'border-brand-pink ring-4 ring-brand-pink/5' : isEditing ? 'border-brand-blue ring-4 ring-brand-blue/5' : 'dark:border-dark-border'}`}>
                 <div className="flex justify-between items-start mb-4">
                   <div className="flex items-center space-x-3"><div className={`p-3 rounded-2xl shadow-inner ${isLow ? 'bg-brand-pink/10 text-brand-pink' : 'bg-gray-100 dark:bg-dark-bg text-gray-400'}`}>{item.category === 'Equipment' ? <Package className="w-5 h-5" /> : <BookOpen className="w-5 h-5" />}</div><div className="min-w-0"><h3 className="font-black text-gray-900 dark:text-gray-100 text-sm leading-tight truncate pr-4">{item.name}</h3><p className="text-[8px] font-mono text-gray-400 uppercase mt-1">ID: {item.id}</p></div></div>
-                  {!isEditing && (<span className={`px-2.5 py-1 rounded-lg text-[8px] font-black uppercase tracking-widest whitespace-nowrap shadow-sm ${isLow ? 'bg-brand-pink text-white' : 'bg-brand-teal text-white'}`}>{isLow ? '低庫存' : '正常'}</span>)}
+                  {!isEditing && (<span className={`px-2.5 py-1 rounded-lg text-[8px] font-black uppercase tracking-widest shadow-sm ${isLow ? 'bg-brand-pink text-white' : 'bg-brand-teal text-white'}`}>{isLow ? '低庫存' : '正常'}</span>)}
                 </div>
-                {/* ...其餘內容保持不變... */}
                 {!isEditing ? (
                   <div className="flex items-end justify-between mt-6"><div className="space-y-1"><p className="text-[9px] font-black text-gray-400 uppercase tracking-widest flex items-center"><LayoutGrid className="w-2.5 h-2.5 mr-1" /> {item.category}</p>{isEnabled ? (<p className={`text-[10px] font-black uppercase ${isLow ? 'text-brand-pink' : 'text-gray-400'}`}>預警閾值: {threshold}</p>) : (<p className="text-[10px] font-black text-gray-300 uppercase italic">預警已關閉</p>)}</div><div className="text-right"><p className="text-[9px] font-black text-gray-400 uppercase tracking-widest mb-1">目前存量</p><StockNumber value={qty} isLow={isLow} /></div></div>
                 ) : (
-                  <div className="mt-4 space-y-3"><p className="text-[10px] font-black text-gray-400 uppercase tracking-widest text-center">{isInitMode ? '修訂基準現量' : '調整預警閾值'}</p><div className="flex items-center justify-between bg-gray-50 dark:bg-dark-bg/50 p-2 rounded-3xl border-2 dark:border-dark-border"><button onClick={() => updateTempValue(item.id, currentEditValue - 1)} className="w-14 h-14 flex items-center justify-center bg-white dark:bg-dark-card text-gray-900 dark:text-gray-100 rounded-2xl shadow-md active:scale-90 transition-all border dark:border-dark-border"><Minus className="w-6 h-6" /></button><div className="flex-1 px-4 text-center"><input type="number" className="w-full bg-transparent text-center font-black text-3xl outline-none text-brand-blue" value={currentEditValue} onChange={(e) => updateTempValue(item.id, parseInt(e.target.value) || 0)} /></div><button onClick={() => updateTempValue(item.id, currentEditValue + 1)} className="w-14 h-14 flex items-center justify-center bg-brand-blue text-white rounded-2xl shadow-lg active:scale-90 transition-all"><Plus className="w-6 h-6" /></button></div></div>
+                  <div className="mt-4 space-y-3"><p className="text-[10px] font-black text-gray-400 uppercase tracking-widest text-center">{isInitMode ? '修訂基準現量' : '調整預警閾值'}</p><div className="flex items-center justify-between bg-gray-50 dark:bg-dark-bg/50 p-2 rounded-3xl border-2 dark:border-dark-border"><button onClick={() => updateTempValue(item.id, currentEditValue - 1)} className="w-14 h-14 flex items-center justify-center bg-white dark:bg-dark-card text-gray-900 dark:text-gray-100 rounded-2xl shadow-sm active:scale-90 transition-all border dark:border-dark-border"><Minus className="w-6 h-6" /></button><div className="flex-1 px-4 text-center"><input type="number" className="w-full bg-transparent text-center font-black text-3xl outline-none text-brand-blue" value={currentEditValue} onChange={(e) => updateTempValue(item.id, parseInt(e.target.value) || 0)} /></div><button onClick={() => updateTempValue(item.id, currentEditValue + 1)} className="w-14 h-14 flex items-center justify-center bg-brand-blue text-white rounded-2xl shadow-lg active:scale-90 transition-all"><Plus className="w-6 h-6" /></button></div></div>
                 )}
               </div>
             );
@@ -518,7 +814,7 @@ const Inventory: React.FC<InventoryProps> = ({
       {(isInitMode || isThresholdMode) && (
         <div className="fixed bottom-10 left-1/2 -translate-x-1/2 z-[100] animate-in slide-in-from-bottom-10 duration-500 w-[90%] max-w-md">
           <div className="bg-gray-900 dark:bg-gray-100 text-white dark:text-gray-900 px-6 md:px-8 py-4 md:py-5 rounded-[2rem] md:rounded-[2.5rem] shadow-2xl flex flex-col md:flex-row items-center justify-between gap-4 border-4 border-white dark:border-dark-bg">
-            <div className="flex items-center space-x-3"><div className={`p-2 rounded-xl ${isInitMode ? 'bg-brand-yellow text-gray-900' : 'bg-brand-pink text-white'}`}>{isInitMode ? <ShieldCheck className="w-5 h-5" /> : <Bell className="w-5 h-5" />}</div><div className="hidden sm:block"><p className="text-xs font-black uppercase tracking-widest leading-none">正在編輯模式中</p><p className="text-[10px] font-bold opacity-60 mt-1">請點擊按鈕保存變更</p></div><p className="sm:hidden text-[10px] font-black uppercase tracking-widest">正在修訂模式</p></div>
+            <div className="flex items-center space-x-3"><div className={`p-2 rounded-xl ${isInitMode ? 'bg-brand-yellow text-gray-900' : 'bg-brand-pink text-white'}`}>{isInitMode ? <ShieldCheck className="w-5 h-5" /> : <Bell className="w-5 h-5" />}</div><div className="hidden sm:block"><p className="text-xs font-black uppercase tracking-widest leading-none">正在編輯模式中</p></div><p className="sm:hidden text-[10px] font-black uppercase tracking-widest">正在修訂模式</p></div>
             <div className="flex items-center space-x-2 w-full md:w-auto"><button onClick={() => { setIsInitMode(false); setIsThresholdMode(false); }} className="flex-1 md:flex-none px-4 py-2.5 rounded-xl font-black text-[10px] uppercase tracking-widest hover:bg-white/10 dark:hover:bg-black/5 transition-all text-center">放棄</button><button onClick={isInitMode ? handleInitSubmit : handleThresholdSubmit} disabled={isSaving} className={`flex-1 md:flex-none px-6 py-2.5 rounded-xl font-black text-[10px] uppercase tracking-widest shadow-lg hover:scale-105 active:scale-95 transition-all text-center flex items-center justify-center gap-2 ${isInitMode ? 'bg-brand-yellow text-gray-900' : 'bg-brand-pink text-white'}`}>{isSaving ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : null}<span>{isSaving ? '同步中' : '保存變更'}</span></button></div>
           </div>
         </div>
