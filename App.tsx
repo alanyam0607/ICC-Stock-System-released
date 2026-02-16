@@ -34,7 +34,8 @@ import {
   CloudLightning,
   UserCheck,
   Monitor,
-  Megaphone
+  Megaphone,
+  KeyRound
 } from 'lucide-react';
 import { User, UserRole, Branch, BranchType, Stock, ApplicationRequest, InventoryItem, StockMovement, DistributionRecord, Competition, CompetitionRegistration } from './types';
 import { APP_LOGO } from './constants';
@@ -245,7 +246,6 @@ const App: React.FC = () => {
   const realtimeChannelRef = useRef<any>(null);
   const wakeLockRef = useRef<any>(null);
 
-  // --- 螢幕常亮 (Terminal Mode) 核心邏輯 ---
   const requestWakeLock = useCallback(async () => {
     if ('wakeLock' in navigator && currentUser?.role === UserRole.TERMINAL) {
       try {
@@ -344,7 +344,7 @@ const App: React.FC = () => {
       ]);
 
       for (const res of results) {
-        if (res.error && res.error.code !== 'PGRST116') { // Ignore single result not found
+        if (res.error && res.error.code !== 'PGRST116') {
           handleSupabaseError(res.error, addNotification);
           setIsLoading(false);
           setIsSyncing(false);
@@ -583,7 +583,98 @@ const App: React.FC = () => {
     if (error) handleSupabaseError(error, addNotification);
   }, [currentUser, addNotification]);
 
+  const handleManualPasswordChange = () => {
+    if (!currentUser) return;
+    showModal({
+      title: "🔐 修改個人登入密碼",
+      message: "請設定您的新密碼，新密碼將立即生效：",
+      fields: [
+        { id: 'oldPassword', label: '目前的密碼', type: 'password', placeholder: '驗證身分' },
+        { id: 'newPassword', label: '設定新密碼', type: 'password', placeholder: '輸入新密碼' },
+        { id: 'confirmPassword', label: '再次輸入新密碼', type: 'password', placeholder: '確認新密碼' }
+      ],
+      confirmLabel: "儲存新密碼",
+      onConfirm: async (vals: any) => {
+        const { oldPassword, newPassword, confirmPassword } = vals;
+        if (oldPassword !== currentUser.password) {
+          addNotification("目前密碼驗證失敗", "error");
+          return false;
+        }
+        if (!newPassword || newPassword.trim().length < 4) {
+          addNotification("新密碼太短，請至少輸入 4 位數", "error");
+          return false;
+        }
+        if (newPassword === 'icancode') {
+          addNotification("新密碼不得使用預設密碼", "error");
+          return false;
+        }
+        if (newPassword !== confirmPassword) {
+          addNotification("兩次輸入的新密碼不一致", "error");
+          return false;
+        }
+
+        const { error } = await supabase
+          .from('users')
+          .update({ password: newPassword.trim() })
+          .eq('id', currentUser.id);
+
+        if (!handleSupabaseError(error, addNotification)) {
+          const updatedUser = { ...currentUser, password: newPassword.trim() };
+          setCurrentUser(updatedUser);
+          localStorage.setItem('user_session', JSON.stringify(updatedUser));
+          addNotification("密碼已成功修改", "success");
+          return true;
+        }
+        return false;
+      }
+    });
+  };
+
   const handleLogin = (user: User) => {
+    if (user.role !== UserRole.TERMINAL && user.password === 'icancode') {
+      showModal({
+        title: "🔐 安全性提醒：修改預設密碼",
+        message: "偵測到您正在使用預設密碼「icancode」。為了保護帳號安全，請立即設定新的個人密碼：",
+        fields: [
+          { id: 'newPassword', label: '設定新密碼', type: 'password', placeholder: '輸入新密碼' },
+          { id: 'confirmPassword', label: '再次輸入新密碼', type: 'password', placeholder: '確認新密碼' }
+        ],
+        confirmLabel: "更新密碼並登入",
+        hideCancel: true,
+        onConfirm: async (vals: any) => {
+          const { newPassword, confirmPassword } = vals;
+          if (!newPassword || newPassword.trim().length < 4) {
+            addNotification("新密碼太短，請至少輸入 4 位數", "error");
+            return false;
+          }
+          if (newPassword === 'icancode') {
+            addNotification("新密碼不得再使用預設密碼", "error");
+            return false;
+          }
+          if (newPassword !== confirmPassword) {
+            addNotification("兩次輸入的密碼不一致", "error");
+            return false;
+          }
+
+          const { error } = await supabase
+            .from('users')
+            .update({ password: newPassword.trim() })
+            .eq('id', user.id);
+
+          if (!handleSupabaseError(error, addNotification)) {
+            const updatedUser = { ...user, password: newPassword.trim() };
+            setCurrentUser(updatedUser);
+            setViewingBranchId(updatedUser.branchId);
+            localStorage.setItem('user_session', JSON.stringify(updatedUser));
+            addNotification("密碼更新成功，歡迎回來", "success");
+            return true;
+          }
+          return false;
+        }
+      });
+      return;
+    }
+
     setCurrentUser(user);
     setViewingBranchId(user.branchId);
     localStorage.setItem('user_session', JSON.stringify(user));
@@ -668,28 +759,7 @@ const App: React.FC = () => {
     }
   };
 
-  if (!currentUser) {
-    return (
-      <div className={`min-h-screen flex items-center justify-center p-4 transition-colors duration-500 ${isDarkMode ? 'bg-dark-bg' : 'bg-gray-50'}`}>
-        <StarBackground />
-        <Login users={users} onLogin={handleLogin} isDarkMode={isDarkMode} setIsDarkMode={setIsDarkMode} />
-      </div>
-    );
-  }
-
-  if (isLoading && branches.length === 0) {
-    return (
-      <div className={`min-h-screen flex items-center justify-center p-4 transition-colors duration-500 ${isDarkMode ? 'bg-dark-bg' : 'bg-gray-50'}`}>
-        <StarBackground />
-        <div className="flex flex-col items-center space-y-4">
-          <RefreshCw className="w-12 h-12 animate-spin text-brand-blue" />
-          <p className="font-black text-gray-400 uppercase tracking-widest text-xs">正在初始化雲端連線...</p>
-        </div>
-      </div>
-    );
-  }
-
-  const isTerminalMode = currentUser.role === UserRole.TERMINAL;
+  const isTerminalMode = currentUser?.role === UserRole.TERMINAL;
 
   return (
     <div className={`min-h-screen flex flex-col md:flex-row transition-colors duration-500 ${isDarkMode ? 'bg-dark-bg text-gray-100' : 'bg-gray-50 text-gray-900'}`}>
@@ -702,118 +772,141 @@ const App: React.FC = () => {
         </div>
       )}
 
-      {isSidebarOpen && <div className="fixed inset-0 bg-black/60 backdrop-blur-md z-40 md:hidden" onClick={() => setIsSidebarOpen(false)} />}
-      <div className={`fixed inset-y-0 left-0 z-50 transform md:translate-x-0 transition-transform duration-300 w-72 bg-white dark:bg-dark-card border-r dark:border-dark-border flex flex-col ${isSidebarOpen ? 'translate-x-0' : '-translate-x-full'}`}>
-        <div className="p-8 flex items-center justify-between md:block">
-          <img src={APP_LOGO} alt="Logo" className={`h-12 ${isDarkMode ? 'brightness-0 invert' : ''}`} />
-          <button onClick={() => setIsSidebarOpen(false)} className="md:hidden p-2 text-gray-400 hover:text-gray-600 transition-colors"><X className="w-6 h-6" /></button>
+      {/* 判斷是否顯示登入介面，但全域 UI (Modal/Toast) 必須在外部可見 */}
+      {!currentUser ? (
+        <div className="flex-1 flex items-center justify-center p-4">
+          <Login users={users} onLogin={handleLogin} isDarkMode={isDarkMode} setIsDarkMode={setIsDarkMode} />
         </div>
-        <nav className="flex-1 overflow-y-auto px-4 py-4 space-y-8 custom-scrollbar">
-          {navGroups.map((group) => {
-            const visibleItems = group.items.filter(item => {
-              const hasRole = item.roles.includes(currentUser.role);
-              const isTypeAllowed = !item.allowedBranchTypes || item.allowedBranchTypes.includes(currentBranch.type);
-              const isIdAllowed = !item.allowedBranchIds || item.allowedBranchIds.includes(currentBranch.id);
-              const isTypeExcluded = item.excludeBranchTypes && item.excludeBranchTypes.includes(currentBranch.type);
-              return hasRole && (isTypeAllowed || isIdAllowed) && !isTypeExcluded;
-            });
-            if (visibleItems.length === 0) return null;
-            return (
-              <div key={group.category}>
-                <h3 className="text-[10px] font-black text-gray-400 dark:text-gray-500 uppercase tracking-widest mb-4 ml-4">{group.category}</h3>
-                <div className="space-y-1">
-                  {visibleItems.map((item) => {
-                    const Icon = item.icon;
-                    const isActive = activeTab === item.id;
-                    const count = (item.id === 'applications' ? pendingCounts.applications : 
-                                   item.id === 'accountApps' ? pendingCounts.accountApps : 
-                                   item.id === 'tqukApps' ? pendingCounts.tqukApps : 
-                                   item.id === 'partsApp' ? pendingCounts.partsApps : 
-                                   item.id === 'distribution' ? pendingCounts.distributions : 
-                                   item.id === 'competitions' ? pendingCounts.competitions : 0);
-                    return (
-                      <button key={item.id} onClick={() => { setActiveTab(item.id); setIsSidebarOpen(false); }} className={`w-full flex items-center justify-between px-4 py-3 rounded-2xl transition-all font-bold text-sm ${isActive ? 'bg-brand-blue text-white shadow-lg shadow-brand-blue/20 translate-x-2' : 'text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-dark-bg/50 hover:translate-x-1'}`}>
-                        <div className="flex items-center space-x-3"><Icon className="w-5 h-5" /><span>{item.name}</span></div>
-                        {count > 0 && <span className={`min-w-[20px] h-5 px-1.5 flex items-center justify-center rounded-full text-[10px] font-black ${isActive ? 'bg-white text-brand-blue' : 'bg-brand-pink text-white'}`}>{count}</span>}
-                      </button>
-                    );
-                  })}
+      ) : (
+        <>
+          {isSidebarOpen && <div className="fixed inset-0 bg-black/60 backdrop-blur-md z-40 md:hidden" onClick={() => setIsSidebarOpen(false)} />}
+          <div className={`fixed inset-y-0 left-0 z-50 transform md:translate-x-0 transition-transform duration-300 w-72 bg-white dark:bg-dark-card border-r dark:border-dark-border flex flex-col ${isSidebarOpen ? 'translate-x-0' : '-translate-x-full'}`}>
+            <div className="p-8 flex items-center justify-between md:block">
+              <img src={APP_LOGO} alt="Logo" className={`h-12 ${isDarkMode ? 'brightness-0 invert' : ''}`} />
+              <button onClick={() => setIsSidebarOpen(false)} className="md:hidden p-2 text-gray-400 hover:text-gray-600 transition-colors"><X className="w-6 h-6" /></button>
+            </div>
+            <nav className="flex-1 overflow-y-auto px-4 py-4 space-y-8 custom-scrollbar">
+              {navGroups.map((group) => {
+                const visibleItems = group.items.filter(item => {
+                  const hasRole = item.roles.includes(currentUser.role);
+                  const isTypeAllowed = !item.allowedBranchTypes || item.allowedBranchTypes.includes(currentBranch?.type || BranchType.BRANCH);
+                  const isIdAllowed = !item.allowedBranchIds || item.allowedBranchIds.includes(currentBranch?.id || '');
+                  const isTypeExcluded = item.excludeBranchTypes && item.excludeBranchTypes.includes(currentBranch?.type || BranchType.BRANCH);
+                  return hasRole && (isTypeAllowed || isIdAllowed) && !isTypeExcluded;
+                });
+                if (visibleItems.length === 0) return null;
+                return (
+                  <div key={group.category}>
+                    <h3 className="text-[10px] font-black text-gray-400 dark:text-gray-500 uppercase tracking-widest mb-4 ml-4">{group.category}</h3>
+                    <div className="space-y-1">
+                      {visibleItems.map((item) => {
+                        const Icon = item.icon;
+                        const isActive = activeTab === item.id;
+                        const count = (item.id === 'applications' ? pendingCounts.applications : 
+                                       item.id === 'accountApps' ? pendingCounts.accountApps : 
+                                       item.id === 'tqukApps' ? pendingCounts.tqukApps : 
+                                       item.id === 'partsApp' ? pendingCounts.partsApps : 
+                                       item.id === 'distribution' ? pendingCounts.distributions : 
+                                       item.id === 'competitions' ? pendingCounts.competitions : 0);
+                        return (
+                          <button key={item.id} onClick={() => { setActiveTab(item.id); setIsSidebarOpen(false); }} className={`w-full flex items-center justify-between px-4 py-3 rounded-2xl transition-all font-bold text-sm ${isActive ? 'bg-brand-blue text-white shadow-lg shadow-brand-blue/20 translate-x-2' : 'text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-dark-bg/50 hover:translate-x-1'}`}>
+                            <div className="flex items-center space-x-3"><Icon className="w-5 h-5" /><span>{item.name}</span></div>
+                            {count > 0 && <span className={`min-w-[20px] h-5 px-1.5 flex items-center justify-center rounded-full text-[10px] font-black ${isActive ? 'bg-white text-brand-blue' : 'bg-brand-pink text-white'}`}>{count}</span>}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })}
+            </nav>
+            <div className="p-4 mt-auto border-t dark:border-dark-border space-y-1">
+              {currentUser.role === UserRole.MASTER && (
+                <button onClick={broadcastForceReload} className="w-full flex items-center justify-center space-x-2 py-3 mb-2 bg-brand-pink/10 text-brand-pink font-black text-[10px] uppercase tracking-widest hover:bg-brand-pink hover:text-white rounded-xl transition-all border border-brand-pink/20">
+                  <Radio className="w-4 h-4 animate-pulse" /><span>分校強制同步</span>
+                </button>
+              )}
+              <div className="flex items-center space-x-3 p-4 bg-gray-50 dark:bg-dark-bg/30 rounded-2xl mb-3 shadow-sm border dark:border-dark-border">
+                <div className="w-10 h-10 rounded-xl bg-brand-blue text-white flex items-center justify-center font-black shadow-inner">
+                  {isTerminalMode ? <Monitor className="w-5 h-5" /> : currentUser.username[0].toUpperCase()}
+                </div>
+                <div className="flex-1 min-w-0">
+                  <p className="text-sm font-black truncate">{currentUser.username}</p>
+                  <p className="text-[10px] font-bold text-gray-400 uppercase tracking-tight">{branches.find(b => b.id === currentUser.branchId)?.name}</p>
                 </div>
               </div>
-            );
-          })}
-        </nav>
-        <div className="p-4 mt-auto border-t dark:border-dark-border space-y-1">
-          {currentUser.role === UserRole.MASTER && (
-            <button onClick={broadcastForceReload} className="w-full flex items-center justify-center space-x-2 py-3 mb-2 bg-brand-pink/10 text-brand-pink font-black text-[10px] uppercase tracking-widest hover:bg-brand-pink hover:text-white rounded-xl transition-all border border-brand-pink/20">
-              <Radio className="w-4 h-4 animate-pulse" /><span>分校強制同步</span>
-            </button>
-          )}
-          <div className="flex items-center space-x-3 p-4 bg-gray-50 dark:bg-dark-bg/30 rounded-2xl mb-3 shadow-sm border dark:border-dark-border">
-            <div className="w-10 h-10 rounded-xl bg-brand-blue text-white flex items-center justify-center font-black shadow-inner">
-              {isTerminalMode ? <Monitor className="w-5 h-5" /> : currentUser.username[0].toUpperCase()}
-            </div>
-            <div className="flex-1 min-w-0">
-              <p className="text-sm font-black truncate">{currentUser.username}</p>
-              <p className="text-[10px] font-bold text-gray-400 uppercase tracking-tight">{branches.find(b => b.id === currentUser.branchId)?.name}</p>
-            </div>
-          </div>
-          <button onClick={handleLogout} className={`w-full flex items-center justify-center space-x-2 py-3 font-black text-xs uppercase tracking-widest rounded-xl transition-all ${isTerminalMode ? 'text-gray-300 hover:text-red-500' : 'text-red-500 hover:bg-red-900/10'}`}>
-            <LogOut className="w-4 h-4" /><span>{isTerminalMode ? '退出終端' : '登出系統'}</span>
-          </button>
-        </div>
-      </div>
-      <main className="flex-1 md:ml-72 overflow-y-auto p-4 md:p-8 lg:p-12 relative z-10 custom-scrollbar">
-        <header className="relative z-30 flex flex-col md:flex-row md:items-center justify-between mb-8 md:mb-12 gap-6">
-          <div>
-            <h1 className="text-3xl md:text-4xl font-black tracking-tight mb-2 dark:text-gray-100">{navGroups.flatMap(g => g.items).find(i => i.id === activeTab)?.name || '儀表板'}</h1>
-            <div className="flex items-center space-x-3 text-sm font-bold text-gray-400">
-              <MapPin className="w-4 h-4 text-brand-teal" />
-              <span>{currentBranch.name}</span>
-              <span className="opacity-30">•</span>
-              <span className="uppercase tracking-widest">{isTerminalMode ? '終端模式 (永不登出)' : currentUser.role}</span>
-              {isTerminalMode && (
-                <div className="flex items-center space-x-1.5 ml-2 px-2 py-0.5 bg-brand-blue/10 text-brand-blue rounded-md text-[9px] border border-brand-blue/20">
-                  <Zap className="w-3 h-3 animate-pulse" />
-                  <span>螢幕常亮中</span>
-                </div>
-              )}
-            </div>
-          </div>
-          <div className="flex items-center space-x-3 bg-white/50 dark:bg-dark-card/50 backdrop-blur-md p-1.5 rounded-2xl border dark:border-dark-border shadow-sm">
-            <div className="flex items-center px-4 py-2 space-x-2 border-r dark:border-dark-border">
-              {isRealtimeActive ? (
-                <div className="flex items-center space-x-2 text-green-500">
-                  <Wifi className="w-4 h-4 animate-pulse" />
-                  <span className="text-[10px] font-black uppercase tracking-widest">雲端已連線</span>
-                </div>
-              ) : (
-                <div className="flex items-center space-x-2 text-red-500">
-                  <WifiOff className="w-4 h-4" />
-                  <span className="text-[10px] font-black uppercase tracking-widest">本地模式</span>
-                </div>
-              )}
-            </div>
-            {currentUser.role === UserRole.MASTER && (
-              <div className="relative" ref={branchMenuRef}>
-                <button onClick={() => setIsBranchMenuOpen(!isBranchMenuOpen)} className={`p-2.5 rounded-xl transition-all flex items-center space-x-2 ${isBranchMenuOpen ? 'bg-brand-blue text-white shadow-lg' : 'hover:bg-gray-100 dark:hover:bg-dark-bg'}`}>
-                  <Database className={`w-5 h-5 ${isBranchMenuOpen ? 'text-white' : 'text-brand-blue'}`} /><span className="text-xs font-black">切換視角</span><ChevronDown className={`w-4 h-4 transition-transform duration-300 ${isBranchMenuOpen ? 'rotate-180' : 'text-gray-400'}`} />
+              
+              <div className="grid grid-cols-2 gap-2">
+                {!isTerminalMode && (
+                  <button onClick={handleManualPasswordChange} className="flex items-center justify-center space-x-1.5 py-3 bg-gray-100 dark:bg-dark-bg text-gray-500 hover:text-brand-blue rounded-xl transition-all border dark:border-dark-border group">
+                    <KeyRound className="w-3.5 h-3.5 group-hover:rotate-12 transition-transform" />
+                    <span className="font-black text-[10px] uppercase tracking-tighter">改密碼</span>
+                  </button>
+                )}
+                <button onClick={handleLogout} className={`flex items-center justify-center space-x-1.5 py-3 font-black text-[10px] uppercase tracking-tighter rounded-xl transition-all ${isTerminalMode ? 'col-span-2 text-gray-300 hover:text-red-500' : 'text-red-500 hover:bg-red-900/10'}`}>
+                  <LogOut className="w-3.5 h-3.5" />
+                  <span>{isTerminalMode ? '退出終端' : '登出'}</span>
                 </button>
-                {isBranchMenuOpen && (
-                  <div className="absolute right-0 top-full mt-2 w-56 bg-white dark:bg-dark-card border dark:border-dark-border rounded-2xl shadow-2xl z-50 p-2 max-h-80 overflow-y-auto custom-scrollbar animate-in fade-in slide-in-from-top-2">
-                    {branches.map(b => (<button key={b.id} onClick={() => { setViewingBranchId(b.id); setIsBranchMenuOpen(false); }} className={`w-full text-left px-4 py-3 rounded-xl text-xs font-bold hover:bg-brand-blue/10 transition-all ${viewingBranchId === b.id ? 'bg-brand-blue text-white' : 'text-gray-600 dark:text-gray-300'}`}>{b.name}</button>))}
+              </div>
+            </div>
+          </div>
+          <main className="flex-1 md:ml-72 overflow-y-auto p-4 md:p-8 lg:p-12 relative z-10 custom-scrollbar">
+            <header className="relative z-30 flex flex-col md:flex-row md:items-center justify-between mb-8 md:mb-12 gap-6">
+              <div>
+                <h1 className="text-3xl md:text-4xl font-black tracking-tight mb-2 dark:text-gray-100">{navGroups.flatMap(g => g.items).find(i => i.id === activeTab)?.name || '儀表板'}</h1>
+                <div className="flex items-center space-x-3 text-sm font-bold text-gray-400">
+                  <MapPin className="w-4 h-4 text-brand-teal" />
+                  <span>{currentBranch?.name}</span>
+                  <span className="opacity-30">•</span>
+                  <span className="uppercase tracking-widest">{isTerminalMode ? '終端模式 (永不登出)' : currentUser.role}</span>
+                  {isTerminalMode && (
+                    <div className="flex items-center space-x-1.5 ml-2 px-2 py-0.5 bg-brand-blue/10 text-brand-blue rounded-md text-[9px] border border-brand-blue/20">
+                      <Zap className="w-3 h-3 animate-pulse" />
+                      <span>螢幕常亮中</span>
+                    </div>
+                  )}
+                </div>
+              </div>
+              <div className="flex items-center space-x-3 bg-white/50 dark:bg-dark-card/50 backdrop-blur-md p-1.5 rounded-2xl border dark:border-dark-border shadow-sm">
+                <div className="flex items-center px-4 py-2 space-x-2 border-r dark:border-dark-border">
+                  {isRealtimeActive ? (
+                    <div className="flex items-center space-x-2 text-green-500">
+                      <Wifi className="w-4 h-4 animate-pulse" />
+                      <span className="text-[10px] font-black uppercase tracking-widest">雲端已連線</span>
+                    </div>
+                  ) : (
+                    <div className="flex items-center space-x-2 text-red-500">
+                      <WifiOff className="w-4 h-4" />
+                      <span className="text-[10px] font-black uppercase tracking-widest">本地模式</span>
+                    </div>
+                  )}
+                </div>
+                {currentUser.role === UserRole.MASTER && (
+                  <div className="relative" ref={branchMenuRef}>
+                    <button onClick={() => setIsBranchMenuOpen(!isBranchMenuOpen)} className={`p-2.5 rounded-xl transition-all flex items-center space-x-2 ${isBranchMenuOpen ? 'bg-brand-blue text-white shadow-lg' : 'hover:bg-gray-100 dark:hover:bg-dark-bg'}`}>
+                      <Database className={`w-5 h-5 ${isBranchMenuOpen ? 'text-white' : 'text-brand-blue'}`} /><span className="text-xs font-black">切換視角</span><ChevronDown className={`w-4 h-4 transition-transform duration-300 ${isBranchMenuOpen ? 'rotate-180' : 'text-gray-400'}`} />
+                    </button>
+                    {isBranchMenuOpen && (
+                      <div className="absolute right-0 top-full mt-2 w-56 bg-white dark:bg-dark-card border dark:border-dark-border rounded-2xl shadow-2xl z-50 p-2 max-h-80 overflow-y-auto custom-scrollbar animate-in fade-in slide-in-from-top-2">
+                        {branches.map(b => (<button key={b.id} onClick={() => { setViewingBranchId(b.id); setIsBranchMenuOpen(false); }} className={`w-full text-left px-4 py-3 rounded-xl text-xs font-bold hover:bg-brand-blue/10 transition-all ${viewingBranchId === b.id ? 'bg-brand-blue text-white' : 'text-gray-600 dark:text-gray-300'}`}>{b.name}</button>))}
+                      </div>
+                    )}
                   </div>
                 )}
+                <button onClick={() => loadData(true)} className="p-2.5 rounded-xl hover:bg-gray-100 dark:hover:bg-dark-bg transition-all text-brand-teal"><RefreshCw className={`w-5 h-5 ${isSyncing ? 'animate-spin' : ''}`} /></button>
+                <button onClick={() => setIsDarkMode(!isDarkMode)} className="p-2.5 rounded-xl hover:bg-gray-100 dark:hover:bg-dark-bg transition-all">{isDarkMode ? <Sun className="w-5 h-5 text-brand-yellow" /> : <Moon className="w-5 h-5 text-brand-blue" />}</button>
+                <button onClick={() => setIsSidebarOpen(true)} className="md:hidden p-2.5 bg-white dark:bg-dark-card rounded-xl border dark:border-dark-border shadow-sm"><Menu className="w-6 h-6 text-gray-400" /></button>
               </div>
-            )}
-            <button onClick={() => loadData(true)} className="p-2.5 rounded-xl hover:bg-gray-100 dark:hover:bg-dark-bg transition-all text-brand-teal"><RefreshCw className={`w-5 h-5 ${isSyncing ? 'animate-spin' : ''}`} /></button>
-            <button onClick={() => setIsDarkMode(!isDarkMode)} className="p-2.5 rounded-xl hover:bg-gray-100 dark:hover:bg-dark-bg transition-all">{isDarkMode ? <Sun className="w-5 h-5 text-brand-yellow" /> : <Moon className="w-5 h-5 text-brand-blue" />}</button>
-            <button onClick={() => setIsSidebarOpen(true)} className="md:hidden p-2.5 bg-white dark:bg-dark-card rounded-xl border dark:border-dark-border shadow-sm"><Menu className="w-6 h-6 text-gray-400" /></button>
-          </div>
-        </header>
-        {isLoading ? <div className="flex items-center justify-center h-64"><div className="w-12 h-12 border-4 border-brand-blue/20 border-t-brand-blue rounded-full animate-spin" /></div> : renderTabContent()}
-      </main>
-      <div className="fixed bottom-8 right-8 z-[100] flex flex-col items-end pointer-events-none">{notifications.map(n => <NotificationToast key={n.id} notification={n} onClose={closeNotification} />)}</div>
+            </header>
+            {isLoading ? <div className="flex items-center justify-center h-64"><div className="w-12 h-12 border-4 border-brand-blue/20 border-t-brand-blue rounded-full animate-spin" /></div> : renderTabContent()}
+          </main>
+        </>
+      )}
+      
+      {/* 全域 UI 元件放置於此，確保不受 conditional return 影響 */}
+      <div className="fixed bottom-8 right-8 z-[200] flex flex-col items-end pointer-events-none">
+        {notifications.map(n => <NotificationToast key={n.id} notification={n} onClose={closeNotification} />)}
+      </div>
       {modalConfig && <CustomModal config={modalConfig} />}
     </div>
   );
