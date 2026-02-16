@@ -1,3 +1,4 @@
+
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { 
   LayoutDashboard, 
@@ -31,7 +32,8 @@ import {
   Wifi,
   WifiOff,
   CloudLightning,
-  UserCheck
+  UserCheck,
+  Monitor
 } from 'lucide-react';
 import { User, UserRole, Branch, BranchType, Stock, ApplicationRequest, InventoryItem, StockMovement, DistributionRecord, Competition, CompetitionRegistration } from './types';
 import { APP_LOGO } from './constants';
@@ -230,6 +232,7 @@ const App: React.FC = () => {
   const [partsApps, setPartsApps] = useState<ApplicationRequest[]>([]);
   const [movements, setMovements] = useState<StockMovement[]>([]);
   const [distributionRecords, setDistributionRecords] = useState<DistributionRecord[]>([]);
+  const [attendanceLogs, setAttendanceLogs] = useState<any[]>([]);
 
   const [competitions, setCompetitions] = useState<Competition[]>([]);
   const [registrations, setRegistrations] = useState<CompetitionRegistration[]>([]);
@@ -238,6 +241,33 @@ const App: React.FC = () => {
   const [modalConfig, setModalConfig] = useState<ModalConfig | null>(null);
   
   const realtimeChannelRef = useRef<any>(null);
+  const wakeLockRef = useRef<any>(null);
+
+  // --- 螢幕常亮 (Terminal Mode) 核心邏輯 ---
+  const requestWakeLock = useCallback(async () => {
+    if ('wakeLock' in navigator && currentUser?.role === UserRole.TERMINAL) {
+      try {
+        wakeLockRef.current = await (navigator as any).wakeLock.request('screen');
+        console.log('Terminal Wake Lock is active');
+      } catch (err) {
+        console.error(`${err.name}, ${err.message}`);
+      }
+    }
+  }, [currentUser]);
+
+  useEffect(() => {
+    if (currentUser?.role === UserRole.TERMINAL) {
+      requestWakeLock();
+      // 如果用戶切換分頁回來到這，重新獲取鎖定
+      const handleVisibilityChange = () => {
+        if (wakeLockRef.current !== null && document.visibilityState === 'visible') {
+          requestWakeLock();
+        }
+      };
+      document.addEventListener('visibilitychange', handleVisibilityChange);
+      return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
+    }
+  }, [currentUser, requestWakeLock]);
 
   const currentBranch = useMemo(() => {
     if (branches.length === 0) return null;
@@ -307,7 +337,8 @@ const App: React.FC = () => {
         supabase.from('distribution_records').select('*'),
         supabase.from('stock_movements').select('*').order('date', { ascending: false }).limit(300),
         supabase.from('competitions').select('*'),
-        supabase.from('competition_registrations').select('*')
+        supabase.from('competition_registrations').select('*'),
+        supabase.from('attendance_logs').select('*').order('timestamp', { ascending: false }).limit(500)
       ]);
 
       for (const res of results) {
@@ -319,7 +350,7 @@ const App: React.FC = () => {
         }
       }
 
-      const [bRes, uRes, iRes, sRes, appsRes, distRes, movRes, compRes, regRes] = results;
+      const [bRes, uRes, iRes, sRes, appsRes, distRes, movRes, compRes, regRes, attRes] = results;
 
       if (bRes.data) setBranches(bRes.data);
       if (uRes.data) setUsers(uRes.data);
@@ -365,6 +396,7 @@ const App: React.FC = () => {
       if (movRes.data) setMovements(movRes.data.map(mapMovement));
       if (compRes.data) setCompetitions(compRes.data.map(mapCompetition));
       if (regRes.data) setRegistrations(regRes.data.map(mapRegistration));
+      if (attRes.data) setAttendanceLogs(attRes.data);
 
       if (isManual) addNotification("數據已同步至最新狀態", "success");
     } catch (err) {
@@ -446,6 +478,17 @@ const App: React.FC = () => {
           setDistributionRecords(prev => prev.filter(r => r.id !== payload.old.id));
         }
       })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'attendance_logs' }, (payload) => {
+        if (payload.eventType === 'INSERT') {
+          setAttendanceLogs(prev => [payload.new, ...prev]);
+        }
+        if (payload.eventType === 'UPDATE') {
+          setAttendanceLogs(prev => prev.map(l => l.id === payload.new.id ? payload.new : l));
+        }
+        if (payload.eventType === 'DELETE') {
+          setAttendanceLogs(prev => prev.filter(l => l.id !== payload.old.id));
+        }
+      })
       .subscribe((status) => {
         setIsRealtimeActive(status === 'SUBSCRIBED');
       });
@@ -519,8 +562,6 @@ const App: React.FC = () => {
       item_id: m.itemId,
       type: m.type,
       change: m.change,
-      // Fix: Property 'resultQty' should be used as it is part of Omit<StockMovement, ...>.
-      // result_qty is the target property in the DB payload.
       result_qty: m.resultQty,
       note: m.note
     }));
@@ -533,12 +574,19 @@ const App: React.FC = () => {
     setViewingBranchId(user.branchId);
     localStorage.setItem('user_session', JSON.stringify(user));
     addNotification(`${user.username}，歡迎回來`, "success");
+    if (user.role === UserRole.TERMINAL) {
+      requestWakeLock();
+    }
   };
 
   const handleLogout = () => {
     setCurrentUser(null);
     setViewingBranchId(null);
     localStorage.removeItem('user_session');
+    if (wakeLockRef.current) {
+      wakeLockRef.current.release();
+      wakeLockRef.current = null;
+    }
     addNotification("已成功登出系統", "info");
   };
 
@@ -547,7 +595,7 @@ const App: React.FC = () => {
       category: '主要監控',
       items: [
         { name: '儀表板', id: 'dashboard', icon: LayoutDashboard, roles: [UserRole.MASTER, UserRole.ADMIN, UserRole.TUTOR, UserRole.TERMINAL] },
-        { name: '員工簽到 (測試中)', id: 'attendance', icon: UserCheck, roles: [UserRole.TERMINAL, UserRole.TUTOR, UserRole.ADMIN, UserRole.MASTER] },
+        { name: '員工簽到', id: 'attendance', icon: UserCheck, roles: [UserRole.TERMINAL, UserRole.TUTOR, UserRole.ADMIN, UserRole.MASTER] },
         { name: '實時庫存', id: 'inventory', icon: Package, roles: [UserRole.MASTER, UserRole.ADMIN, UserRole.TUTOR, UserRole.TERMINAL] },
       ]
     },
@@ -584,12 +632,12 @@ const App: React.FC = () => {
     if (!currentUser || !currentBranch) return null;
     const props = {
       stocks, setStocks, branch: currentBranch, user: currentUser, items, notify: addNotification, showModal, recordMovement, recordMovements, movements, setMovements, distributionRecords, setDistributionRecords, branches, users, setUsers, setBranches, setItems,
-      competitions, setCompetitions, registrations, setRegistrations, applications
+      competitions, setCompetitions, registrations, setRegistrations, applications, attendanceLogs, setAttendanceLogs
     };
     switch (activeTab) {
       case 'dashboard': return <Dashboard stocks={stocks} branch={currentBranch} user={currentUser} records={[]} movements={movements} items={items} applications={[...applications, ...certAccountApps, ...tqukApps, ...partsApps]} distributionRecords={distributionRecords} />;
       case 'inventory': return <Inventory {...props} applications={applications} />;
-      case 'attendance': return <Attendance {...props} />;
+      case 'attendance': return <Attendance {...props} logs={attendanceLogs} setLogs={setAttendanceLogs} />;
       case 'transfer': return <Transfer {...props} />;
       case 'sales': return <Sales {...props} />;
       case 'distribution': return <Distribution {...props} applications={[...applications, ...certAccountApps, ...tqukApps, ...partsApps]} />;
@@ -626,6 +674,8 @@ const App: React.FC = () => {
       </div>
     );
   }
+
+  const isTerminalMode = currentUser.role === UserRole.TERMINAL;
 
   return (
     <div className={`min-h-screen flex flex-col md:flex-row transition-colors duration-500 ${isDarkMode ? 'bg-dark-bg text-gray-100' : 'bg-gray-50 text-gray-900'}`}>
@@ -686,17 +736,36 @@ const App: React.FC = () => {
             </button>
           )}
           <div className="flex items-center space-x-3 p-4 bg-gray-50 dark:bg-dark-bg/30 rounded-2xl mb-3 shadow-sm border dark:border-dark-border">
-            <div className="w-10 h-10 rounded-xl bg-brand-blue text-white flex items-center justify-center font-black shadow-inner">{currentUser.username[0].toUpperCase()}</div>
-            <div className="flex-1 min-w-0"><p className="text-sm font-black truncate">{currentUser.username}</p><p className="text-[10px] font-bold text-gray-400 uppercase tracking-tight">{branches.find(b => b.id === currentUser.branchId)?.name}</p></div>
+            <div className="w-10 h-10 rounded-xl bg-brand-blue text-white flex items-center justify-center font-black shadow-inner">
+              {isTerminalMode ? <Monitor className="w-5 h-5" /> : currentUser.username[0].toUpperCase()}
+            </div>
+            <div className="flex-1 min-w-0">
+              <p className="text-sm font-black truncate">{currentUser.username}</p>
+              <p className="text-[10px] font-bold text-gray-400 uppercase tracking-tight">{branches.find(b => b.id === currentUser.branchId)?.name}</p>
+            </div>
           </div>
-          <button onClick={handleLogout} className="w-full flex items-center justify-center space-x-2 py-3 text-red-500 font-black text-xs uppercase tracking-widest hover:bg-red-900/10 rounded-xl transition-all"><LogOut className="w-4 h-4" /><span>登出系統</span></button>
+          {/* 對於 Terminal，將退出按鈕變小或變為紅色以免誤觸，但依然保留以應對維護需求 */}
+          <button onClick={handleLogout} className={`w-full flex items-center justify-center space-x-2 py-3 font-black text-xs uppercase tracking-widest rounded-xl transition-all ${isTerminalMode ? 'text-gray-300 hover:text-red-500' : 'text-red-500 hover:bg-red-900/10'}`}>
+            <LogOut className="w-4 h-4" /><span>{isTerminalMode ? '退出終端' : '登出系統'}</span>
+          </button>
         </div>
       </div>
       <main className="flex-1 md:ml-72 overflow-y-auto p-4 md:p-8 lg:p-12 relative z-10 custom-scrollbar">
         <header className="relative z-30 flex flex-col md:flex-row md:items-center justify-between mb-8 md:mb-12 gap-6">
           <div>
             <h1 className="text-3xl md:text-4xl font-black tracking-tight mb-2 dark:text-gray-100">{navGroups.flatMap(g => g.items).find(i => i.id === activeTab)?.name || '儀表板'}</h1>
-            <div className="flex items-center space-x-3 text-sm font-bold text-gray-400"><MapPin className="w-4 h-4 text-brand-teal" /><span>{currentBranch.name}</span><span className="opacity-30">•</span><span className="uppercase tracking-widest">{currentUser.role}</span></div>
+            <div className="flex items-center space-x-3 text-sm font-bold text-gray-400">
+              <MapPin className="w-4 h-4 text-brand-teal" />
+              <span>{currentBranch.name}</span>
+              <span className="opacity-30">•</span>
+              <span className="uppercase tracking-widest">{isTerminalMode ? '終端模式 (永不登出)' : currentUser.role}</span>
+              {isTerminalMode && (
+                <div className="flex items-center space-x-1.5 ml-2 px-2 py-0.5 bg-brand-blue/10 text-brand-blue rounded-md text-[9px] border border-brand-blue/20">
+                  <Zap className="w-3 h-3 animate-pulse" />
+                  <span>螢幕常亮中</span>
+                </div>
+              )}
+            </div>
           </div>
           <div className="flex items-center space-x-3 bg-white/50 dark:bg-dark-card/50 backdrop-blur-md p-1.5 rounded-2xl border dark:border-dark-border shadow-sm">
             <div className="flex items-center px-4 py-2 space-x-2 border-r dark:border-dark-border">

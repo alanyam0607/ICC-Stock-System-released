@@ -41,7 +41,9 @@ import {
   CalendarClock,
   UtensilsCrossed,
   Ban,
-  Hourglass
+  Hourglass,
+  // Add missing Wifi icon
+  Wifi
 } from 'lucide-react';
 import { Html5QrcodeScanner } from 'html5-qrcode';
 import { QRCodeSVG } from 'qrcode.react';
@@ -74,9 +76,11 @@ interface AttendanceProps {
   notify: (msg: string, type?: 'success' | 'error' | 'info') => void;
   showModal: (config: any) => void;
   branches: Branch[];
+  logs: AttendanceLog[];
+  setLogs: React.Dispatch<React.SetStateAction<AttendanceLog[]>>;
 }
 
-const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal, branches }) => {
+const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal, branches, logs, setLogs }) => {
   const isTerminal = user.role === UserRole.TERMINAL;
   const isTutor = user.role === UserRole.TUTOR;
   const isMaster = user.role === UserRole.MASTER;
@@ -89,7 +93,6 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
   
   const [viewMode, setViewMode] = useState<'daily' | 'monthly'>(isTerminal ? 'daily' : 'monthly');
   const [selectedTutorId, setSelectedTutorId] = useState<string | 'all'>('all');
-  const [logs, setLogs] = useState<AttendanceLog[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   
   const [selectedDate, setSelectedDate] = useState(new Date().toISOString().split('T')[0]);
@@ -113,37 +116,22 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
   const scannerRef = useRef<Html5QrcodeScanner | null>(null);
   const [currentTime, setCurrentTime] = useState(new Date());
 
-  const fetchLogs = async () => {
-    setIsLoading(true);
-    let query = supabase.from('attendance_logs').select('*');
-    if (viewMode === 'daily') {
-      const start = `${selectedDate}T00:00:00Z`;
-      const end = `${selectedDate}T23:59:59Z`;
-      query = query.gte('timestamp', start).lte('timestamp', end);
-    } else {
-      const start = `${selectedMonth}-01T00:00:00Z`;
-      const nextMonth = new Date(selectedMonth);
-      nextMonth.setMonth(nextMonth.getMonth() + 1);
-      query = query.gte('timestamp', start).lt('timestamp', nextMonth.toISOString());
-    }
-    
-    if (isMaster) {
-      query = query.eq('branch_id', branch.id);
-    } else if (isAdmin || isTerminal) { 
-      query = query.eq('branch_id', branch.id); 
-    } else { 
-      query = query.eq('user_id', user.id); 
-    }
-    
-    const { data, error } = await query.order('timestamp', { ascending: true });
-    if (error) handleSupabaseError(error, notify);
-    else setLogs(data || []);
-    setIsLoading(false);
-  };
+  // 過濾邏輯
+  const filteredLogs = useMemo(() => {
+    return logs.filter(log => {
+      // 分校過濾
+      const branchMatch = isMaster ? (log.branch_id === branch.id) : (isAdmin || isTerminal ? log.branch_id === branch.id : log.user_id === user.id);
+      if (!branchMatch) return false;
 
-  useEffect(() => {
-    fetchLogs();
-  }, [selectedDate, selectedMonth, viewMode, branch.id]);
+      // 日期過濾
+      const logDate = log.timestamp.split('T')[0];
+      if (viewMode === 'daily') {
+        return logDate === selectedDate;
+      } else {
+        return logDate.startsWith(selectedMonth);
+      }
+    }).sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime());
+  }, [logs, selectedDate, selectedMonth, viewMode, branch.id, user.id, isMaster, isAdmin, isTerminal]);
 
   useEffect(() => {
     if (activeTab === 'qr' && isTutor) {
@@ -200,8 +188,11 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
         notify("簽到碼已過時，請導師刷新 QR Code", "error");
         return;
       }
+      
+      // 獲取最新狀態
       const { data: lastLog } = await supabase.from('attendance_logs').select('type, timestamp, purpose').eq('user_id', data.userId).order('timestamp', { ascending: false }).limit(1);
       const status = (lastLog && lastLog[0]?.type === 'IN') ? 'IN' : 'OUT';
+      
       setScannedUser({ 
         userId: data.userId, 
         username: data.username, 
@@ -237,8 +228,7 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
       const { error } = await supabase.from('attendance_logs').insert([newLog]);
       if (error) handleSupabaseError(error, notify);
       else {
-        notify(`${scannedUser.username} ${nextType === 'IN' ? '簽到' : '簽退'}成功`, "success");
-        fetchLogs();
+        notify(`${scannedUser.username} ${nextType === 'IN' ? '簽到' : '簽退'}成功 (Realtime 已同步)`, "success");
         resetUI();
       }
     } catch (err) { notify("操作失敗", "error"); } 
@@ -255,21 +245,14 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
       message: `確定要刪除「${log.username}」的這筆資料嗎？`,
       confirmLabel: "確認刪除",
       onConfirm: async () => {
-        const { data, error } = await supabase
+        const { error } = await supabase
           .from('attendance_logs')
           .delete()
-          .in('id', idsToDelete)
-          .select();
+          .in('id', idsToDelete);
           
         if (!handleSupabaseError(error, notify)) {
-          if (data && data.length > 0) {
-            setLogs(prev => prev.filter(l => !idsToDelete.includes(l.id)));
-            notify(`紀錄已刪除`, "success");
-            return true;
-          } else {
-            notify("刪除失敗：雲端紀錄已不存在。", "error");
-            return false;
-          }
+          notify(`紀錄已刪除`, "success");
+          return true;
         }
         return false;
       }
@@ -299,21 +282,14 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
           lunch_minutes: parseInt(vals.lunch_minutes) || 0
         };
 
-        const { data, error } = await supabase
+        const { error } = await supabase
           .from('attendance_logs')
           .update(updatedData)
-          .eq('id', log.id)
-          .select();
+          .eq('id', log.id);
 
         if (!handleSupabaseError(error, notify)) {
-          if (data && data.length > 0) {
-            setLogs(prev => prev.map(l => l.id === log.id ? { ...l, ...updatedData } : l));
-            notify("考勤數據已成功同步雲端", "success");
-            return true;
-          } else {
-            notify("更新失敗。", "error");
-            return false;
-          }
+          notify("考勤數據已成功同步雲端", "success");
+          return true;
         }
         return false;
       }
@@ -329,7 +305,7 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
 
   const tutorSessionsMap = useMemo(() => {
     const map: Record<string, { username: string, sessions: WorkSession[] }> = {};
-    const sortedLogs = [...logs].sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime());
+    const sortedLogs = [...filteredLogs].sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime());
     sortedLogs.forEach(log => {
       if (!map[log.user_id]) map[log.user_id] = { username: log.username, sessions: [] };
       const tutorData = map[log.user_id];
@@ -348,7 +324,7 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
       }
     });
     return map;
-  }, [logs]);
+  }, [filteredLogs]);
 
   const tutorList = useMemo(() => {
     const entries = Object.entries(tutorSessionsMap) as [string, { username: string, sessions: WorkSession[] }][];
@@ -370,7 +346,7 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
     if (viewMode === 'daily') {
       filename = `Daily_Attendance_${selectedDate}.csv`;
       headers = ["時間", "導師姓名", "類型", "目的", "午餐扣除(分)", "分校"];
-      rows = logs.map(log => [new Date(log.timestamp).toLocaleTimeString('zh-HK', { hour12: false }), log.username, log.type === 'IN' ? '簽到' : '簽退', log.purpose, (log.lunch_minutes || 0).toString(), branches.find(b => b.id === log.branch_id)?.name || log.branch_id]);
+      rows = filteredLogs.map(log => [new Date(log.timestamp).toLocaleTimeString('zh-HK', { hour12: false }), log.username, log.type === 'IN' ? '簽到' : '簽退', log.purpose, (log.lunch_minutes || 0).toString(), branches.find(b => b.id === log.branch_id)?.name || log.branch_id]);
     } else if (selectedTutorId === 'all' && isManagement) {
       filename = `Monthly_Summary_${selectedMonth}.csv`;
       headers = ["導師姓名", "總對數", "異常次數", "本月淨工時"];
@@ -424,7 +400,6 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
         #reader video { border-radius: 2rem !important; }
         .no-scrollbar::-webkit-scrollbar { display: none; }
         
-        /* 極致強化：時間日期選擇器 CSS */
         input[type="datetime-local"] {
           appearance: none !important;
           -webkit-appearance: none !important;
@@ -480,7 +455,7 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
             <QrCode className="w-4 h-4" /><span>簽到碼</span>
           </button>
         )}
-        <button onClick={() => { setActiveTab('history'); fetchLogs(); }} className={`flex-1 py-4 font-black text-xs flex items-center justify-center space-x-2 rounded-[1.2rem] transition-all ${activeTab === 'history' ? 'bg-brand-teal text-white shadow-lg' : 'text-gray-400 hover:bg-gray-50'}`}>
+        <button onClick={() => { setActiveTab('history'); }} className={`flex-1 py-4 font-black text-xs flex items-center justify-center space-x-2 rounded-[1.2rem] transition-all ${activeTab === 'history' ? 'bg-brand-teal text-white shadow-lg' : 'text-gray-400 hover:bg-gray-50'}`}>
           <History className="w-4 h-4" /><span>對帳表</span>
         </button>
       </div>
@@ -521,7 +496,6 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
 
                 {scannedUser.currentStatus === 'IN' ? (
                   <div className="space-y-6 animate-in slide-in-from-bottom-4 duration-500">
-                    {/* 重新設計的結算面板 */}
                     <div className="bg-gray-50 dark:bg-dark-bg/50 rounded-[2.5rem] border-2 border-gray-100 dark:border-dark-border overflow-hidden">
                       <div className="bg-brand-yellow/10 p-5 border-b-2 border-brand-yellow/20 flex items-center justify-center space-x-3">
                         <UtensilsCrossed className="w-5 h-5 text-brand-yellow" />
@@ -529,7 +503,6 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
                       </div>
                       
                       <div className="p-6 space-y-6">
-                        {/* 分段式選擇器 */}
                         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                           {[
                             { id: 'none', label: '不扣除', icon: Ban },
@@ -552,7 +525,6 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
                           ))}
                         </div>
 
-                        {/* 自定義輸入區域 */}
                         {lunchMode === 'custom' && (
                           <div className="flex flex-col items-center space-y-3 pt-2 animate-in zoom-in duration-300">
                              <div className="relative inline-block">
@@ -569,7 +541,6 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
                           </div>
                         )}
 
-                        {/* 結算總覽 */}
                         <div className="mt-4 pt-6 border-t-2 border-dashed border-gray-200 dark:border-dark-border/50 flex flex-col items-center">
                           <p className="text-[11px] font-black text-gray-400 uppercase tracking-widest mb-2">確認扣除總時長</p>
                           <div className="flex items-baseline space-x-2">
@@ -634,7 +605,9 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
             </div>
             <div className="flex items-center space-x-3">
               <button onClick={handleExportCSV} className="px-6 py-3 bg-white dark:bg-dark-bg border-2 border-brand-teal/30 text-brand-teal rounded-xl text-[10px] font-black uppercase tracking-widest flex items-center gap-2 shadow-md hover:bg-brand-teal hover:text-white transition-all"><Download className="w-4 h-4" /> 匯出 CSV</button>
-              <button onClick={fetchLogs} className="px-6 py-3 bg-gray-900 dark:bg-gray-100 dark:text-gray-900 text-white rounded-xl text-[10px] font-black uppercase tracking-widest flex items-center gap-2 shadow-lg"><RefreshCw className={`w-4 h-4 ${isLoading ? 'animate-spin' : ''}`} /> 刷新數據</button>
+              <div className="flex items-center px-4 py-2 bg-brand-teal/10 text-brand-teal rounded-xl border border-brand-teal/20 text-[9px] font-black uppercase tracking-widest animate-pulse">
+                <Wifi className="w-3.5 h-3.5 mr-1.5" /> Realtime Active
+              </div>
             </div>
           </div>
 
@@ -703,7 +676,7 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
                     </thead>
                     <tbody className="divide-y-2 divide-gray-100 dark:divide-dark-border">
                       {(tutorSessionsMap[isTutor ? user.id : selectedTutorId]?.sessions || []).map((session, idx) => (
-                        <tr key={idx} className="hover:bg-gray-50/30 transition-colors">
+                        <tr key={idx} className="hover:bg-gray-50/30 transition-colors animate-in fade-in duration-500">
                           <td className="px-10 py-5 font-black text-gray-900 dark:text-white">{new Date(session.in.timestamp).toLocaleDateString('zh-HK')}</td>
                           <td className="px-10 py-5"><span className="px-3 py-1 bg-gray-100 dark:bg-dark-bg border rounded-lg text-[10px] font-black uppercase text-gray-400">{session.in.purpose}</span></td>
                           <td className="px-10 py-5 text-center font-black text-brand-blue">{new Date(session.in.timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' })}</td>
@@ -738,8 +711,8 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
                     </tr>
                   </thead>
                   <tbody className="divide-y-2 divide-gray-100 dark:divide-dark-border">
-                    {logs.length > 0 ? logs.map(log => (
-                      <tr key={log.id} className="hover:bg-gray-50/50 transition-colors group">
+                    {filteredLogs.length > 0 ? filteredLogs.map(log => (
+                      <tr key={log.id} className="hover:bg-gray-50/50 transition-colors group animate-in slide-in-from-left-2 duration-300">
                         <td className="px-10 py-5"><span className="font-black text-gray-900 dark:text-white leading-tight">{log.username}</span></td>
                         <td className="px-10 py-5"><div className={`px-2 py-0.5 rounded-lg text-[8px] font-black uppercase border inline-block ${log.type === 'IN' ? 'bg-brand-teal/10 text-brand-teal' : 'bg-brand-pink/10 text-brand-pink'}`}>{log.type === 'IN' ? '簽到' : '簽退'}</div></td>
                         <td className="px-10 py-5 font-bold text-gray-400 text-xs truncate max-w-[200px]">{log.purpose}</td>
