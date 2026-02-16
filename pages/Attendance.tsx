@@ -1,3 +1,4 @@
+
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { 
   Camera, 
@@ -32,7 +33,9 @@ import {
   Download,
   Coffee,
   Edit3,
-  VideoOff
+  VideoOff,
+  Trash2,
+  Edit2
 } from 'lucide-react';
 import { Html5QrcodeScanner } from 'html5-qrcode';
 import { QRCodeSVG } from 'qrcode.react';
@@ -103,9 +106,16 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
       nextMonth.setMonth(nextMonth.getMonth() + 1);
       query = query.gte('timestamp', start).lt('timestamp', nextMonth.toISOString());
     }
-    if (isMaster) {} 
-    else if (isAdmin || isTerminal) { query = query.eq('branch_id', branch.id); } 
-    else { query = query.eq('user_id', user.id); }
+    
+    if (isMaster) {
+      // Master 可以在對帳中心看到所有分校數據，或者針對當前 viewingBranchId
+      // 這裡維持原邏輯，或是如果需要看全港數據則不加過濾
+    } else if (isAdmin || isTerminal) { 
+      query = query.eq('branch_id', branch.id); 
+    } else { 
+      query = query.eq('user_id', user.id); 
+    }
+    
     const { data, error } = await query.order('timestamp', { ascending: true });
     if (error) handleSupabaseError(error, notify);
     else setLogs(data || []);
@@ -123,7 +133,6 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
     }
   }, [activeTab, isTutor]);
 
-  // 手動啟動掃描器
   const startScanner = () => {
     setIsScannerActive(true);
     const timer = setTimeout(() => {
@@ -144,7 +153,6 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
     }, 300);
   };
 
-  // 手動關閉掃描器
   const stopScanner = async () => {
     if (scannerRef.current) {
       try {
@@ -157,7 +165,6 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
     setIsScannerActive(false);
   };
 
-  // 分頁切換時自動清理
   useEffect(() => {
     if (activeTab !== 'scanner' && isScannerActive) {
       stopScanner();
@@ -183,7 +190,6 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
         lastInTime: status === 'IN' ? lastLog[0].timestamp : undefined,
         lastPurpose: status === 'IN' ? lastLog[0].purpose : undefined
       });
-      // 修改：簽退時預設為 0 分鐘 (無扣除)
       setLunchDeduction(0);
       stopScanner();
     } catch (e) { notify("無效的簽到碼", "error"); }
@@ -217,6 +223,51 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
       }
     } catch (err) { notify("操作失敗", "error"); } 
     finally { setIsProcessing(false); }
+  };
+
+  // Master 刪除紀錄
+  const handleDeleteLog = (logId: string, username: string) => {
+    if (!isMaster) return;
+    showModal({
+      title: "刪除考勤紀錄",
+      message: `確定要永久刪除「${username}」的這筆考勤紀錄嗎？這可能會影響工時計算。`,
+      confirmLabel: "確認刪除",
+      onConfirm: async () => {
+        const { error } = await supabase.from('attendance_logs').delete().eq('id', logId);
+        if (!handleSupabaseError(error, notify)) {
+          notify("紀錄已成功刪除", "success");
+          fetchLogs();
+        }
+      }
+    });
+  };
+
+  // Master 修改紀錄
+  const handleEditLog = (log: AttendanceLog) => {
+    if (!isMaster) return;
+    showModal({
+      title: "修改考勤資料",
+      message: `正在編輯「${log.username}」於 ${new Date(log.timestamp).toLocaleTimeString()} 的紀錄：`,
+      fields: [
+        { id: 'purpose', label: '工作目的 / 備註', type: 'text', defaultValue: log.purpose },
+        { id: 'type', label: '紀錄類型', type: 'select', options: [{value:'IN', label:'簽到 (IN)'}, {value:'OUT', label:'簽退 (OUT)'}], defaultValue: log.type },
+        { id: 'lunch_minutes', label: '午餐扣除 (分鐘)', type: 'number', defaultValue: log.lunch_minutes?.toString() || '0' }
+      ],
+      confirmLabel: "儲存變更",
+      onConfirm: async (vals: any) => {
+        const { purpose, type, lunch_minutes } = vals;
+        const { error } = await supabase.from('attendance_logs').update({
+          purpose: purpose || log.purpose,
+          type: type || log.type,
+          lunch_minutes: parseInt(lunch_minutes) || 0
+        }).eq('id', log.id);
+
+        if (!handleSupabaseError(error, notify)) {
+          notify("考勤紀錄已更新", "success");
+          fetchLogs();
+        }
+      }
+    });
   };
 
   const resetUI = () => {
@@ -642,6 +693,7 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
                         <th className="px-10 py-4 text-center">午餐扣除</th>
                         <th className="px-10 py-4 text-center">淨時段長度</th>
                         <th className="px-10 py-4 text-right">校區</th>
+                        {isMaster && <th className="px-10 py-4 text-right">Master 管理</th>}
                       </tr>
                     </thead>
                     <tbody className="divide-y-2 divide-gray-100 dark:divide-dark-border">
@@ -654,6 +706,16 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
                           <td className="px-10 py-5 text-center"><span className={`text-xs font-bold ${session.lunchMinutes > 0 ? 'text-brand-yellow' : 'text-gray-300'}`}>{session.lunchMinutes > 0 ? `-${session.lunchMinutes}m` : '--'}</span></td>
                           <td className="px-10 py-5 text-center">{session.isComplete ? <span className="text-base font-black text-gray-900 dark:text-white tabular-nums">{formatDuration(session.durationMinutes || 0)}</span> : <AlertTriangle className="w-5 h-5 text-brand-yellow mx-auto" />}</td>
                           <td className="px-10 py-5 text-right text-[10px] font-black text-gray-400">{branches.find(b => b.id === session.in.branch_id)?.name}</td>
+                          {isMaster && (
+                            <td className="px-10 py-5 text-right">
+                              <div className="flex items-center justify-end space-x-2">
+                                <button onClick={() => handleEditLog(session.in)} className="p-2 text-gray-400 hover:text-brand-blue transition-colors" title="編輯簽到"><Edit2 className="w-4 h-4" /></button>
+                                {session.out && <button onClick={() => handleEditLog(session.out)} className="p-2 text-gray-400 hover:text-brand-pink transition-colors" title="編輯簽退"><Edit2 className="w-4 h-4" /></button>}
+                                <button onClick={() => handleDeleteLog(session.in.id, session.in.username)} className="p-2 text-gray-400 hover:text-red-500 transition-colors" title="刪除簽到"><Trash2 className="w-4 h-4" /></button>
+                                {session.out && <button onClick={() => handleDeleteLog(session.out.id, session.out.username)} className="p-2 text-gray-400 hover:text-red-500 transition-colors" title="刪除簽退"><Trash2 className="w-4 h-4" /></button>}
+                              </div>
+                            </td>
+                          )}
                         </tr>
                       ))}
                     </tbody>
@@ -675,9 +737,17 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
                         </div>
                       </div>
                     </div>
-                    <div className="text-right">
-                      <p className="text-base font-black text-gray-900 dark:text-white tabular-nums">{new Date(log.timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' })}</p>
-                      <p className="text-[10px] font-black text-gray-300 uppercase">{new Date(log.timestamp).toLocaleDateString('zh-HK')}</p>
+                    <div className="flex items-center space-x-6 text-right">
+                      <div>
+                        <p className="text-base font-black text-gray-900 dark:text-white tabular-nums">{new Date(log.timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' })}</p>
+                        <p className="text-[10px] font-black text-gray-300 uppercase">{new Date(log.timestamp).toLocaleDateString('zh-HK')}</p>
+                      </div>
+                      {isMaster && (
+                        <div className="flex items-center space-x-2 border-l pl-6 dark:border-dark-border">
+                          <button onClick={() => handleEditLog(log)} className="p-3 bg-gray-50 dark:bg-dark-bg text-gray-400 hover:text-brand-blue rounded-xl transition-all shadow-sm"><Edit2 className="w-4 h-4" /></button>
+                          <button onClick={() => handleDeleteLog(log.id, log.username)} className="p-3 bg-gray-50 dark:bg-dark-bg text-gray-400 hover:text-red-500 rounded-xl transition-all shadow-sm"><Trash2 className="w-4 h-4" /></button>
+                        </div>
+                      )}
                     </div>
                   </div>
                 )) : <div className="py-32 text-center text-gray-300 italic font-black uppercase tracking-widest">本日目前尚無簽到數據</div>}
