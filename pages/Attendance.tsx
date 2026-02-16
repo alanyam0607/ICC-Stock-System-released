@@ -31,7 +31,8 @@ import {
   LayoutList,
   Download,
   Coffee,
-  Edit3
+  Edit3,
+  VideoOff
 } from 'lucide-react';
 import { Html5QrcodeScanner } from 'html5-qrcode';
 import { QRCodeSVG } from 'qrcode.react';
@@ -85,6 +86,7 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
   const [scannedUser, setScannedUser] = useState<{ userId: string, username: string, currentStatus: 'IN' | 'OUT', lastInTime?: string, lastPurpose?: string } | null>(null);
   const [lunchDeduction, setLunchDeduction] = useState<number>(0);
   const [isProcessing, setIsProcessing] = useState(false);
+  const [isScannerActive, setIsScannerActive] = useState(false);
   const scannerRef = useRef<Html5QrcodeScanner | null>(null);
   const [currentTime, setCurrentTime] = useState(new Date());
 
@@ -121,21 +123,46 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
     }
   }, [activeTab, isTutor]);
 
-  useEffect(() => {
-    if (activeTab === 'scanner' && (isTerminal || isManagement) && !scannedUser) {
-      const timer = setTimeout(() => {
-        try {
-          if (!document.getElementById("reader")) return;
-          scannerRef.current = new Html5QrcodeScanner("reader", { fps: 20, qrbox: { width: 280, height: 280 }, aspectRatio: 1.0 }, false);
-          scannerRef.current.render(onScanSuccess, onScanFailure);
-        } catch (e) { console.error("Scanner init error:", e); }
-      }, 300);
-      return () => {
-        clearTimeout(timer);
-        if (scannerRef.current) scannerRef.current.clear().catch(e => console.error(e));
-      };
+  // 手動啟動掃描器
+  const startScanner = () => {
+    setIsScannerActive(true);
+    const timer = setTimeout(() => {
+      try {
+        if (!document.getElementById("reader")) return;
+        scannerRef.current = new Html5QrcodeScanner("reader", { 
+          fps: 20, 
+          qrbox: { width: 280, height: 280 }, 
+          aspectRatio: 1.0,
+          showTorchButtonIfSupported: true
+        }, false);
+        scannerRef.current.render(onScanSuccess, onScanFailure);
+      } catch (e) { 
+        console.error("Scanner init error:", e);
+        setIsScannerActive(false);
+        notify("相機啟動失敗，請確保已授權權限", "error");
+      }
+    }, 300);
+  };
+
+  // 手動關閉掃描器
+  const stopScanner = async () => {
+    if (scannerRef.current) {
+      try {
+        await scannerRef.current.clear();
+        scannerRef.current = null;
+      } catch (e) {
+        console.error("Scanner cleanup error:", e);
+      }
     }
-  }, [activeTab, scannedUser]);
+    setIsScannerActive(false);
+  };
+
+  // 分頁切換時自動清理
+  useEffect(() => {
+    if (activeTab !== 'scanner' && isScannerActive) {
+      stopScanner();
+    }
+  }, [activeTab]);
 
   const onScanFailure = (error: string) => {};
 
@@ -156,9 +183,9 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
         lastInTime: status === 'IN' ? lastLog[0].timestamp : undefined,
         lastPurpose: status === 'IN' ? lastLog[0].purpose : undefined
       });
-      // 簽退時預設 1 小時 (60分鐘)
-      setLunchDeduction(status === 'IN' ? 60 : 0);
-      if (scannerRef.current) scannerRef.current.clear().catch(e => console.error(e));
+      // 修改：簽退時預設為 0 分鐘 (無扣除)
+      setLunchDeduction(0);
+      stopScanner();
     } catch (e) { notify("無效的簽到碼", "error"); }
   };
 
@@ -186,15 +213,16 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
       else {
         notify(`${scannedUser.username} ${nextType === 'IN' ? '簽到' : '簽退'}成功${lunchDeduction > 0 ? ` (已扣除 ${lunchDeduction}min 午膳)` : ''}`, "success");
         fetchLogs();
-        resetScanner();
+        resetUI();
       }
     } catch (err) { notify("操作失敗", "error"); } 
     finally { setIsProcessing(false); }
   };
 
-  const resetScanner = () => {
+  const resetUI = () => {
     setScannedUser(null);
     setLunchDeduction(0);
+    setIsScannerActive(false);
   };
 
   const tutorSessionsMap = useMemo(() => {
@@ -249,7 +277,6 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
       const targetId = isTutor ? user.id : selectedTutorId; const targetData = tutorSessionsMap[targetId];
       if (!targetData) return notify("無可匯出數據", "error");
       filename = `Attendance_Detail_${targetData.username}_${selectedMonth}.csv`;
-      // 更新：明細 CSV 中注明導師姓名
       headers = ["導師姓名", "日期", "目的", "簽到時間", "簽退時間", "午餐扣除", "淨工時", "分校"];
       rows = targetData.sessions.map(s => [
         targetData.username,
@@ -298,17 +325,27 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
         .scanner-line {
           position: absolute;
           top: 0; left: 0; right: 0; height: 2px;
-          background: linear-gradient(to right, transparent, #01abd5, transparent);
-          box-shadow: 0 0 15px #01abd5;
+          background: linear-gradient(to right, transparent, #ee88a2, transparent);
+          box-shadow: 0 0 15px #ee88a2;
           z-index: 10;
           animation: scan-move 3s infinite linear;
         }
         @keyframes scan-move { 0% { top: 10%; } 100% { top: 90%; } }
+        .radar-wave {
+          position: absolute;
+          width: 100%;
+          height: 100%;
+          border-radius: inherit;
+          background: #01abd5;
+          opacity: 0.4;
+          animation: radar 2s infinite ease-out;
+        }
+        @keyframes radar { 0% { transform: scale(1); opacity: 0.4; } 100% { transform: scale(1.8); opacity: 0; } }
       `}</style>
 
       <div className="flex bg-white dark:bg-dark-card rounded-[2rem] border-2 dark:border-dark-border shadow-xl p-1.5 transition-all max-w-2xl mx-auto">
         {(isTerminal || isManagement) && (
-          <button onClick={() => { setActiveTab('scanner'); resetScanner(); }} className={`flex-1 py-4 font-black text-xs flex items-center justify-center space-x-2 rounded-[1.2rem] transition-all ${activeTab === 'scanner' ? 'bg-brand-blue text-white shadow-lg' : 'text-gray-400 hover:bg-gray-50'}`}>
+          <button onClick={() => { setActiveTab('scanner'); resetUI(); }} className={`flex-1 py-4 font-black text-xs flex items-center justify-center space-x-2 rounded-[1.2rem] transition-all ${activeTab === 'scanner' ? 'bg-brand-blue text-white shadow-lg' : 'text-gray-400 hover:bg-gray-50'}`}>
             <Camera className="w-4 h-4" /><span>掃描簽到</span>
           </button>
         )}
@@ -326,15 +363,52 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
         <div className="max-w-2xl mx-auto">
           {!scannedUser ? (
             /* 掃描狀態 */
-            <div className="bg-white dark:bg-dark-card p-10 rounded-[3.5rem] border-2 dark:border-dark-border shadow-2xl text-center space-y-8 animate-in fade-in duration-300">
+            <div className="bg-white dark:bg-dark-card p-10 rounded-[3.5rem] border-2 dark:border-dark-border shadow-2xl text-center space-y-10 animate-in fade-in duration-300">
                 <div className="flex flex-col items-center">
-                   <div className="w-16 h-16 bg-brand-blue/10 text-brand-blue rounded-2xl flex items-center justify-center mb-4"><Zap className="w-8 h-8 animate-pulse" /></div>
+                   <div className="w-20 h-20 bg-brand-blue/10 text-brand-blue rounded-3xl flex items-center justify-center mb-5 shadow-inner">
+                      <Camera className="w-10 h-10" />
+                   </div>
                    <h2 className="text-2xl font-black text-gray-900 dark:text-gray-100 tracking-tight uppercase">Terminal Scanner</h2>
-                   <p className="text-[10px] font-black text-gray-400 uppercase tracking-[0.3em] mt-2">請導師出示手機簽到碼</p>
+                   <p className="text-[10px] font-black text-gray-400 uppercase tracking-[0.3em] mt-3">請開啟相機以識別導師簽到碼</p>
                 </div>
-                <div className="mx-auto max-w-sm rounded-[2.5rem] overflow-hidden border-8 border-gray-50 dark:border-dark-bg relative shadow-inner scanner-container">
-                  <div className="scanner-line"></div>
-                  <div id="reader" className="w-full"></div>
+                
+                <div className="mx-auto max-w-sm rounded-[2.5rem] overflow-hidden border-8 border-gray-50 dark:border-dark-bg relative shadow-inner scanner-container min-h-[300px] flex flex-col items-center justify-center bg-gray-50 dark:bg-dark-bg/50">
+                  {isScannerActive ? (
+                    <>
+                      <div className="scanner-line"></div>
+                      <div id="reader" className="w-full"></div>
+                      <button 
+                        onClick={stopScanner}
+                        className="absolute bottom-4 left-1/2 -translate-x-1/2 z-20 px-4 py-2 bg-gray-900/60 backdrop-blur-md text-white rounded-xl text-[10px] font-black uppercase tracking-widest flex items-center space-x-2 hover:bg-brand-pink transition-all"
+                      >
+                        <VideoOff className="w-3 h-3" />
+                        <span>停止相機</span>
+                      </button>
+                    </>
+                  ) : (
+                    <div className="space-y-6 flex flex-col items-center animate-in zoom-in duration-500">
+                      <div className="relative">
+                        <div className="radar-wave"></div>
+                        <button 
+                          onClick={startScanner}
+                          className="relative z-10 w-24 h-24 bg-brand-blue text-white rounded-full flex items-center justify-center shadow-2xl hover:scale-110 active:scale-95 transition-all"
+                        >
+                          <Zap className="w-10 h-10" />
+                        </button>
+                      </div>
+                      <button 
+                        onClick={startScanner}
+                        className="px-8 py-4 bg-brand-blue text-white rounded-[1.5rem] font-black text-sm uppercase tracking-widest shadow-xl hover:bg-brand-blue/90 transition-all active:scale-95"
+                      >
+                        點擊開啟相機 (Request Camera)
+                      </button>
+                    </div>
+                  )}
+                </div>
+                
+                <div className="pt-2 px-6 flex items-start space-x-3 text-left">
+                  <ShieldCheck className="w-5 h-5 text-brand-teal shrink-0 mt-0.5" />
+                  <p className="text-[10px] font-bold text-gray-400 leading-relaxed uppercase">安全提示：本系統不會儲存或上傳任何影像，僅用於即時 QR Code 算力識別。相機將在識別成功後自動關閉。</p>
                 </div>
             </div>
           ) : (
@@ -358,14 +432,13 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
                 </div>
 
                 {scannedUser.currentStatus === 'IN' ? (
-                  /* 簽退模式：顯示午餐扣除 + 單一確認按鈕 (移除工作目的選擇) */
+                  /* 簽退模式：顯示午餐扣除 + 單一確認按鈕 */
                   <div className="space-y-8 animate-in slide-in-from-bottom-4">
                     <div className="bg-brand-yellow/5 p-8 rounded-[2.5rem] border-2 border-brand-yellow/20 space-y-6">
                       <p className="text-xs font-black text-gray-500 uppercase tracking-widest flex items-center justify-center">
                         <Coffee className="w-5 h-5 mr-2 text-brand-yellow" /> 午餐時間扣除 (選填)
                       </p>
                       
-                      {/* 快速選擇按鈕 */}
                       <div className="grid grid-cols-3 gap-3">
                         {[
                           { label: '無扣除', val: 0 },
@@ -382,7 +455,6 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
                         ))}
                       </div>
 
-                      {/* 自定義輸入 */}
                       <div className="pt-4 border-t border-brand-yellow/10">
                         <div className="flex items-center justify-between bg-white dark:bg-dark-bg p-3 rounded-2xl border-2 border-dashed border-brand-yellow/30">
                            <div className="flex items-center space-x-3 ml-2">
@@ -427,7 +499,7 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
                   </div>
                 )}
 
-                <button onClick={resetScanner} className="px-8 py-3.5 bg-gray-900 dark:bg-gray-100 dark:text-gray-900 text-white rounded-xl font-black text-[10px] uppercase tracking-widest hover:bg-red-500 hover:text-white transition-all shadow-lg active:scale-95 flex items-center mx-auto"><X className="w-3.5 h-3.5 mr-2" /> 取消操作</button>
+                <button onClick={resetUI} className="px-8 py-3.5 bg-gray-900 dark:bg-gray-100 dark:text-gray-900 text-white rounded-xl font-black text-[10px] uppercase tracking-widest hover:bg-red-500 hover:text-white transition-all shadow-lg active:scale-95 flex items-center mx-auto"><X className="w-3.5 h-3.5 mr-2" /> 取消操作</button>
             </div>
           )}
         </div>
