@@ -1,4 +1,3 @@
-
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { 
   Camera, 
@@ -77,7 +76,11 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
   const isAdmin = user.role === UserRole.ADMIN;
   const isManagement = isMaster || isAdmin;
 
-  const [activeTab, setActiveTab] = useState<'scanner' | 'qr' | 'history'>(isTerminal ? 'scanner' : 'qr');
+  // 修改：進入後自動進入掃描簽到 (針對 Terminal 或 管理層)
+  const [activeTab, setActiveTab] = useState<'scanner' | 'qr' | 'history'>(
+    (isTerminal || isManagement) ? 'scanner' : 'qr'
+  );
+  
   const [viewMode, setViewMode] = useState<'daily' | 'monthly'>(isTerminal ? 'daily' : 'monthly');
   const [selectedTutorId, setSelectedTutorId] = useState<string | 'all'>('all');
   const [logs, setLogs] = useState<AttendanceLog[]>([]);
@@ -108,8 +111,7 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
     }
     
     if (isMaster) {
-      // Master 可以在對帳中心看到所有分校數據，或者針對當前 viewingBranchId
-      // 這裡維持原邏輯，或是如果需要看全港數據則不加過濾
+      // Master 可以看到數據
     } else if (isAdmin || isTerminal) { 
       query = query.eq('branch_id', branch.id); 
     } else { 
@@ -225,7 +227,6 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
     finally { setIsProcessing(false); }
   };
 
-  // Master 刪除紀錄
   const handleDeleteLog = (logId: string, username: string) => {
     if (!isMaster) return;
     showModal({
@@ -242,7 +243,6 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
     });
   };
 
-  // Master 修改紀錄
   const handleEditLog = (log: AttendanceLog) => {
     if (!isMaster) return;
     showModal({
