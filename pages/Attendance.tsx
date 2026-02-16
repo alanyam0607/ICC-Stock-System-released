@@ -42,7 +42,6 @@ import {
   UtensilsCrossed,
   Ban,
   Hourglass,
-  // Add missing Wifi icon
   Wifi
 } from 'lucide-react';
 import { Html5QrcodeScanner } from 'html5-qrcode';
@@ -63,6 +62,8 @@ interface AttendanceLog {
 }
 
 interface WorkSession {
+  user_id: string;
+  username: string;
   in: AttendanceLog;
   out?: AttendanceLog;
   durationMinutes?: number;
@@ -86,6 +87,8 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
   const isMaster = user.role === UserRole.MASTER;
   const isAdmin = user.role === UserRole.ADMIN;
   const isManagement = isMaster || isAdmin;
+  // TERMINAL 現在也可以看到分校所有人的對帳表
+  const canSeeSummary = isManagement || isTerminal;
 
   const [activeTab, setActiveTab] = useState<'scanner' | 'qr' | 'history'>(
     (isTerminal || isManagement) ? 'scanner' : 'qr'
@@ -93,14 +96,12 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
   
   const [viewMode, setViewMode] = useState<'daily' | 'monthly'>(isTerminal ? 'daily' : 'monthly');
   const [selectedTutorId, setSelectedTutorId] = useState<string | 'all'>('all');
-  const [isLoading, setIsLoading] = useState(false);
   
   const [selectedDate, setSelectedDate] = useState(new Date().toISOString().split('T')[0]);
   const [selectedMonth, setSelectedMonth] = useState(new Date().toISOString().slice(0, 7));
 
   const [scannedUser, setScannedUser] = useState<{ userId: string, username: string, currentStatus: 'IN' | 'OUT', lastInTime?: string, lastPurpose?: string } | null>(null);
   
-  // 午餐扣除邏輯
   const [lunchMode, setLunchMode] = useState<'none' | '1h' | '2h' | 'custom'>('none');
   const [customLunchMins, setCustomLunchMins] = useState<number>(0);
 
@@ -116,14 +117,17 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
   const scannerRef = useRef<Html5QrcodeScanner | null>(null);
   const [currentTime, setCurrentTime] = useState(new Date());
 
-  // 過濾邏輯
+  // 動態更新當前時間，用於計算進行中的工時
+  useEffect(() => {
+    const timer = setInterval(() => setCurrentTime(new Date()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+
   const filteredLogs = useMemo(() => {
     return logs.filter(log => {
-      // 分校過濾
       const branchMatch = isMaster ? (log.branch_id === branch.id) : (isAdmin || isTerminal ? log.branch_id === branch.id : log.user_id === user.id);
       if (!branchMatch) return false;
 
-      // 日期過濾
       const logDate = log.timestamp.split('T')[0];
       if (viewMode === 'daily') {
         return logDate === selectedDate;
@@ -132,13 +136,6 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
       }
     }).sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime());
   }, [logs, selectedDate, selectedMonth, viewMode, branch.id, user.id, isMaster, isAdmin, isTerminal]);
-
-  useEffect(() => {
-    if (activeTab === 'qr' && isTutor) {
-      const timer = setInterval(() => setCurrentTime(new Date()), 1000);
-      return () => clearInterval(timer);
-    }
-  }, [activeTab, isTutor]);
 
   const startScanner = () => {
     setIsScannerActive(true);
@@ -189,7 +186,6 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
         return;
       }
       
-      // 獲取最新狀態
       const { data: lastLog } = await supabase.from('attendance_logs').select('type, timestamp, purpose').eq('user_id', data.userId).order('timestamp', { ascending: false }).limit(1);
       const status = (lastLog && lastLog[0]?.type === 'IN') ? 'IN' : 'OUT';
       
@@ -225,10 +221,14 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
         newLog.purpose = `簽退 (${scannedUser.lastPurpose || '未知'})`;
       }
       
-      const { error } = await supabase.from('attendance_logs').insert([newLog]);
+      const { error, data } = await supabase.from('attendance_logs').insert([newLog]).select();
       if (error) handleSupabaseError(error, notify);
       else {
-        notify(`${scannedUser.username} ${nextType === 'IN' ? '簽到' : '簽退'}成功 (Realtime 已同步)`, "success");
+        // 即時更新本地狀態
+        if (data && data[0]) {
+          setLogs(prev => [data[0], ...prev]);
+        }
+        notify(`${scannedUser.username} ${nextType === 'IN' ? '簽到' : '簽退'}成功`, "success");
         resetUI();
       }
     } catch (err) { notify("操作失敗", "error"); } 
@@ -251,6 +251,8 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
           .in('id', idsToDelete);
           
         if (!handleSupabaseError(error, notify)) {
+          // 關鍵修復：手動過濾掉已刪除的紀錄，不需要重整
+          setLogs(prev => prev.filter(l => !idsToDelete.includes(l.id)));
           notify(`紀錄已刪除`, "success");
           return true;
         }
@@ -288,7 +290,9 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
           .eq('id', log.id);
 
         if (!handleSupabaseError(error, notify)) {
-          notify("考勤數據已成功同步雲端", "success");
+          // 關鍵修復：手動更新本地狀態，不需要重整
+          setLogs(prev => prev.map(l => l.id === log.id ? { ...l, ...updatedData } : l));
+          notify("考勤數據已更新", "success");
           return true;
         }
         return false;
@@ -303,36 +307,84 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
     setIsScannerActive(false);
   };
 
-  const tutorSessionsMap = useMemo(() => {
-    const map: Record<string, { username: string, sessions: WorkSession[] }> = {};
-    const sortedLogs = [...filteredLogs].sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime());
-    sortedLogs.forEach(log => {
-      if (!map[log.user_id]) map[log.user_id] = { username: log.username, sessions: [] };
-      const tutorData = map[log.user_id];
-      const lastSession = tutorData.sessions[tutorData.sessions.length - 1];
-      if (log.type === 'IN') {
-        tutorData.sessions.push({ in: log, isComplete: false, lunchMinutes: 0 });
-      } else {
-        if (lastSession && !lastSession.isComplete) {
-          lastSession.out = log; lastSession.isComplete = true; lastSession.lunchMinutes = log.lunch_minutes || 0;
-          const start = new Date(lastSession.in.timestamp); const end = new Date(log.timestamp);
-          const totalMins = Math.floor((end.getTime() - start.getTime()) / 60000);
-          lastSession.durationMinutes = Math.max(0, totalMins - lastSession.lunchMinutes);
+  // 通用時段分組邏輯
+  const allSessions = useMemo(() => {
+    const sessions: WorkSession[] = [];
+    const userMap: Record<string, AttendanceLog[]> = {};
+
+    // 按用戶分組 logs
+    filteredLogs.forEach(log => {
+      if (!userMap[log.user_id]) userMap[log.user_id] = [];
+      userMap[log.user_id].push(log);
+    });
+
+    Object.values(userMap).forEach(userLogs => {
+      const sorted = [...userLogs].sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime());
+      
+      for (let i = 0; i < sorted.length; i++) {
+        const log = sorted[i];
+        if (log.type === 'IN') {
+          const nextLog = sorted[i + 1];
+          if (nextLog && nextLog.type === 'OUT') {
+            const start = new Date(log.timestamp);
+            const end = new Date(nextLog.timestamp);
+            const lunch = nextLog.lunch_minutes || 0;
+            const dur = Math.max(0, Math.floor((end.getTime() - start.getTime()) / 60000) - lunch);
+            
+            sessions.push({
+              user_id: log.user_id,
+              username: log.username,
+              in: log,
+              out: nextLog,
+              isComplete: true,
+              durationMinutes: dur,
+              lunchMinutes: lunch
+            });
+            i++; // 跳過已配對的 OUT
+          } else {
+            // 孤立的 IN (未簽退)
+            sessions.push({
+              user_id: log.user_id,
+              username: log.username,
+              in: log,
+              isComplete: false,
+              lunchMinutes: 0
+            });
+          }
         } else {
-          tutorData.sessions.push({ in: log, isComplete: false, lunchMinutes: 0 }); 
+          // 孤立的 OUT (簽退但沒簽到)
+          sessions.push({
+            user_id: log.user_id,
+            username: log.username,
+            out: log,
+            in: log, // 佔位以防崩潰
+            isComplete: false,
+            lunchMinutes: log.lunch_minutes || 0
+          });
         }
       }
     });
-    return map;
+
+    return sessions.sort((a, b) => new Date(b.in.timestamp).getTime() - new Date(a.in.timestamp).getTime());
   }, [filteredLogs]);
 
+  // 導師月對帳表統計
   const tutorList = useMemo(() => {
-    const entries = Object.entries(tutorSessionsMap) as [string, { username: string, sessions: WorkSession[] }][];
-    return entries.map(([id, data]) => ({
-      id, username: data.username, totalMinutes: data.sessions.reduce((sum, s) => sum + (s.durationMinutes || 0), 0),
-      sessionCount: data.sessions.length, incompleteCount: data.sessions.filter(s => !s.isComplete).length
-    })).sort((a, b) => b.totalMinutes - a.totalMinutes);
-  }, [tutorSessionsMap]);
+    const map: Record<string, any> = {};
+    allSessions.forEach(s => {
+      if (!map[s.user_id]) {
+        map[s.user_id] = { id: s.user_id, username: s.username, totalMinutes: 0, sessionCount: 0, incompleteCount: 0 };
+      }
+      const tutor = map[s.user_id];
+      tutor.sessionCount++;
+      if (s.isComplete) {
+        tutor.totalMinutes += (s.durationMinutes || 0);
+      } else {
+        tutor.incompleteCount++;
+      }
+    });
+    return Object.values(map).sort((a, b) => b.totalMinutes - a.totalMinutes);
+  }, [allSessions]);
 
   const dynamicQrValue = useMemo(() => JSON.stringify({ userId: user.id, username: user.username, timestamp: currentTime.getTime() }), [currentTime, user.id, user.username]);
 
@@ -341,27 +393,46 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
     return h > 0 ? `${h}h ${m}m` : `${m}m`;
   };
 
+  // 計算動態工時（針對未簽退時段）
+  const calculateLiveDuration = (startTime: string) => {
+    const start = new Date(startTime).getTime();
+    const now = currentTime.getTime();
+    const diffMins = Math.floor((now - start) / 60000);
+    return Math.max(0, diffMins);
+  };
+
   const handleExportCSV = () => {
     let headers: string[] = []; let rows: string[][] = []; let filename = `Attendance_${new Date().getTime()}.csv`;
     if (viewMode === 'daily') {
       filename = `Daily_Attendance_${selectedDate}.csv`;
-      headers = ["時間", "導師姓名", "類型", "目的", "午餐扣除(分)", "分校"];
-      rows = filteredLogs.map(log => [new Date(log.timestamp).toLocaleTimeString('zh-HK', { hour12: false }), log.username, log.type === 'IN' ? '簽到' : '簽退', log.purpose, (log.lunch_minutes || 0).toString(), branches.find(b => b.id === log.branch_id)?.name || log.branch_id]);
-    } else if (selectedTutorId === 'all' && isManagement) {
+      headers = ["導師姓名", "工作目的", "簽到時間", "簽退時間", "狀態", "工作時長", "分校"];
+      rows = allSessions.map(s => [
+        s.username,
+        s.in.purpose || "",
+        new Date(s.in.timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' }),
+        s.out ? new Date(s.out.timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' }) : "未簽退",
+        s.isComplete ? "已完成" : "工作中",
+        s.isComplete ? formatDuration(s.durationMinutes || 0) : formatDuration(calculateLiveDuration(s.in.timestamp)),
+        branches.find(b => b.id === s.in.branch_id)?.name || ""
+      ]);
+    } else if (selectedTutorId === 'all' && canSeeSummary) {
       filename = `Monthly_Summary_${selectedMonth}.csv`;
       headers = ["導師姓名", "總對數", "異常次數", "本月淨工時"];
       rows = tutorList.map(t => [t.username, t.sessionCount.toString(), t.incompleteCount.toString(), formatDuration(t.totalMinutes)]);
     } else {
-      const targetId = isTutor ? user.id : selectedTutorId; const targetData = tutorSessionsMap[targetId];
-      if (!targetData) return notify("無可匯出數據", "error");
-      filename = `Attendance_Detail_${targetData.username}_${selectedMonth}.csv`;
+      const targetId = isTutor ? user.id : selectedTutorId;
+      const tutorSessions = allSessions.filter(s => s.user_id === targetId);
+      const targetUser = tutorList.find(t => t.id === targetId);
+      if (!targetUser) return notify("無可匯出數據", "error");
+      
+      filename = `Attendance_Detail_${targetUser.username}_${selectedMonth}.csv`;
       headers = ["導師姓名", "日期", "目的", "簽到時間", "簽退時間", "午餐扣除", "淨工時", "分校"];
-      rows = targetData.sessions.map(s => [
-        targetData.username,
+      rows = tutorSessions.map(s => [
+        s.username,
         new Date(s.in.timestamp).toLocaleDateString('zh-HK'), 
         s.in.purpose, 
         new Date(s.in.timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' }), 
-        s.out ? new Date(s.out.timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' }) : "遺失簽退", 
+        s.out ? new Date(s.out.timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' }) : "未離開", 
         s.lunchMinutes > 0 ? `${s.lunchMinutes}m` : "無", 
         s.isComplete ? formatDuration(s.durationMinutes || 0) : "異常", 
         branches.find(b => b.id === s.in.branch_id)?.name || ""
@@ -399,49 +470,6 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
         #reader { border: none !important; }
         #reader video { border-radius: 2rem !important; }
         .no-scrollbar::-webkit-scrollbar { display: none; }
-        
-        input[type="datetime-local"] {
-          appearance: none !important;
-          -webkit-appearance: none !important;
-          min-height: 4rem !important;
-          color: #1e293b !important;
-          font-family: 'Inter', sans-serif !important;
-          font-weight: 900 !important;
-          font-size: 1.1rem !important;
-          padding: 0 1.5rem !important;
-          background: #ffffff !important;
-          border-radius: 1.5rem !important;
-          border: 3px solid #e2e8f0 !important;
-          transition: all 0.4s cubic-bezier(0.34, 1.56, 0.64, 1) !important;
-          width: 100% !important;
-          box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.05) !important;
-          cursor: pointer !important;
-        }
-        .dark input[type="datetime-local"] {
-          background: #0f172a !important;
-          color: #f1f5f9 !important;
-          border-color: #334155 !important;
-          box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.3) !important;
-        }
-        input[type="datetime-local"]:focus {
-          border-color: #01abd5 !important;
-          background: #ffffff !important;
-          box-shadow: 0 0 0 8px rgba(1, 171, 213, 0.1), 0 20px 25px -5px rgba(0, 0, 0, 0.1) !important;
-          outline: none !important;
-          transform: translateY(-4px) !important;
-        }
-        .dark input[type="datetime-local"]:focus {
-          background: #1e293b !important;
-        }
-        input[type="datetime-local"]::-webkit-calendar-picker-indicator {
-          cursor: pointer !important;
-          filter: invert(48%) sepia(13%) saturate(3207%) hue-rotate(160deg) brightness(95%) contrast(80%) !important;
-          padding: 10px !important;
-          transition: transform 0.3s ease !important;
-        }
-        input[type="datetime-local"]:hover::-webkit-calendar-picker-indicator {
-          transform: scale(1.3) !important;
-        }
       `}</style>
 
       <div className="flex bg-white dark:bg-dark-card rounded-[2rem] border-2 dark:border-dark-border shadow-xl p-1.5 transition-all max-w-2xl mx-auto">
@@ -612,7 +640,7 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
           </div>
 
           <div className="bg-white dark:bg-dark-card rounded-[3rem] border-2 dark:border-dark-border shadow-2xl overflow-hidden animate-in slide-in-from-bottom-6">
-            {viewMode === 'monthly' && isManagement && selectedTutorId === 'all' ? (
+            {viewMode === 'monthly' && canSeeSummary && selectedTutorId === 'all' ? (
               <div className="overflow-x-auto">
                 <table className="w-full text-left">
                   <thead className="bg-gray-50/50 dark:bg-dark-bg/40 text-[10px] font-black text-gray-400 uppercase tracking-widest border-b-2 dark:border-dark-border">
@@ -643,7 +671,7 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
                             className="px-4 py-2 bg-brand-blue/10 text-brand-blue rounded-xl text-[10px] font-black uppercase hover:bg-brand-blue hover:text-white transition-all flex items-center gap-2 ml-auto"
                           >
                             <Edit3 className="w-3.5 h-3.5" />
-                            <span>進入管理</span>
+                            <span>查看明細</span>
                           </button>
                         </td>
                       </tr>
@@ -655,9 +683,9 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
               <div className="flex flex-col">
                 <div className="p-8 border-b-2 dark:border-dark-border bg-gray-50/30 flex items-center justify-between">
                    <div className="flex items-center space-x-4">
-                      <button onClick={() => setSelectedTutorId('all')} className="p-2 hover:bg-gray-100 dark:hover:bg-dark-bg rounded-full transition-colors text-gray-400"><ChevronLeft className="w-6 h-6" /></button>
+                      {canSeeSummary && <button onClick={() => setSelectedTutorId('all')} className="p-2 hover:bg-gray-100 dark:hover:bg-dark-bg rounded-full transition-colors text-gray-400"><ChevronLeft className="w-6 h-6" /></button>}
                       <div>
-                        <h3 className="text-xl font-black text-gray-900 dark:text-white">時段明細：{isTutor ? user.username : tutorSessionsMap[selectedTutorId]?.username}</h3>
+                        <h3 className="text-xl font-black text-gray-900 dark:text-white">時段明細：{isTutor ? user.username : tutorList.find(t => t.id === selectedTutorId)?.username}</h3>
                         <p className="text-[10px] font-black text-gray-400 uppercase mt-1">{selectedMonth} 考勤統計</p>
                       </div>
                    </div>
@@ -675,7 +703,7 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
                       </tr>
                     </thead>
                     <tbody className="divide-y-2 divide-gray-100 dark:divide-dark-border">
-                      {(tutorSessionsMap[isTutor ? user.id : selectedTutorId]?.sessions || []).map((session, idx) => (
+                      {allSessions.filter(s => s.user_id === (isTutor ? user.id : selectedTutorId)).map((session, idx) => (
                         <tr key={idx} className="hover:bg-gray-50/30 transition-colors animate-in fade-in duration-500">
                           <td className="px-10 py-5 font-black text-gray-900 dark:text-white">{new Date(session.in.timestamp).toLocaleDateString('zh-HK')}</td>
                           <td className="px-10 py-5"><span className="px-3 py-1 bg-gray-100 dark:bg-dark-bg border rounded-lg text-[10px] font-black uppercase text-gray-400">{session.in.purpose}</span></td>
@@ -703,33 +731,54 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
                   <thead className="bg-gray-50/50 dark:bg-dark-bg/40 text-[10px] font-black text-gray-400 uppercase tracking-widest border-b-2 dark:border-dark-border">
                     <tr>
                       <th className="px-10 py-5">導師</th>
-                      <th className="px-10 py-5">類型</th>
-                      <th className="px-10 py-5">目的與備註</th>
-                      <th className="px-10 py-5 text-center">時間</th>
-                      <th className="px-10 py-5 text-center">午餐 (分)</th>
-                      {isMaster && <th className="px-10 py-5 text-right">管理操作</th>}
+                      <th className="px-10 py-5">工作目的</th>
+                      <th className="px-10 py-5 text-center">簽到</th>
+                      <th className="px-10 py-5 text-center">簽退</th>
+                      <th className="px-10 py-5 text-center">當前工時</th>
+                      <th className="px-10 py-5 text-center">狀態</th>
+                      {isMaster && <th className="px-10 py-5 text-right">操作</th>}
                     </tr>
                   </thead>
                   <tbody className="divide-y-2 divide-gray-100 dark:divide-dark-border">
-                    {filteredLogs.length > 0 ? filteredLogs.map(log => (
-                      <tr key={log.id} className="hover:bg-gray-50/50 transition-colors group animate-in slide-in-from-left-2 duration-300">
-                        <td className="px-10 py-5"><span className="font-black text-gray-900 dark:text-white leading-tight">{log.username}</span></td>
-                        <td className="px-10 py-5"><div className={`px-2 py-0.5 rounded-lg text-[8px] font-black uppercase border inline-block ${log.type === 'IN' ? 'bg-brand-teal/10 text-brand-teal' : 'bg-brand-pink/10 text-brand-pink'}`}>{log.type === 'IN' ? '簽到' : '簽退'}</div></td>
-                        <td className="px-10 py-5 font-bold text-gray-400 text-xs truncate max-w-[200px]">{log.purpose}</td>
-                        <td className="px-10 py-5 text-center font-black text-gray-800 dark:text-gray-200 tabular-nums">{new Date(log.timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' })}</td>
-                        <td className="px-10 py-5 text-center font-bold text-gray-300">{log.lunch_minutes || 0}</td>
-                        {isMaster && (
-                          <td className="px-10 py-5 text-right">
-                             <div className="flex items-center justify-end space-x-2">
-                               <button onClick={() => handleEditLog(log)} className="p-2 text-gray-300 hover:text-brand-blue" title="編輯時間/內容"><CalendarClock className="w-4 h-4" /></button>
-                               <button onClick={() => handleDeleteLog(log)} className="p-2 text-gray-300 hover:text-red-500"><Trash2 className="w-4 h-4" /></button>
-                             </div>
+                    {allSessions.length > 0 ? allSessions.map((session, idx) => {
+                      const liveDur = session.isComplete ? (session.durationMinutes || 0) : calculateLiveDuration(session.in.timestamp);
+                      return (
+                        <tr key={idx} className="hover:bg-gray-50/50 transition-colors group animate-in slide-in-from-left-2 duration-300">
+                          <td className="px-10 py-5"><span className="font-black text-gray-900 dark:text-white leading-tight">{session.username}</span></td>
+                          <td className="px-10 py-5"><span className="px-2 py-0.5 rounded-lg text-[10px] font-black uppercase bg-gray-100 dark:bg-dark-bg text-gray-400 border dark:border-dark-border">{session.in.purpose}</span></td>
+                          <td className="px-10 py-5 text-center font-black text-brand-blue tabular-nums">{new Date(session.in.timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' })}</td>
+                          <td className="px-10 py-5 text-center font-black text-brand-pink tabular-nums">
+                            {session.out ? new Date(session.out.timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' }) : (
+                              <span className="flex items-center justify-center space-x-1 text-gray-300 animate-pulse italic">
+                                <LogOut className="w-3 h-3" />
+                                <span>未離開</span>
+                              </span>
+                            )}
                           </td>
-                        )}
-                      </tr>
-                    )) : (
+                          <td className="px-10 py-5 text-center">
+                            <span className={`text-sm font-black tabular-nums ${!session.isComplete ? 'text-brand-teal' : 'text-gray-400'}`}>
+                              {formatDuration(liveDur)}
+                            </span>
+                          </td>
+                          <td className="px-10 py-5 text-center">
+                            <div className={`px-2 py-0.5 rounded-lg text-[8px] font-black uppercase border inline-block ${session.isComplete ? 'bg-gray-100 text-gray-400' : 'bg-brand-teal/10 text-brand-teal border-brand-teal/20 animate-pulse'}`}>
+                              {session.isComplete ? '已結算' : '工作中'}
+                            </div>
+                          </td>
+                          {isMaster && (
+                            <td className="px-10 py-5 text-right">
+                               <div className="flex items-center justify-end space-x-1">
+                                 <button onClick={() => handleEditLog(session.in)} className="p-2 text-gray-300 hover:text-brand-blue" title="編輯簽到"><CalendarClock className="w-4 h-4" /></button>
+                                 {session.out && <button onClick={() => handleEditLog(session.out)} className="p-2 text-gray-300 hover:text-brand-pink" title="編輯簽退"><CalendarClock className="w-4 h-4" /></button>}
+                                 <button onClick={() => handleDeleteLog(session.in, session.out)} className="p-2 text-gray-300 hover:text-red-500" title="刪除整段"><Trash2 className="w-4 h-4" /></button>
+                               </div>
+                            </td>
+                          )}
+                        </tr>
+                      );
+                    }) : (
                       <tr>
-                        <td colSpan={isMaster ? 6 : 5} className="py-24 text-center text-gray-300 italic font-black uppercase">本日目前尚無數據</td>
+                        <td colSpan={isMaster ? 7 : 6} className="py-24 text-center text-gray-300 italic font-black uppercase">本日目前尚無數據</td>
                       </tr>
                     )}
                   </tbody>

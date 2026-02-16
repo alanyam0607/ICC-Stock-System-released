@@ -258,7 +258,6 @@ const App: React.FC = () => {
   useEffect(() => {
     if (currentUser?.role === UserRole.TERMINAL) {
       requestWakeLock();
-      // 如果用戶切換分頁回來到這，重新獲取鎖定
       const handleVisibilityChange = () => {
         if (wakeLockRef.current !== null && document.visibilityState === 'visible') {
           requestWakeLock();
@@ -420,7 +419,6 @@ const App: React.FC = () => {
       .on('postgres_changes', { event: '*', schema: 'public', table: 'stocks' }, (payload) => {
         const newData = payload.new || payload.old;
         if (!newData) return;
-
         const mapped: Stock = {
           branchId: newData.branch_id,
           itemId: newData.item_id,
@@ -428,7 +426,6 @@ const App: React.FC = () => {
           minThreshold: Number(newData.min_threshold),
           isThresholdEnabled: newData.is_threshold_enabled
         };
-
         setStocks(prev => {
           const next = [...prev];
           const idx = next.findIndex(s => String(s.branchId).trim() === String(mapped.branchId).trim() && String(s.itemId).trim() === String(mapped.itemId).trim());
@@ -442,10 +439,14 @@ const App: React.FC = () => {
       .on('postgres_changes', { event: '*', schema: 'public', table: 'applications' }, (payload) => {
         const mapped = mapApplication(payload.new || payload.old);
         if (payload.eventType === 'INSERT') {
-          if (mapped.type === 'Material') setApplications(prev => [mapped, ...prev]);
-          else if (mapped.type === 'TQUK') setTqukApps(prev => [mapped, ...prev]);
-          else if (mapped.type === 'Part') setPartsApps(prev => [mapped, ...prev]);
-          else setCertAccountApps(prev => [mapped, ...prev]);
+          const checkAndInsert = (prev: ApplicationRequest[]) => {
+            if (prev.some(a => a.id === mapped.id)) return prev;
+            return [mapped, ...prev];
+          };
+          if (mapped.type === 'Material') setApplications(checkAndInsert);
+          else if (mapped.type === 'TQUK') setTqukApps(checkAndInsert);
+          else if (mapped.type === 'Part') setPartsApps(checkAndInsert);
+          else setCertAccountApps(checkAndInsert);
         }
         if (payload.eventType === 'UPDATE') {
           const updater = (prev: ApplicationRequest[]) => prev.map(a => a.id === mapped.id ? mapped : a);
@@ -480,7 +481,12 @@ const App: React.FC = () => {
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'attendance_logs' }, (payload) => {
         if (payload.eventType === 'INSERT') {
-          setAttendanceLogs(prev => [payload.new, ...prev]);
+          const mapped = payload.new;
+          setAttendanceLogs(prev => {
+            // 防重機制：如果 ID 已存在（可能是剛才 handleAttendance 手動加入的），則不重複加入
+            if (prev.some(l => l.id === mapped.id)) return prev;
+            return [mapped, ...prev];
+          });
         }
         if (payload.eventType === 'UPDATE') {
           setAttendanceLogs(prev => prev.map(l => l.id === payload.new.id ? payload.new : l));
@@ -744,7 +750,6 @@ const App: React.FC = () => {
               <p className="text-[10px] font-bold text-gray-400 uppercase tracking-tight">{branches.find(b => b.id === currentUser.branchId)?.name}</p>
             </div>
           </div>
-          {/* 對於 Terminal，將退出按鈕變小或變為紅色以免誤觸，但依然保留以應對維護需求 */}
           <button onClick={handleLogout} className={`w-full flex items-center justify-center space-x-2 py-3 font-black text-xs uppercase tracking-widest rounded-xl transition-all ${isTerminalMode ? 'text-gray-300 hover:text-red-500' : 'text-red-500 hover:bg-red-900/10'}`}>
             <LogOut className="w-4 h-4" /><span>{isTerminalMode ? '退出終端' : '登出系統'}</span>
           </button>
