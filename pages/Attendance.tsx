@@ -1,3 +1,4 @@
+
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { 
   Camera, 
@@ -15,6 +16,7 @@ import {
   RefreshCw,
   MapPin,
   X,
+  XCircle,
   LogOut,
   Globe,
   Sparkles,
@@ -34,7 +36,12 @@ import {
   Edit3,
   VideoOff,
   Trash2,
-  Edit2
+  Edit2,
+  PenTool,
+  CalendarClock,
+  UtensilsCrossed,
+  Ban,
+  Hourglass
 } from 'lucide-react';
 import { Html5QrcodeScanner } from 'html5-qrcode';
 import { QRCodeSVG } from 'qrcode.react';
@@ -76,7 +83,6 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
   const isAdmin = user.role === UserRole.ADMIN;
   const isManagement = isMaster || isAdmin;
 
-  // 修改：進入後自動進入掃描簽到 (針對 Terminal 或 管理層)
   const [activeTab, setActiveTab] = useState<'scanner' | 'qr' | 'history'>(
     (isTerminal || isManagement) ? 'scanner' : 'qr'
   );
@@ -90,7 +96,18 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
   const [selectedMonth, setSelectedMonth] = useState(new Date().toISOString().slice(0, 7));
 
   const [scannedUser, setScannedUser] = useState<{ userId: string, username: string, currentStatus: 'IN' | 'OUT', lastInTime?: string, lastPurpose?: string } | null>(null);
-  const [lunchDeduction, setLunchDeduction] = useState<number>(0);
+  
+  // 午餐扣除邏輯
+  const [lunchMode, setLunchMode] = useState<'none' | '1h' | '2h' | 'custom'>('none');
+  const [customLunchMins, setCustomLunchMins] = useState<number>(0);
+
+  const lunchDeduction = useMemo(() => {
+    if (lunchMode === 'none') return 0;
+    if (lunchMode === '1h') return 60;
+    if (lunchMode === '2h') return 120;
+    return customLunchMins;
+  }, [lunchMode, customLunchMins]);
+
   const [isProcessing, setIsProcessing] = useState(false);
   const [isScannerActive, setIsScannerActive] = useState(false);
   const scannerRef = useRef<Html5QrcodeScanner | null>(null);
@@ -111,7 +128,7 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
     }
     
     if (isMaster) {
-      // Master 可以看到數據
+      query = query.eq('branch_id', branch.id);
     } else if (isAdmin || isTerminal) { 
       query = query.eq('branch_id', branch.id); 
     } else { 
@@ -192,7 +209,8 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
         lastInTime: status === 'IN' ? lastLog[0].timestamp : undefined,
         lastPurpose: status === 'IN' ? lastLog[0].purpose : undefined
       });
-      setLunchDeduction(0);
+      setLunchMode('none');
+      setCustomLunchMins(0);
       stopScanner();
     } catch (e) { notify("無效的簽到碼", "error"); }
   };
@@ -219,7 +237,7 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
       const { error } = await supabase.from('attendance_logs').insert([newLog]);
       if (error) handleSupabaseError(error, notify);
       else {
-        notify(`${scannedUser.username} ${nextType === 'IN' ? '簽到' : '簽退'}成功${lunchDeduction > 0 ? ` (已扣除 ${lunchDeduction}min 午膳)` : ''}`, "success");
+        notify(`${scannedUser.username} ${nextType === 'IN' ? '簽到' : '簽退'}成功`, "success");
         fetchLogs();
         resetUI();
       }
@@ -227,52 +245,85 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
     finally { setIsProcessing(false); }
   };
 
-  const handleDeleteLog = (logId: string, username: string) => {
+  const handleDeleteLog = (log: AttendanceLog, companionLog?: AttendanceLog) => {
     if (!isMaster) return;
+    const idsToDelete = [log.id];
+    if (companionLog) idsToDelete.push(companionLog.id);
+
     showModal({
-      title: "刪除考勤紀錄",
-      message: `確定要永久刪除「${username}」的這筆考勤紀錄嗎？這可能會影響工時計算。`,
+      title: companionLog ? `確認刪除完整時段` : `確認刪除紀錄`,
+      message: `確定要刪除「${log.username}」的這筆資料嗎？`,
       confirmLabel: "確認刪除",
       onConfirm: async () => {
-        const { error } = await supabase.from('attendance_logs').delete().eq('id', logId);
+        const { data, error } = await supabase
+          .from('attendance_logs')
+          .delete()
+          .in('id', idsToDelete)
+          .select();
+          
         if (!handleSupabaseError(error, notify)) {
-          notify("紀錄已成功刪除", "success");
-          fetchLogs();
+          if (data && data.length > 0) {
+            setLogs(prev => prev.filter(l => !idsToDelete.includes(l.id)));
+            notify(`紀錄已刪除`, "success");
+            return true;
+          } else {
+            notify("刪除失敗：雲端紀錄已不存在。", "error");
+            return false;
+          }
         }
+        return false;
       }
     });
   };
 
   const handleEditLog = (log: AttendanceLog) => {
     if (!isMaster) return;
+    
+    const localTime = new Date(log.timestamp);
+    const tzOffset = localTime.getTimezoneOffset() * 60000; 
+    const formattedDate = new Date(localTime.getTime() - tzOffset).toISOString().slice(0, 16);
+
     showModal({
-      title: "修改考勤資料",
-      message: `正在編輯「${log.username}」於 ${new Date(log.timestamp).toLocaleTimeString()} 的紀錄：`,
+      title: "修改考勤紀錄 (MASTER)",
+      message: `正在編輯「${log.username}」的考勤細節。`,
       fields: [
-        { id: 'purpose', label: '工作目的 / 備註', type: 'text', defaultValue: log.purpose },
-        { id: 'type', label: '紀錄類型', type: 'select', options: [{value:'IN', label:'簽到 (IN)'}, {value:'OUT', label:'簽退 (OUT)'}], defaultValue: log.type },
+        { id: 'timestamp', label: '簽到/簽退日期時間', type: 'datetime-local', defaultValue: formattedDate },
+        { id: 'purpose', label: '備註內容', type: 'text', defaultValue: log.purpose },
         { id: 'lunch_minutes', label: '午餐扣除 (分鐘)', type: 'number', defaultValue: log.lunch_minutes?.toString() || '0' }
       ],
-      confirmLabel: "儲存變更",
+      confirmLabel: "保存修訂",
       onConfirm: async (vals: any) => {
-        const { purpose, type, lunch_minutes } = vals;
-        const { error } = await supabase.from('attendance_logs').update({
-          purpose: purpose || log.purpose,
-          type: type || log.type,
-          lunch_minutes: parseInt(lunch_minutes) || 0
-        }).eq('id', log.id);
+        const updatedData = {
+          timestamp: new Date(vals.timestamp).toISOString(),
+          purpose: vals.purpose || log.purpose,
+          lunch_minutes: parseInt(vals.lunch_minutes) || 0
+        };
+
+        const { data, error } = await supabase
+          .from('attendance_logs')
+          .update(updatedData)
+          .eq('id', log.id)
+          .select();
 
         if (!handleSupabaseError(error, notify)) {
-          notify("考勤紀錄已更新", "success");
-          fetchLogs();
+          if (data && data.length > 0) {
+            setLogs(prev => prev.map(l => l.id === log.id ? { ...l, ...updatedData } : l));
+            notify("考勤數據已成功同步雲端", "success");
+            return true;
+          } else {
+            notify("更新失敗。", "error");
+            return false;
+          }
         }
+        return false;
       }
     });
   };
 
   const resetUI = () => {
     setScannedUser(null);
-    setLunchDeduction(0);
+    setLunchMode('none');
+    setCustomLunchMins(0);
     setIsScannerActive(false);
   };
 
@@ -372,26 +423,50 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
         #reader { border: none !important; }
         #reader video { border-radius: 2rem !important; }
         .no-scrollbar::-webkit-scrollbar { display: none; }
-        .scanner-container { position: relative; overflow: hidden; }
-        .scanner-line {
-          position: absolute;
-          top: 0; left: 0; right: 0; height: 2px;
-          background: linear-gradient(to right, transparent, #ee88a2, transparent);
-          box-shadow: 0 0 15px #ee88a2;
-          z-index: 10;
-          animation: scan-move 3s infinite linear;
+        
+        /* 極致強化：時間日期選擇器 CSS */
+        input[type="datetime-local"] {
+          appearance: none !important;
+          -webkit-appearance: none !important;
+          min-height: 4rem !important;
+          color: #1e293b !important;
+          font-family: 'Inter', sans-serif !important;
+          font-weight: 900 !important;
+          font-size: 1.1rem !important;
+          padding: 0 1.5rem !important;
+          background: #ffffff !important;
+          border-radius: 1.5rem !important;
+          border: 3px solid #e2e8f0 !important;
+          transition: all 0.4s cubic-bezier(0.34, 1.56, 0.64, 1) !important;
+          width: 100% !important;
+          box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.05) !important;
+          cursor: pointer !important;
         }
-        @keyframes scan-move { 0% { top: 10%; } 100% { top: 90%; } }
-        .radar-wave {
-          position: absolute;
-          width: 100%;
-          height: 100%;
-          border-radius: inherit;
-          background: #01abd5;
-          opacity: 0.4;
-          animation: radar 2s infinite ease-out;
+        .dark input[type="datetime-local"] {
+          background: #0f172a !important;
+          color: #f1f5f9 !important;
+          border-color: #334155 !important;
+          box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.3) !important;
         }
-        @keyframes radar { 0% { transform: scale(1); opacity: 0.4; } 100% { transform: scale(1.8); opacity: 0; } }
+        input[type="datetime-local"]:focus {
+          border-color: #01abd5 !important;
+          background: #ffffff !important;
+          box-shadow: 0 0 0 8px rgba(1, 171, 213, 0.1), 0 20px 25px -5px rgba(0, 0, 0, 0.1) !important;
+          outline: none !important;
+          transform: translateY(-4px) !important;
+        }
+        .dark input[type="datetime-local"]:focus {
+          background: #1e293b !important;
+        }
+        input[type="datetime-local"]::-webkit-calendar-picker-indicator {
+          cursor: pointer !important;
+          filter: invert(48%) sepia(13%) saturate(3207%) hue-rotate(160deg) brightness(95%) contrast(80%) !important;
+          padding: 10px !important;
+          transition: transform 0.3s ease !important;
+        }
+        input[type="datetime-local"]:hover::-webkit-calendar-picker-indicator {
+          transform: scale(1.3) !important;
+        }
       `}</style>
 
       <div className="flex bg-white dark:bg-dark-card rounded-[2rem] border-2 dark:border-dark-border shadow-xl p-1.5 transition-all max-w-2xl mx-auto">
@@ -402,155 +477,128 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
         )}
         {isTutor && (
           <button onClick={() => setActiveTab('qr')} className={`flex-1 py-4 font-black text-xs flex items-center justify-center space-x-2 rounded-[1.2rem] transition-all ${activeTab === 'qr' ? 'bg-brand-pink text-white shadow-lg' : 'text-gray-400 hover:bg-gray-50'}`}>
-            <QrCode className="w-4 h-4" /><span>我的簽到碼</span>
+            <QrCode className="w-4 h-4" /><span>簽到碼</span>
           </button>
         )}
         <button onClick={() => { setActiveTab('history'); fetchLogs(); }} className={`flex-1 py-4 font-black text-xs flex items-center justify-center space-x-2 rounded-[1.2rem] transition-all ${activeTab === 'history' ? 'bg-brand-teal text-white shadow-lg' : 'text-gray-400 hover:bg-gray-50'}`}>
-          <History className="w-4 h-4" /><span>對帳中心</span>
+          <History className="w-4 h-4" /><span>對帳表</span>
         </button>
       </div>
 
       {activeTab === 'scanner' && (isTerminal || isManagement) && (
         <div className="max-w-2xl mx-auto">
           {!scannedUser ? (
-            /* 掃描狀態 */
             <div className="bg-white dark:bg-dark-card p-10 rounded-[3.5rem] border-2 dark:border-dark-border shadow-2xl text-center space-y-10 animate-in fade-in duration-300">
                 <div className="flex flex-col items-center">
                    <div className="w-20 h-20 bg-brand-blue/10 text-brand-blue rounded-3xl flex items-center justify-center mb-5 shadow-inner">
                       <Camera className="w-10 h-10" />
                    </div>
                    <h2 className="text-2xl font-black text-gray-900 dark:text-gray-100 tracking-tight uppercase">Terminal Scanner</h2>
-                   <p className="text-[10px] font-black text-gray-400 uppercase tracking-[0.3em] mt-3">請開啟相機以識別導師簽到碼</p>
                 </div>
                 
-                <div className="mx-auto max-w-sm rounded-[2.5rem] overflow-hidden border-8 border-gray-50 dark:border-dark-bg relative shadow-inner scanner-container min-h-[300px] flex flex-col items-center justify-center bg-gray-50 dark:bg-dark-bg/50">
+                <div className="mx-auto max-w-sm rounded-[2.5rem] overflow-hidden border-8 border-gray-50 dark:border-dark-bg relative shadow-inner min-h-[300px] flex flex-col items-center justify-center bg-gray-50 dark:bg-dark-bg/50">
                   {isScannerActive ? (
-                    <>
-                      <div className="scanner-line"></div>
-                      <div id="reader" className="w-full"></div>
-                      <button 
-                        onClick={stopScanner}
-                        className="absolute bottom-4 left-1/2 -translate-x-1/2 z-20 px-4 py-2 bg-gray-900/60 backdrop-blur-md text-white rounded-xl text-[10px] font-black uppercase tracking-widest flex items-center space-x-2 hover:bg-brand-pink transition-all"
-                      >
-                        <VideoOff className="w-3 h-3" />
-                        <span>停止相機</span>
-                      </button>
-                    </>
+                    <div id="reader" className="w-full"></div>
                   ) : (
-                    <div className="space-y-6 flex flex-col items-center animate-in zoom-in duration-500">
-                      <div className="relative">
-                        <div className="radar-wave"></div>
-                        <button 
-                          onClick={startScanner}
-                          className="relative z-10 w-24 h-24 bg-brand-blue text-white rounded-full flex items-center justify-center shadow-2xl hover:scale-110 active:scale-95 transition-all"
-                        >
-                          <Zap className="w-10 h-10" />
-                        </button>
-                      </div>
-                      <button 
-                        onClick={startScanner}
-                        className="px-8 py-4 bg-brand-blue text-white rounded-[1.5rem] font-black text-sm uppercase tracking-widest shadow-xl hover:bg-brand-blue/90 transition-all active:scale-95"
-                      >
-                        點擊開啟相機 (Request Camera)
-                      </button>
-                    </div>
+                    <button 
+                      onClick={startScanner}
+                      className="w-24 h-24 bg-brand-blue text-white rounded-full flex items-center justify-center shadow-2xl hover:scale-110 active:scale-95 transition-all"
+                    >
+                      <Zap className="w-10 h-10" />
+                    </button>
                   )}
                 </div>
-                
-                <div className="pt-2 px-6 flex items-start space-x-3 text-left">
-                  <ShieldCheck className="w-5 h-5 text-brand-teal shrink-0 mt-0.5" />
-                  <p className="text-[10px] font-bold text-gray-400 leading-relaxed uppercase">安全提示：本系統不會儲存或上傳任何影像，僅用於即時 QR Code 算力識別。相機將在識別成功後自動關閉。</p>
-                </div>
+                {isScannerActive && <button onClick={stopScanner} className="text-[10px] font-black text-gray-400 hover:text-red-500 uppercase tracking-widest">停止相機</button>}
             </div>
           ) : (
-            /* 操作狀態 */
             <div className="bg-white dark:bg-dark-card p-8 rounded-[3.5rem] border-2 dark:border-dark-border shadow-2xl space-y-8 animate-in zoom-in duration-500">
                 <div className="flex flex-col items-center text-center">
-                  <div className={`w-24 h-24 rounded-[2rem] flex items-center justify-center text-white shadow-2xl mb-5 transform ${scannedUser.currentStatus === 'IN' ? 'bg-brand-pink rotate-3' : 'bg-brand-teal -rotate-3'}`}>
+                  <div className={`w-24 h-24 rounded-[2rem] flex items-center justify-center text-white shadow-2xl mb-5 ${scannedUser.currentStatus === 'IN' ? 'bg-brand-pink' : 'bg-brand-teal'}`}>
                     {scannedUser.currentStatus === 'IN' ? <LogOut className="w-12 h-12" /> : <UserCheck className="w-12 h-12" />}
                   </div>
-                  <h3 className="text-3xl font-black text-gray-900 dark:text-white tracking-tight">導師：{scannedUser.username}</h3>
-                  <div className="mt-2 flex items-center space-x-2">
-                    <div className="px-4 py-1.5 bg-gray-100 dark:bg-dark-bg rounded-full text-[10px] font-black text-gray-400 uppercase tracking-widest border">
-                      {scannedUser.currentStatus === 'IN' ? '目前狀態：已在崗' : '目前狀態：已離崗'}
-                    </div>
-                    {scannedUser.lastInTime && (
-                      <div className="px-4 py-1.5 bg-brand-blue/10 text-brand-blue rounded-full text-[10px] font-black uppercase border border-brand-blue/20">
-                        簽到時間: {new Date(scannedUser.lastInTime).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' })}
-                      </div>
-                    )}
-                  </div>
+                  <h3 className="text-3xl font-black text-gray-900 dark:text-white tracking-tight">{scannedUser.username}</h3>
                 </div>
 
                 {scannedUser.currentStatus === 'IN' ? (
-                  /* 簽退模式：顯示午餐扣除 + 單一確認按鈕 */
-                  <div className="space-y-8 animate-in slide-in-from-bottom-4">
-                    <div className="bg-brand-yellow/5 p-8 rounded-[2.5rem] border-2 border-brand-yellow/20 space-y-6">
-                      <p className="text-xs font-black text-gray-500 uppercase tracking-widest flex items-center justify-center">
-                        <Coffee className="w-5 h-5 mr-2 text-brand-yellow" /> 午餐時間扣除 (選填)
-                      </p>
-                      
-                      <div className="grid grid-cols-3 gap-3">
-                        {[
-                          { label: '無扣除', val: 0 },
-                          { label: '1 小時', val: 60 },
-                          { label: '2 小時', val: 120 }
-                        ].map(deduct => (
-                          <button 
-                            key={deduct.val} 
-                            onClick={() => setLunchDeduction(deduct.val)}
-                            className={`py-4 rounded-2xl text-[10px] font-black uppercase transition-all border-2 ${lunchDeduction === deduct.val ? 'bg-brand-yellow border-brand-yellow text-gray-900 shadow-md scale-105' : 'bg-white dark:bg-dark-bg border-gray-100 dark:border-dark-border text-gray-400'}`}
-                          >
-                            {deduct.label}
-                          </button>
-                        ))}
+                  <div className="space-y-6 animate-in slide-in-from-bottom-4 duration-500">
+                    {/* 重新設計的結算面板 */}
+                    <div className="bg-gray-50 dark:bg-dark-bg/50 rounded-[2.5rem] border-2 border-gray-100 dark:border-dark-border overflow-hidden">
+                      <div className="bg-brand-yellow/10 p-5 border-b-2 border-brand-yellow/20 flex items-center justify-center space-x-3">
+                        <UtensilsCrossed className="w-5 h-5 text-brand-yellow" />
+                        <h4 className="text-xs font-black text-gray-900 dark:text-brand-yellow uppercase tracking-[0.2em]">休息/午餐時間扣除</h4>
                       </div>
-
-                      <div className="pt-4 border-t border-brand-yellow/10">
-                        <div className="flex items-center justify-between bg-white dark:bg-dark-bg p-3 rounded-2xl border-2 border-dashed border-brand-yellow/30">
-                           <div className="flex items-center space-x-3 ml-2">
-                              <Edit3 className="w-4 h-4 text-brand-yellow" />
-                              <span className="text-[10px] font-black text-gray-400 uppercase">自定義扣除</span>
-                           </div>
-                           <div className="flex items-center space-x-2 mr-2">
-                             <input 
-                                type="number" 
-                                className="w-20 bg-transparent text-right font-black text-lg outline-none text-brand-yellow" 
-                                value={lunchDeduction} 
-                                onFocus={(e) => e.target.select()}
-                                onChange={(e) => setLunchDeduction(Math.max(0, parseInt(e.target.value) || 0))} 
-                             />
-                             <span className="text-[10px] font-black text-gray-400 uppercase">分鐘</span>
-                           </div>
+                      
+                      <div className="p-6 space-y-6">
+                        {/* 分段式選擇器 */}
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                          {[
+                            { id: 'none', label: '不扣除', icon: Ban },
+                            { id: '1h', label: '1 小時', icon: Coffee },
+                            { id: '2h', label: '2 小時', icon: Hourglass },
+                            { id: 'custom', label: '自定義', icon: Edit2 }
+                          ].map((opt) => (
+                            <button
+                              key={opt.id}
+                              onClick={() => setLunchMode(opt.id as any)}
+                              className={`flex flex-col items-center justify-center p-4 rounded-2xl border-2 transition-all group ${
+                                lunchMode === opt.id 
+                                  ? 'bg-brand-yellow border-brand-yellow text-gray-900 shadow-lg scale-105' 
+                                  : 'bg-white dark:bg-dark-card border-gray-100 dark:border-dark-border text-gray-400 hover:border-brand-yellow/30'
+                              }`}
+                            >
+                              <opt.icon className={`w-5 h-5 mb-2 transition-transform group-active:scale-90 ${lunchMode === opt.id ? 'text-gray-900' : 'text-gray-300'}`} />
+                              <span className="text-[10px] font-black uppercase tracking-widest">{opt.label}</span>
+                            </button>
+                          ))}
                         </div>
-                        <p className="text-[10px] font-bold text-brand-yellow/80 italic mt-3 text-center">系統將從本次工作總時數中扣除 {Math.floor(lunchDeduction/60)}h {lunchDeduction%60}m</p>
+
+                        {/* 自定義輸入區域 */}
+                        {lunchMode === 'custom' && (
+                          <div className="flex flex-col items-center space-y-3 pt-2 animate-in zoom-in duration-300">
+                             <div className="relative inline-block">
+                               <input 
+                                type="number" 
+                                className="w-40 p-4 bg-white dark:bg-dark-bg border-4 border-brand-yellow rounded-3xl text-center font-black text-4xl outline-none text-brand-yellow shadow-inner" 
+                                value={customLunchMins} 
+                                onChange={(e) => setCustomLunchMins(Math.max(0, parseInt(e.target.value) || 0))} 
+                                autoFocus
+                               />
+                               <span className="absolute -bottom-3 left-1/2 -translate-x-1/2 px-3 py-1 bg-brand-yellow text-gray-900 rounded-full text-[8px] font-black uppercase tracking-widest shadow-sm">分鐘 (MINS)</span>
+                             </div>
+                             <p className="text-[10px] font-bold text-gray-400 italic">請輸入具體休息的分鐘數</p>
+                          </div>
+                        )}
+
+                        {/* 結算總覽 */}
+                        <div className="mt-4 pt-6 border-t-2 border-dashed border-gray-200 dark:border-dark-border/50 flex flex-col items-center">
+                          <p className="text-[11px] font-black text-gray-400 uppercase tracking-widest mb-2">確認扣除總時長</p>
+                          <div className="flex items-baseline space-x-2">
+                             <span className="text-5xl font-black text-brand-pink tabular-nums">{lunchDeduction}</span>
+                             <span className="text-sm font-black text-gray-400 uppercase tracking-tighter">Minutes</span>
+                          </div>
+                        </div>
                       </div>
                     </div>
                     
                     <button 
                       onClick={() => handleAttendance('簽退')} 
-                      className="w-full py-6 bg-brand-blue text-white rounded-[2rem] font-black text-lg shadow-xl hover:bg-brand-blue/90 transition-all transform active:scale-95 flex items-center justify-center space-x-3"
+                      className="w-full py-6 bg-brand-blue text-white rounded-[2.5rem] font-black text-xl shadow-2xl hover:brightness-110 active:scale-95 transition-all flex items-center justify-center space-x-4 group"
                     >
-                      <LogOut className="w-6 h-6" />
-                      <span>確認簽退 (Confirm Clock-out)</span>
+                      <CheckCircle2 className="w-7 h-7 group-hover:scale-110 transition-transform" />
+                      <span className="tracking-tight">確認結算並簽退</span>
                     </button>
                   </div>
                 ) : (
-                  /* 簽到模式：選擇工作目的 */
-                  <div className="space-y-4 animate-in slide-in-from-bottom-4">
-                    <p className="text-xs font-black text-gray-400 uppercase tracking-widest text-center">請選擇本次工作目的以開始簽到</p>
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
-                      {purposes.map(p => (
-                        <button key={p.name} onClick={() => handleAttendance(p.name)} className="group flex flex-col items-center space-y-3 p-5 bg-gray-50/50 dark:bg-dark-bg/50 border-2 border-transparent hover:border-brand-blue hover:bg-white dark:hover:bg-dark-card rounded-[2rem] transition-all shadow-sm hover:shadow-xl hover:-translate-y-1">
-                          <div className={`p-3 rounded-xl ${p.color} text-white group-hover:scale-110 transition-transform shadow-md`}><p.icon className="w-6 h-6" /></div>
-                          <span className="font-black text-xs text-gray-700 dark:text-gray-300 tracking-tight">{p.name}</span>
-                        </button>
-                      ))}
-                    </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+                    {purposes.map(p => (
+                      <button key={p.name} onClick={() => handleAttendance(p.name)} className="flex flex-col items-center space-y-3 p-5 bg-gray-50/50 dark:bg-dark-bg/50 border-2 border-transparent hover:border-brand-blue rounded-[2rem] transition-all">
+                        <div className={`p-3 rounded-xl ${p.color} text-white`}><p.icon className="w-6 h-6" /></div>
+                        <span className="font-black text-xs">{p.name}</span>
+                      </button>
+                    ))}
                   </div>
                 )}
-
-                <button onClick={resetUI} className="px-8 py-3.5 bg-gray-900 dark:bg-gray-100 dark:text-gray-900 text-white rounded-xl font-black text-[10px] uppercase tracking-widest hover:bg-red-500 hover:text-white transition-all shadow-lg active:scale-95 flex items-center mx-auto"><X className="w-3.5 h-3.5 mr-2" /> 取消操作</button>
+                <button onClick={resetUI} className="w-full text-[10px] font-black text-gray-400 hover:text-red-500 mt-2 uppercase tracking-[0.2em] transition-colors">CANCEL SESSION</button>
             </div>
           )}
         </div>
@@ -559,29 +607,11 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
       {activeTab === 'qr' && isTutor && (
         <div className="max-w-xl mx-auto">
           <div className="bg-white dark:bg-dark-card p-10 rounded-[4rem] border-2 border-brand-pink/20 shadow-2xl flex flex-col items-center space-y-10 relative overflow-hidden">
-            <div className="absolute top-0 left-0 w-full h-2.5 bg-gradient-to-r from-brand-pink via-brand-yellow to-brand-teal"></div>
-            <div className="text-center space-y-3">
-              <h2 className="text-3xl font-black text-gray-900 dark:text-gray-100 tracking-tight">我的簽到碼</h2>
-              <p className="text-gray-400 font-bold flex items-center justify-center text-sm"><Clock className="w-4 h-4 mr-2 text-brand-pink" /> 每分鐘自動更新</p>
+            <h2 className="text-3xl font-black text-gray-900 dark:text-gray-100 tracking-tight">我的簽到碼</h2>
+            <div className="relative p-10 bg-white rounded-[4rem] shadow-2xl border-[16px] border-gray-50 flex items-center justify-center">
+                <QRCodeSVG value={dynamicQrValue} size={240} level="H" fgColor="#1e293b" />
             </div>
-            <div className="relative p-10 bg-white rounded-[4rem] shadow-2xl border-[16px] border-gray-50 flex items-center justify-center animate-in zoom-in duration-700">
-                <QRCodeSVG value={dynamicQrValue} size={240} level="H" includeMargin={false} fgColor="#1e293b" />
-                <div className="absolute inset-0 flex items-center justify-center">
-                    <div className="bg-white p-3 rounded-3xl shadow-xl border-4 border-gray-50 flex items-center justify-center">
-                        <img src={APP_LOGO} alt="IC" className="w-10 h-10 object-contain" />
-                    </div>
-                </div>
-            </div>
-            <div className="grid grid-cols-2 gap-4 w-full">
-              <div className="bg-gray-50 dark:bg-dark-bg/50 p-5 rounded-3xl border text-center">
-                 <p className="text-[9px] font-black text-gray-400 uppercase tracking-widest mb-1.5">目前時間</p>
-                 <p className="text-2xl font-black tabular-nums">{currentTime.toLocaleTimeString('zh-HK', { hour12: false })}</p>
-              </div>
-              <div className="bg-gray-50 dark:bg-dark-bg/50 p-5 rounded-3xl border text-center">
-                 <p className="text-[9px] font-black text-gray-400 uppercase tracking-widest mb-1.5">簽到分校</p>
-                 <p className="text-sm font-black text-brand-pink truncate px-2">{branch.name}</p>
-              </div>
-            </div>
+            <p className="text-gray-400 font-bold flex items-center justify-center text-sm"><Clock className="w-4 h-4 mr-2 text-brand-pink" /> 每分鐘自動更新</p>
           </div>
         </div>
       )}
@@ -591,7 +621,7 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
           <div className="bg-white dark:bg-dark-card p-6 rounded-[2.5rem] border-2 dark:border-dark-border shadow-xl flex flex-col md:flex-row md:items-center justify-between gap-6">
             <div className="flex flex-wrap items-center gap-4">
                <div className="flex bg-gray-100 dark:bg-dark-bg p-1.5 rounded-2xl">
-                 <button onClick={() => setViewMode('daily')} className={`px-6 py-2 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all ${viewMode === 'daily' ? 'bg-white dark:bg-dark-card text-brand-blue shadow-md' : 'text-gray-400'}`}>日檢視</button>
+                 <button onClick={() => setViewMode('daily')} className={`px-6 py-2 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all ${viewMode === 'daily' ? 'bg-white dark:bg-dark-card text-brand-blue shadow-md' : 'text-gray-400'}`}>日視圖</button>
                  <button onClick={() => { setViewMode('monthly'); setSelectedTutorId('all'); }} className={`px-6 py-2 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all ${viewMode === 'monthly' ? 'bg-white dark:bg-dark-card text-brand-teal shadow-md' : 'text-gray-400'}`}>月對帳表</button>
                </div>
                {viewMode === 'daily' ? renderDateSelector() : (
@@ -604,25 +634,9 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
             </div>
             <div className="flex items-center space-x-3">
               <button onClick={handleExportCSV} className="px-6 py-3 bg-white dark:bg-dark-bg border-2 border-brand-teal/30 text-brand-teal rounded-xl text-[10px] font-black uppercase tracking-widest flex items-center gap-2 shadow-md hover:bg-brand-teal hover:text-white transition-all"><Download className="w-4 h-4" /> 匯出 CSV</button>
-              <button onClick={fetchLogs} className="px-6 py-3 bg-gray-900 dark:bg-gray-100 dark:text-gray-900 text-white rounded-xl text-[10px] font-black uppercase tracking-widest flex items-center gap-2 shadow-lg"><RefreshCw className={`w-4 h-4 ${isLoading ? 'animate-spin' : ''}`} /> 刷新</button>
+              <button onClick={fetchLogs} className="px-6 py-3 bg-gray-900 dark:bg-gray-100 dark:text-gray-900 text-white rounded-xl text-[10px] font-black uppercase tracking-widest flex items-center gap-2 shadow-lg"><RefreshCw className={`w-4 h-4 ${isLoading ? 'animate-spin' : ''}`} /> 刷新數據</button>
             </div>
           </div>
-
-          {viewMode === 'monthly' && isManagement && (
-            <div className="bg-white dark:bg-dark-card p-3 rounded-[2.5rem] border-2 dark:border-dark-border shadow-xl">
-               <div className="flex items-center space-x-2 overflow-x-auto pb-1 custom-scrollbar no-scrollbar">
-                  <button onClick={() => setSelectedTutorId('all')} className={`px-6 py-3 rounded-2xl text-[10px] font-black uppercase tracking-widest transition-all whitespace-nowrap flex items-center space-x-2 ${selectedTutorId === 'all' ? 'bg-brand-teal text-white shadow-lg scale-105' : 'text-gray-400 hover:bg-gray-50'}`}>
-                    <LayoutList className="w-4 h-4" /><span>薪酬總覽</span>
-                  </button>
-                  {tutorList.map(t => (
-                    <button key={t.id} onClick={() => setSelectedTutorId(t.id)} className={`px-6 py-3 rounded-2xl text-[10px] font-black uppercase tracking-widest transition-all whitespace-nowrap flex items-center space-x-2 ${selectedTutorId === t.id ? 'bg-brand-blue text-white shadow-lg scale-105' : 'text-gray-400 hover:bg-gray-50'}`}>
-                      <UserIcon className="w-4 h-4" /><span>{t.username}</span>
-                      {t.incompleteCount > 0 && <AlertTriangle className="w-3 h-3 text-brand-yellow animate-pulse" />}
-                    </button>
-                  ))}
-               </div>
-            </div>
-          )}
 
           <div className="bg-white dark:bg-dark-card rounded-[3rem] border-2 dark:border-dark-border shadow-2xl overflow-hidden animate-in slide-in-from-bottom-6">
             {viewMode === 'monthly' && isManagement && selectedTutorId === 'all' ? (
@@ -633,20 +647,15 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
                       <th className="px-10 py-5">導師姓名</th>
                       <th className="px-10 py-5 text-center">總簽到對數</th>
                       <th className="px-10 py-5 text-center">異常狀態</th>
-                      <th className="px-10 py-5 text-center">本月預計總工時</th>
-                      <th className="px-10 py-5 text-right">操作</th>
+                      <th className="px-10 py-5 text-center">本月淨工時</th>
+                      <th className="px-10 py-5 text-right">管理操作</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y-2 divide-gray-100 dark:divide-dark-border">
                     {tutorList.map(t => (
                       <tr key={t.id} className="group hover:bg-gray-50/50 transition-colors">
-                        <td className="px-10 py-6">
-                          <div className="flex items-center space-x-3">
-                            <div className="w-10 h-10 rounded-xl bg-brand-blue/10 text-brand-blue flex items-center justify-center font-black">{t.username[0]}</div>
-                            <span className="font-black text-gray-900 dark:text-gray-100">{t.username}</span>
-                          </div>
-                        </td>
-                        <td className="px-10 py-6 text-center"><span className="text-sm font-black text-gray-500">{t.sessionCount} 次</span></td>
+                        <td className="px-10 py-6"><span className="font-black text-gray-900 dark:text-gray-100">{t.username}</span></td>
+                        <td className="px-10 py-6 text-center text-sm font-black text-gray-500">{t.sessionCount} 次</td>
                         <td className="px-10 py-6 text-center">
                           {t.incompleteCount > 0 ? (
                             <span className="px-3 py-1 bg-brand-pink/10 text-brand-pink rounded-lg text-[10px] font-black uppercase flex items-center justify-center w-fit mx-auto"><AlertCircle className="w-3 h-3 mr-1.5" /> {t.incompleteCount} 次異常</span>
@@ -654,32 +663,30 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
                             <span className="px-3 py-1 bg-brand-teal/10 text-brand-teal rounded-lg text-[10px] font-black uppercase flex items-center justify-center w-fit mx-auto"><CheckCircle2 className="w-3 h-3 mr-1.5" /> 正常</span>
                           )}
                         </td>
-                        <td className="px-10 py-6 text-center">
-                          <div className="flex flex-col items-center">
-                             <span className="text-xl font-black text-brand-teal tabular-nums">{formatDuration(t.totalMinutes)}</span>
-                             <p className="text-[9px] font-black text-gray-300 uppercase tracking-tighter">此時數已扣除午餐時間</p>
-                          </div>
+                        <td className="px-10 py-6 text-center"><span className="text-xl font-black text-brand-teal tabular-nums">{formatDuration(t.totalMinutes)}</span></td>
+                        <td className="px-10 py-6 text-right">
+                          <button 
+                            onClick={() => setSelectedTutorId(t.id)} 
+                            className="px-4 py-2 bg-brand-blue/10 text-brand-blue rounded-xl text-[10px] font-black uppercase hover:bg-brand-blue hover:text-white transition-all flex items-center gap-2 ml-auto"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                            <span>進入管理</span>
+                          </button>
                         </td>
-                        <td className="px-10 py-6 text-right"><button onClick={() => setSelectedTutorId(t.id)} className="p-2 text-gray-300 hover:text-brand-blue group-hover:translate-x-1 transition-all"><ChevronRight className="w-6 h-6" /></button></td>
                       </tr>
                     ))}
                   </tbody>
                 </table>
-                {tutorList.length === 0 && <div className="py-24 text-center text-gray-300 italic">本月尚未有任何導師簽到數據</div>}
               </div>
             ) : viewMode === 'monthly' && (selectedTutorId !== 'all' || isTutor) ? (
               <div className="flex flex-col">
                 <div className="p-8 border-b-2 dark:border-dark-border bg-gray-50/30 flex items-center justify-between">
                    <div className="flex items-center space-x-4">
-                      <div className="p-3 bg-brand-blue text-white rounded-2xl shadow-lg"><Timer className="w-6 h-6" /></div>
+                      <button onClick={() => setSelectedTutorId('all')} className="p-2 hover:bg-gray-100 dark:hover:bg-dark-bg rounded-full transition-colors text-gray-400"><ChevronLeft className="w-6 h-6" /></button>
                       <div>
                         <h3 className="text-xl font-black text-gray-900 dark:text-white">時段明細：{isTutor ? user.username : tutorSessionsMap[selectedTutorId]?.username}</h3>
-                        <p className="text-[10px] font-black text-gray-400 uppercase tracking-widest mt-1">{selectedMonth} 月度報告 (淨工時)</p>
+                        <p className="text-[10px] font-black text-gray-400 uppercase mt-1">{selectedMonth} 考勤統計</p>
                       </div>
-                   </div>
-                   <div className="text-right">
-                      <p className="text-[10px] font-black text-gray-400 uppercase tracking-widest mb-1">本月累計淨工時</p>
-                      <span className="text-2xl font-black text-brand-teal tabular-nums">{formatDuration(tutorList.find(t => t.id === (isTutor ? user.id : selectedTutorId))?.totalMinutes || 0)}</span>
                    </div>
                 </div>
                 <div className="overflow-x-auto">
@@ -690,29 +697,24 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
                         <th className="px-10 py-4">工作目的</th>
                         <th className="px-10 py-4 text-center">簽到 (IN)</th>
                         <th className="px-10 py-4 text-center">簽退 (OUT)</th>
-                        <th className="px-10 py-4 text-center">午餐扣除</th>
-                        <th className="px-10 py-4 text-center">淨時段長度</th>
-                        <th className="px-10 py-4 text-right">校區</th>
-                        {isMaster && <th className="px-10 py-4 text-right">Master 管理</th>}
+                        <th className="px-10 py-4 text-center">淨工時</th>
+                        {isMaster && <th className="px-10 py-4 text-right">管理操作</th>}
                       </tr>
                     </thead>
                     <tbody className="divide-y-2 divide-gray-100 dark:divide-dark-border">
                       {(tutorSessionsMap[isTutor ? user.id : selectedTutorId]?.sessions || []).map((session, idx) => (
                         <tr key={idx} className="hover:bg-gray-50/30 transition-colors">
-                          <td className="px-10 py-5"><p className="text-sm font-black text-gray-900 dark:text-white">{new Date(session.in.timestamp).toLocaleDateString('zh-HK')}</p></td>
-                          <td className="px-10 py-5"><span className="px-3 py-1 bg-gray-100 dark:bg-dark-bg border dark:border-dark-border rounded-lg text-[10px] font-black uppercase text-gray-600 dark:text-gray-300">{session.in.purpose}</span></td>
-                          <td className="px-10 py-5 text-center font-black tabular-nums text-brand-blue">{new Date(session.in.timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' })}</td>
-                          <td className="px-10 py-5 text-center font-black tabular-nums text-brand-pink">{session.out ? new Date(session.out.timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' }) : <span className="text-red-500 animate-pulse">遺失簽退</span>}</td>
-                          <td className="px-10 py-5 text-center"><span className={`text-xs font-bold ${session.lunchMinutes > 0 ? 'text-brand-yellow' : 'text-gray-300'}`}>{session.lunchMinutes > 0 ? `-${session.lunchMinutes}m` : '--'}</span></td>
-                          <td className="px-10 py-5 text-center">{session.isComplete ? <span className="text-base font-black text-gray-900 dark:text-white tabular-nums">{formatDuration(session.durationMinutes || 0)}</span> : <AlertTriangle className="w-5 h-5 text-brand-yellow mx-auto" />}</td>
-                          <td className="px-10 py-5 text-right text-[10px] font-black text-gray-400">{branches.find(b => b.id === session.in.branch_id)?.name}</td>
+                          <td className="px-10 py-5 font-black text-gray-900 dark:text-white">{new Date(session.in.timestamp).toLocaleDateString('zh-HK')}</td>
+                          <td className="px-10 py-5"><span className="px-3 py-1 bg-gray-100 dark:bg-dark-bg border rounded-lg text-[10px] font-black uppercase text-gray-400">{session.in.purpose}</span></td>
+                          <td className="px-10 py-5 text-center font-black text-brand-blue">{new Date(session.in.timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' })}</td>
+                          <td className="px-10 py-5 text-center font-black text-brand-pink">{session.out ? new Date(session.out.timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' }) : "遺失"}</td>
+                          <td className="px-10 py-5 text-center font-black">{session.isComplete ? formatDuration(session.durationMinutes || 0) : <AlertTriangle className="w-5 h-5 text-brand-yellow mx-auto" />}</td>
                           {isMaster && (
-                            <td className="px-10 py-5 text-right">
+                            <td className="px-10 py-5 text-right min-w-[150px]">
                               <div className="flex items-center justify-end space-x-2">
-                                <button onClick={() => handleEditLog(session.in)} className="p-2 text-gray-400 hover:text-brand-blue transition-colors" title="編輯簽到"><Edit2 className="w-4 h-4" /></button>
-                                {session.out && <button onClick={() => handleEditLog(session.out)} className="p-2 text-gray-400 hover:text-brand-pink transition-colors" title="編輯簽退"><Edit2 className="w-4 h-4" /></button>}
-                                <button onClick={() => handleDeleteLog(session.in.id, session.in.username)} className="p-2 text-gray-400 hover:text-red-500 transition-colors" title="刪除簽到"><Trash2 className="w-4 h-4" /></button>
-                                {session.out && <button onClick={() => handleDeleteLog(session.out.id, session.out.username)} className="p-2 text-gray-400 hover:text-red-500 transition-colors" title="刪除簽退"><Trash2 className="w-4 h-4" /></button>}
+                                <button onClick={() => handleEditLog(session.in)} className="p-2 text-gray-300 hover:text-brand-blue" title="編輯簽到時間/備註"><CalendarClock className="w-4 h-4" /></button>
+                                {session.out && <button onClick={() => handleEditLog(session.out)} className="p-2 text-gray-300 hover:text-brand-pink" title="編輯簽退時間/備註"><CalendarClock className="w-4 h-4" /></button>}
+                                <button onClick={() => handleDeleteLog(session.in, session.out)} className="p-2 text-gray-300 hover:text-red-500" title="刪除整組紀錄"><Trash2 className="w-4 h-4" /></button>
                               </div>
                             </td>
                           )}
@@ -723,34 +725,42 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
                 </div>
               </div>
             ) : (
-              <div className="divide-y-2 divide-gray-50 dark:divide-dark-border">
-                {logs.length > 0 ? logs.map(log => (
-                  <div key={log.id} className="p-6 hover:bg-gray-50/50 dark:hover:bg-dark-bg/30 transition-all flex items-center justify-between group">
-                    <div className="flex items-center space-x-5">
-                      <div className={`w-14 h-14 rounded-2xl flex items-center justify-center text-white shadow-xl transform group-hover:scale-110 transition-transform ${log.type === 'IN' ? 'bg-brand-teal' : 'bg-brand-pink'}`}>{log.type === 'IN' ? <UserCheck className="w-7 h-7" /> : <LogOut className="w-7 h-7" />}</div>
-                      <div>
-                        <p className="font-black text-lg text-gray-900 dark:text-white leading-tight">{(isTutor && !isManagement) ? log.purpose : log.username}</p>
-                        <div className="flex items-center mt-1.5 space-x-3">
-                           <div className={`px-2 py-0.5 rounded-lg text-[8px] font-black uppercase border ${log.type === 'IN' ? 'bg-brand-teal/10 text-brand-teal' : 'bg-brand-pink/10 text-brand-pink'}`}>{log.type === 'IN' ? '已簽到' : '已簽退'}</div>
-                           {log.lunch_minutes ? <div className="px-2 py-0.5 rounded-lg text-[8px] font-black uppercase border bg-brand-yellow/10 text-brand-yellow">扣除午餐: {log.lunch_minutes}m</div> : null}
-                           <p className="text-[10px] font-bold text-gray-400 uppercase flex items-center"><MapPin className="w-3 h-3 mr-1 text-gray-300" /> {branches.find(b => b.id === log.branch_id)?.name || log.purpose}</p>
-                        </div>
-                      </div>
-                    </div>
-                    <div className="flex items-center space-x-6 text-right">
-                      <div>
-                        <p className="text-base font-black text-gray-900 dark:text-white tabular-nums">{new Date(log.timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' })}</p>
-                        <p className="text-[10px] font-black text-gray-300 uppercase">{new Date(log.timestamp).toLocaleDateString('zh-HK')}</p>
-                      </div>
-                      {isMaster && (
-                        <div className="flex items-center space-x-2 border-l pl-6 dark:border-dark-border">
-                          <button onClick={() => handleEditLog(log)} className="p-3 bg-gray-50 dark:bg-dark-bg text-gray-400 hover:text-brand-blue rounded-xl transition-all shadow-sm"><Edit2 className="w-4 h-4" /></button>
-                          <button onClick={() => handleDeleteLog(log.id, log.username)} className="p-3 bg-gray-50 dark:bg-dark-bg text-gray-400 hover:text-red-500 rounded-xl transition-all shadow-sm"><Trash2 className="w-4 h-4" /></button>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                )) : <div className="py-32 text-center text-gray-300 italic font-black uppercase tracking-widest">本日目前尚無簽到數據</div>}
+              <div className="overflow-x-auto">
+                <table className="w-full text-left">
+                  <thead className="bg-gray-50/50 dark:bg-dark-bg/40 text-[10px] font-black text-gray-400 uppercase tracking-widest border-b-2 dark:border-dark-border">
+                    <tr>
+                      <th className="px-10 py-5">導師</th>
+                      <th className="px-10 py-5">類型</th>
+                      <th className="px-10 py-5">目的與備註</th>
+                      <th className="px-10 py-5 text-center">時間</th>
+                      <th className="px-10 py-5 text-center">午餐 (分)</th>
+                      {isMaster && <th className="px-10 py-5 text-right">管理操作</th>}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y-2 divide-gray-100 dark:divide-dark-border">
+                    {logs.length > 0 ? logs.map(log => (
+                      <tr key={log.id} className="hover:bg-gray-50/50 transition-colors group">
+                        <td className="px-10 py-5"><span className="font-black text-gray-900 dark:text-white leading-tight">{log.username}</span></td>
+                        <td className="px-10 py-5"><div className={`px-2 py-0.5 rounded-lg text-[8px] font-black uppercase border inline-block ${log.type === 'IN' ? 'bg-brand-teal/10 text-brand-teal' : 'bg-brand-pink/10 text-brand-pink'}`}>{log.type === 'IN' ? '簽到' : '簽退'}</div></td>
+                        <td className="px-10 py-5 font-bold text-gray-400 text-xs truncate max-w-[200px]">{log.purpose}</td>
+                        <td className="px-10 py-5 text-center font-black text-gray-800 dark:text-gray-200 tabular-nums">{new Date(log.timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' })}</td>
+                        <td className="px-10 py-5 text-center font-bold text-gray-300">{log.lunch_minutes || 0}</td>
+                        {isMaster && (
+                          <td className="px-10 py-5 text-right">
+                             <div className="flex items-center justify-end space-x-2">
+                               <button onClick={() => handleEditLog(log)} className="p-2 text-gray-300 hover:text-brand-blue" title="編輯時間/內容"><CalendarClock className="w-4 h-4" /></button>
+                               <button onClick={() => handleDeleteLog(log)} className="p-2 text-gray-300 hover:text-red-500"><Trash2 className="w-4 h-4" /></button>
+                             </div>
+                          </td>
+                        )}
+                      </tr>
+                    )) : (
+                      <tr>
+                        <td colSpan={isMaster ? 6 : 5} className="py-24 text-center text-gray-300 italic font-black uppercase">本日目前尚無數據</td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
               </div>
             )}
           </div>
