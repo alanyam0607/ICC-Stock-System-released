@@ -235,7 +235,7 @@ export const NotificationToast: React.FC<{ notification: Notification; onClose: 
 export interface ModalField {
   id: string;
   label: string;
-  type: 'text' | 'password' | 'number' | 'select' | 'date';
+  type: 'text' | 'password' | 'number' | 'select' | 'date' | 'textarea';
   placeholder?: string;
   options?: { value: string; label: string }[];
   defaultValue?: string;
@@ -325,6 +325,18 @@ export const CustomModal: React.FC<{ config: ModalConfig }> = ({ config }) => {
                       value={fieldValues[field.id] || ''}
                       onChange={(val) => setFieldValues(prev => ({ ...prev, [field.id]: val }))}
                     />
+                  ) : field.type === 'textarea' ? (
+                    <>
+                      <label className="text-[10px] font-black uppercase tracking-widest text-gray-400 dark:text-gray-500 ml-1">{field.label}</label>
+                      <textarea
+                        disabled={isSubmitting}
+                        rows={5}
+                        className="w-full px-5 py-3.5 bg-gray-50/50 dark:bg-dark-bg/50 border-2 border-gray-100 dark:border-dark-border rounded-2xl outline-none focus:ring-4 focus:ring-brand-blue/10 focus:border-brand-blue font-bold text-base dark:text-gray-100 shadow-sm disabled:opacity-50 resize-none"
+                        placeholder={field.placeholder || "..."}
+                        value={fieldValues[field.id] || ''}
+                        onChange={(e) => setFieldValues(prev => ({ ...prev, [field.id]: e.target.value }))}
+                      />
+                    </>
                   ) : (
                     <>
                       <label className="text-[10px] font-black uppercase tracking-widest text-gray-400 dark:text-gray-500 ml-1">{field.label}</label>

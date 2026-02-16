@@ -33,7 +33,8 @@ import {
   WifiOff,
   CloudLightning,
   UserCheck,
-  Monitor
+  Monitor,
+  Megaphone
 } from 'lucide-react';
 import { User, UserRole, Branch, BranchType, Stock, ApplicationRequest, InventoryItem, StockMovement, DistributionRecord, Competition, CompetitionRegistration } from './types';
 import { APP_LOGO } from './constants';
@@ -193,6 +194,7 @@ const App: React.FC = () => {
   const [isSystemUpdating, setIsSystemUpdating] = useState(false); 
   const [branches, setBranches] = useState<Branch[]>([]);
   const [users, setUsers] = useState<User[]>([]);
+  const [announcement, setAnnouncement] = useState<string>('系統正在初始化公告內容...');
   
   const [currentUser, setCurrentUser] = useState<User | null>(() => {
     const savedUser = localStorage.getItem('user_session');
@@ -337,11 +339,12 @@ const App: React.FC = () => {
         supabase.from('stock_movements').select('*').order('date', { ascending: false }).limit(300),
         supabase.from('competitions').select('*'),
         supabase.from('competition_registrations').select('*'),
-        supabase.from('attendance_logs').select('*').order('timestamp', { ascending: false }).limit(500)
+        supabase.from('attendance_logs').select('*').order('timestamp', { ascending: false }).limit(500),
+        supabase.from('announcements').select('content').eq('id', 'latest').single()
       ]);
 
       for (const res of results) {
-        if (res.error) {
+        if (res.error && res.error.code !== 'PGRST116') { // Ignore single result not found
           handleSupabaseError(res.error, addNotification);
           setIsLoading(false);
           setIsSyncing(false);
@@ -349,10 +352,11 @@ const App: React.FC = () => {
         }
       }
 
-      const [bRes, uRes, iRes, sRes, appsRes, distRes, movRes, compRes, regRes, attRes] = results;
+      const [bRes, uRes, iRes, sRes, appsRes, distRes, movRes, compRes, regRes, attRes, annRes] = results;
 
       if (bRes.data) setBranches(bRes.data);
       if (uRes.data) setUsers(uRes.data);
+      if (annRes.data) setAnnouncement(annRes.data.content);
       if (iRes.data) {
         setItems(iRes.data.map(i => ({ 
           ...i, 
@@ -415,6 +419,11 @@ const App: React.FC = () => {
       .on('broadcast', { event: 'FORCE_RELOAD' }, () => {
         setIsSystemUpdating(true);
         setTimeout(() => window.location.reload(), 1500);
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'announcements' }, (payload) => {
+        if (payload.new && (payload.new as any).id === 'latest') {
+          setAnnouncement((payload.new as any).content);
+        }
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'stocks' }, (payload) => {
         const newData = payload.new || payload.old;
@@ -483,7 +492,6 @@ const App: React.FC = () => {
         if (payload.eventType === 'INSERT') {
           const mapped = payload.new;
           setAttendanceLogs(prev => {
-            // 防重機制：如果 ID 已存在（可能是剛才 handleAttendance 手動加入的），則不重複加入
             if (prev.some(l => l.id === mapped.id)) return prev;
             return [mapped, ...prev];
           });
@@ -638,10 +646,10 @@ const App: React.FC = () => {
     if (!currentUser || !currentBranch) return null;
     const props = {
       stocks, setStocks, branch: currentBranch, user: currentUser, items, notify: addNotification, showModal, recordMovement, recordMovements, movements, setMovements, distributionRecords, setDistributionRecords, branches, users, setUsers, setBranches, setItems,
-      competitions, setCompetitions, registrations, setRegistrations, applications, attendanceLogs, setAttendanceLogs
+      competitions, setCompetitions, registrations, setRegistrations, applications, attendanceLogs, setAttendanceLogs, announcement, setAnnouncement
     };
     switch (activeTab) {
-      case 'dashboard': return <Dashboard stocks={stocks} branch={currentBranch} user={currentUser} records={[]} movements={movements} items={items} applications={[...applications, ...certAccountApps, ...tqukApps, ...partsApps]} distributionRecords={distributionRecords} />;
+      case 'dashboard': return <Dashboard stocks={stocks} branch={currentBranch} user={currentUser} records={[]} movements={movements} items={items} applications={[...applications, ...certAccountApps, ...tqukApps, ...partsApps]} distributionRecords={distributionRecords} announcement={announcement} setAnnouncement={setAnnouncement} notify={addNotification} showModal={showModal} />;
       case 'inventory': return <Inventory {...props} applications={applications} />;
       case 'attendance': return <Attendance {...props} logs={attendanceLogs} setLogs={setAttendanceLogs} />;
       case 'transfer': return <Transfer {...props} />;
@@ -656,7 +664,7 @@ const App: React.FC = () => {
       case 'movements': return <Movements {...props} />;
       case 'itemManagement': return <ItemManagement {...props} />;
       case 'userManagement': return <UserManagement {...props} />;
-      default: return <Dashboard {...props} records={[]} applications={[]} />;
+      default: return <Dashboard {...props} records={[]} applications={[]} announcement={announcement} setAnnouncement={setAnnouncement} notify={addNotification} showModal={showModal} />;
     }
   };
 

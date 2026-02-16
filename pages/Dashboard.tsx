@@ -1,4 +1,5 @@
-import React, { useMemo } from 'react';
+
+import React, { useMemo, useState } from 'react';
 import { 
   Package, 
   ArrowUpRight, 
@@ -10,7 +11,14 @@ import {
   Zap,
   ShieldCheck,
   ClipboardList,
-  Layers
+  Layers,
+  Megaphone,
+  Edit3,
+  History,
+  Sparkles,
+  Info,
+  ChevronDown,
+  ChevronUp
 } from 'lucide-react';
 import { 
   BarChart, 
@@ -27,6 +35,7 @@ import {
   Area
 } from 'recharts';
 import { Stock, Branch, User, StocktakeRecord, StockMovement, InventoryItem, UserRole, ApplicationRequest, DistributionRecord } from '../types';
+import { supabase, handleSupabaseError } from '../supabase';
 
 interface DashboardProps {
   stocks: Stock[];
@@ -37,6 +46,10 @@ interface DashboardProps {
   items: InventoryItem[];
   applications: ApplicationRequest[];
   distributionRecords: DistributionRecord[];
+  announcement: string;
+  setAnnouncement: (val: string) => void;
+  notify: (msg: string, type?: 'success' | 'error' | 'info') => void;
+  showModal: (config: any) => void;
 }
 
 const CustomAxisTick = (props: any) => {
@@ -62,9 +75,13 @@ const CustomAxisTick = (props: any) => {
   );
 };
 
-const Dashboard: React.FC<DashboardProps> = ({ stocks, branch, user, records, movements, items, applications, distributionRecords }) => {
+const Dashboard: React.FC<DashboardProps> = ({ 
+  stocks, branch, user, records, movements, items, applications, distributionRecords, 
+  announcement, setAnnouncement, notify, showModal 
+}) => {
   const isMaster = user.role === UserRole.MASTER;
   const isDark = document.documentElement.classList.contains('dark');
+  const [isAnnouncementExpanded, setIsAnnouncementExpanded] = useState(true);
 
   const currentBranchStocks = useMemo(() => {
     return stocks.filter(s => {
@@ -144,8 +161,91 @@ const Dashboard: React.FC<DashboardProps> = ({ stocks, branch, user, records, mo
 
   const COLORS = ['#01abd5', '#ffda00', '#ee88a2', '#14afad', '#6366f1', '#f97316'];
 
+  const handleEditAnnouncement = () => {
+    if (!isMaster) return;
+    showModal({
+      title: "編輯更新摘要 (MASTER)",
+      message: "此內容將實時發佈給全港分校管理員查閱。您可以編寫段落，將以多行形式顯示：",
+      fields: [
+        { id: 'content', label: '摘要內容', type: 'textarea', defaultValue: announcement, placeholder: "輸入更新說明，支援換行段落..." }
+      ],
+      confirmLabel: "發佈摘要",
+      onConfirm: async (vals: any) => {
+        const { content } = vals;
+        if (!content?.trim()) return;
+        
+        const { error } = await supabase
+          .from('announcements')
+          .upsert({ id: 'latest', content: content.trim(), updated_at: new Date().toISOString() });
+
+        if (!handleSupabaseError(error, notify)) {
+          setAnnouncement(content.trim());
+          notify("更新摘要已實時廣播", "success");
+        }
+      }
+    });
+  };
+
   return (
     <div className="space-y-8 animate-in fade-in duration-700 pb-12">
+      {/* 系統更新摘要區塊 */}
+      <div className="bg-white dark:bg-dark-card rounded-[3rem] border-2 dark:border-dark-border shadow-2xl overflow-hidden group transition-all hover:shadow-brand-yellow/10">
+        <div 
+          onClick={() => setIsAnnouncementExpanded(!isAnnouncementExpanded)}
+          className="bg-brand-yellow/10 border-b-2 dark:border-dark-border px-8 py-5 flex items-center justify-between cursor-pointer hover:bg-brand-yellow/[0.15] transition-colors"
+        >
+           <div className="flex items-center space-x-3">
+             <div className="w-10 h-10 bg-brand-yellow text-gray-900 rounded-2xl flex items-center justify-center shadow-lg group-hover:rotate-12 transition-transform duration-500">
+               <Megaphone className="w-5 h-5" />
+             </div>
+             <div>
+               <h3 className="text-sm font-black text-gray-900 dark:text-brand-yellow uppercase tracking-widest leading-none">ICanCode Portal 系統更新摘要</h3>
+               <p className="text-[10px] font-bold text-gray-400 uppercase tracking-tighter mt-1.5 flex items-center">
+                 <History className="w-3 h-3 mr-1" /> Real-time Update Monitor
+               </p>
+             </div>
+           </div>
+           <div className="flex items-center space-x-3">
+             {isMaster && (
+               <button 
+                onClick={(e) => { e.stopPropagation(); handleEditAnnouncement(); }}
+                className="p-2.5 bg-white dark:bg-dark-bg text-gray-400 hover:text-brand-blue hover:bg-brand-blue/5 rounded-xl transition-all shadow-sm border dark:border-dark-border"
+                title="Master 編輯權限"
+               >
+                 <Edit3 className="w-4 h-4" />
+               </button>
+             )}
+             <div className="text-gray-400">
+               {isAnnouncementExpanded ? <ChevronUp className="w-5 h-5" /> : <ChevronDown className="w-5 h-5" />}
+             </div>
+           </div>
+        </div>
+        
+        {isAnnouncementExpanded && (
+          <div className="p-8 relative animate-in slide-in-from-top-2 duration-300">
+             <div className="absolute top-0 right-0 p-8 opacity-[0.03] pointer-events-none group-hover:opacity-[0.07] transition-opacity">
+                <Sparkles className="w-24 h-24 text-brand-yellow" />
+             </div>
+             <div className="flex items-start space-x-4">
+                <div className="mt-1 flex-shrink-0">
+                  <div className="w-2 h-2 rounded-full bg-brand-yellow animate-ping" />
+                </div>
+                <div className="flex-1">
+                  <div className="text-base font-bold text-gray-700 dark:text-gray-200 leading-relaxed whitespace-pre-line">
+                    {announcement || "目前暫無更新摘要"}
+                  </div>
+                  <div className="mt-6 flex items-center space-x-4 opacity-50">
+                    <div className="flex items-center text-[9px] font-black text-gray-400 uppercase tracking-widest">
+                      <Info className="w-3 h-3 mr-1.5" />
+                      此內容由 Master 即時維護，適用於全港 Admin 視角
+                    </div>
+                  </div>
+                </div>
+             </div>
+          </div>
+        )}
+      </div>
+
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
         <StatsCard title="核心物資總庫存" value={totalQuantity.toLocaleString()} icon={Package} color="text-brand-blue" bgColor="bg-brand-blue" description="排除零件、考試、證書、帳號等" trend="+5.4%" large />
         <StatsCard title="物資低庫存預警" value={lowStockItems.length.toString()} icon={AlertCircle} color={lowStockItems.length > 5 ? "text-brand-pink" : "text-brand-yellow"} bgColor={lowStockItems.length > 5 ? "bg-brand-pink" : "bg-brand-yellow text-gray-900"} description={lowStockItems.length > 0 ? "部分核心物資急需補貨" : "核心存量充足"} trend={lowStockItems.length > 5 ? "警告" : "正常"} large />
