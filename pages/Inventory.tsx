@@ -217,23 +217,7 @@ const Inventory: React.FC<InventoryProps> = ({
     setAiResult(null);
 
     try {
-      // 檢查是否已選擇 API Key (針對付費模型或更安全的做法)
-      const hasKey = await (window as any).aistudio?.hasSelectedApiKey();
-      if (!hasKey && !process.env.GEMINI_API_KEY) {
-        showModal({
-          title: "需要 Gemini API Key",
-          message: "為了確保 AI 分析功能正常運作，請選擇您的 Google Cloud 專案 API Key。這比直接在代碼中硬編碼更安全。",
-          confirmLabel: "選擇 API Key",
-          onConfirm: async () => {
-            await (window as any).aistudio?.openSelectKey();
-            notify("已請求選擇 API Key，請在彈窗中完成操作後再次嘗試分析", "info");
-          }
-        });
-        setIsAiLoading(false);
-        return;
-      }
-
-      const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY || process.env.API_KEY || '' });
+      const ai = new GoogleGenAI({ apiKey: process.env.API_KEY });
       let prompt = "";
       const statusMap = { Full: "已滿", Medium: "中等", Empty: "很空(急需補貨)" };
 

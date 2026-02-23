@@ -2,7 +2,6 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { defineConfig, loadEnv } from 'vite';
 import react from '@vitejs/plugin-react';
-import tailwindcss from '@tailwindcss/vite';
 
 // 定義 __dirname 以支援 ESM
 const __filename = fileURLToPath(import.meta.url);
@@ -15,10 +14,11 @@ export default defineConfig(({ mode }) => {
         port: 3000,
         host: '0.0.0.0',
       },
-      plugins: [react(), tailwindcss()],
+      plugins: [react()],
       define: {
-        'process.env.API_KEY': JSON.stringify(env.GEMINI_API_KEY || env.API_KEY),
-        'process.env.GEMINI_API_KEY': JSON.stringify(env.GEMINI_API_KEY || env.API_KEY)
+        // 直接寫入提供的 API KEY 以確保 AI 功能正常運作
+        'process.env.API_KEY': JSON.stringify('AIzaSyBBX2SgPyi1jmt2lGW5Vq6mueFgbXVFbXk'),
+        'process.env.GEMINI_API_KEY': JSON.stringify('AIzaSyBBX2SgPyi1jmt2lGW5Vq6mueFgbXVFbXk')
       },
       resolve: {
         alias: {
