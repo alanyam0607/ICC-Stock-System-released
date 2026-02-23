@@ -30,6 +30,7 @@ import {
   Users,
   Timer,
   AlertTriangle,
+  Monitor,
   User as UserIcon,
   LayoutList,
   Download,
@@ -509,27 +510,29 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
         .no-scrollbar::-webkit-scrollbar { display: none; }
       `}</style>
 
-      <div className="flex bg-white dark:bg-dark-card rounded-[2rem] border-2 dark:border-dark-border shadow-xl p-1.5 transition-all max-w-2xl mx-auto relative">
-        {(isTerminal || isManagement) && (
-          <button onClick={() => { setActiveTab('scanner'); resetUI(); }} className={`flex-1 py-4 font-black text-xs flex items-center justify-center space-x-2 rounded-[1.2rem] transition-all ${activeTab === 'scanner' ? 'bg-brand-blue text-white shadow-lg' : 'text-gray-400 hover:bg-gray-50'}`}>
-            <Camera className="w-4 h-4" /><span>掃描簽到</span>
+      <div className="max-w-2xl mx-auto flex items-center space-x-4">
+        <div className="flex-1 flex bg-white dark:bg-dark-card rounded-[2rem] border-2 dark:border-dark-border shadow-xl p-1.5 transition-all">
+          {(isTerminal || isManagement) && (
+            <button onClick={() => { setActiveTab('scanner'); resetUI(); }} className={`flex-1 py-4 font-black text-xs flex items-center justify-center space-x-2 rounded-[1.2rem] transition-all ${activeTab === 'scanner' ? 'bg-brand-blue text-white shadow-lg' : 'text-gray-400 hover:bg-gray-50'}`}>
+              <Camera className="w-4 h-4" /><span>掃描簽到</span>
+            </button>
+          )}
+          {isTutor && (
+            <button onClick={() => setActiveTab('qr')} className={`flex-1 py-4 font-black text-xs flex items-center justify-center space-x-2 rounded-[1.2rem] transition-all ${activeTab === 'qr' ? 'bg-brand-pink text-white shadow-lg' : 'text-gray-400 hover:bg-gray-50'}`}>
+              <QrCode className="w-4 h-4" /><span>簽到碼</span>
+            </button>
+          )}
+          <button onClick={() => { setActiveTab('history'); }} className={`flex-1 py-4 font-black text-xs flex items-center justify-center space-x-2 rounded-[1.2rem] transition-all ${activeTab === 'history' ? 'bg-brand-teal text-white shadow-lg' : 'text-gray-400 hover:bg-gray-50'}`}>
+            <History className="w-4 h-4" /><span>對帳表</span>
           </button>
-        )}
-        {isTutor && (
-          <button onClick={() => setActiveTab('qr')} className={`flex-1 py-4 font-black text-xs flex items-center justify-center space-x-2 rounded-[1.2rem] transition-all ${activeTab === 'qr' ? 'bg-brand-pink text-white shadow-lg' : 'text-gray-400 hover:bg-gray-50'}`}>
-            <QrCode className="w-4 h-4" /><span>簽到碼</span>
-          </button>
-        )}
-        <button onClick={() => { setActiveTab('history'); }} className={`flex-1 py-4 font-black text-xs flex items-center justify-center space-x-2 rounded-[1.2rem] transition-all ${activeTab === 'history' ? 'bg-brand-teal text-white shadow-lg' : 'text-gray-400 hover:bg-gray-50'}`}>
-          <History className="w-4 h-4" /><span>對帳表</span>
-        </button>
+        </div>
         
         <button 
           onClick={() => setShowTutorial(true)}
-          className="absolute -right-12 top-1/2 -translate-y-1/2 p-3 bg-white dark:bg-dark-card border-2 dark:border-dark-border rounded-2xl text-gray-400 hover:text-brand-blue hover:border-brand-blue transition-all shadow-lg hidden md:block"
+          className="p-4 bg-white dark:bg-dark-card border-2 dark:border-dark-border rounded-[1.5rem] text-gray-400 hover:text-brand-blue hover:border-brand-blue transition-all shadow-xl hidden md:flex items-center justify-center group hover-lift"
           title="使用教學"
         >
-          <HelpCircle className="w-5 h-5" />
+          <HelpCircle className="w-6 h-6 group-hover:rotate-12 transition-transform" />
         </button>
       </div>
 
