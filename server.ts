@@ -8,14 +8,15 @@ const __dirname = path.dirname(__filename);
 
 async function startServer() {
   const app = express();
-  const PORT = 3000;
+  // Railway 會自動注入 PORT 環境變數，若無則預設 3000
+  const PORT = process.env.PORT || 3000;
 
-  // API routes can be added here for more secure operations
+  // API 路由
   app.get("/api/health", (req, res) => {
-    res.json({ status: "ok" });
+    res.json({ status: "ok", env: process.env.NODE_ENV });
   });
 
-  // Vite middleware for development
+  // Vite 中間件 (開發環境)
   if (process.env.NODE_ENV !== "production") {
     const vite = await createViteServer({
       server: { middlewareMode: true },
@@ -23,15 +24,22 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    // Serve static files in production
-    app.use(express.static(path.join(__dirname, "dist")));
+    // 生產環境：提供編譯後的靜態檔案
+    const distPath = path.join(__dirname, "dist");
+    app.use(express.static(distPath));
+    
+    // SPA 路由回退
     app.use((req, res) => {
-      res.sendFile(path.join(__dirname, "dist", "index.html"));
+      res.sendFile(path.join(distPath, "index.html"), (err) => {
+        if (err) {
+          res.status(500).send("Error loading index.html. Make sure 'npm run build' was executed.");
+        }
+      });
     });
   }
 
-  app.listen(PORT, "0.0.0.0", () => {
-    console.log(`Server running on http://localhost:${PORT}`);
+  app.listen(Number(PORT), "0.0.0.0", () => {
+    console.log(`Server is running on port ${PORT} in ${process.env.NODE_ENV || 'development'} mode`);
   });
 }
 
