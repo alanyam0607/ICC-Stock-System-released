@@ -426,7 +426,7 @@ const App: React.FC = () => {
         }
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'stocks' }, (payload) => {
-        const newData = payload.new || payload.old;
+        const newData = (payload.new || payload.old) as any;
         if (!newData) return;
         const mapped: Stock = {
           branchId: newData.branch_id,

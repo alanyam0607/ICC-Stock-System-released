@@ -6,6 +6,7 @@ import {
   History, 
   QrCode, 
   AlertCircle, 
+  HelpCircle,
   CheckCircle2, 
   Clock, 
   GraduationCap, 
@@ -29,6 +30,7 @@ import {
   Users,
   Timer,
   AlertTriangle,
+  Monitor,
   User as UserIcon,
   LayoutList,
   Download,
@@ -116,6 +118,7 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
   const [isScannerActive, setIsScannerActive] = useState(false);
   const scannerRef = useRef<Html5QrcodeScanner | null>(null);
   const [currentTime, setCurrentTime] = useState(new Date());
+  const [showTutorial, setShowTutorial] = useState(false);
 
   useEffect(() => {
     const timer = setInterval(() => setCurrentTime(new Date()), 1000);
@@ -507,21 +510,120 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
         .no-scrollbar::-webkit-scrollbar { display: none; }
       `}</style>
 
-      <div className="flex bg-white dark:bg-dark-card rounded-[2rem] border-2 dark:border-dark-border shadow-xl p-1.5 transition-all max-w-2xl mx-auto">
-        {(isTerminal || isManagement) && (
-          <button onClick={() => { setActiveTab('scanner'); resetUI(); }} className={`flex-1 py-4 font-black text-xs flex items-center justify-center space-x-2 rounded-[1.2rem] transition-all ${activeTab === 'scanner' ? 'bg-brand-blue text-white shadow-lg' : 'text-gray-400 hover:bg-gray-50'}`}>
-            <Camera className="w-4 h-4" /><span>掃描簽到</span>
+      <div className="max-w-2xl mx-auto flex items-center space-x-4">
+        <div className="flex-1 flex bg-white dark:bg-dark-card rounded-[2rem] border-2 dark:border-dark-border shadow-xl p-1.5 transition-all">
+          {(isTerminal || isManagement) && (
+            <button onClick={() => { setActiveTab('scanner'); resetUI(); }} className={`flex-1 py-4 font-black text-xs flex items-center justify-center space-x-2 rounded-[1.2rem] transition-all ${activeTab === 'scanner' ? 'bg-brand-blue text-white shadow-lg' : 'text-gray-400 hover:bg-gray-50'}`}>
+              <Camera className="w-4 h-4" /><span>掃描簽到</span>
+            </button>
+          )}
+          {isTutor && (
+            <button onClick={() => setActiveTab('qr')} className={`flex-1 py-4 font-black text-xs flex items-center justify-center space-x-2 rounded-[1.2rem] transition-all ${activeTab === 'qr' ? 'bg-brand-pink text-white shadow-lg' : 'text-gray-400 hover:bg-gray-50'}`}>
+              <QrCode className="w-4 h-4" /><span>簽到碼</span>
+            </button>
+          )}
+          <button onClick={() => { setActiveTab('history'); }} className={`flex-1 py-4 font-black text-xs flex items-center justify-center space-x-2 rounded-[1.2rem] transition-all ${activeTab === 'history' ? 'bg-brand-teal text-white shadow-lg' : 'text-gray-400 hover:bg-gray-50'}`}>
+            <History className="w-4 h-4" /><span>對帳表</span>
           </button>
-        )}
-        {isTutor && (
-          <button onClick={() => setActiveTab('qr')} className={`flex-1 py-4 font-black text-xs flex items-center justify-center space-x-2 rounded-[1.2rem] transition-all ${activeTab === 'qr' ? 'bg-brand-pink text-white shadow-lg' : 'text-gray-400 hover:bg-gray-50'}`}>
-            <QrCode className="w-4 h-4" /><span>簽到碼</span>
-          </button>
-        )}
-        <button onClick={() => { setActiveTab('history'); }} className={`flex-1 py-4 font-black text-xs flex items-center justify-center space-x-2 rounded-[1.2rem] transition-all ${activeTab === 'history' ? 'bg-brand-teal text-white shadow-lg' : 'text-gray-400 hover:bg-gray-50'}`}>
-          <History className="w-4 h-4" /><span>對帳表</span>
+        </div>
+        
+        <button 
+          onClick={() => setShowTutorial(true)}
+          className="p-4 bg-white dark:bg-dark-card border-2 dark:border-dark-border rounded-[1.5rem] text-gray-400 hover:text-brand-blue hover:border-brand-blue transition-all shadow-xl hidden md:flex items-center justify-center group hover-lift"
+          title="使用教學"
+        >
+          <HelpCircle className="w-6 h-6 group-hover:rotate-12 transition-transform" />
         </button>
       </div>
+
+      {/* 手機版教學按鈕 */}
+      <div className="md:hidden flex justify-center">
+        <button 
+          onClick={() => setShowTutorial(true)}
+          className="flex items-center space-x-2 px-4 py-2 bg-white dark:bg-dark-card border-2 dark:border-dark-border rounded-xl text-[10px] font-black uppercase tracking-widest text-gray-400"
+        >
+          <HelpCircle className="w-4 h-4" />
+          <span>查看簽到教學</span>
+        </button>
+      </div>
+
+      {showTutorial && (
+        <div className="fixed inset-0 z-[200] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-in fade-in duration-300">
+          <div className="bg-white dark:bg-dark-card rounded-[3rem] shadow-2xl w-full max-w-lg overflow-hidden animate-in zoom-in duration-500 border-2 dark:border-dark-border">
+            <div className="p-8 border-b-2 dark:border-dark-border flex items-center justify-between bg-gray-50/50 dark:bg-dark-bg/50">
+              <div className="flex items-center space-x-3">
+                <div className="p-2 bg-brand-blue text-white rounded-xl shadow-lg">
+                  <HelpCircle className="w-6 h-6" />
+                </div>
+                <h3 className="text-xl font-black text-gray-900 dark:text-white tracking-tight">簽到教學指南</h3>
+              </div>
+              <button onClick={() => setShowTutorial(false)} className="p-2 hover:bg-gray-200 dark:hover:bg-dark-bg rounded-full transition-colors">
+                <X className="w-6 h-6 text-gray-400" />
+              </button>
+            </div>
+            
+            <div className="p-8 space-y-8 max-h-[70vh] overflow-y-auto custom-scrollbar">
+              <section className="space-y-4">
+                <div className="flex items-center space-x-2 text-brand-pink">
+                  <UserCheck className="w-5 h-5" />
+                  <h4 className="font-black text-sm uppercase tracking-widest">導師簽到流程</h4>
+                </div>
+                <div className="space-y-3">
+                  {[
+                    "進入「簽到碼」分頁，系統會自動生成動態 QR Code。",
+                    "將手機螢幕展示給分校終端機（iPad/電腦）的相機掃描。",
+                    "掃描成功後，在終端機上選擇工作目的（如：上課、Admin）。",
+                    "簽退時重複以上步驟，系統會自動結算工時。"
+                  ].map((step, i) => (
+                    <div key={i} className="flex items-start space-x-3 group">
+                      <span className="flex-shrink-0 w-6 h-6 rounded-full bg-brand-pink/10 text-brand-pink flex items-center justify-center text-[10px] font-black border border-brand-pink/20">{i+1}</span>
+                      <p className="text-sm font-bold text-gray-600 dark:text-gray-300 leading-relaxed">{step}</p>
+                    </div>
+                  ))}
+                </div>
+              </section>
+
+              <div className="h-px bg-dashed border-t-2 border-dashed border-gray-100 dark:border-dark-border"></div>
+
+              <section className="space-y-4">
+                <div className="flex items-center space-x-2 text-brand-blue">
+                  <Monitor className="w-5 h-5" />
+                  <h4 className="font-black text-sm uppercase tracking-widest">分校終端操作</h4>
+                </div>
+                <div className="space-y-3">
+                  {[
+                    "進入「掃描簽到」分頁，點擊中間的閃電圖標啟動相機。",
+                    "對準導師展示的 QR Code 進行掃描。",
+                    "掃描後螢幕會顯示導師姓名，請協助導師選擇工作項目。",
+                    "簽退時可選擇扣除午餐/休息時間（1小時/2小時/自定義）。"
+                  ].map((step, i) => (
+                    <div key={i} className="flex items-start space-x-3 group">
+                      <span className="flex-shrink-0 w-6 h-6 rounded-full bg-brand-blue/10 text-brand-blue flex items-center justify-center text-[10px] font-black border border-brand-blue/20">{i+1}</span>
+                      <p className="text-sm font-bold text-gray-600 dark:text-gray-300 leading-relaxed">{step}</p>
+                    </div>
+                  ))}
+                </div>
+              </section>
+
+              <div className="bg-brand-yellow/5 border-2 border-brand-yellow/20 rounded-2xl p-4 flex items-start space-x-3">
+                <AlertTriangle className="w-5 h-5 text-brand-yellow shrink-0 mt-0.5" />
+                <p className="text-[11px] font-bold text-brand-yellow/80 leading-relaxed">
+                  提示：簽到碼每分鐘會自動更新一次，若掃描失敗請嘗試重新整理頁面或等待更新。
+                </p>
+              </div>
+            </div>
+
+            <div className="p-6 bg-gray-50 dark:bg-dark-bg/30 border-t-2 dark:border-dark-border">
+              <button 
+                onClick={() => setShowTutorial(false)}
+                className="w-full py-4 bg-gray-900 dark:bg-white text-white dark:text-gray-900 rounded-2xl font-black text-sm uppercase tracking-widest shadow-xl hover:scale-[1.02] active:scale-95 transition-all"
+              >
+                我明白了
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {activeTab === 'scanner' && (isTerminal || isManagement) && (
         <div className="max-w-2xl mx-auto">
