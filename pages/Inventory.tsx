@@ -1,3 +1,4 @@
+
 import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { 
   Search, 
@@ -39,7 +40,8 @@ import {
   Activity,
   Gauge,
   Flame,
-  LineChart
+  LineChart,
+  BarChartBig
 } from 'lucide-react';
 import { Stock, Branch, User, InventoryItem, UserRole, StockMovement, BranchType, ApplicationRequest } from '../types';
 import { supabase, handleSupabaseError } from '../supabase';

@@ -1,3 +1,4 @@
+
 import React, { useState, useMemo } from 'react';
 import { 
   ShoppingCart, 
@@ -23,7 +24,7 @@ import {
   CreditCard,
   Package,
   Hash,
-  BarChart3,
+  BarChartBig,
   ChevronUp,
   RotateCcw,
   Save
@@ -104,7 +105,7 @@ const Applications: React.FC<ApplicationsProps> = ({
   
   const appItems = useMemo(() => 
     items
-      .filter(i => !['Certificate', 'Account', 'Non-Stock', 'Part'].includes(i.category))
+      .filter(i => !['Certificate', 'Account', 'Non-Stock', 'Part', 'Exam'].includes(i.category))
       .sort((a, b) => (a.sortOrder ?? 999) - (b.sortOrder ?? 999)),
     [items]
   );
@@ -566,31 +567,41 @@ const Applications: React.FC<ApplicationsProps> = ({
 
   return (
     <div className="space-y-6 animate-in fade-in duration-700 relative">
-      {!isMain && (
-        <div className="bg-white dark:bg-dark-card rounded-[2.5rem] border-2 dark:border-dark-border shadow-xl overflow-hidden transition-all duration-500">
-          <button onClick={() => setShowInventoryPreview(!showInventoryPreview)} className="w-full px-8 py-5 flex items-center justify-between hover:bg-gray-50 dark:hover:bg-dark-bg/30 transition-colors">
-            <div className="flex items-center space-x-3"><div className="p-2 bg-brand-blue/10 text-brand-blue rounded-xl shadow-inner"><BarChart3 className="w-5 h-5" /></div><span className="font-black text-sm text-gray-900 dark:text-gray-100 uppercase tracking-widest">本校核心物資現量分佈</span></div>
-            <div className="flex items-center space-x-2 text-gray-400"><span className="text-[10px] font-black uppercase">{showInventoryPreview ? '隱藏分析' : '顯示分析'}</span>{showInventoryPreview ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}</div>
-          </button>
-          {showInventoryPreview && (
-            <div className="px-8 pb-8 pt-2 animate-in slide-in-from-top-4 duration-500">
-              <div className="h-[240px] w-full">
-                <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={chartData} barSize={32} margin={{ top: 10, right: 10, left: -20, bottom: 45 }}>
-                    <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={isDark ? "#334155" : "#f1f5f9"} />
-                    <XAxis dataKey="displayKey" axisLine={false} tickLine={false} tick={<CustomAxisTick />} interval={0} />
-                    <YAxis axisLine={false} tickLine={false} tick={{fontSize: 10, fontWeight: 900, fill: '#94a3b8'}} />
-                    <Tooltip cursor={{fill: isDark ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.02)'}} contentStyle={{ backgroundColor: isDark ? '#1e293b' : '#fff', borderRadius: '12px', border: isDark ? '2px solid #334155' : '2px solid #f1f5f9', fontWeight: 900, fontSize: '11px' }} labelStyle={{ display: 'none' }} />
-                    <Bar dataKey="qty" radius={[8, 8, 0, 0]}>{chartData.map((entry, index) => <Cell key={`cell-${index}`} fill={entry.isSpacer ? 'transparent' : entry.fill} fillOpacity={0.9} />)}</Bar>
-                  </BarChart>
-                </ResponsiveContainer>
-              </div>
-              <p className="text-[9px] text-center text-gray-400 font-bold uppercase tracking-widest mt-6">提示：僅顯示核心硬體與套件，不包含 Workbook、證書、帳號及非監管項目</p>
+      {/* 核心物資現量分佈圖 - 現在對所有角色可見 (包含總校) */}
+      <div className="bg-white dark:bg-dark-card rounded-[2.5rem] border-2 dark:border-dark-border shadow-xl overflow-hidden transition-all duration-500">
+        <button onClick={() => setShowInventoryPreview(!showInventoryPreview)} className="w-full px-8 py-5 flex items-center justify-between hover:bg-gray-50 dark:hover:bg-dark-bg/30 transition-colors">
+          <div className="flex items-center space-x-3">
+            <div className="p-2 bg-brand-blue/10 text-brand-blue rounded-xl shadow-inner">
+              <BarChartBig className="w-5 h-5" />
             </div>
-          )}
-        </div>
-      )}
+            <span className="font-black text-sm text-gray-900 dark:text-gray-100 uppercase tracking-widest">
+              {branch.name} 核心物資現量分佈
+            </span>
+          </div>
+          <div className="flex items-center space-x-2 text-gray-400">
+            <span className="text-[10px] font-black uppercase">{showInventoryPreview ? '隱藏分析' : '顯示分析'}</span>
+            {showInventoryPreview ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+          </div>
+        </button>
+        {showInventoryPreview && (
+          <div className="px-8 pb-8 pt-2 animate-in slide-in-from-top-2 duration-500">
+            <div className="h-[240px] w-full">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={chartData} barSize={32} margin={{ top: 10, right: 10, left: -20, bottom: 45 }}>
+                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={isDark ? "#334155" : "#f1f5f9"} />
+                  <XAxis dataKey="displayKey" axisLine={false} tickLine={false} tick={<CustomAxisTick />} interval={0} />
+                  <YAxis axisLine={false} tickLine={false} tick={{fontSize: 10, fontWeight: 900, fill: '#94a3b8'}} />
+                  <Tooltip cursor={{fill: isDark ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.02)'}} contentStyle={{ backgroundColor: isDark ? '#1e293b' : '#fff', borderRadius: '12px', border: isDark ? '2px solid #334155' : '2px solid #f1f5f9', fontWeight: 900, fontSize: '11px' }} labelStyle={{ display: 'none' }} />
+                  <Bar dataKey="qty" radius={[8, 8, 0, 0]}>{chartData.map((entry, index) => <Cell key={`cell-${index}`} fill={entry.isSpacer ? 'transparent' : entry.fill} fillOpacity={0.9} />)}</Bar>
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+            <p className="text-[9px] text-center text-gray-400 font-bold uppercase tracking-widest mt-6">提示：僅顯示核心硬體與套件，不包含 Workbook、證書、帳號、考試及非監管項目</p>
+          </div>
+        )}
+      </div>
 
+      {/* 補貨申請表單 - 僅限分校顯示 */}
       {!isMain && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
           <div className="bg-white dark:bg-dark-card p-8 rounded-[2.5rem] border-2 dark:border-dark-border shadow-xl space-y-5 transition-all">

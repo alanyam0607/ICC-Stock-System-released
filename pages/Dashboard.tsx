@@ -7,7 +7,7 @@ import {
   MapPin,
   Activity,
   PieChart as PieChartIcon,
-  BarChart3,
+  BarChartBig,
   Zap,
   ShieldCheck,
   ClipboardList,
@@ -257,7 +257,7 @@ const Dashboard: React.FC<DashboardProps> = ({
         <div className="flex flex-col md:flex-row md:items-center justify-between mb-12 gap-4">
           <div>
             <h3 className="text-xl font-black text-gray-900 dark:text-gray-100 flex items-center tracking-tight">
-              <BarChart3 className="w-7 h-7 mr-3 text-brand-blue" />
+              <BarChartBig className="w-7 h-7 mr-3 text-brand-blue" />
               核心物資分佈圖
             </h3>
             <p className="text-xs text-gray-400 font-bold mt-1 uppercase tracking-widest">排除零件、考試報名、證書、帳號、Textbook 及非監管項目</p>
