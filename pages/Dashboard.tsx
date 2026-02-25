@@ -50,11 +50,11 @@ interface DashboardProps {
   setAnnouncement: (val: string) => void;
   notify: (msg: string, type?: 'success' | 'error' | 'info') => void;
   showModal: (config: any) => void;
-  isDarkMode: boolean;
 }
 
 const CustomAxisTick = (props: any) => {
-  const { x, y, payload, isDarkMode } = props;
+  const { x, y, payload } = props;
+  const isDark = document.documentElement.classList.contains('dark');
   if (!payload.value || payload.value === '__spacer__') return null;
   const parts = payload.value.split('|');
   if (parts.length < 3) return null;
@@ -67,9 +67,9 @@ const CustomAxisTick = (props: any) => {
   
   return (
     <g transform={`translate(${x},${y})`}>
-      <text x={0} y={15} textAnchor="middle" fill={isDarkMode ? "#94a3b8" : "#64748b"} fontSize={10} fontWeight={700} className="tracking-tight">{subName}</text>
+      <text x={0} y={15} textAnchor="middle" fill={isDark ? "#94a3b8" : "#64748b"} fontSize={10} fontWeight={700} className="tracking-tight">{subName}</text>
       {isDisplayCenter === 'true' && (
-        <text x={mainLabelX} y={38} textAnchor="middle" fill={isDarkMode ? "#f8fafc" : "#1e293b"} fontSize={10} fontWeight={900} className="uppercase tracking-[0.08em]">{mainProject}</text>
+        <text x={mainLabelX} y={38} textAnchor="middle" fill={isDark ? "#f8fafc" : "#1e293b"} fontSize={10} fontWeight={900} className="uppercase tracking-[0.08em]">{mainProject}</text>
       )}
     </g>
   );
@@ -77,9 +77,10 @@ const CustomAxisTick = (props: any) => {
 
 const Dashboard: React.FC<DashboardProps> = ({ 
   stocks, branch, user, records, movements, items, applications, distributionRecords, 
-  announcement, setAnnouncement, notify, showModal, isDarkMode
+  announcement, setAnnouncement, notify, showModal 
 }) => {
   const isMaster = user.role === UserRole.MASTER;
+  const isDark = document.documentElement.classList.contains('dark');
   const [isAnnouncementExpanded, setIsAnnouncementExpanded] = useState(true);
 
   const currentBranchStocks = useMemo(() => {
@@ -187,18 +188,19 @@ const Dashboard: React.FC<DashboardProps> = ({
 
   return (
     <div className="space-y-8 animate-in fade-in duration-700 pb-12">
-      <div className={`${isDarkMode ? 'bg-dark-card border-dark-border' : 'bg-white border-slate-200'} rounded-[3rem] border-2 shadow-2xl overflow-hidden group transition-all hover:shadow-brand-yellow/10`}>
+      {/* 系統更新摘要區塊 */}
+      <div className="bg-white dark:bg-dark-card rounded-[3rem] border-2 dark:border-dark-border shadow-2xl overflow-hidden group transition-all hover:shadow-brand-yellow/10">
         <div 
           onClick={() => setIsAnnouncementExpanded(!isAnnouncementExpanded)}
-          className={`${isDarkMode ? 'bg-brand-yellow/5 border-dark-border' : 'bg-brand-yellow/5 border-slate-100'} border-b-2 px-8 py-5 flex items-center justify-between cursor-pointer hover:bg-brand-yellow/[0.15] transition-colors`}
+          className="bg-brand-yellow/10 border-b-2 dark:border-dark-border px-8 py-5 flex items-center justify-between cursor-pointer hover:bg-brand-yellow/[0.15] transition-colors"
         >
            <div className="flex items-center space-x-3">
-             <div className="w-10 h-10 bg-brand-yellow text-slate-900 rounded-2xl flex items-center justify-center shadow-lg group-hover:rotate-12 transition-transform duration-500">
+             <div className="w-10 h-10 bg-brand-yellow text-gray-900 rounded-2xl flex items-center justify-center shadow-lg group-hover:rotate-12 transition-transform duration-500">
                <Megaphone className="w-5 h-5" />
              </div>
              <div>
-               <h3 className="text-sm font-black text-slate-900 dark:text-brand-yellow uppercase tracking-widest leading-none">ICanCode Portal 系統更新摘要</h3>
-               <p className="text-[10px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-tighter mt-1.5 flex items-center">
+               <h3 className="text-sm font-black text-gray-900 dark:text-brand-yellow uppercase tracking-widest leading-none">ICanCode Portal 系統更新摘要</h3>
+               <p className="text-[10px] font-bold text-gray-400 uppercase tracking-tighter mt-1.5 flex items-center">
                  <History className="w-3 h-3 mr-1" /> Real-time Update Monitor
                </p>
              </div>
@@ -207,13 +209,13 @@ const Dashboard: React.FC<DashboardProps> = ({
              {isMaster && (
                <button 
                 onClick={(e) => { e.stopPropagation(); handleEditAnnouncement(); }}
-                className="p-2.5 bg-white dark:bg-dark-bg text-slate-400 hover:text-brand-blue hover:bg-brand-blue/5 rounded-xl transition-all shadow-sm border dark:border-dark-border"
+                className="p-2.5 bg-white dark:bg-dark-bg text-gray-400 hover:text-brand-blue hover:bg-brand-blue/5 rounded-xl transition-all shadow-sm border dark:border-dark-border"
                 title="Master 編輯權限"
                >
                  <Edit3 className="w-4 h-4" />
                </button>
              )}
-             <div className="text-slate-400">
+             <div className="text-gray-400">
                {isAnnouncementExpanded ? <ChevronUp className="w-5 h-5" /> : <ChevronDown className="w-5 h-5" />}
              </div>
            </div>
@@ -229,11 +231,11 @@ const Dashboard: React.FC<DashboardProps> = ({
                   <div className="w-2 h-2 rounded-full bg-brand-yellow animate-ping" />
                 </div>
                 <div className="flex-1">
-                  <div className="text-base font-bold text-slate-700 dark:text-slate-200 leading-relaxed whitespace-pre-line">
+                  <div className="text-base font-bold text-gray-700 dark:text-gray-200 leading-relaxed whitespace-pre-line">
                     {announcement || "目前暫無更新摘要"}
                   </div>
                   <div className="mt-6 flex items-center space-x-4 opacity-50">
-                    <div className="flex items-center text-[9px] font-black text-slate-400 dark:text-slate-500 uppercase tracking-widest">
+                    <div className="flex items-center text-[9px] font-black text-gray-400 uppercase tracking-widest">
                       <Info className="w-3 h-3 mr-1.5" />
                       此內容由 Master 即時維護，適用於全港 Admin 視角
                     </div>
@@ -245,24 +247,24 @@ const Dashboard: React.FC<DashboardProps> = ({
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
-        <StatsCard title="核心物資總庫存" value={totalQuantity.toLocaleString()} icon={Package} color="text-brand-blue" bgColor="bg-brand-blue" description="排除零件、考試、證書、帳號等" trend="+5.4%" large isDarkMode={isDarkMode} />
-        <StatsCard title="物資低庫存預警" value={lowStockItems.length.toString()} icon={AlertCircle} color={lowStockItems.length > 5 ? "text-brand-pink" : "text-brand-yellow"} bgColor={lowStockItems.length > 5 ? "bg-brand-pink" : "bg-brand-yellow text-slate-900"} description={lowStockItems.length > 0 ? "部分核心物資急需補貨" : "核心存量充足"} trend={lowStockItems.length > 5 ? "警告" : "正常"} large isDarkMode={isDarkMode} />
-        <StatsCard title="今日異動次數" value={totalMovements24h.toString()} icon={Zap} color="text-brand-teal" bgColor="bg-brand-teal" description="24小時內物資流轉次數" trend="熱絡" large isDarkMode={isDarkMode} />
-        <StatsCard title="待處理中事項" value={pendingItemsCount.toString()} icon={ClipboardList} color={pendingItemsCount > 0 ? "text-brand-pink" : "text-emerald-500"} bgColor={pendingItemsCount > 0 ? "bg-brand-pink" : "bg-emerald-500"} description="包含申請單、考試與派發任務" trend={pendingItemsCount > 0 ? "待辦中" : "無待辦"} large isDarkMode={isDarkMode} />
+        <StatsCard title="核心物資總庫存" value={totalQuantity.toLocaleString()} icon={Package} color="text-brand-blue" bgColor="bg-brand-blue" description="排除零件、考試、證書、帳號等" trend="+5.4%" large />
+        <StatsCard title="物資低庫存預警" value={lowStockItems.length.toString()} icon={AlertCircle} color={lowStockItems.length > 5 ? "text-brand-pink" : "text-brand-yellow"} bgColor={lowStockItems.length > 5 ? "bg-brand-pink" : "bg-brand-yellow text-gray-900"} description={lowStockItems.length > 0 ? "部分核心物資急需補貨" : "核心存量充足"} trend={lowStockItems.length > 5 ? "警告" : "正常"} large />
+        <StatsCard title="今日異動次數" value={totalMovements24h.toString()} icon={Zap} color="text-brand-teal" bgColor="bg-brand-teal" description="24小時內物資流轉次數" trend="熱絡" large />
+        <StatsCard title="待處理中事項" value={pendingItemsCount.toString()} icon={ClipboardList} color={pendingItemsCount > 0 ? "text-brand-pink" : "text-green-500"} bgColor={pendingItemsCount > 0 ? "bg-brand-pink" : "bg-green-500"} description="包含申請單、考試與派發任務" trend={pendingItemsCount > 0 ? "待辦中" : "無待辦"} large />
       </div>
 
-      <div className={`${isDarkMode ? 'bg-dark-card border-dark-border' : 'bg-white border-slate-100'} hidden md:block p-8 rounded-[3.5rem] border-2 shadow-2xl transition-all min-h-[400px]`}>
+      <div className="hidden md:block bg-white dark:bg-dark-card p-8 rounded-[3.5rem] border-2 dark:border-dark-border shadow-2xl transition-all min-h-[400px]">
         <div className="flex flex-col md:flex-row md:items-center justify-between mb-12 gap-4">
           <div>
-            <h3 className={`text-xl font-black ${isDarkMode ? 'text-white' : 'text-slate-900'} flex items-center tracking-tight`}>
+            <h3 className="text-xl font-black text-gray-900 dark:text-gray-100 flex items-center tracking-tight">
               <BarChartBig className="w-7 h-7 mr-3 text-brand-blue" />
               核心物資分佈圖
             </h3>
-            <p className="text-xs text-slate-400 dark:text-slate-500 font-bold mt-1 uppercase tracking-widest">排除零件、考試報名、證書、帳號、Textbook 及非監管項目</p>
+            <p className="text-xs text-gray-400 font-bold mt-1 uppercase tracking-widest">排除零件、考試報名、證書、帳號、Textbook 及非監管項目</p>
           </div>
-          <div className={`flex items-center space-x-2 ${isDarkMode ? 'bg-dark-bg border-dark-border' : 'bg-slate-50 border-slate-100'} px-4 py-2 rounded-2xl border`}>
+          <div className="flex items-center space-x-2 bg-gray-50 dark:bg-dark-bg px-4 py-2 rounded-2xl border dark:border-dark-border">
             <div className="w-2.5 h-2.5 rounded-full bg-brand-blue animate-pulse" />
-            <span className="text-[10px] font-black text-slate-500 uppercase tracking-tighter">Real-time Monitor</span>
+            <span className="text-[10px] font-black text-gray-500 uppercase tracking-tighter">Real-time Monitor</span>
           </div>
         </div>
 
@@ -270,10 +272,10 @@ const Dashboard: React.FC<DashboardProps> = ({
           <div className="h-[480px] w-full">
             <ResponsiveContainer width="100%" height="100%">
               <BarChart data={itemChartData} barSize={42} margin={{ top: 20, right: 30, left: 30, bottom: 80 }}>
-                <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={isDarkMode ? "#334155" : "#f1f5f9"} />
-                <XAxis dataKey="displayKey" axisLine={false} tickLine={false} tick={<CustomAxisTick isDarkMode={isDarkMode} />} interval={0} />
+                <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={isDark ? "#334155" : "#f1f5f9"} />
+                <XAxis dataKey="displayKey" axisLine={false} tickLine={false} tick={<CustomAxisTick />} interval={0} />
                 <YAxis axisLine={false} tickLine={false} tick={{fontSize: 12, fontWeight: 900, fill: '#94a3b8'}} />
-                <Tooltip cursor={{fill: isDarkMode ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.02)'}} contentStyle={{ backgroundColor: isDarkMode ? '#1e293b' : '#fff', borderRadius: '16px', border: isDarkMode ? '2px solid #334155' : '2px solid #f1f5f9', fontWeight: 900 }} labelStyle={{ display: 'none' }} />
+                <Tooltip cursor={{fill: isDark ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.02)'}} contentStyle={{ backgroundColor: isDark ? '#1e293b' : '#fff', borderRadius: '16px', border: isDark ? '2px solid #334155' : '2px solid #f1f5f9', fontWeight: 900 }} labelStyle={{ display: 'none' }} />
                 <Bar dataKey="qty" radius={[14, 14, 0, 0]}>
                   {itemChartData.map((entry, index) => <Cell key={`cell-${index}`} fill={entry.isSpacer ? 'transparent' : COLORS[entry.barColorIndex % COLORS.length]} fillOpacity={0.9} />)}
                 </Bar>
@@ -281,11 +283,11 @@ const Dashboard: React.FC<DashboardProps> = ({
             </ResponsiveContainer>
           </div>
         ) : (
-          <div className="h-[400px] flex flex-col items-center justify-center text-slate-300 space-y-4">
+          <div className="h-[400px] flex flex-col items-center justify-center text-gray-300 space-y-4">
              <Layers className="w-20 h-20 opacity-10 animate-bounce" />
              <div className="text-center">
                 <p className="font-black text-sm uppercase tracking-widest italic mb-2">該校區目前暫無核心物資分配數據</p>
-                <p className="text-[10px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-[0.2em]">請確認已完成分校初始化或已有實體物資入庫</p>
+                <p className="text-[10px] font-bold text-gray-400 uppercase tracking-[0.2em]">請確認已完成分校初始化或已有實體物資入庫</p>
              </div>
           </div>
         )}
@@ -294,16 +296,16 @@ const Dashboard: React.FC<DashboardProps> = ({
   );
 };
 
-const StatsCard: React.FC<{ title: string; value: string; icon: any; color: string; bgColor: string; description?: string; trend?: string; large?: boolean; isDarkMode: boolean; }> = ({ title, value, icon: Icon, color, bgColor, description, trend, large, isDarkMode }) => (
-  <div className={`${isDarkMode ? 'bg-dark-card border-dark-border' : 'bg-white border-slate-100'} p-7 rounded-[3rem] border-2 shadow-xl group relative overflow-hidden transition-all hover:shadow-2xl hover:-translate-y-1`}>
+const StatsCard: React.FC<{ title: string; value: string; icon: any; color: string; bgColor: string; description?: string; trend?: string; large?: boolean; }> = ({ title, value, icon: Icon, color, bgColor, description, trend, large }) => (
+  <div className="bg-white dark:bg-dark-card p-7 rounded-[3rem] border-2 dark:border-dark-border shadow-xl group relative overflow-hidden transition-all hover:shadow-2xl hover:-translate-y-1">
     <div className="flex justify-between items-start mb-5 relative z-10">
       <div className={`p-4 rounded-2xl ${bgColor} text-white shadow-lg shadow-current/20 group-hover:rotate-12 transition-all duration-500`}><Icon className="w-7 h-7" /></div>
       {trend && <div className={`flex items-center px-3 py-1.5 rounded-xl text-[10px] font-black uppercase tracking-tighter ${trend.includes('-') || trend.includes('!') || trend.includes('警告') || trend.includes('待辦') ? 'bg-brand-pink/10 text-brand-pink' : 'bg-brand-teal/10 text-brand-teal'}`}><span>{trend}</span></div>}
     </div>
     <div className="relative z-10">
-      <h3 className="text-slate-500 dark:text-slate-400 text-[10px] font-black uppercase tracking-[0.2em] leading-none mb-3.5">{title}</h3>
-      <p className={`font-black ${isDarkMode ? 'text-white' : 'text-slate-900'} tracking-tight leading-none mb-3 ${large ? 'text-4xl' : 'text-3xl'}`}>{value}</p>
-      {description && <p className="text-[10px] font-bold text-slate-500 dark:text-slate-400 line-clamp-1">{description}</p>}
+      <h3 className="text-gray-400 dark:text-gray-500 text-[10px] font-black uppercase tracking-[0.2em] leading-none mb-3.5">{title}</h3>
+      <p className={`font-black text-gray-900 dark:text-gray-100 tracking-tight leading-none mb-3 ${large ? 'text-4xl' : 'text-3xl'}`}>{value}</p>
+      {description && <p className="text-[10px] font-bold text-gray-400 dark:text-gray-600 line-clamp-1">{description}</p>}
     </div>
   </div>
 );

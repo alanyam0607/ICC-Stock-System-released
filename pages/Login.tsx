@@ -59,7 +59,7 @@ const Login: React.FC<LoginProps> = ({ users, onLogin, isDarkMode, setIsDarkMode
   return (
     <div className="w-full max-w-[380px] animate-in fade-in zoom-in duration-500 relative z-10 flex flex-col items-center">
       <div 
-        className={`${isDarkMode ? 'bg-dark-card/80 border-dark-border' : 'bg-white/80 border-slate-100'} backdrop-blur-lg rounded-[2.5rem] p-8 shadow-2xl border flex flex-col items-center transition-all w-full relative`}
+        className={`bg-white/80 dark:bg-dark-card/80 backdrop-blur-lg rounded-[2.5rem] p-8 shadow-2xl border border-gray-100 dark:border-dark-border flex flex-col items-center transition-all w-full relative`}
         style={isShaking ? { animation: 'shake 0.5s cubic-bezier(.36,.07,.19,.97) both' } : {}}
       >
         <style>{`
@@ -75,26 +75,26 @@ const Login: React.FC<LoginProps> = ({ users, onLogin, isDarkMode, setIsDarkMode
         <button 
           type="button"
           onClick={() => setIsDarkMode(!isDarkMode)}
-          className="absolute top-6 right-6 p-2 rounded-full bg-slate-50 dark:bg-dark-bg text-slate-400 dark:text-slate-500 hover:text-brand-blue transition-all"
+          className="absolute top-6 right-6 p-2 rounded-full bg-gray-50 dark:bg-dark-bg text-gray-400 dark:text-gray-500 hover:text-brand-blue transition-all"
         >
           {isDarkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
         </button>
 
         <div className="mb-8 flex flex-col items-center">
           <img src={APP_LOGO} alt="ICanCode" className={`h-14 mb-2 ${isDarkMode ? 'brightness-0 invert' : ''}`} />
-          <p className="text-[10px] text-slate-400 dark:text-slate-500 font-black uppercase tracking-[0.3em] mt-2">Portal</p>
+          <p className="text-[10px] text-gray-400 dark:text-gray-500 font-black uppercase tracking-[0.3em] mt-2">Portal</p>
         </div>
 
         <div className="w-full space-y-4">
           <div className="space-y-1.5">
-            <label className="text-[10px] font-black uppercase text-slate-400 dark:text-slate-500 tracking-widest ml-1 block">帳號</label>
+            <label className="text-[10px] font-black uppercase text-gray-400 dark:text-gray-500 tracking-widest ml-1 block">帳號</label>
             <div className="relative">
-              <UserIcon className="absolute left-4 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-300 dark:text-slate-600 transition-colors" />
+              <UserIcon className="absolute left-4 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-300 dark:text-gray-600 transition-colors" />
               <input 
                 ref={usernameRef}
                 type="text" 
                 autoComplete="username"
-                className="w-full pl-11 pr-4 py-3 bg-slate-50 dark:bg-dark-bg/50 border border-slate-100 dark:border-dark-border rounded-xl outline-none focus:ring-1 focus:ring-brand-blue focus:bg-white dark:focus:bg-dark-bg transition-all font-bold text-sm text-slate-800 dark:text-slate-200"
+                className="w-full pl-11 pr-4 py-3 bg-gray-50 dark:bg-dark-bg/50 border border-gray-100 dark:border-dark-border rounded-xl outline-none focus:ring-1 focus:ring-brand-blue focus:bg-white dark:focus:bg-dark-bg transition-all font-bold text-sm text-gray-800 dark:text-gray-200"
                 placeholder="用戶名稱"
                 value={username}
                 onKeyDown={handleKeyDown}
@@ -107,13 +107,13 @@ const Login: React.FC<LoginProps> = ({ users, onLogin, isDarkMode, setIsDarkMode
           </div>
 
           <div className="space-y-1.5">
-            <label className="text-[10px] font-black uppercase text-slate-400 dark:text-slate-500 tracking-widest ml-1 block">密碼</label>
+            <label className="text-[10px] font-black uppercase text-gray-400 dark:text-gray-500 tracking-widest ml-1 block">密碼</label>
             <div className="relative">
-              <Lock className="absolute left-4 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-300 dark:text-slate-600 transition-colors" />
+              <Lock className="absolute left-4 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-300 dark:text-gray-600 transition-colors" />
               <input 
                 type="password" 
                 autoComplete="current-password"
-                className="w-full pl-11 pr-4 py-3 bg-slate-50 dark:bg-dark-bg/50 border border-slate-100 dark:border-dark-border rounded-xl outline-none focus:ring-1 focus:ring-brand-blue focus:bg-white dark:focus:bg-dark-bg transition-all font-bold text-sm text-slate-800 dark:text-slate-200"
+                className="w-full pl-11 pr-4 py-3 bg-gray-50 dark:bg-dark-bg/50 border border-gray-100 dark:border-dark-border rounded-xl outline-none focus:ring-1 focus:ring-brand-blue focus:bg-white dark:focus:bg-dark-bg transition-all font-bold text-sm text-gray-800 dark:text-gray-200"
                 placeholder="密碼"
                 value={password}
                 onKeyDown={handleKeyDown}
@@ -143,7 +143,7 @@ const Login: React.FC<LoginProps> = ({ users, onLogin, isDarkMode, setIsDarkMode
           </button>
         </div>
 
-        <div className="mt-8 flex items-center justify-center space-x-2 text-slate-300 dark:text-slate-700">
+        <div className="mt-8 flex items-center justify-center space-x-2 text-gray-300 dark:text-gray-700">
           <ShieldCheck className="w-3.5 h-3.5" />
           <span className="text-[9px] font-black uppercase tracking-widest">系統安全驗證通過</span>
         </div>

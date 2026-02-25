@@ -96,7 +96,7 @@ const SlideToConfirm: React.FC<SlideToConfirmProps> = ({ onConfirm, colorClass, 
   return (
     <div 
       ref={trackRef}
-      className="relative w-full h-14 bg-slate-100 dark:bg-dark-bg rounded-2xl border-2 border-slate-100 dark:border-dark-border p-1 flex items-center overflow-hidden select-none shadow-inner"
+      className="relative w-full h-14 bg-gray-100 dark:bg-dark-bg rounded-2xl border-2 border-gray-100 dark:border-dark-border p-1 flex items-center overflow-hidden select-none shadow-inner"
       onTouchStart={onTouchStart}
       onTouchMove={onTouchMove}
       onTouchEnd={onTouchEnd}
@@ -105,7 +105,7 @@ const SlideToConfirm: React.FC<SlideToConfirmProps> = ({ onConfirm, colorClass, 
         className="absolute inset-0 flex items-center justify-center pointer-events-none"
         style={{ opacity: 1 - sliderPos / 100 }}
       >
-        <span className="text-[10px] font-black text-slate-400 uppercase tracking-widest flex items-center">
+        <span className="text-[10px] font-black text-gray-400 uppercase tracking-widest flex items-center">
           向右滑動確認派發 <ChevronRight className="w-3 h-3 ml-1 animate-pulse" />
         </span>
       </div>
@@ -371,7 +371,7 @@ const Distribution: React.FC<DistributionProps> = ({
       return { label: '考試報名', icon: PenTool, border: 'border-brand-teal/60 shadow-brand-teal/5', text: 'text-brand-teal', badge: 'bg-brand-teal text-white', btn: 'bg-brand-teal', category: 'Exam' };
     }
     
-    if (!item) return { label: '未知', icon: Box, border: 'border-slate-200', text: 'text-slate-400', badge: 'bg-slate-100', btn: 'bg-slate-600', category: 'General' };
+    if (!item) return { label: '未知', icon: Box, border: 'border-gray-200', text: 'text-gray-400', badge: 'bg-gray-100', btn: 'bg-gray-800', category: 'General' };
 
     if (item.category === 'Certificate') {
       return { label: '證書', icon: Award, border: 'border-brand-pink/60 shadow-brand-pink/5', text: 'text-brand-pink', badge: 'bg-brand-pink text-white', btn: 'bg-brand-pink', category: 'Certificate' };
@@ -379,7 +379,7 @@ const Distribution: React.FC<DistributionProps> = ({
     if (item.category === 'Account') {
       return { label: '帳號', icon: Smartphone, border: 'border-brand-blue/60 shadow-brand-blue/5', text: 'text-brand-blue', badge: 'bg-brand-blue text-white', btn: 'bg-brand-blue', category: 'Account' };
     }
-    return { label: '教材', icon: BookOpen, border: 'border-brand-yellow/80 shadow-brand-yellow/5', text: 'text-slate-900', badge: 'bg-brand-yellow text-slate-900', btn: 'bg-brand-yellow', category: 'Material' };
+    return { label: '教材', icon: BookOpen, border: 'border-brand-yellow/80 shadow-brand-yellow/5', text: 'text-gray-900', badge: 'bg-brand-yellow text-gray-900', btn: 'bg-brand-yellow', category: 'Material' };
   };
 
   return (
@@ -388,24 +388,24 @@ const Distribution: React.FC<DistributionProps> = ({
         <div className="flex items-center space-x-4">
           <div className="p-4 bg-brand-teal/10 rounded-2xl text-brand-teal shadow-inner"><Send className="w-7 h-7" /></div>
           <div>
-            <h2 className="text-xl font-black text-slate-900 dark:text-gray-100 leading-none tracking-tight">派發任務中心</h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400 font-black uppercase tracking-[0.15em] mt-2">{branch.name}</p>
+            <h2 className="text-xl font-black text-gray-900 dark:text-gray-100 leading-none tracking-tight">派發任務中心</h2>
+            <p className="text-xs text-gray-500 dark:text-gray-400 font-black uppercase tracking-[0.15em] mt-2">{branch.name}</p>
           </div>
         </div>
         <div className="relative flex-1 max-w-md">
-          <Search className="absolute left-4 top-1/2 -translate-y-1/2 w-5 h-5 text-slate-400" />
-          <input type="text" placeholder="搜尋姓名、項目或單號..." className="w-full pl-12 pr-5 py-3 bg-slate-50 dark:bg-dark-bg border-2 dark:border-dark-border rounded-2xl text-base font-bold outline-none dark:text-gray-100" value={searchTerm} onChange={(e) => setSearchTerm(e.target.value)} />
+          <Search className="absolute left-4 top-1/2 -translate-y-1/2 w-5 h-5 text-gray-400" />
+          <input type="text" placeholder="搜尋姓名、項目或單號..." className="w-full pl-12 pr-5 py-3 bg-gray-50 dark:bg-dark-bg border-2 dark:border-dark-border rounded-2xl text-base font-bold outline-none dark:text-gray-100" value={searchTerm} onChange={(e) => setSearchTerm(e.target.value)} />
         </div>
       </div>
 
       <div className="bg-white dark:bg-dark-card rounded-[3rem] border-2 dark:border-dark-border shadow-2xl overflow-hidden flex flex-col">
-        <div className="flex border-b-2 dark:border-dark-border bg-slate-50/30 dark:bg-dark-bg/20">
-          <button onClick={() => setActiveTab('pending')} className={`flex-1 py-5 font-black text-xs flex items-center justify-center space-x-2.5 relative transition-all ${activeTab === 'pending' ? 'text-brand-teal' : 'text-slate-400 hover:bg-slate-50 dark:hover:bg-dark-bg'}`}>
+        <div className="flex border-b-2 dark:border-dark-border bg-gray-50/30 dark:bg-dark-bg/20">
+          <button onClick={() => setActiveTab('pending')} className={`flex-1 py-5 font-black text-xs flex items-center justify-center space-x-2.5 relative transition-all ${activeTab === 'pending' ? 'text-brand-teal' : 'text-gray-400 hover:bg-gray-50 dark:hover:bg-dark-bg'}`}>
             <ClipboardList className="w-4 h-4" />
             <span className="uppercase tracking-widest">待派發任務</span>
             {activeTab === 'pending' && <div className="absolute bottom-0 left-0 right-0 h-1 bg-brand-teal animate-in fade-in" />}
           </button>
-          <button onClick={() => setActiveTab('history')} className={`flex-1 py-5 font-black text-xs flex items-center justify-center space-x-2.5 relative transition-all ${activeTab === 'history' ? 'text-brand-blue' : 'text-slate-400 hover:bg-slate-50 dark:hover:bg-dark-bg'}`}>
+          <button onClick={() => setActiveTab('history')} className={`flex-1 py-5 font-black text-xs flex items-center justify-center space-x-2.5 relative transition-all ${activeTab === 'history' ? 'text-brand-blue' : 'text-gray-400 hover:bg-gray-50 dark:hover:bg-dark-bg'}`}>
             <History className="w-4 h-4" />
             <span className="uppercase tracking-widest">歷史領取紀錄</span>
             {activeTab === 'history' && <div className="absolute bottom-0 left-0 right-0 h-1 bg-brand-blue animate-in fade-in" />}
@@ -417,12 +417,12 @@ const Distribution: React.FC<DistributionProps> = ({
             <div key={group.date} className="animate-in slide-in-from-bottom-4 duration-500">
               <div className="flex items-center justify-between mb-6">
                 <div className="flex items-center space-x-3">
-                  {group.isUnset ? <HelpCircle className="w-4 h-4 text-slate-400" /> : <Calendar className="w-4 h-4 text-brand-blue" />}
-                  <h3 className={`text-sm font-black uppercase tracking-widest ${group.isUnset ? 'text-slate-400 italic' : 'text-slate-900 dark:text-gray-100'}`}>
+                  {group.isUnset ? <HelpCircle className="w-4 h-4 text-gray-400" /> : <Calendar className="w-4 h-4 text-brand-blue" />}
+                  <h3 className={`text-sm font-black uppercase tracking-widest ${group.isUnset ? 'text-gray-400 italic' : 'text-gray-900 dark:text-gray-100'}`}>
                     {group.date}
                   </h3>
                 </div>
-                <div className="h-px flex-1 bg-slate-100 dark:bg-dark-border mx-4" />
+                <div className="h-px flex-1 bg-gray-100 dark:bg-dark-border mx-4" />
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
@@ -433,7 +433,7 @@ const Distribution: React.FC<DistributionProps> = ({
                   const isMaterial = info.category === 'Material';
                   
                   return (
-                    <div key={r.id} className={`p-6 rounded-[2.5rem] border-[3px] transition-all shadow-xl flex flex-col h-full relative group hover:scale-[1.02] ${info.border} ${activeTab === 'pending' ? 'bg-white dark:bg-dark-card' : 'bg-slate-50 dark:bg-dark-bg/40 grayscale-[0.3]'}`}>
+                    <div key={r.id} className={`p-6 rounded-[2.5rem] border-[3px] transition-all shadow-xl flex flex-col h-full relative group hover:scale-[1.02] ${info.border} ${activeTab === 'pending' ? 'bg-white dark:bg-dark-card' : 'bg-gray-50 dark:bg-dark-bg/40 grayscale-[0.3]'}`}>
                       <div className={`absolute top-0 right-0 px-5 py-2 rounded-bl-3xl rounded-tr-[2.35rem] text-[10px] font-black uppercase tracking-widest shadow-sm z-10 ${info.badge}`}>
                         {info.label}
                       </div>
@@ -442,20 +442,20 @@ const Distribution: React.FC<DistributionProps> = ({
                         <div className="space-y-1 min-w-0 flex-1">
                           <div className="flex items-center space-x-2">
                              <User className="w-4 h-4 text-brand-blue shrink-0" />
-                             <span className="font-black text-slate-900 dark:text-gray-100 text-base truncate">{r.studentName}</span>
+                             <span className="font-black text-gray-900 dark:text-gray-100 text-base truncate">{r.studentName}</span>
                           </div>
-                          <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest truncate">單號: {r.orderId}</p>
+                          <p className="text-[10px] font-black text-gray-400 uppercase tracking-widest truncate">單號: {r.orderId}</p>
                         </div>
                         <div className="shrink-0 text-right">
                           <span className={`text-2xl font-black ${info.text}`}>x{r.qty}</span>
                         </div>
                       </div>
 
-                      <div className="bg-slate-50/80 dark:bg-dark-bg/80 rounded-2xl p-4 border border-white/50 dark:border-dark-border/50 mb-5 flex items-center space-x-4 shadow-inner">
+                      <div className="bg-gray-50/80 dark:bg-dark-bg/80 rounded-2xl p-4 border border-white/50 dark:border-dark-border/50 mb-5 flex items-center space-x-4 shadow-inner">
                         <div className={`p-2.5 rounded-xl bg-white dark:bg-dark-card shadow-sm shrink-0 ${info.text}`}>
                           <Icon className="w-5 h-5" />
                         </div>
-                        <span className="text-xs font-black text-slate-800 dark:text-gray-200 leading-snug line-clamp-2">
+                        <span className="text-xs font-black text-gray-800 dark:text-gray-200 leading-snug line-clamp-2">
                           {items.find(i => i.id === r.itemId)?.name || (r.remarks?.includes('考試課程') ? r.remarks : '物資')}
                         </span>
                       </div>
@@ -478,15 +478,15 @@ const Distribution: React.FC<DistributionProps> = ({
                           </div>
                           <div className="space-y-2">
                             <div className="flex items-center justify-between">
-                              <span className="text-[9px] font-black text-slate-400 uppercase tracking-tighter">帳號</span>
-                              <span className="text-xs font-black text-slate-800 dark:text-gray-200 tabular-nums">{r.accountUser || '未提供'}</span>
+                              <span className="text-[9px] font-black text-gray-400 uppercase tracking-tighter">帳號</span>
+                              <span className="text-xs font-black text-gray-800 dark:text-gray-200 tabular-nums">{r.accountUser || '未提供'}</span>
                             </div>
                             {r.accountPass && (
                               <div className="flex items-center justify-between">
-                                <span className="text-[9px] font-black text-slate-400 uppercase tracking-tighter">密碼</span>
+                                <span className="text-[9px] font-black text-gray-400 uppercase tracking-tighter">密碼</span>
                                 <div className="flex items-center space-x-2">
                                   <Lock className={`w-3 h-3 ${info.text} opacity-50`} />
-                                  <span className="text-xs font-black text-slate-800 dark:text-gray-200 tabular-nums">
+                                  <span className="text-xs font-black text-gray-800 dark:text-gray-200 tabular-nums">
                                     {showPasswords[r.id] ? (r.accountPass || '未提供') : '••••••••'}
                                   </span>
                                 </div>
@@ -494,7 +494,7 @@ const Distribution: React.FC<DistributionProps> = ({
                             )}
                             {info.category === 'Exam' && (
                               <div className="flex items-center justify-between pt-1 mt-1 border-t border-black/5 dark:border-white/5">
-                                <span className="text-[9px] font-black text-slate-400 uppercase tracking-tighter">預計考試日期</span>
+                                <span className="text-[9px] font-black text-gray-400 uppercase tracking-tighter">預計考試日期</span>
                                 <span className="text-xs font-black text-brand-teal">{r.expectedDate}</span>
                               </div>
                             )}
@@ -505,7 +505,7 @@ const Distribution: React.FC<DistributionProps> = ({
                       <div className="flex flex-col space-y-4 mt-auto">
                         <div className="flex items-center justify-between px-1">
                            <div className="flex flex-col">
-                             <div className="flex items-center text-[9px] font-black text-slate-400">
+                             <div className="flex items-center text-[9px] font-black text-gray-400">
                                <Clock className="w-3.5 h-3.5 mr-1.5" />
                                建立：{r.createdAt.split(' ')[0]}
                              </div>
@@ -532,7 +532,7 @@ const Distribution: React.FC<DistributionProps> = ({
                              {(user.role === UserRole.MASTER) && (
                                <button 
                                  onClick={() => handleDeleteRecord(r.id)}
-                                 className="p-1.5 text-slate-300 hover:text-red-500 transition-colors"
+                                 className="p-1.5 text-gray-300 hover:text-red-500 transition-colors"
                                >
                                  <Trash2 className="w-4 h-4" />
                                </button>
@@ -549,11 +549,11 @@ const Distribution: React.FC<DistributionProps> = ({
                               label="確認領取"
                             />
                             <div className="relative group/input">
-                              <MessageSquare className="absolute left-3 top-1/2 -translate-y-1/2 w-3 h-3 text-slate-300 group-focus-within/input:text-brand-teal transition-colors" />
+                              <MessageSquare className="absolute left-3 top-1/2 -translate-y-1/2 w-3 h-3 text-gray-300 group-focus-within/input:text-brand-teal transition-colors" />
                               <input 
                                 type="text" 
                                 placeholder="新增派發備註 (例如: 家長代領)..." 
-                                className="w-full pl-9 pr-4 py-2.5 bg-slate-50 dark:bg-dark-bg/50 border-2 border-slate-100 dark:border-dark-border rounded-xl text-[10px] font-bold outline-none focus:border-brand-teal/50 focus:ring-4 focus:ring-brand-teal/5 transition-all dark:text-gray-100"
+                                className="w-full pl-9 pr-4 py-2.5 bg-gray-50 dark:bg-dark-bg/50 border-2 border-gray-100 dark:border-dark-border rounded-xl text-[10px] font-bold outline-none focus:border-brand-teal/50 focus:ring-4 focus:ring-brand-teal/5 transition-all dark:text-gray-100"
                                 value={remarks[r.id] || ''}
                                 onChange={(e) => setRemarks({...remarks, [r.id]: e.target.value})}
                               />
@@ -565,7 +565,7 @@ const Distribution: React.FC<DistributionProps> = ({
                                <span className="text-[10px] font-black uppercase flex items-center">
                                  <CheckCircle2 className="w-4 h-4 mr-2" /> 已於 {r.distributedAt?.split(' ')[0]} {info.category === 'Exam' ? '完成報名' : '完成領取'}
                                </span>
-                               <span className="text-[9px] text-slate-400 font-bold">{r.operator}</span>
+                               <span className="text-[9px] text-gray-400 font-bold">{r.operator}</span>
                             </div>
                             
                             {r.remarks && (
@@ -587,7 +587,7 @@ const Distribution: React.FC<DistributionProps> = ({
           ))}
 
           {groupedRecords.length === 0 && (
-            <div className="py-32 text-center text-slate-300 dark:text-slate-700">
+            <div className="py-32 text-center text-gray-300 dark:text-gray-700">
               <ClipboardList className="w-16 h-16 mx-auto mb-4 opacity-10" />
               <p className="font-black italic text-base uppercase tracking-widest">目前此分頁下暫無紀錄</p>
             </div>
