@@ -47,7 +47,7 @@ import {
   Wifi,
   UserMinus
 } from 'lucide-react';
-import { Html5QrcodeScanner } from 'html5-qrcode';
+import { Html5Qrcode } from 'html5-qrcode';
 import { QRCodeSVG } from 'qrcode.react';
 import { User, UserRole, Branch } from '../types';
 import { APP_LOGO } from '../constants';
@@ -116,7 +116,7 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
 
   const [isProcessing, setIsProcessing] = useState(false);
   const [isScannerActive, setIsScannerActive] = useState(false);
-  const scannerRef = useRef<Html5QrcodeScanner | null>(null);
+  const scannerRef = useRef<Html5Qrcode | null>(null);
   const [currentTime, setCurrentTime] = useState(new Date());
   const [showTutorial, setShowTutorial] = useState(false);
 
@@ -141,16 +141,20 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
 
   const startScanner = () => {
     setIsScannerActive(true);
-    const timer = setTimeout(() => {
+    const timer = setTimeout(async () => {
       try {
         if (!document.getElementById("reader")) return;
-        scannerRef.current = new Html5QrcodeScanner("reader", { 
-          fps: 20, 
-          qrbox: { width: 280, height: 280 }, 
-          aspectRatio: 1.0,
-          showTorchButtonIfSupported: true
-        }, false);
-        scannerRef.current.render(onScanSuccess, onScanFailure);
+        scannerRef.current = new Html5Qrcode("reader");
+        await scannerRef.current.start(
+          { facingMode: "environment" },
+          {
+            fps: 20,
+            qrbox: { width: 280, height: 280 },
+            aspectRatio: 1.0
+          },
+          onScanSuccess,
+          onScanFailure
+        );
       } catch (e) { 
         console.error("Scanner init error:", e);
         setIsScannerActive(false);
@@ -162,6 +166,7 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
   const stopScanner = async () => {
     if (scannerRef.current) {
       try {
+        await scannerRef.current.stop();
         await scannerRef.current.clear();
         scannerRef.current = null;
       } catch (e) {
@@ -494,7 +499,7 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
     return (
       <div className="flex items-center space-x-2 overflow-x-auto pb-2 custom-scrollbar no-scrollbar">
         {dates.map(d => (
-          <button key={d} onClick={() => setSelectedDate(d)} className={`px-4 py-2 rounded-xl text-[10px] font-black uppercase tracking-widest whitespace-nowrap transition-all border-2 ${selectedDate === d ? 'bg-brand-blue border-brand-blue text-white shadow-lg' : 'bg-white dark:bg-dark-card border-transparent text-gray-400 hover:text-gray-600'}`}>
+          <button key={d} onClick={() => setSelectedDate(d)} className={`px-4 py-2 rounded-xl text-[10px] font-black uppercase tracking-widest whitespace-nowrap transition-all border-2 ${selectedDate === d ? 'bg-brand-blue border-brand-blue text-white shadow-lg' : 'bg-white dark:bg-dark-card border-transparent text-slate-400 hover:text-slate-600'}`}>
             {d === new Date().toISOString().split('T')[0] ? '今天' : d.slice(5)}
           </button>
         ))}
@@ -505,31 +510,46 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
   return (
     <div className="space-y-6 animate-in fade-in duration-700 pb-20">
       <style>{`
-        #reader { border: none !important; }
-        #reader video { border-radius: 2rem !important; }
+        #reader { border: none !important; width: 100% !important; }
+        #reader video { 
+          border-radius: 2.5rem !important; 
+          width: 100% !important; 
+          height: auto !important;
+          object-fit: cover;
+        }
+        /* Hide html5-qrcode default UI elements to keep it clean */
+        #reader__dashboard_section_csr span { display: none !important; }
+        #reader__dashboard_section_swaplink { display: none !important; }
+        #reader__scan_region { background: black; }
         .no-scrollbar::-webkit-scrollbar { display: none; }
+        @keyframes scan {
+          0% { top: 10%; opacity: 0; }
+          10% { opacity: 1; }
+          90% { opacity: 1; }
+          100% { top: 90%; opacity: 0; }
+        }
       `}</style>
 
       <div className="max-w-2xl mx-auto flex items-center space-x-4">
-        <div className="flex-1 flex bg-white dark:bg-dark-card rounded-[2rem] border-2 dark:border-dark-border shadow-xl p-1.5 transition-all">
+        <div className={`flex-1 flex ${isDarkMode ? 'bg-dark-card border-dark-border' : 'bg-slate-100 border-slate-200'} rounded-[2rem] border-2 shadow-xl p-1.5 transition-all`}>
           {(isTerminal || isManagement) && (
-            <button onClick={() => { setActiveTab('scanner'); resetUI(); }} className={`flex-1 py-4 font-black text-xs flex items-center justify-center space-x-2 rounded-[1.2rem] transition-all ${activeTab === 'scanner' ? 'bg-brand-blue text-white shadow-lg' : 'text-gray-400 hover:bg-gray-50'}`}>
+            <button onClick={() => { setActiveTab('scanner'); resetUI(); }} className={`flex-1 py-4 font-black text-xs flex items-center justify-center space-x-2 rounded-[1.2rem] transition-all ${activeTab === 'scanner' ? 'bg-brand-blue text-white shadow-lg' : 'text-slate-400 dark:text-slate-500 hover:bg-white'}`}>
               <Camera className="w-4 h-4" /><span>掃描簽到</span>
             </button>
           )}
           {isTutor && (
-            <button onClick={() => setActiveTab('qr')} className={`flex-1 py-4 font-black text-xs flex items-center justify-center space-x-2 rounded-[1.2rem] transition-all ${activeTab === 'qr' ? 'bg-brand-pink text-white shadow-lg' : 'text-gray-400 hover:bg-gray-50'}`}>
+            <button onClick={() => setActiveTab('qr')} className={`flex-1 py-4 font-black text-xs flex items-center justify-center space-x-2 rounded-[1.2rem] transition-all ${activeTab === 'qr' ? 'bg-brand-pink text-white shadow-lg' : 'text-slate-400 dark:text-slate-500 hover:bg-white'}`}>
               <QrCode className="w-4 h-4" /><span>簽到碼</span>
             </button>
           )}
-          <button onClick={() => { setActiveTab('history'); }} className={`flex-1 py-4 font-black text-xs flex items-center justify-center space-x-2 rounded-[1.2rem] transition-all ${activeTab === 'history' ? 'bg-brand-teal text-white shadow-lg' : 'text-gray-400 hover:bg-gray-50'}`}>
+          <button onClick={() => { setActiveTab('history'); }} className={`flex-1 py-4 font-black text-xs flex items-center justify-center space-x-2 rounded-[1.2rem] transition-all ${activeTab === 'history' ? 'bg-brand-teal text-white shadow-lg' : 'text-slate-400 dark:text-slate-500 hover:bg-white'}`}>
             <History className="w-4 h-4" /><span>對帳表</span>
           </button>
         </div>
         
         <button 
           onClick={() => setShowTutorial(true)}
-          className="p-4 bg-white dark:bg-dark-card border-2 dark:border-dark-border rounded-[1.5rem] text-gray-400 hover:text-brand-blue hover:border-brand-blue transition-all shadow-xl hidden md:flex items-center justify-center group hover-lift"
+          className="p-4 bg-white dark:bg-dark-card border-2 dark:border-dark-border rounded-[1.5rem] text-slate-400 dark:text-slate-500 hover:text-brand-blue hover:border-brand-blue transition-all shadow-xl hidden md:flex items-center justify-center group hover-lift"
           title="使用教學"
         >
           <HelpCircle className="w-6 h-6 group-hover:rotate-12 transition-transform" />
@@ -540,7 +560,7 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
       <div className="md:hidden flex justify-center">
         <button 
           onClick={() => setShowTutorial(true)}
-          className="flex items-center space-x-2 px-4 py-2 bg-white dark:bg-dark-card border-2 dark:border-dark-border rounded-xl text-[10px] font-black uppercase tracking-widest text-gray-400"
+          className="flex items-center space-x-2 px-4 py-2 bg-white dark:bg-dark-card border-2 dark:border-dark-border rounded-xl text-[10px] font-black uppercase tracking-widest text-slate-400 dark:text-slate-500"
         >
           <HelpCircle className="w-4 h-4" />
           <span>查看簽到教學</span>
@@ -550,15 +570,15 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
       {showTutorial && (
         <div className="fixed inset-0 z-[200] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-in fade-in duration-300">
           <div className="bg-white dark:bg-dark-card rounded-[3rem] shadow-2xl w-full max-w-lg overflow-hidden animate-in zoom-in duration-500 border-2 dark:border-dark-border">
-            <div className="p-8 border-b-2 dark:border-dark-border flex items-center justify-between bg-gray-50/50 dark:bg-dark-bg/50">
+            <div className="p-8 border-b-2 dark:border-dark-border flex items-center justify-between bg-slate-50/50 dark:bg-dark-bg/50">
               <div className="flex items-center space-x-3">
                 <div className="p-2 bg-brand-blue text-white rounded-xl shadow-lg">
                   <HelpCircle className="w-6 h-6" />
                 </div>
-                <h3 className="text-xl font-black text-gray-900 dark:text-white tracking-tight">簽到教學指南</h3>
+                <h3 className="text-xl font-black text-slate-900 dark:text-white tracking-tight">簽到教學指南</h3>
               </div>
-              <button onClick={() => setShowTutorial(false)} className="p-2 hover:bg-gray-200 dark:hover:bg-dark-bg rounded-full transition-colors">
-                <X className="w-6 h-6 text-gray-400" />
+              <button onClick={() => setShowTutorial(false)} className="p-2 hover:bg-slate-200 dark:hover:bg-dark-bg rounded-full transition-colors">
+                <X className="w-6 h-6 text-slate-400 dark:text-slate-500" />
               </button>
             </div>
             
@@ -577,13 +597,13 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
                   ].map((step, i) => (
                     <div key={i} className="flex items-start space-x-3 group">
                       <span className="flex-shrink-0 w-6 h-6 rounded-full bg-brand-pink/10 text-brand-pink flex items-center justify-center text-[10px] font-black border border-brand-pink/20">{i+1}</span>
-                      <p className="text-sm font-bold text-gray-600 dark:text-gray-300 leading-relaxed">{step}</p>
+                      <p className="text-sm font-bold text-slate-600 dark:text-slate-300 leading-relaxed">{step}</p>
                     </div>
                   ))}
                 </div>
               </section>
 
-              <div className="h-px bg-dashed border-t-2 border-dashed border-gray-100 dark:border-dark-border"></div>
+              <div className="h-px bg-dashed border-t-2 border-dashed border-slate-100 dark:border-dark-border"></div>
 
               <section className="space-y-4">
                 <div className="flex items-center space-x-2 text-brand-blue">
@@ -599,7 +619,7 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
                   ].map((step, i) => (
                     <div key={i} className="flex items-start space-x-3 group">
                       <span className="flex-shrink-0 w-6 h-6 rounded-full bg-brand-blue/10 text-brand-blue flex items-center justify-center text-[10px] font-black border border-brand-blue/20">{i+1}</span>
-                      <p className="text-sm font-bold text-gray-600 dark:text-gray-300 leading-relaxed">{step}</p>
+                      <p className="text-sm font-bold text-slate-600 dark:text-slate-300 leading-relaxed">{step}</p>
                     </div>
                   ))}
                 </div>
@@ -613,10 +633,10 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
               </div>
             </div>
 
-            <div className="p-6 bg-gray-50 dark:bg-dark-bg/30 border-t-2 dark:border-dark-border">
+            <div className="p-6 bg-slate-50 dark:bg-dark-bg/30 border-t-2 dark:border-dark-border">
               <button 
                 onClick={() => setShowTutorial(false)}
-                className="w-full py-4 bg-gray-900 dark:bg-white text-white dark:text-gray-900 rounded-2xl font-black text-sm uppercase tracking-widest shadow-xl hover:scale-[1.02] active:scale-95 transition-all"
+                className="w-full py-4 bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-slate-100 rounded-2xl font-black text-sm uppercase tracking-widest shadow-xl hover:scale-[1.02] active:scale-95 transition-all"
               >
                 我明白了
               </button>
@@ -628,27 +648,61 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
       {activeTab === 'scanner' && (isTerminal || isManagement) && (
         <div className="max-w-2xl mx-auto">
           {!scannedUser ? (
-            <div className="bg-white dark:bg-dark-card p-10 rounded-[3.5rem] border-2 dark:border-dark-border shadow-2xl text-center space-y-10 animate-in fade-in duration-300">
-                <div className="flex flex-col items-center">
-                   <div className="w-20 h-20 bg-brand-blue/10 text-brand-blue rounded-3xl flex items-center justify-center mb-5 shadow-inner">
+            <div className={`${isDarkMode ? 'bg-dark-card border-dark-border' : 'bg-white border-slate-200'} p-8 md:p-12 rounded-[3.5rem] border-2 shadow-2xl text-center space-y-8 animate-in fade-in duration-300 relative overflow-hidden`}>
+                {/* Background decoration */}
+                <div className="absolute top-0 left-0 w-full h-64 bg-gradient-to-b from-brand-blue/5 to-transparent pointer-events-none"></div>
+                
+                <div className="flex flex-col items-center relative z-10">
+                   <div className="w-20 h-20 bg-brand-blue/10 text-brand-blue rounded-[2rem] flex items-center justify-center mb-6 shadow-inner relative">
+                      <div className="absolute inset-0 border-2 border-brand-blue/20 rounded-[2rem] animate-ping opacity-20"></div>
                       <Camera className="w-10 h-10" />
                    </div>
-                   <h2 className="text-2xl font-black text-gray-900 dark:text-gray-100 tracking-tight uppercase">Terminal Scanner</h2>
+                   <h2 className="text-3xl font-black text-slate-900 dark:text-white tracking-tight uppercase">Terminal Scanner</h2>
+                   <p className="text-sm font-bold text-slate-500 dark:text-slate-400 mt-2">請將導師的 QR Code 對準掃描框</p>
                 </div>
                 
-                <div className="mx-auto max-w-sm rounded-[2.5rem] overflow-hidden border-8 border-gray-50 dark:border-dark-bg relative shadow-inner min-h-[300px] flex flex-col items-center justify-center bg-gray-50 dark:bg-dark-bg/50">
-                  {isScannerActive ? (
-                    <div id="reader" className="w-full"></div>
-                  ) : (
-                    <button 
-                      onClick={startScanner}
-                      className="w-24 h-24 bg-brand-blue text-white rounded-full flex items-center justify-center shadow-2xl hover:scale-110 active:scale-95 transition-all"
-                    >
-                      <Zap className="w-10 h-10" />
-                    </button>
-                  )}
+                <div className="mx-auto max-w-sm relative z-10">
+                  <div className={`rounded-[3rem] overflow-hidden relative shadow-2xl transition-all duration-500 ${isScannerActive ? 'border-4 border-brand-blue/30 bg-black' : 'border-8 border-slate-100 dark:border-dark-bg bg-slate-50 dark:bg-dark-bg/50 min-h-[320px] flex flex-col items-center justify-center'}`}>
+                    
+                    {isScannerActive && (
+                      <>
+                        {/* Viewfinder corners */}
+                        <div className="absolute top-6 left-6 w-12 h-12 border-t-4 border-l-4 border-brand-blue rounded-tl-[2rem] z-20"></div>
+                        <div className="absolute top-6 right-6 w-12 h-12 border-t-4 border-r-4 border-brand-blue rounded-tr-[2rem] z-20"></div>
+                        <div className="absolute bottom-6 left-6 w-12 h-12 border-b-4 border-l-4 border-brand-blue rounded-bl-[2rem] z-20"></div>
+                        <div className="absolute bottom-6 right-6 w-12 h-12 border-b-4 border-r-4 border-brand-blue rounded-br-[2rem] z-20"></div>
+                        
+                        {/* Scanning line animation */}
+                        <div className="absolute top-0 left-0 w-full h-1 bg-brand-blue shadow-[0_0_20px_rgba(1,171,213,0.8)] z-20" style={{ animation: 'scan 2s ease-in-out infinite' }}></div>
+                      </>
+                    )}
+
+                    {isScannerActive ? (
+                      <div id="reader" className="w-full bg-black rounded-[2.5rem] overflow-hidden"></div>
+                    ) : (
+                      <div className="flex flex-col items-center space-y-6">
+                        <button 
+                          onClick={startScanner}
+                          className="w-28 h-28 bg-brand-blue text-white rounded-full flex items-center justify-center shadow-[0_0_40px_rgba(1,171,213,0.4)] hover:scale-110 active:scale-95 transition-all group relative"
+                        >
+                          <div className="absolute inset-0 bg-brand-blue rounded-full animate-ping opacity-40 group-hover:opacity-60"></div>
+                          <Zap className="w-12 h-12 relative z-10" />
+                        </button>
+                        <span className="text-xs font-black text-brand-blue uppercase tracking-widest">點擊啟動相機</span>
+                      </div>
+                    )}
+                  </div>
                 </div>
-                {isScannerActive && <button onClick={stopScanner} className="text-[10px] font-black text-gray-400 hover:text-red-500 uppercase tracking-widest">停止相機</button>}
+                
+                {isScannerActive && (
+                  <button 
+                    onClick={stopScanner} 
+                    className="relative z-10 px-6 py-3 bg-red-100/50 dark:bg-red-900/20 text-red-600 dark:text-red-400 rounded-2xl text-[10px] font-black uppercase tracking-widest hover:bg-red-100 dark:hover:bg-red-900/40 transition-colors flex items-center justify-center mx-auto space-x-2"
+                  >
+                    <VideoOff className="w-4 h-4" />
+                    <span>停止相機</span>
+                  </button>
+                )}
             </div>
           ) : (
             <div className="bg-white dark:bg-dark-card p-8 rounded-[3.5rem] border-2 dark:border-dark-border shadow-2xl space-y-8 animate-in zoom-in duration-500">
@@ -656,15 +710,15 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
                   <div className={`w-24 h-24 rounded-[2rem] flex items-center justify-center text-white shadow-2xl mb-5 ${scannedUser.currentStatus === 'IN' ? 'bg-brand-pink' : 'bg-brand-teal'}`}>
                     {scannedUser.currentStatus === 'IN' ? <LogOut className="w-12 h-12" /> : <UserCheck className="w-12 h-12" />}
                   </div>
-                  <h3 className="text-3xl font-black text-gray-900 dark:text-white tracking-tight">{scannedUser.username}</h3>
+                  <h3 className="text-3xl font-black text-slate-900 dark:text-white tracking-tight">{scannedUser.username}</h3>
                 </div>
 
                 {scannedUser.currentStatus === 'IN' ? (
                   <div className="space-y-6 animate-in slide-in-from-bottom-4 duration-500">
-                    <div className="bg-gray-50 dark:bg-dark-bg/50 rounded-[2.5rem] border-2 border-gray-100 dark:border-dark-border overflow-hidden">
+                    <div className="bg-slate-50 dark:bg-dark-bg/50 rounded-[2.5rem] border-2 border-slate-100 dark:border-dark-border overflow-hidden">
                       <div className="bg-brand-yellow/10 p-5 border-b-2 border-brand-yellow/20 flex items-center justify-center space-x-3">
                         <UtensilsCrossed className="w-5 h-5 text-brand-yellow" />
-                        <h4 className="text-xs font-black text-gray-900 dark:text-brand-yellow uppercase tracking-[0.2em]">休息/午餐時間扣除</h4>
+                        <h4 className="text-xs font-black text-slate-900 dark:text-brand-yellow uppercase tracking-[0.2em]">休息/午餐時間扣除</h4>
                       </div>
                       
                       <div className="p-6 space-y-6">
@@ -680,11 +734,11 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
                               onClick={() => setLunchMode(opt.id as any)}
                               className={`flex flex-col items-center justify-center p-4 rounded-2xl border-2 transition-all group ${
                                 lunchMode === opt.id 
-                                  ? 'bg-brand-yellow border-brand-yellow text-gray-900 shadow-lg scale-105' 
-                                  : 'bg-white dark:bg-dark-card border-gray-100 dark:border-dark-border text-gray-400 hover:border-brand-yellow/30'
+                                  ? 'bg-brand-yellow border-brand-yellow text-slate-900 shadow-lg scale-105' 
+                                  : 'bg-white dark:bg-dark-card border-slate-100 dark:border-dark-border text-slate-400 hover:border-brand-yellow/30'
                               }`}
                             >
-                              <opt.icon className={`w-5 h-5 mb-2 transition-transform group-active:scale-90 ${lunchMode === opt.id ? 'text-gray-900' : 'text-gray-300'}`} />
+                              <opt.icon className={`w-5 h-5 mb-2 transition-transform group-active:scale-90 ${lunchMode === opt.id ? 'text-slate-900' : 'text-slate-300'}`} />
                               <span className="text-[10px] font-black uppercase tracking-widest">{opt.label}</span>
                             </button>
                           ))}
@@ -700,17 +754,17 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
                                 onChange={(e) => setCustomLunchMins(Math.max(0, parseInt(e.target.value) || 0))} 
                                 autoFocus
                                />
-                               <span className="absolute -bottom-3 left-1/2 -translate-x-1/2 px-3 py-1 bg-brand-yellow text-gray-900 rounded-full text-[8px] font-black uppercase tracking-widest shadow-sm">分鐘 (MINS)</span>
+                               <span className="absolute -bottom-3 left-1/2 -translate-x-1/2 px-3 py-1 bg-brand-yellow text-slate-900 rounded-full text-[8px] font-black uppercase tracking-widest shadow-sm">分鐘 (MINS)</span>
                              </div>
-                             <p className="text-[10px] font-bold text-gray-400 italic">請輸入具體休息的分鐘數</p>
+                             <p className="text-[10px] font-bold text-slate-400 dark:text-slate-500 italic">請輸入具體休息的分鐘數</p>
                           </div>
                         )}
 
-                        <div className="mt-4 pt-6 border-t-2 border-dashed border-gray-200 dark:border-dark-border/50 flex flex-col items-center">
-                          <p className="text-[11px] font-black text-gray-400 uppercase tracking-widest mb-2">確認扣除總時長</p>
+                        <div className="mt-4 pt-6 border-t-2 border-dashed border-slate-200 dark:border-dark-border/50 flex flex-col items-center">
+                          <p className="text-[11px] font-black text-slate-400 dark:text-slate-500 uppercase tracking-widest mb-2">確認扣除總時長</p>
                           <div className="flex items-baseline space-x-2">
                              <span className="text-5xl font-black text-brand-pink tabular-nums">{lunchDeduction}</span>
-                             <span className="text-sm font-black text-gray-400 uppercase tracking-tighter">Minutes</span>
+                             <span className="text-sm font-black text-slate-400 dark:text-slate-500 uppercase tracking-tighter">Minutes</span>
                           </div>
                         </div>
                       </div>
@@ -727,14 +781,14 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
                 ) : (
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
                     {purposes.map(p => (
-                      <button key={p.name} onClick={() => handleAttendance(p.name)} className="flex flex-col items-center space-y-3 p-5 bg-gray-50/50 dark:bg-dark-bg/50 border-2 border-transparent hover:border-brand-blue rounded-[2rem] transition-all">
-                        <div className={`p-3 rounded-xl ${p.color} text-white`}><p.icon className="w-6 h-6" /></div>
-                        <span className="font-black text-xs">{p.name}</span>
+                      <button key={p.name} onClick={() => handleAttendance(p.name)} className="flex flex-col items-center space-y-3 p-5 bg-slate-50 dark:bg-dark-bg/50 border-2 border-transparent hover:border-brand-blue dark:hover:border-brand-blue rounded-[2rem] transition-all group">
+                        <div className={`p-3 rounded-xl ${p.color} text-white shadow-lg group-hover:scale-110 transition-transform`}><p.icon className="w-6 h-6" /></div>
+                        <span className="font-black text-xs text-slate-700 dark:text-slate-300">{p.name}</span>
                       </button>
                     ))}
                   </div>
                 )}
-                <button onClick={resetUI} className="w-full text-[10px] font-black text-gray-400 hover:text-red-500 mt-2 uppercase tracking-[0.2em] transition-colors">CANCEL SESSION</button>
+                <button onClick={resetUI} className="w-full text-[10px] font-black text-slate-400 hover:text-red-500 mt-2 uppercase tracking-[0.2em] transition-colors">CANCEL SESSION</button>
             </div>
           )}
         </div>
@@ -743,11 +797,11 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
       {activeTab === 'qr' && isTutor && (
         <div className="max-w-xl mx-auto">
           <div className="bg-white dark:bg-dark-card p-10 rounded-[4rem] border-2 border-brand-pink/20 shadow-2xl flex flex-col items-center space-y-10 relative overflow-hidden">
-            <h2 className="text-3xl font-black text-gray-900 dark:text-gray-100 tracking-tight">我的簽到碼</h2>
-            <div className="relative p-10 bg-white rounded-[4rem] shadow-2xl border-[16px] border-gray-50 flex items-center justify-center">
-                <QRCodeSVG value={dynamicQrValue} size={240} level="H" fgColor="#1e293b" />
+            <h2 className="text-3xl font-black text-slate-900 dark:text-white tracking-tight">我的簽到碼</h2>
+            <div className="relative p-10 bg-white rounded-[4rem] shadow-2xl border-[16px] border-slate-50 flex items-center justify-center">
+                <QRCodeSVG value={dynamicQrValue} size={240} level="H" fgColor="#0f172a" />
             </div>
-            <p className="text-gray-400 font-bold flex items-center justify-center text-sm"><Clock className="w-4 h-4 mr-2 text-brand-pink" /> 每分鐘自動更新</p>
+            <p className="text-slate-400 font-bold flex items-center justify-center text-sm"><Clock className="w-4 h-4 mr-2 text-brand-pink" /> 每分鐘自動更新</p>
           </div>
         </div>
       )}
@@ -757,14 +811,14 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
           <div className="bg-white dark:bg-dark-card p-6 rounded-[2.5rem] border-2 dark:border-dark-border shadow-xl flex flex-col md:flex-row md:items-center justify-between gap-6">
             <div className="flex flex-wrap items-center gap-4">
                <div className="flex bg-gray-100 dark:bg-dark-bg p-1.5 rounded-2xl">
-                 <button onClick={() => setViewMode('daily')} className={`px-6 py-2 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all ${viewMode === 'daily' ? 'bg-white dark:bg-dark-card text-brand-blue shadow-md' : 'text-gray-400'}`}>日視圖</button>
-                 <button onClick={() => { setViewMode('monthly'); setSelectedTutorId('all'); }} className={`px-6 py-2 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all ${viewMode === 'monthly' ? 'bg-white dark:bg-dark-card text-brand-teal shadow-md' : 'text-gray-400'}`}>月對帳表</button>
+                 <button onClick={() => setViewMode('daily')} className={`px-6 py-2 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all ${viewMode === 'daily' ? 'bg-white dark:bg-dark-card text-brand-blue shadow-md' : 'text-slate-400 dark:text-slate-500'}`}>日視圖</button>
+                 <button onClick={() => { setViewMode('monthly'); setSelectedTutorId('all'); }} className={`px-6 py-2 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all ${viewMode === 'monthly' ? 'bg-white dark:bg-dark-card text-brand-teal shadow-md' : 'text-slate-400 dark:text-slate-500'}`}>月對帳表</button>
                </div>
                {viewMode === 'daily' ? renderDateSelector() : (
                  <div className="flex items-center space-x-3 bg-gray-50 dark:bg-dark-bg/50 px-4 py-2 rounded-2xl border dark:border-dark-border">
-                    <button onClick={() => { const d = new Date(selectedMonth); d.setMonth(d.getMonth()-1); setSelectedMonth(d.toISOString().slice(0, 7)); }} className="text-gray-400 hover:text-brand-teal"><ChevronLeft className="w-5 h-5" /></button>
+                    <button onClick={() => { const d = new Date(selectedMonth); d.setMonth(d.getMonth()-1); setSelectedMonth(d.toISOString().slice(0, 7)); }} className="text-slate-400 dark:text-slate-500 hover:text-brand-teal"><ChevronLeft className="w-5 h-5" /></button>
                     <span className="text-sm font-black uppercase tracking-widest min-w-[80px] text-center">{selectedMonth}</span>
-                    <button onClick={() => { const d = new Date(selectedMonth); d.setMonth(d.getMonth()+1); setSelectedMonth(d.toISOString().slice(0, 7)); }} className="text-gray-400 hover:text-brand-teal"><ChevronRight className="w-5 h-5" /></button>
+                    <button onClick={() => { const d = new Date(selectedMonth); d.setMonth(d.getMonth()+1); setSelectedMonth(d.toISOString().slice(0, 7)); }} className="text-slate-400 dark:text-slate-500 hover:text-brand-teal"><ChevronRight className="w-5 h-5" /></button>
                  </div>
                )}
             </div>
@@ -780,7 +834,7 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
             {viewMode === 'monthly' && canSeeSummary && selectedTutorId === 'all' ? (
               <div className="overflow-x-auto">
                 <table className="w-full text-left">
-                  <thead className="bg-gray-50/50 dark:bg-dark-bg/40 text-[10px] font-black text-gray-400 uppercase tracking-widest border-b-2 dark:border-dark-border">
+                  <thead className="bg-slate-50 dark:bg-dark-bg/40 text-[10px] font-black text-slate-500 dark:text-slate-400 uppercase tracking-widest border-b-2 dark:border-dark-border">
                     <tr>
                       <th className="px-10 py-5">導師姓名</th>
                       <th className="px-10 py-5 text-center">總簽到對數</th>
@@ -789,11 +843,11 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
                       <th className="px-10 py-5 text-right">管理操作</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y-2 divide-gray-100 dark:divide-dark-border">
+                  <tbody className="divide-y-2 divide-slate-100 dark:divide-dark-border">
                     {tutorList.map(t => (
-                      <tr key={t.id} className="group hover:bg-gray-50/50 transition-colors">
-                        <td className="px-10 py-6"><span className="font-black text-gray-900 dark:text-gray-100">{t.username}</span></td>
-                        <td className="px-10 py-6 text-center text-sm font-black text-gray-500">{t.sessionCount} 次</td>
+                      <tr key={t.id} className="group hover:bg-slate-50/50 transition-colors">
+                        <td className="px-10 py-6"><span className="font-black text-slate-900 dark:text-white">{t.username}</span></td>
+                        <td className="px-10 py-6 text-center text-sm font-black text-slate-500">{t.sessionCount} 次</td>
                         <td className="px-10 py-6 text-center">
                           {t.incompleteCount > 0 ? (
                             <span className="px-3 py-1 bg-brand-pink/10 text-brand-pink rounded-lg text-[10px] font-black uppercase flex items-center justify-center w-fit mx-auto"><AlertCircle className="w-3 h-3 mr-1.5" /> {t.incompleteCount} 次異常</span>
@@ -820,16 +874,16 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
               <div className="flex flex-col">
                 <div className="p-8 border-b-2 dark:border-dark-border bg-gray-50/30 flex items-center justify-between">
                    <div className="flex items-center space-x-4">
-                      {canSeeSummary && <button onClick={() => setSelectedTutorId('all')} className="p-2 hover:bg-gray-100 dark:hover:bg-dark-bg rounded-full transition-colors text-gray-400"><ChevronLeft className="w-6 h-6" /></button>}
+                      {canSeeSummary && <button onClick={() => setSelectedTutorId('all')} className="p-2 hover:bg-slate-100 dark:hover:bg-dark-bg rounded-full transition-colors text-slate-400 dark:text-slate-500"><ChevronLeft className="w-6 h-6" /></button>}
                       <div>
-                        <h3 className="text-xl font-black text-gray-900 dark:text-white">時段明細：{isTutor ? user.username : tutorList.find(t => t.id === selectedTutorId)?.username}</h3>
-                        <p className="text-[10px] font-black text-gray-400 uppercase mt-1">{selectedMonth} 考勤統計</p>
+                        <h3 className="text-xl font-black text-slate-900 dark:text-white">時段明細：{isTutor ? user.username : tutorList.find(t => t.id === selectedTutorId)?.username}</h3>
+                        <p className="text-[10px] font-black text-slate-400 dark:text-slate-500 uppercase mt-1">{selectedMonth} 考勤統計</p>
                       </div>
                    </div>
                 </div>
                 <div className="overflow-x-auto">
                   <table className="w-full text-left">
-                    <thead className="bg-gray-50/50 dark:bg-dark-bg/40 text-[10px] font-black text-gray-400 uppercase tracking-widest border-b-2 dark:border-dark-border">
+                    <thead className="bg-slate-50 dark:bg-dark-bg/40 text-[10px] font-black text-slate-500 dark:text-slate-400 uppercase tracking-widest border-b-2 dark:border-dark-border">
                       <tr>
                         <th className="px-10 py-4">日期</th>
                         <th className="px-10 py-4">工作目的</th>
@@ -839,16 +893,16 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
                         {isManagement && <th className="px-10 py-4 text-right">管理操作</th>}
                       </tr>
                     </thead>
-                    <tbody className="divide-y-2 divide-gray-100 dark:divide-dark-border">
+                    <tbody className="divide-y-2 divide-slate-100 dark:divide-dark-border">
                       {allSessions.filter(s => s.user_id === (isTutor ? user.id : selectedTutorId)).map((session, idx) => (
-                        <tr key={idx} className="hover:bg-gray-50/30 transition-colors animate-in fade-in duration-500">
-                          <td className="px-10 py-5 font-black text-gray-900 dark:text-white">{new Date(session.in.timestamp).toLocaleDateString('zh-HK')}</td>
-                          <td className="px-10 py-5"><span className="px-3 py-1 bg-gray-100 dark:bg-dark-bg border rounded-lg text-[10px] font-black uppercase text-gray-400">{session.in.purpose}</span></td>
+                        <tr key={idx} className="hover:bg-slate-50/30 transition-colors animate-in fade-in duration-500">
+                          <td className="px-10 py-5 font-black text-slate-900 dark:text-white">{new Date(session.in.timestamp).toLocaleDateString('zh-HK')}</td>
+                          <td className="px-10 py-5"><span className="px-3 py-1 bg-slate-100 dark:bg-dark-bg border rounded-lg text-[10px] font-black uppercase text-slate-500 dark:text-slate-400">{session.in.purpose}</span></td>
                           <td className="px-10 py-5 text-center font-black text-brand-blue">{new Date(session.in.timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' })}</td>
                           <td className="px-10 py-5 text-center font-black text-brand-pink">
                             {session.out ? new Date(session.out.timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' }) : (
                               <div className="flex flex-col items-center">
-                                <span className="text-gray-300 italic text-[10px]">未結算</span>
+                                <span className="text-slate-300 dark:text-slate-700 italic text-[10px]">未結算</span>
                                 {isManagement && (
                                   <button onClick={() => handleManualSignOut(session)} className="mt-1 px-2 py-1 bg-brand-pink/10 text-brand-pink rounded-md text-[9px] font-black uppercase hover:bg-brand-pink hover:text-white transition-all">手動簽退</button>
                                 )}
@@ -859,9 +913,9 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
                           {isManagement && (
                             <td className="px-10 py-5 text-right min-w-[150px]">
                               <div className="flex items-center justify-end space-x-2">
-                                {isMaster && <button onClick={() => handleEditLog(session.in)} className="p-2 text-gray-300 hover:text-brand-blue" title="編輯簽到時間/備註"><CalendarClock className="w-4 h-4" /></button>}
-                                {isMaster && session.out && <button onClick={() => handleEditLog(session.out)} className="p-2 text-gray-300 hover:text-brand-pink" title="編輯簽退時間/備註"><CalendarClock className="w-4 h-4" /></button>}
-                                {isMaster && <button onClick={() => handleDeleteLog(session.in, session.out)} className="p-2 text-gray-300 hover:text-red-500" title="刪除整組紀錄"><Trash2 className="w-4 h-4" /></button>}
+                                {isMaster && <button onClick={() => handleEditLog(session.in)} className="p-2 text-slate-300 dark:text-slate-700 hover:text-brand-blue" title="編輯簽到時間/備註"><CalendarClock className="w-4 h-4" /></button>}
+                                {isMaster && session.out && <button onClick={() => handleEditLog(session.out)} className="p-2 text-slate-300 dark:text-slate-700 hover:text-brand-pink" title="編輯簽退時間/備註"><CalendarClock className="w-4 h-4" /></button>}
+                                {isMaster && <button onClick={() => handleDeleteLog(session.in, session.out)} className="p-2 text-slate-300 dark:text-slate-700 hover:text-red-500" title="刪除整組紀錄"><Trash2 className="w-4 h-4" /></button>}
                               </div>
                             </td>
                           )}
@@ -874,7 +928,7 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
             ) : (
               <div className="overflow-x-auto">
                 <table className="w-full text-left">
-                  <thead className="bg-gray-50/50 dark:bg-dark-bg/40 text-[10px] font-black text-gray-400 uppercase tracking-widest border-b-2 dark:border-dark-border">
+                  <thead className="bg-slate-50/50 dark:bg-dark-bg/40 text-[10px] font-black text-slate-400 dark:text-slate-500 uppercase tracking-widest border-b-2 dark:border-dark-border">
                     <tr>
                       <th className="px-10 py-5">導師</th>
                       <th className="px-10 py-5">工作目的</th>
@@ -890,13 +944,13 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
                       const liveDur = session.isComplete ? (session.durationMinutes || 0) : calculateLiveDuration(session.in.timestamp);
                       return (
                         <tr key={idx} className="hover:bg-gray-50/50 transition-colors group animate-in slide-in-from-left-2 duration-300">
-                          <td className="px-10 py-5"><span className="font-black text-gray-900 dark:text-white leading-tight">{session.username}</span></td>
-                          <td className="px-10 py-5"><span className="px-2 py-0.5 rounded-lg text-[10px] font-black uppercase bg-gray-100 dark:bg-dark-bg text-gray-400 border dark:border-dark-border">{session.in.purpose}</span></td>
+                          <td className="px-10 py-5"><span className="font-black text-slate-900 dark:text-white leading-tight">{session.username}</span></td>
+                          <td className="px-10 py-5"><span className="px-2 py-0.5 rounded-lg text-[10px] font-black uppercase bg-slate-100 dark:bg-dark-bg text-slate-400 dark:text-slate-500 border dark:border-dark-border">{session.in.purpose}</span></td>
                           <td className="px-10 py-5 text-center font-black text-brand-blue tabular-nums">{new Date(session.in.timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' })}</td>
                           <td className="px-10 py-5 text-center font-black text-brand-pink tabular-nums">
                             {session.out ? new Date(session.out.timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' }) : (
                               <div className="flex flex-col items-center">
-                                <span className="flex items-center justify-center space-x-1 text-gray-300 animate-pulse italic">
+                                <span className="flex items-center justify-center space-x-1 text-slate-300 dark:text-slate-700 animate-pulse italic">
                                   <LogOut className="w-3 h-3" />
                                   <span>工作中</span>
                                 </span>
@@ -907,21 +961,21 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
                             )}
                           </td>
                           <td className="px-10 py-5 text-center">
-                            <span className={`text-sm font-black tabular-nums ${!session.isComplete ? 'text-brand-teal' : 'text-gray-400'}`}>
+                            <span className={`text-sm font-black tabular-nums ${!session.isComplete ? 'text-brand-teal' : 'text-slate-400 dark:text-slate-500'}`}>
                               {formatDuration(liveDur)}
                             </span>
                           </td>
                           <td className="px-10 py-5 text-center">
-                            <div className={`px-2 py-0.5 rounded-lg text-[8px] font-black uppercase border inline-block ${session.isComplete ? 'bg-gray-100 text-gray-400' : 'bg-brand-teal/10 text-brand-teal border-brand-teal/20 animate-pulse'}`}>
+                            <div className={`px-2 py-0.5 rounded-lg text-[8px] font-black uppercase border inline-block ${session.isComplete ? 'bg-slate-100 text-slate-400 dark:text-slate-500' : 'bg-brand-teal/10 text-brand-teal border-brand-teal/20 animate-pulse'}`}>
                               {session.isComplete ? '已結算' : '工作中'}
                             </div>
                           </td>
                           {isManagement && (
                             <td className="px-10 py-5 text-right">
                                <div className="flex items-center justify-end space-x-1">
-                                 {isMaster && <button onClick={() => handleEditLog(session.in)} className="p-2 text-gray-300 hover:text-brand-blue" title="編輯簽到"><CalendarClock className="w-4 h-4" /></button>}
-                                 {isMaster && session.out && <button onClick={() => handleEditLog(session.out)} className="p-2 text-gray-300 hover:text-brand-pink" title="編輯簽退"><CalendarClock className="w-4 h-4" /></button>}
-                                 {isMaster && <button onClick={() => handleDeleteLog(session.in, session.out)} className="p-2 text-gray-300 hover:text-red-500" title="刪除整段"><Trash2 className="w-4 h-4" /></button>}
+                                 {isMaster && <button onClick={() => handleEditLog(session.in)} className="p-2 text-slate-300 dark:text-slate-700 hover:text-brand-blue" title="編輯簽到"><CalendarClock className="w-4 h-4" /></button>}
+                                 {isMaster && session.out && <button onClick={() => handleEditLog(session.out)} className="p-2 text-slate-300 dark:text-slate-700 hover:text-brand-pink" title="編輯簽退"><CalendarClock className="w-4 h-4" /></button>}
+                                 {isMaster && <button onClick={() => handleDeleteLog(session.in, session.out)} className="p-2 text-slate-300 dark:text-slate-700 hover:text-red-500" title="刪除整段"><Trash2 className="w-4 h-4" /></button>}
                                </div>
                             </td>
                           )}
@@ -929,7 +983,7 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
                       );
                     }) : (
                       <tr>
-                        <td colSpan={isManagement ? 7 : 6} className="py-24 text-center text-gray-300 italic font-black uppercase">本日目前尚無數據</td>
+                        <td colSpan={isManagement ? 7 : 6} className="py-24 text-center text-slate-300 dark:text-slate-700 italic font-black uppercase">本日目前尚無數據</td>
                       </tr>
                     )}
                   </tbody>

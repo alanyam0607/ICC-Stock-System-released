@@ -45,7 +45,7 @@ import {
 } from 'lucide-react';
 import { Stock, Branch, User, InventoryItem, UserRole, StockMovement, BranchType, ApplicationRequest } from '../types';
 import { supabase, handleSupabaseError } from '../supabase';
-import { GoogleGenAI, Type } from "@google/genai";
+import { Type } from "@google/genai";
 
 // 輔助函數：格式化顯示 SKU (隱藏唯一性後綴)
 const formatSku = (sku: string) => sku ? sku.split(':::')[0] : '';
@@ -217,7 +217,6 @@ const Inventory: React.FC<InventoryProps> = ({
     setAiResult(null);
 
     try {
-      const ai = new GoogleGenAI({ apiKey: process.env.API_KEY });
       let prompt = "";
       const statusMap = { Full: "已滿", Medium: "中等", Empty: "很空(急需補貨)" };
 
@@ -280,47 +279,49 @@ const Inventory: React.FC<InventoryProps> = ({
         prompt = `你是一位物流顧問。分析分校: ${branch.name}。庫存: ${JSON.stringify(localContext)}。規劃: ${aiPlanningText}。請給出補貨建議。回覆為JSON格式。`;
       }
 
-      const response = await ai.models.generateContent({
-        model: 'gemini-3-flash-preview',
-        contents: prompt,
-        config: {
-          responseMimeType: "application/json",
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              summary: { type: Type.STRING },
-              bestSellers: { type: Type.ARRAY, items: { type: Type.STRING } },
-              replenishmentList: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    itemName: { type: Type.STRING },
-                    suggestedQty: { type: Type.NUMBER },
-                    target: { type: Type.STRING },
-                    reason: { type: Type.STRING },
-                    isBestSeller: { type: Type.BOOLEAN }
-                  },
-                  required: ["itemName", "suggestedQty", "target", "reason"]
-                }
+      const schema = {
+        type: Type.OBJECT,
+        properties: {
+          summary: { type: Type.STRING },
+          bestSellers: { type: Type.ARRAY, items: { type: Type.STRING } },
+          replenishmentList: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                itemName: { type: Type.STRING },
+                suggestedQty: { type: Type.NUMBER },
+                target: { type: Type.STRING },
+                reason: { type: Type.STRING },
+                isBestSeller: { type: Type.BOOLEAN }
               },
-              tips: { type: Type.ARRAY, items: { type: Type.STRING } }
-            },
-            required: ["summary", "replenishmentList", "tips"]
-          }
-        }
+              required: ["itemName", "suggestedQty", "target", "reason"]
+            }
+          },
+          tips: { type: Type.ARRAY, items: { type: Type.STRING } }
+        },
+        required: ["summary", "replenishmentList", "tips"]
+      };
+
+      const response = await fetch("/api/analyze-inventory", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ prompt, schema }),
       });
 
-      if (response.text) {
-        const parsed = JSON.parse(response.text);
-        setAiResult(parsed);
-        notify("Gemini 趨勢分析完成", "success");
-      } else {
-        throw new Error("Empty response from AI");
+      if (!response.ok) {
+        const errorData = await response.json();
+        throw new Error(errorData.error || "Failed to analyze inventory");
       }
-    } catch (err) {
+
+      const result = await response.json();
+      setAiResult(result);
+      notify("Gemini 趨勢分析完成", "success");
+    } catch (err: any) {
       console.error("Gemini Error:", err);
-      notify("AI 分析連線失敗，請檢查網路或 API KEY 狀態", "error");
+      notify(err.message || "AI 分析連線失敗，請檢查網路或 API KEY 狀態", "error");
     } finally {
       setIsAiLoading(false);
     }
