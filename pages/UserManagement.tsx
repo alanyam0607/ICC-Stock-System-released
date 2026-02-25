@@ -32,9 +32,10 @@ interface UserManagementProps {
   items: InventoryItem[];
   notify: (msg: string, type?: 'success' | 'error' | 'info') => void;
   showModal: (config: any) => void;
+  isDarkMode: boolean;
 }
 
-const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, branches, setBranches, branch, items, notify, showModal }) => {
+const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, branches, setBranches, branch, items, notify, showModal, isDarkMode }) => {
   const [activeTab, setActiveTab] = useState<'users' | 'branches'>('users');
   const [searchTerm, setSearchTerm] = useState('');
   const [isProcessing, setIsProcessing] = useState(false);
@@ -229,7 +230,7 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
   const roleStyles = { 
     [UserRole.MASTER]: "bg-brand-blue text-white", 
     [UserRole.ADMIN]: "bg-brand-pink text-white", 
-    [UserRole.TUTOR]: "bg-gray-800 text-white",
+    [UserRole.TUTOR]: "bg-slate-800 text-white",
     [UserRole.TERMINAL]: "bg-brand-teal text-white" 
   };
   
@@ -248,13 +249,13 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
   };
 
   return (
-    <div className="bg-white dark:bg-dark-card rounded-[3rem] border-2 dark:border-dark-border shadow-2xl animate-in fade-in duration-700 relative">
-      <div className="flex bg-gray-50/50 dark:bg-dark-bg/40 border-b-2 dark:border-dark-border rounded-t-[2.8rem]">
-        <button onClick={() => setActiveTab('users')} className={`flex-1 py-4 font-black text-xs flex items-center justify-center space-x-2 transition-all rounded-tl-[2.8rem] ${activeTab === 'users' ? 'bg-white dark:bg-dark-card text-brand-blue border-b-4 border-brand-blue' : 'text-gray-400 dark:text-gray-500 hover:bg-gray-100 dark:hover:bg-dark-bg'}`}>
+    <div className={`${isDarkMode ? 'bg-dark-card border-dark-border' : 'bg-white border-slate-200'} rounded-[3rem] border-2 shadow-2xl animate-in fade-in duration-700 relative`}>
+      <div className={`flex ${isDarkMode ? 'bg-dark-bg/40 border-dark-border' : 'bg-slate-50/50 border-slate-200'} border-b-2 rounded-t-[2.8rem]`}>
+        <button onClick={() => setActiveTab('users')} className={`flex-1 py-4 font-black text-xs flex items-center justify-center space-x-2 transition-all rounded-tl-[2.8rem] ${activeTab === 'users' ? (isDarkMode ? 'bg-dark-card text-brand-blue border-b-4 border-brand-blue' : 'bg-white text-brand-blue border-b-4 border-brand-blue') : 'text-slate-400 dark:text-slate-500 hover:bg-slate-100 dark:hover:bg-dark-bg'}`}>
           <UserCircle2 className="w-4 h-4" /><span className="uppercase tracking-widest">成員權限管理</span>
         </button>
         {isMaster && (
-          <button onClick={() => setActiveTab('branches')} className={`flex-1 py-4 font-black text-xs flex items-center justify-center space-x-2 transition-all rounded-tr-[2.8rem] ${activeTab === 'branches' ? 'bg-white dark:bg-dark-card text-brand-teal border-b-4 border-brand-teal' : 'text-gray-400 dark:text-gray-500 hover:bg-gray-100 dark:hover:bg-dark-bg'}`}>
+          <button onClick={() => setActiveTab('branches')} className={`flex-1 py-4 font-black text-xs flex items-center justify-center space-x-2 transition-all rounded-tr-[2.8rem] ${activeTab === 'branches' ? (isDarkMode ? 'bg-dark-card text-brand-teal border-b-4 border-brand-teal' : 'bg-white text-brand-teal border-b-4 border-brand-teal') : 'text-slate-400 dark:text-slate-500 hover:bg-slate-100 dark:hover:bg-dark-bg'}`}>
             <Building2 className="w-4 h-4" /><span className="uppercase tracking-widest">校區網絡設置</span>
           </button>
         )}
@@ -263,22 +264,22 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
       <div className="p-8 lg:p-10">
         {activeTab === 'users' ? (
           <div className="space-y-12">
-            <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-6 bg-gray-50 dark:bg-dark-bg/20 p-6 rounded-[2.5rem] border dark:border-dark-border shadow-inner">
+            <div className={`flex flex-col sm:flex-row justify-between items-start sm:items-center gap-6 ${isDarkMode ? 'bg-dark-bg/20 border-dark-border' : 'bg-slate-50 border-slate-100'} p-6 rounded-[2.5rem] border shadow-inner`}>
               <div className="flex items-center space-x-4">
                 <div className="p-3 bg-brand-blue/10 rounded-2xl text-brand-blue shadow-inner"><UsersIcon className="w-7 h-7" /></div>
                 <div>
-                  <h3 className="text-lg font-black text-gray-900 dark:text-gray-100 leading-none tracking-tight">後台成員列表</h3>
-                  <p className="text-[10px] text-gray-400 dark:text-gray-500 font-black uppercase tracking-[0.2em] mt-2">
+                  <h3 className={`text-lg font-black ${isDarkMode ? 'text-white' : 'text-slate-900'} leading-none tracking-tight`}>後台成員列表</h3>
+                  <p className="text-[10px] text-slate-400 dark:text-slate-500 font-black uppercase tracking-[0.2em] mt-2">
                     {isMaster ? '全港校區數據總覽' : `「${branch.name}」分校成員`}
                   </p>
                 </div>
               </div>
               <div className="flex items-center space-x-3 w-full sm:w-auto">
                 <div className="relative flex-1 sm:w-64">
-                   <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
-                   <input type="text" placeholder="跨校區搜尋成員姓名..." className="w-full pl-10 pr-4 py-3 bg-white dark:bg-dark-bg border dark:border-dark-border rounded-xl text-xs font-bold outline-none focus:ring-4 focus:ring-brand-blue/5 transition-all dark:text-gray-100" value={searchTerm} onChange={(e)=>setSearchTerm(e.target.value)} />
+                   <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
+                   <input type="text" placeholder="跨校區搜尋成員姓名..." className={`w-full pl-10 pr-4 py-3 ${isDarkMode ? 'bg-dark-bg border-dark-border text-white' : 'bg-white border-slate-200 text-slate-900'} border rounded-xl text-xs font-bold outline-none focus:ring-4 focus:ring-brand-blue/5 transition-all`} value={searchTerm} onChange={(e)=>setSearchTerm(e.target.value)} />
                 </div>
-                <button onClick={handleAddUser} className="px-5 py-3.5 bg-gray-900 dark:bg-gray-100 dark:text-gray-900 text-white rounded-xl text-xs font-black hover:bg-brand-blue hover:text-white transition-all flex items-center shadow-lg active:scale-95 whitespace-nowrap"><UserPlus className="w-4 h-4 mr-2" />新增成員</button>
+                <button onClick={handleAddUser} className={`px-5 py-3.5 ${isDarkMode ? 'bg-slate-800 text-slate-100' : 'bg-slate-100 text-slate-900'} rounded-xl text-xs font-black hover:bg-brand-blue hover:text-white transition-all flex items-center shadow-lg active:scale-95 whitespace-nowrap`}><UserPlus className="w-4 h-4 mr-2" />新增成員</button>
               </div>
             </div>
             
@@ -287,33 +288,33 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
                 <div key={groupBranch.id} className="animate-in slide-in-from-bottom-4 duration-500">
                   <div className="flex items-center justify-between mb-6 px-4">
                     <div className="flex items-center space-x-3">
-                      <div className="w-8 h-8 rounded-xl bg-gray-900 dark:bg-gray-100 text-white dark:text-gray-900 flex items-center justify-center"><MapPin className="w-4 h-4" /></div>
-                      <h4 className="font-black text-sm text-gray-900 dark:text-gray-100 uppercase tracking-widest">{groupBranch.name}</h4>
-                      <div className="h-px w-24 bg-gray-100 dark:bg-dark-border mx-2" />
-                      <span className="text-[10px] font-black text-gray-400 uppercase tracking-tighter bg-gray-100 dark:bg-dark-bg px-2 py-0.5 rounded-lg border dark:border-dark-border">{members.length} 位成員</span>
+                      <div className="w-8 h-8 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-slate-100 flex items-center justify-center"><MapPin className="w-4 h-4" /></div>
+                      <h4 className="font-black text-sm text-slate-900 dark:text-slate-100 uppercase tracking-widest">{groupBranch.name}</h4>
+                      <div className="h-px w-24 bg-slate-100 dark:bg-dark-border mx-2" />
+                      <span className="text-[10px] font-black text-slate-400 uppercase tracking-tighter bg-slate-100 dark:bg-dark-bg px-2 py-0.5 rounded-lg border dark:border-dark-border">{members.length} 位成員</span>
                     </div>
                   </div>
 
                   {members.length > 0 ? (
                     <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
                       {members.map((u) => (
-                        <div key={u.id} className="p-6 bg-white dark:bg-dark-bg/20 border-2 border-gray-100 dark:border-dark-border rounded-[2.5rem] hover:bg-gray-50/30 dark:hover:bg-dark-card transition-all group shadow-sm hover:shadow-xl hover:-translate-y-1 relative overflow-hidden">
+                        <div key={u.id} className="p-6 bg-white dark:bg-dark-bg/20 border-2 border-slate-100 dark:border-dark-border rounded-[2.5rem] hover:bg-slate-50/30 dark:hover:bg-dark-card transition-all group shadow-sm hover:shadow-xl hover:-translate-y-1 relative overflow-hidden">
                           <div className="absolute top-0 right-0 p-4 opacity-10 group-hover:opacity-20 transition-opacity">
                             <UsersIcon className="w-12 h-12" />
                           </div>
                           
                           <div className="flex items-start justify-between mb-5">
-                            <div className="w-12 h-12 bg-gray-50 dark:bg-dark-bg rounded-2xl flex items-center justify-center border dark:border-dark-border shadow-inner text-brand-blue transition-transform group-hover:scale-110">
+                            <div className="w-12 h-12 bg-slate-50 dark:bg-dark-bg rounded-2xl flex items-center justify-center border dark:border-dark-border shadow-inner text-brand-blue transition-transform group-hover:scale-110">
                               {roleIcons[u.role] || <UserCircle2 className="w-6 h-6" />}
                             </div>
-                            <div className={`px-2.5 py-1 rounded-xl text-[8px] font-black uppercase tracking-[0.15em] flex items-center space-x-1 shadow-sm ${roleStyles[u.role] || 'bg-gray-500 text-white'}`}>
+                            <div className={`px-2.5 py-1 rounded-xl text-[8px] font-black uppercase tracking-[0.15em] flex items-center space-x-1 shadow-sm ${roleStyles[u.role] || 'bg-slate-500 text-white'}`}>
                               {roleIcons[u.role]}<span>{roleLabels[u.role] || u.role}</span>
                             </div>
                           </div>
                           
                           <div className="space-y-1">
-                            <p className="font-black text-lg text-gray-900 dark:text-gray-100 tracking-tight">{u.username}</p>
-                            <p className="text-[9px] font-bold text-gray-400 dark:text-gray-500 uppercase tracking-widest">{groupBranch.name} • 管理組員</p>
+                            <p className="font-black text-lg text-slate-900 dark:text-slate-100 tracking-tight">{u.username}</p>
+                            <p className="text-[9px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-widest">{groupBranch.name} • 管理組員</p>
                           </div>
 
                           <div className="pt-5 mt-5 border-t dark:border-dark-border flex justify-end space-x-3">
@@ -326,7 +327,7 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
                             </button>
                             <button 
                               onClick={() => handleResetUserPassword(u)}
-                              className="p-2.5 bg-gray-50 dark:bg-dark-bg text-gray-400 dark:text-gray-500 hover:text-brand-blue hover:bg-brand-blue/10 rounded-xl transition-all"
+                              className="p-2.5 bg-slate-50 dark:bg-dark-bg text-slate-400 dark:text-slate-500 hover:text-brand-blue hover:bg-brand-blue/10 rounded-xl transition-all"
                               title="重置成員密碼"
                             >
                               <Key className="w-4 h-4" />
@@ -348,7 +349,7 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
                                     } 
                                   }); 
                                 }} 
-                                className="p-2.5 bg-red-50 dark:bg-red-900/10 text-gray-400 dark:text-gray-500 hover:text-red-500 hover:bg-red-500/10 rounded-xl transition-all"
+                                className="p-2.5 bg-red-50 dark:bg-red-900/10 text-slate-400 dark:text-slate-500 hover:text-red-500 hover:bg-red-500/10 rounded-xl transition-all"
                               >
                                 <Trash2 className="w-4 h-4" />
                               </button>
@@ -358,7 +359,7 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
                       ))}
                     </div>
                   ) : (
-                    <div className="mx-4 py-12 bg-gray-50/50 dark:bg-dark-bg/10 rounded-[2rem] border-2 border-dashed border-gray-100 dark:border-dark-border flex flex-col items-center justify-center text-gray-300 dark:text-gray-700">
+                    <div className="mx-4 py-12 bg-slate-50/50 dark:bg-dark-bg/10 rounded-[2rem] border-2 border-dashed border-slate-100 dark:border-dark-border flex flex-col items-center justify-center text-slate-300 dark:text-slate-700">
                       <UsersIcon className="w-10 h-10 mb-2 opacity-20" />
                       <p className="font-black italic text-xs uppercase tracking-[0.2em]">該校區目前暫無成員帳號</p>
                     </div>
@@ -367,15 +368,15 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
               ))}
               {groupedUsers.length === 0 && (
                 <div className="py-24 text-center">
-                  <Search className="w-16 h-16 mx-auto mb-4 text-gray-100 dark:text-gray-800" />
-                  <p className="font-black italic text-gray-300 dark:text-gray-700 uppercase tracking-widest">未找到符合條件的成員紀錄</p>
+                  <Search className="w-16 h-16 mx-auto mb-4 text-slate-100 dark:text-slate-800" />
+                  <p className="font-black italic text-slate-300 dark:text-slate-700 uppercase tracking-widest">未找到符合條件的成員紀錄</p>
                 </div>
               )}
             </div>
           </div>
         ) : (
           <div className="space-y-8">
-            <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 bg-gray-900 dark:bg-gray-100 p-8 rounded-[2.5rem] text-white dark:text-gray-900 shadow-xl">
+            <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 bg-slate-100 dark:bg-slate-800 p-8 rounded-[2.5rem] text-slate-900 dark:text-slate-100 shadow-xl">
               <div>
                 <h3 className="text-xl font-black leading-none tracking-tight">校區網絡設置</h3>
                 <p className="text-[10px] opacity-60 font-black uppercase tracking-[0.2em] mt-3">連線校區總數：{branches.length}</p>
@@ -387,26 +388,26 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
             </div>
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
               {branches.map(b => (
-                <div key={b.id} className="p-6 bg-white dark:bg-dark-bg/20 border-2 border-gray-100 dark:border-dark-border rounded-[2.5rem] flex items-center justify-between group hover:border-brand-teal transition-all shadow-sm hover:shadow-xl">
+                <div key={b.id} className="p-6 bg-white dark:bg-dark-bg/20 border-2 border-slate-100 dark:border-dark-border rounded-[2.5rem] flex items-center justify-between group hover:border-brand-teal transition-all shadow-sm hover:shadow-xl">
                   <div className="flex items-center space-x-4">
                     <div className={`w-12 h-12 rounded-2xl flex items-center justify-center shadow-inner ${b.type === BranchType.WAREHOUSE ? 'bg-brand-pink/10 text-brand-pink' : b.type === BranchType.MAIN ? 'bg-brand-blue/10 text-brand-blue' : 'bg-brand-teal/10 text-brand-teal'}`}>
                       <Building2 className="w-6 h-6" />
                     </div>
                     <div>
-                      <p className="font-black text-base text-gray-900 dark:text-gray-100 leading-none mb-2 tracking-tight">{b.name}</p>
-                      <p className="text-[10px] font-black uppercase text-gray-400 dark:text-gray-500 tracking-[0.15em] flex items-center">
+                      <p className="font-black text-base text-slate-900 dark:text-slate-100 leading-none mb-2 tracking-tight">{b.name}</p>
+                      <p className="text-[10px] font-black uppercase text-slate-400 dark:text-slate-500 tracking-[0.15em] flex items-center">
                         <Hash className="w-3 h-3 mr-1 text-brand-teal" />{b.id}
                       </p>
                     </div>
                   </div>
                   <div className="flex items-center space-x-2">
-                    <div className="px-3 py-1 rounded-xl bg-gray-50 dark:bg-dark-bg text-[9px] font-black uppercase text-gray-400 tracking-widest border dark:border-dark-border group-hover:bg-brand-teal group-hover:text-white group-hover:border-brand-teal transition-all">
+                    <div className="px-3 py-1 rounded-xl bg-slate-50 dark:bg-dark-bg text-[9px] font-black uppercase text-slate-400 tracking-widest border dark:border-dark-border group-hover:bg-brand-teal group-hover:text-white group-hover:border-brand-teal transition-all">
                       {b.type}
                     </div>
                     {isMaster && b.id !== 'main' && b.id !== 'kwai-chung' && (
                       <button 
                         onClick={() => handleDeleteBranch(b)}
-                        className="p-2 text-gray-300 hover:text-red-500 transition-colors"
+                        className="p-2 text-slate-300 hover:text-red-500 transition-colors"
                         title="刪除此分校"
                       >
                         <Trash2 className="w-4 h-4" />
