@@ -322,11 +322,8 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
         if (cols.length < 6) return;
         const [bId, cnName, enLast, enFirst, dob, course, expDate, cNo] = cols;
         const newItem: ApplicationItem = {
-          itemId: 'TQUK-REG', requestedQty: 1, confirmedQty: 1, 
-          studentName: cnName || "未知",
-          enLastName: enLast, enFirstName: enFirst, 
-          dob: dob || "未知", 
-          courseName: course,
+          itemId: 'TQUK-REG', requestedQty: 1, confirmedQty: 1, studentName: cnName,
+          enLastName: enLast, enFirstName: enFirst, dob: dob, courseName: course,
           expectedCompletionDate: expDate || '', courseNumber: cNo || ''
         };
         const newApp: ApplicationRequest = {

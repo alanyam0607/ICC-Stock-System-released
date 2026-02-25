@@ -15,6 +15,11 @@ export default defineConfig(({ mode }) => {
         host: '0.0.0.0',
       },
       plugins: [react()],
+      define: {
+        // 直接寫入提供的 API KEY 以確保 AI 功能正常運作
+        'process.env.API_KEY': JSON.stringify('AIzaSyBBX2SgPyi1jmt2lGW5Vq6mueFgbXVFbXk'),
+        'process.env.GEMINI_API_KEY': JSON.stringify('AIzaSyBBX2SgPyi1jmt2lGW5Vq6mueFgbXVFbXk')
+      },
       resolve: {
         alias: {
           '@': path.resolve(__dirname, '.'),
