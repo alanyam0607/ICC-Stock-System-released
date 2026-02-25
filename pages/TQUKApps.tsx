@@ -321,9 +321,13 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
         const cols = row.split(',').map(c => c.trim().replace(/^"|"$/g, ''));
         if (cols.length < 6) return;
         const [bId, cnName, enLast, enFirst, dob, course, expDate, cNo] = cols;
+        
+        const finalCnName = (!cnName || cnName.toLowerCase() === 'null') ? '未知' : cnName;
+        const finalDob = (!dob || dob.toLowerCase() === 'null') ? '未知' : dob;
+
         const newItem: ApplicationItem = {
-          itemId: 'TQUK-REG', requestedQty: 1, confirmedQty: 1, studentName: cnName,
-          enLastName: enLast, enFirstName: enFirst, dob: dob, courseName: course,
+          itemId: 'TQUK-REG', requestedQty: 1, confirmedQty: 1, studentName: finalCnName,
+          enLastName: enLast, enFirstName: enFirst, dob: finalDob, courseName: course,
           expectedCompletionDate: expDate || '', courseNumber: cNo || ''
         };
         const newApp: ApplicationRequest = {
