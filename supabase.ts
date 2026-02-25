@@ -1,9 +1,13 @@
 import { createClient } from '@supabase/supabase-js';
 
-const supabaseUrl = 'https://pocgwmobffznphahkdzi.supabase.co';
-const supabaseKey = 'sb_publishable_e-SU_cuaA3lpBZdSKBOrjQ_zc-i1gWX';
+const supabaseUrl = import.meta.env.VITE_SUPABASE_URL;
+const supabaseKey = import.meta.env.VITE_SUPABASE_ANON_KEY;
 
-export const supabase = createClient(supabaseUrl, supabaseKey);
+if (!supabaseUrl || !supabaseKey) {
+  console.warn('Supabase URL or Key is missing. Please check your environment variables.');
+}
+
+export const supabase = createClient(supabaseUrl || '', supabaseKey || '');
 
 /**
  * 輔助函數：執行資料庫操作時的錯誤處理
