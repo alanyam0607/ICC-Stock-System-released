@@ -141,24 +141,27 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
   };
 
   const addToBasket = () => {
-    if (!enLastName.trim() || !enFirstName.trim() || !cnName.trim() || !dob) {
-      notify("請填寫所有學員登記資料", "error");
+    if (!enLastName.trim() || !enFirstName.trim()) {
+      notify("請填寫學員英文姓名", "error");
       return;
     }
+
+    const finalCnName = (!cnName.trim() || cnName.toLowerCase() === 'null') ? '未知' : cnName.trim();
+    const finalDob = (!dob || dob.toLowerCase() === 'null') ? '未知' : dob;
 
     const newItem: ApplicationItem = {
       itemId: 'TQUK-REG',
       requestedQty: 1,
       confirmedQty: 0,
-      studentName: cnName.trim(),
+      studentName: finalCnName,
       enLastName: enLastName.trim(),
       enFirstName: enFirstName.trim(),
-      dob: dob,
+      dob: finalDob,
       courseName: selectedCourse
     };
 
     setRequestBasket(prev => [...prev, newItem]);
-    notify(`已加入 ${cnName} 的登記清單`, "info");
+    notify(`已加入 ${finalCnName} 的登記清單`, "info");
     
     setEnLastName('');
     setEnFirstName('');
