@@ -357,46 +357,61 @@ const Applications: React.FC<ApplicationsProps> = ({
     const shippedAt = `${new Date().toLocaleDateString('en-GB')} ${new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}`;
     const { error } = await supabase.from('applications').update({ status: 'Shipped', shippedAt }).eq('id', app.id);
     if (!handleSupabaseError(error, notify)) {
-      setStocks(prev => {
-        const next = [...prev];
-        const fromBranchName = branches.find(b => b.id === app.fromBranchId)?.name || app.fromBranchId;
+      const stockUpdates: any[] = [];
+      const next = [...stocks];
+      const fromBranchName = branches.find(b => b.id === app.fromBranchId)?.name || app.fromBranchId;
 
-        app.items.forEach(item => {
-          if (item.isNonStock) return;
-          const qtyToMove = item.confirmedQty;
+      app.items.forEach(item => {
+        if (item.isNonStock) return;
+        const qtyToMove = item.confirmedQty;
 
-          // 1. 扣除總校庫存
-          const toIdx = next.findIndex(s => s.branchId === app.toBranchId && s.itemId === item.itemId);
-          if (toIdx !== -1) {
-            next[toIdx] = { ...next[toIdx], quantity: next[toIdx].quantity - qtyToMove };
-          } else {
-            next.push({ branchId: app.toBranchId, itemId: item.itemId, quantity: -qtyToMove, minThreshold: 10, isThresholdEnabled: true });
-          }
+        // 1. 扣除總校庫存
+        const toIdx = next.findIndex(s => String(s.branchId).toLowerCase().trim() === String(app.toBranchId).toLowerCase().trim() && String(s.itemId).toLowerCase().trim() === String(item.itemId).toLowerCase().trim());
+        let newToQty = 0;
+        if (toIdx !== -1) {
+          newToQty = next[toIdx].quantity - qtyToMove;
+          next[toIdx] = { ...next[toIdx], quantity: newToQty };
+        } else {
+          newToQty = -qtyToMove;
+          next.push({ branchId: String(app.toBranchId).toLowerCase().trim(), itemId: String(item.itemId).toLowerCase().trim(), quantity: newToQty, minThreshold: 10, isThresholdEnabled: true });
+        }
+        stockUpdates.push({ branch_id: String(app.toBranchId).toLowerCase().trim(), item_id: String(item.itemId).toLowerCase().trim(), quantity: newToQty });
 
-          // 2. 增加分校庫存
-          const fromIdx = next.findIndex(s => s.branchId === app.fromBranchId && s.itemId === item.itemId);
-          if (fromIdx !== -1) {
-            next[fromIdx] = { ...next[fromIdx], quantity: next[fromIdx].quantity + qtyToMove };
-          } else {
-            next.push({ branchId: app.fromBranchId, itemId: item.itemId, quantity: qtyToMove, minThreshold: 10, isThresholdEnabled: true });
-          }
+        // 2. 增加分校庫存
+        const fromIdx = next.findIndex(s => String(s.branchId).toLowerCase().trim() === String(app.fromBranchId).toLowerCase().trim() && String(s.itemId).toLowerCase().trim() === String(item.itemId).toLowerCase().trim());
+        let newFromQty = 0;
+        if (fromIdx !== -1) {
+          newFromQty = next[fromIdx].quantity + qtyToMove;
+          next[fromIdx] = { ...next[fromIdx], quantity: newFromQty };
+        } else {
+          newFromQty = qtyToMove;
+          next.push({ branchId: String(app.fromBranchId).toLowerCase().trim(), itemId: String(item.itemId).toLowerCase().trim(), quantity: newFromQty, minThreshold: 10, isThresholdEnabled: true });
+        }
+        stockUpdates.push({ branch_id: String(app.fromBranchId).toLowerCase().trim(), item_id: String(item.itemId).toLowerCase().trim(), quantity: newFromQty });
 
-          // 3. 記錄流水帳
-          recordMovement({
-            branchId: app.toBranchId, itemId: item.itemId, type: 'Transfer Out', change: -qtyToMove,
-            resultQty: next.find(s => s.branchId === app.toBranchId && s.itemId === item.itemId)?.quantity || 0,
-            note: `補貨發貨至 ${fromBranchName} (#${app.id})`
-          });
-          recordMovement({
-            branchId: app.fromBranchId, itemId: item.itemId, type: 'Transfer In', change: qtyToMove,
-            resultQty: next.find(s => s.branchId === app.fromBranchId && s.itemId === item.itemId)?.quantity || 0,
-            note: `收到總校補貨 (#${app.id})`
-          });
+        // 3. 記錄流水帳
+        recordMovement({
+          branchId: app.toBranchId, itemId: item.itemId, type: 'Transfer Out', change: -qtyToMove,
+          resultQty: newToQty,
+          note: `補貨發貨至 ${fromBranchName} (#${app.id})`
         });
-        return next;
+        recordMovement({
+          branchId: app.fromBranchId, itemId: item.itemId, type: 'Transfer In', change: qtyToMove,
+          resultQty: newFromQty,
+          note: `收到總校補貨 (#${app.id})`
+        });
       });
+
+      // 同步至資料庫
+      if (stockUpdates.length > 0) {
+        supabase.from('stocks').upsert(stockUpdates, { onConflict: 'branch_id,item_id' }).then(({ error: stockError }) => {
+          if (stockError) handleSupabaseError(stockError, notify);
+        });
+      }
+
+      setStocks(next);
       setApplications(prev => prev.map(a => a.id === app.id ? { ...a, status: 'Shipped', shippedAt } : a));
-      notify("發貨完成並已記錄流水帳", "success");
+      notify("發貨完成並已同步雲端庫存", "success");
     }
   };
 
@@ -462,34 +477,51 @@ const Applications: React.FC<ApplicationsProps> = ({
         
         if (!handleSupabaseError(error, notify)) {
           if (requiresStockReversal) {
-            setStocks(prev => {
-              const next = [...prev];
-              
-              app.items.forEach(item => {
-                if (item.isNonStock) return;
-                const qty = item.confirmedQty || 0;
+            const stockUpdates: any[] = [];
+            const next = [...stocks];
+            
+            app.items.forEach(item => {
+              if (item.isNonStock) return;
+              const qty = item.confirmedQty || 0;
 
-                // 總校回補
-                const toIdx = next.findIndex(s => s.branchId === app.toBranchId && s.itemId === item.itemId);
-                if (toIdx !== -1) next[toIdx] = { ...next[toIdx], quantity: next[toIdx].quantity + qty };
+              // 總校回補
+              const toIdx = next.findIndex(s => String(s.branchId).toLowerCase().trim() === String(app.toBranchId).toLowerCase().trim() && String(s.itemId).toLowerCase().trim() === String(item.itemId).toLowerCase().trim());
+              let newToQty = 0;
+              if (toIdx !== -1) {
+                newToQty = next[toIdx].quantity + qty;
+                next[toIdx] = { ...next[toIdx], quantity: newToQty };
+              }
+              stockUpdates.push({ branch_id: String(app.toBranchId).toLowerCase().trim(), item_id: String(item.itemId).toLowerCase().trim(), quantity: newToQty });
 
-                // 分校扣除
-                const fromIdx = next.findIndex(s => s.branchId === app.fromBranchId && s.itemId === item.itemId);
-                if (fromIdx !== -1) next[fromIdx] = { ...next[fromIdx], quantity: next[fromIdx].quantity - qty };
+              // 分校扣除
+              const fromIdx = next.findIndex(s => String(s.branchId).toLowerCase().trim() === String(app.fromBranchId).toLowerCase().trim() && String(s.itemId).toLowerCase().trim() === String(item.itemId).toLowerCase().trim());
+              let newFromQty = 0;
+              if (fromIdx !== -1) {
+                newFromQty = next[fromIdx].quantity - qty;
+                next[fromIdx] = { ...next[fromIdx], quantity: newFromQty };
+              }
+              stockUpdates.push({ branch_id: String(app.fromBranchId).toLowerCase().trim(), item_id: String(item.itemId).toLowerCase().trim(), quantity: newFromQty });
 
-                recordMovement({
-                  branchId: app.toBranchId, itemId: item.itemId, type: 'Recovery', change: qty,
-                  resultQty: next.find(s => s.branchId === app.toBranchId && s.itemId === item.itemId)?.quantity || 0,
-                  note: `[退回發貨] 沖銷總校庫存回庫 (#${app.id})`
-                });
-                recordMovement({
-                  branchId: app.fromBranchId, itemId: item.itemId, type: 'Transfer Out', change: -qty,
-                  resultQty: next.find(s => s.branchId === app.fromBranchId && s.itemId === item.itemId)?.quantity || 0,
-                  note: `[退回發貨] 扣除分校庫存沖銷 (#${app.id})`
-                });
+              recordMovement({
+                branchId: app.toBranchId, itemId: item.itemId, type: 'Recovery', change: qty,
+                resultQty: newToQty,
+                note: `[退回發貨] 沖銷總校庫存回庫 (#${app.id})`
               });
-              return next;
+              recordMovement({
+                branchId: app.fromBranchId, itemId: item.itemId, type: 'Transfer Out', change: -qty,
+                resultQty: newFromQty,
+                note: `[退回發貨] 扣除分校庫存沖銷 (#${app.id})`
+              });
             });
+
+            // 同步至資料庫
+            if (stockUpdates.length > 0) {
+              supabase.from('stocks').upsert(stockUpdates, { onConflict: 'branch_id,item_id' }).then(({ error: stockError }) => {
+                if (stockError) handleSupabaseError(stockError, notify);
+              });
+            }
+
+            setStocks(next);
           }
 
           setApplications(prev => prev.map(a => a.id === app.id ? { ...a, ...updateData } : a));

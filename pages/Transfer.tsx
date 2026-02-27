@@ -19,6 +19,24 @@ import { Stock, Branch, User, BranchType, StockMovement, InventoryItem } from '.
 import { CustomSelect } from '../components/UI';
 import { supabase, handleSupabaseError } from '../supabase';
 
+// 輔助函數：標準化 ID 以處理空格或大小寫不一致
+const robustNormalizeId = (id: any): string => {
+  if (id === null || id === undefined || id === '') return '';
+  return String(id).toLowerCase().trim();
+};
+
+// 輔助函數：彈性比對 ID，處理可能的前綴不一致
+const isIdMatch = (id1: any, id2: any): boolean => {
+  const n1 = robustNormalizeId(id1);
+  const n2 = robustNormalizeId(id2);
+  if (n1 === n2) return true;
+  if (!n1 || !n2) return false;
+  
+  const s1 = n1.replace(/^item-/, '').replace(/^branch-/, '');
+  const s2 = n2.replace(/^item-/, '').replace(/^branch-/, '');
+  return s1 === s2 && s1 !== '';
+};
+
 interface TransferProps {
   stocks: Stock[];
   setStocks: React.Dispatch<React.SetStateAction<Stock[]>>;
@@ -91,14 +109,16 @@ const Transfer: React.FC<TransferProps> = ({ stocks, setStocks, branch, notify, 
     const logs: Omit<StockMovement, 'id' | 'date' | 'operator'>[] = [];
 
     const calculateAndUpdate = (bId: string, iId: string, change: number) => {
-      const key = `${bId}_${iId}`;
+      const normalizedBId = robustNormalizeId(bId);
+      const normalizedIId = robustNormalizeId(iId);
+      const key = `${normalizedBId}_${normalizedIId}`;
       
       // 先從原始數據尋找現量
-      const original = stocks.find(s => s.branchId === bId && s.itemId === iId);
+      const original = stocks.find(s => isIdMatch(s.branchId, normalizedBId) && isIdMatch(s.itemId, normalizedIId));
       // 如果本次 batch 已經改過，則以 Map 裡的為準
       const current = changedStocksMap.get(key) || {
-        branchId: bId,
-        itemId: iId,
+        branchId: normalizedBId,
+        itemId: normalizedIId,
         quantity: original?.quantity || 0,
         minThreshold: original?.minThreshold || 10,
         isThresholdEnabled: original?.isThresholdEnabled ?? true
@@ -108,10 +128,10 @@ const Transfer: React.FC<TransferProps> = ({ stocks, setStocks, branch, notify, 
       changedStocksMap.set(key, { ...current });
 
       // 準備 DB 載荷
-      const existingIdx = dbUpsertPayloads.findIndex(p => p.branch_id === bId && p.item_id === iId);
+      const existingIdx = dbUpsertPayloads.findIndex(p => isIdMatch(p.branch_id, normalizedBId) && isIdMatch(p.item_id, normalizedIId));
       const payload = {
-        branch_id: bId,
-        item_id: iId,
+        branch_id: normalizedBId,
+        item_id: normalizedIId,
         quantity: current.quantity,
         min_threshold: current.minThreshold,
         is_threshold_enabled: current.isThresholdEnabled

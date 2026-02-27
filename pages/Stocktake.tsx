@@ -22,6 +22,24 @@ import {
 import { Stock, Branch, StocktakeRecord, InventoryItem, UserRole, User, DistributionRecord } from '../types';
 import { supabase, handleSupabaseError } from '../supabase';
 
+// 輔助函數：標準化 ID 以處理空格或大小寫不一致
+const robustNormalizeId = (id: any): string => {
+  if (id === null || id === undefined || id === '') return '';
+  return String(id).toLowerCase().trim();
+};
+
+// 輔助函數：彈性比對 ID，處理可能的前綴不一致
+const isIdMatch = (id1: any, id2: any): boolean => {
+  const n1 = robustNormalizeId(id1);
+  const n2 = robustNormalizeId(id2);
+  if (n1 === n2) return true;
+  if (!n1 || !n2) return false;
+  
+  const s1 = n1.replace(/^item-/, '').replace(/^branch-/, '');
+  const s2 = n2.replace(/^item-/, '').replace(/^branch-/, '');
+  return s1 === s2 && s1 !== '';
+};
+
 interface StocktakeProps {
   stocks: Stock[];
   setStocks: React.Dispatch<React.SetStateAction<Stock[]>>;
@@ -141,13 +159,34 @@ const Stocktake: React.FC<StocktakeProps> = ({ stocks, setStocks, branch, user, 
       };
     });
 
+    const stockUpdates: any[] = [];
+    const nextStocks = stocks.map(s => {
+      const sBranchId = robustNormalizeId(s.branchId);
+      const sItemId = robustNormalizeId(s.itemId);
+      const bId = robustNormalizeId(branch.id);
+      
+      if (isIdMatch(sBranchId, bId) && counts[s.itemId] !== undefined) {
+        const newQty = counts[s.itemId];
+        stockUpdates.push({ branch_id: robustNormalizeId(s.branchId), item_id: robustNormalizeId(s.itemId), quantity: newQty });
+        return { ...s, quantity: newQty };
+      }
+      return s;
+    });
+
     if (!dbErrorStatus) {
       const { error } = await supabase.from('stocktake_records').insert(newRecords);
       if (error) handleSupabaseError(error, notify);
-      else setRecords(prev => [...newRecords, ...prev]);
+      else {
+        setRecords(prev => [...newRecords, ...prev]);
+        // 同步庫存至資料庫
+        if (stockUpdates.length > 0) {
+          const { error: stockError } = await supabase.from('stocks').upsert(stockUpdates, { onConflict: 'branch_id,item_id' });
+          if (stockError) handleSupabaseError(stockError, notify);
+        }
+      }
     }
 
-    setStocks(prev => prev.map(s => (s.branchId === branch.id && counts[s.itemId] !== undefined) ? { ...s, quantity: counts[s.itemId] } : s));
+    setStocks(nextStocks);
     setCounts({});
     
     if (dbErrorStatus) notify("盤點現量已校準，但因資料庫結構不相容，歷史紀錄未能存檔。", "info");

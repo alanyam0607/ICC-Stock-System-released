@@ -6,6 +6,24 @@ import { BRANCHES } from '../constants';
 import { CustomSelect, CustomDatePicker } from '../components/UI';
 import { supabase, handleSupabaseError } from '../supabase';
 
+// 輔助函數：標準化 ID 以處理空格或大小寫不一致
+const robustNormalizeId = (id: any): string => {
+  if (id === null || id === undefined || id === '') return '';
+  return String(id).toLowerCase().trim();
+};
+
+// 輔助函數：彈性比對 ID，處理可能的前綴不一致
+const isIdMatch = (id1: any, id2: any): boolean => {
+  const n1 = robustNormalizeId(id1);
+  const n2 = robustNormalizeId(id2);
+  if (n1 === n2) return true;
+  if (!n1 || !n2) return false;
+  
+  const s1 = n1.replace(/^item-/, '').replace(/^branch-/, '');
+  const s2 = n2.replace(/^item-/, '').replace(/^branch-/, '');
+  return s1 === s2 && s1 !== '';
+};
+
 interface BasketItem {
   itemId: string;
   name: string;
@@ -86,19 +104,20 @@ const Sales: React.FC<SalesProps> = ({ stocks, setStocks, branch, user, notify, 
     });
 
     Object.entries(basketTotals).forEach(([itemId, totalDeduct]) => {
-      const idx = localNextStocks.findIndex(s => s.branchId === branch.id && s.itemId === itemId);
+      const normalizedItemId = robustNormalizeId(itemId);
+      const idx = localNextStocks.findIndex(s => isIdMatch(s.branchId, branch.id) && isIdMatch(s.itemId, normalizedItemId));
       let finalQty = 0;
       if (idx !== -1) {
         localNextStocks[idx].quantity -= totalDeduct;
         finalQty = localNextStocks[idx].quantity;
       } else {
         finalQty = -totalDeduct;
-        localNextStocks.push({ branchId: branch.id, itemId, quantity: finalQty, minThreshold: 10, isThresholdEnabled: true });
+        localNextStocks.push({ branchId: robustNormalizeId(branch.id), itemId: normalizedItemId, quantity: finalQty, minThreshold: 10, isThresholdEnabled: true });
       }
       
       stockUpdates.push({
-        branch_id: branch.id,
-        item_id: itemId,
+        branch_id: robustNormalizeId(branch.id),
+        item_id: normalizedItemId,
         quantity: finalQty
       });
 

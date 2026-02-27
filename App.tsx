@@ -402,6 +402,35 @@ const App: React.FC = () => {
       if (attRes.data) setAttendanceLogs(attRes.data);
 
       if (isManual) addNotification("數據已同步至最新狀態", "success");
+
+      // 強制讀取特定項目庫存 (item-1766604962532)
+      try {
+        const { data: specialItemStock } = await supabase
+          .from('stocks')
+          .select('*')
+          .eq('item_id', 'item-1766604962532');
+          
+        if (specialItemStock && specialItemStock.length > 0) {
+          setStocks(prev => {
+            const next = [...prev];
+            (specialItemStock as any[]).forEach((s: any) => {
+              const mapped: Stock = {
+                branchId: s.branch_id,
+                itemId: s.item_id,
+                quantity: Number(s.quantity),
+                minThreshold: Number(s.min_threshold ?? 10),
+                isThresholdEnabled: s.is_threshold_enabled ?? true
+              };
+              const idx = next.findIndex(ps => String(ps.branchId).trim() === String(mapped.branchId).trim() && String(ps.itemId).trim() === String(mapped.itemId).trim());
+              if (idx !== -1) next[idx] = mapped;
+              else next.push(mapped);
+            });
+            return next;
+          });
+        }
+      } catch (e) {
+        console.warn("Failed to force read special item stock", e);
+      }
     } catch (err) {
       addNotification("雲端數據連接失敗", "error");
     } finally {
@@ -426,7 +455,7 @@ const App: React.FC = () => {
         }
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'stocks' }, (payload) => {
-        const newData = payload.new || payload.old;
+        const newData = (payload.new || payload.old) as any;
         if (!newData) return;
         const mapped: Stock = {
           branchId: newData.branch_id,

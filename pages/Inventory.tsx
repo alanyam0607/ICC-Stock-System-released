@@ -50,6 +50,24 @@ import { Type } from "@google/genai";
 // 輔助函數：格式化顯示 SKU (隱藏唯一性後綴)
 const formatSku = (sku: string) => sku ? sku.split(':::')[0] : '';
 
+// 輔助函數：標準化 ID 以處理空格或大小寫不一致
+const robustNormalizeId = (id: any): string => {
+  if (id === null || id === undefined || id === '') return '';
+  return String(id).toLowerCase().trim();
+};
+
+// 輔助函數：彈性比對 ID，處理可能的前綴不一致
+const isIdMatch = (id1: any, id2: any): boolean => {
+  const n1 = robustNormalizeId(id1);
+  const n2 = robustNormalizeId(id2);
+  if (n1 === n2) return true;
+  if (!n1 || !n2) return false;
+  
+  const s1 = n1.replace(/^item-/, '').replace(/^branch-/, '');
+  const s2 = n2.replace(/^item-/, '').replace(/^branch-/, '');
+  return s1 === s2 && s1 !== '';
+};
+
 // 庫存狀態選項
 type StockStatus = 'Full' | 'Medium' | 'Empty';
 
@@ -222,13 +240,14 @@ const Inventory: React.FC<InventoryProps> = ({
 
       if (isMain || isMaster) {
         const warehouseId = branches.find(b => b.type === BranchType.WAREHOUSE)?.id || 'kwai-chung';
-        const mainId = 'main';
+        const mainBranch = branches.find(b => b.id === 'main' || b.name.includes('總校'));
+        const mainId = mainBranch?.id || 'main';
         const thirtyDaysAgo = new Date();
         thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
 
         const flowContext = filteredItems.map(item => {
-          const mainStock = stocks.find(s => s.branchId === mainId && s.itemId === item.id)?.quantity || 0;
-          const warehouseStock = stocks.find(s => s.branchId === warehouseId && s.itemId === item.id)?.quantity || 0;
+          const mainStock = stocks.find(s => isIdMatch(s.branchId, mainId) && isIdMatch(s.itemId, item.id))?.quantity || 0;
+          const warehouseStock = stocks.find(s => isIdMatch(s.branchId, warehouseId) && isIdMatch(s.itemId, item.id))?.quantity || 0;
           
           const recentApps = applications.filter(a => a.type === 'Material' && a.status !== 'Pending' && new Date(a.createdAt.split(' ')[0].split('/').reverse().join('-')) >= thirtyDaysAgo);
           let branchFlowQty = 0;
@@ -273,7 +292,7 @@ const Inventory: React.FC<InventoryProps> = ({
         `;
       } else {
         const localContext = filteredItems.map(item => {
-          const s = stocks.find(s => String(s.branchId).trim() === String(branch.id).trim() && String(s.itemId).trim() === String(item.id).trim());
+          const s = stocks.find(s => isIdMatch(s.branchId, branch.id) && isIdMatch(s.itemId, item.id));
           return { name: item.name, currentQty: s?.quantity || 0 };
         });
         prompt = `你是一位物流顧問。分析分校: ${branch.name}。庫存: ${JSON.stringify(localContext)}。規劃: ${aiPlanningText}。請給出補貨建議。回覆為JSON格式。`;
@@ -361,7 +380,7 @@ const Inventory: React.FC<InventoryProps> = ({
     if (!isInitMode) {
       const currentValues: Record<string, number> = {};
       filteredItems.forEach(item => {
-        const s = stocks.find(s => String(s.branchId).trim() === String(branch.id).trim() && String(s.itemId).trim() === String(item.id).trim());
+        const s = stocks.find(s => isIdMatch(s.branchId, branch.id) && isIdMatch(s.itemId, item.id));
         currentValues[item.id] = s?.quantity || 0;
       });
       setTempValues(currentValues);
@@ -375,7 +394,7 @@ const Inventory: React.FC<InventoryProps> = ({
       const currentThresholds: Record<string, number> = {};
       const currentEnabled: Record<string, boolean> = {};
       filteredItems.forEach(item => {
-        const s = stocks.find(s => String(s.branchId).trim() === String(branch.id).trim() && String(s.itemId).trim() === String(item.id).trim());
+        const s = stocks.find(s => isIdMatch(s.branchId, branch.id) && isIdMatch(s.itemId, item.id));
         currentThresholds[item.id] = s?.minThreshold ?? 10;
         currentEnabled[item.id] = s?.isThresholdEnabled ?? true;
       });
@@ -403,13 +422,14 @@ const Inventory: React.FC<InventoryProps> = ({
             const movementsToLog: any[] = [];
             const localNextStocks = [...stocks];
             Object.entries(tempValues).forEach(([itemId, newQty]) => {
-              const stockIdx = localNextStocks.findIndex(s => String(s.branchId).trim() === String(branch.id).trim() && String(s.itemId).trim() === String(itemId).trim());
+              const normalizedItemId = robustNormalizeId(itemId);
+              const stockIdx = localNextStocks.findIndex(s => isIdMatch(s.branchId, branch.id) && isIdMatch(s.itemId, normalizedItemId));
               const oldQty = stockIdx !== -1 ? localNextStocks[stockIdx].quantity : 0;
               if (newQty !== oldQty) {
-                stockUpdates.push({ branch_id: branch.id, item_id: itemId, quantity: newQty });
-                movementsToLog.push({ branchId: branch.id, itemId, type: 'Stocktake', change: (newQty as number) - oldQty, resultQty: newQty as number, note: isMaster ? "校長直接修訂" : "基準修訂" });
+                stockUpdates.push({ branch_id: robustNormalizeId(branch.id), item_id: normalizedItemId, quantity: newQty });
+                movementsToLog.push({ branchId: robustNormalizeId(branch.id), itemId: normalizedItemId, type: 'Stocktake', change: (newQty as number) - oldQty, resultQty: newQty as number, note: isMaster ? "校長直接修訂" : "基準修訂" });
                 if (stockIdx !== -1) localNextStocks[stockIdx] = { ...localNextStocks[stockIdx], quantity: newQty as number };
-                else localNextStocks.push({ branchId: branch.id, itemId, quantity: newQty as number, minThreshold: 10, isThresholdEnabled: true });
+                else localNextStocks.push({ branchId: robustNormalizeId(branch.id), itemId: normalizedItemId, quantity: newQty as number, minThreshold: 10, isThresholdEnabled: true });
               }
             });
             if (stockUpdates.length > 0) {
@@ -432,12 +452,13 @@ const Inventory: React.FC<InventoryProps> = ({
       const stockUpdates: any[] = [];
       const localNextStocks = [...stocks];
       Object.entries(tempValues).forEach(([itemId, threshold]) => {
+        const normalizedItemId = robustNormalizeId(itemId);
         const isEnabled = tempEnabled[itemId] ?? true;
-        const stockIdx = localNextStocks.findIndex(s => String(s.branchId).trim() === String(branch.id).trim() && String(s.itemId).trim() === String(itemId).trim());
+        const stockIdx = localNextStocks.findIndex(s => isIdMatch(s.branchId, branch.id) && isIdMatch(s.itemId, normalizedItemId));
         const currentQty = stockIdx !== -1 ? localNextStocks[stockIdx].quantity : 0;
-        stockUpdates.push({ branch_id: branch.id, item_id: itemId, quantity: currentQty, min_threshold: threshold, is_threshold_enabled: isEnabled });
+        stockUpdates.push({ branch_id: robustNormalizeId(branch.id), item_id: normalizedItemId, quantity: currentQty, min_threshold: threshold, is_threshold_enabled: isEnabled });
         if (stockIdx !== -1) localNextStocks[stockIdx] = { ...localNextStocks[stockIdx], minThreshold: threshold as number, isThresholdEnabled: isEnabled };
-        else localNextStocks.push({ branchId: branch.id, itemId, quantity: 0, minThreshold: threshold as number, isThresholdEnabled: isEnabled });
+        else localNextStocks.push({ branchId: robustNormalizeId(branch.id), itemId: normalizedItemId, quantity: 0, minThreshold: threshold as number, isThresholdEnabled: isEnabled });
       });
       const { error: stockError } = await supabase.from('stocks').upsert(stockUpdates, { onConflict: 'branch_id,item_id' });
       if (handleSupabaseError(stockError, notify)) throw stockError;
@@ -458,7 +479,7 @@ const Inventory: React.FC<InventoryProps> = ({
       const rows = filteredItems.map(item => {
         let total = 0;
         const branchQtys = sortedBranches.map(b => {
-          const qty = stocks.find(s => String(s.branchId).trim() === String(b.id).trim() && String(s.itemId).trim() === String(item.id).trim())?.quantity || 0;
+          const qty = stocks.find(s => isIdMatch(s.branchId, b.id) && isIdMatch(s.itemId, item.id))?.quantity || 0;
           total += qty;
           return qty;
         });
@@ -468,7 +489,7 @@ const Inventory: React.FC<InventoryProps> = ({
     } else {
       const headers = ["物資名稱", "SKU", "分類", "庫存量", "預警值", "預警狀態"];
       const rows = filteredItems.map(item => {
-        const s = stocks.find(s => String(s.branchId).trim() === String(branch.id).trim() && String(s.itemId).trim() === String(item.id).trim());
+        const s = stocks.find(s => isIdMatch(s.branchId, branch.id) && isIdMatch(s.itemId, item.id));
         const qty = s?.quantity || 0;
         const threshold = s?.minThreshold ?? 10;
         const enabled = s?.isThresholdEnabled ?? true;
@@ -729,7 +750,7 @@ const Inventory: React.FC<InventoryProps> = ({
                       {sortedBranches.map(b => {
                         const isMain = b.id === 'main' || b.name.includes('總校');
                         const isWH = b.id === 'kwai-chung' || b.name.includes('倉庫');
-                        const qty = stocks.find(s => String(s.branchId).trim() === String(b.id).trim() && String(s.itemId).trim() === String(item.id).trim())?.quantity || 0;
+                        const qty = stocks.find(s => isIdMatch(s.branchId, b.id) && isIdMatch(s.itemId, item.id))?.quantity || 0;
                         totalCount += qty;
                         return (
                           <td key={b.id} className={`px-4 py-4 text-center text-sm font-black tabular-nums ${isMain ? 'bg-brand-blue/5' : isWH ? 'bg-brand-teal/5' : ''}`}>
@@ -746,7 +767,7 @@ const Inventory: React.FC<InventoryProps> = ({
                     </tr>
                   );
                 } else {
-                  const s = stocks.find(s => String(s.branchId).trim() === String(branch.id).trim() && String(s.itemId).trim() === String(item.id).trim());
+                  const s = stocks.find(s => isIdMatch(s.branchId, branch.id) && isIdMatch(s.itemId, item.id));
                   const qty = s?.quantity || 0;
                   const threshold = s?.minThreshold ?? 10;
                   const isEnabled = s?.isThresholdEnabled ?? true;
@@ -796,7 +817,7 @@ const Inventory: React.FC<InventoryProps> = ({
       {!showAllBranches && (
         <div className="lg:hidden space-y-4 px-1">
           {filteredItems.map((item) => {
-            const s = stocks.find(s => String(s.branchId).trim() === String(branch.id).trim() && String(s.itemId).trim() === String(item.id).trim());
+            const s = stocks.find(s => isIdMatch(s.branchId, branch.id) && isIdMatch(s.itemId, item.id));
             const qty = s?.quantity || 0;
             const threshold = s?.minThreshold ?? 10;
             const isEnabled = s?.isThresholdEnabled ?? true;
