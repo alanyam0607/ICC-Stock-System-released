@@ -26,7 +26,8 @@ import {
   FileText,
   AlertCircle,
   ClipboardCheck,
-  CheckCircle2
+  CheckCircle2,
+  Check
 } from 'lucide-react';
 import { Branch, User, ApplicationRequest, ApplicationItem, UserRole } from '../types';
 import { CustomSelect, CustomDatePicker } from '../components/UI';
@@ -65,7 +66,7 @@ const parseDateString = (str: string) => {
 const TQUKApps: React.FC<TQUKAppsProps> = ({ 
   branch, user, applications, setApplications, notify, showModal, branches 
 }) => {
-  const [activeHistoryStatus, setActiveHistoryStatus] = useState<'ongoing' | 'completed' | 'examined'>('ongoing');
+  const [activeHistoryStatus, setActiveHistoryStatus] = useState<'ongoing' | 'completed' | 'exam_process' | 'examined'>('ongoing');
   const [selectedBranchFilter, setSelectedBranchFilter] = useState('All');
   const [examDates, setExamDates] = useState<string[]>([]);
   const [selectedExamDateFilter, setSelectedExamDateFilter] = useState<string | null>(null);
@@ -82,6 +83,7 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
   const [dob, setDob] = useState('');
   const [selectedCourse, setSelectedCourse] = useState(TQUK_COURSES[0]);
   const [requestBasket, setRequestBasket] = useState<ApplicationItem[]>([]);
+  const [selectedStudents, setSelectedStudents] = useState<Record<string, number[]>>({});
 
   // Master 處理用的暫存輸入
   const [mainInputs, setMainInputs] = useState<Record<string, Record<number, { date: string, cn: string }>>>({});
@@ -236,9 +238,158 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
     });
   };
 
+  const handleApplyForExam = (appId: string) => {
+    const app = applications.find(a => a.id === appId);
+    if (!app) return;
+
+    const selectedIndices = selectedStudents[appId] || [];
+    if (selectedIndices.length === 0) {
+      notify("請先挑選要報名的學生", "error");
+      return;
+    }
+
+    if (examDates.length === 0) {
+      notify("目前尚未設立任何官方考試日期，請聯絡總校。", "error");
+      return;
+    }
+
+    showModal({
+      title: "報名考試",
+      message: `您已挑選 ${selectedIndices.length} 位學員進行報名。請選擇官方考試日期：`,
+      fields: [
+        { 
+          id: 'examDate', 
+          label: '官方考試日期', 
+          type: 'select', 
+          placeholder: '選擇官方日期...',
+          options: examDates.map(d => ({ value: d, label: d }))
+        }
+      ],
+      confirmLabel: "提交報名",
+      onConfirm: async (vals: any) => {
+        const { examDate } = vals;
+        if (!examDate) return notify("請選擇官方考試日期", "error");
+
+        const examDateObj = parseDateString(examDate);
+        
+        // 驗證預計完成日期
+        const invalidStudents: string[] = [];
+        const selectedItems = app.items.filter((item, idx) => {
+          if (selectedIndices.includes(idx)) {
+            const completionDateObj = parseDateString(item.expectedCompletionDate || "");
+            // 檢查預計完成日期是否在考試日期之前
+            if (completionDateObj.getTime() > examDateObj.getTime()) {
+              invalidStudents.push(item.studentName || "未知學員");
+            }
+            return true;
+          }
+          return false;
+        }).map(item => ({
+          ...item,
+          examDate: examDate
+        }));
+
+        if (invalidStudents.length > 0) {
+          notify(`報名失敗：學員「${invalidStudents.join(', ')}」的預計完成日期晚於所選考試日期。`, "error");
+          return;
+        }
+        
+        const remainingItems = app.items.filter((_, idx) => !selectedIndices.includes(idx));
+
+        if (remainingItems.length === 0) {
+          // 整批報名
+          const { error } = await supabase.from('applications').update({ 
+            status: 'Partially Confirmed',
+            items: selectedItems 
+          }).eq('id', appId);
+
+          if (!handleSupabaseError(error, notify)) {
+            setApplications(prev => prev.map(a => a.id === appId ? { ...a, status: 'Partially Confirmed', items: selectedItems } : a));
+            notify(`已提交報名申請，等待總校確認。`, "success");
+            setActiveHistoryStatus('exam_process');
+            setSelectedStudents(prev => { const next = {...prev}; delete next[appId]; return next; });
+          }
+        } else {
+          // 部分報名：拆分單號
+          const newAppId = `TQUK-EX-${Date.now().toString().slice(-6)}`;
+          const newApp: ApplicationRequest = {
+            ...app,
+            id: newAppId,
+            status: 'Partially Confirmed',
+            items: selectedItems,
+            createdAt: `${new Date().toLocaleDateString('en-GB')} ${new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}`
+          };
+
+          // 1. 更新原單號（移除已報名學生）
+          const { error: updateError } = await supabase.from('applications').update({ 
+            items: remainingItems 
+          }).eq('id', appId);
+
+          if (handleSupabaseError(updateError, notify)) return;
+
+          // 2. 插入新單號
+          const { error: insertError } = await supabase.from('applications').insert([newApp]);
+
+          if (!handleSupabaseError(insertError, notify)) {
+            setApplications(prev => {
+              const next = prev.map(a => a.id === appId ? { ...a, items: remainingItems } : a);
+              return [newApp, ...next];
+            });
+            notify(`已為選中學生建立新報名單 #${newAppId}`, "success");
+            setActiveHistoryStatus('exam_process');
+            setSelectedStudents(prev => { const next = {...prev}; delete next[appId]; return next; });
+          }
+        }
+      }
+    });
+  };
+
+  const handleConfirmExamOrder = (appId: string) => {
+    showModal({
+      title: "總校確認考試訂單",
+      message: "請輸入考試單號並確認訂單：",
+      fields: [
+        { id: 'orderId', label: '考試單號', type: 'text', placeholder: '輸入單號...' }
+      ],
+      confirmLabel: "確認訂單",
+      onConfirm: async (vals: any) => {
+        const { orderId } = vals;
+        if (!orderId) return notify("請輸入單號", "error");
+
+        const { error } = await supabase.from('applications').update({ 
+          status: 'Pending Payment',
+          reference_id: orderId
+        }).eq('id', appId);
+
+        if (!handleSupabaseError(error, notify)) {
+          setApplications(prev => prev.map(a => a.id === appId ? { ...a, status: 'Pending Payment', referenceId: orderId } : a));
+          notify(`訂單已確認，狀態轉為「待付款」。`, "success");
+        }
+      }
+    });
+  };
+
+  const handleConfirmExamPayment = (appId: string) => {
+    showModal({
+      title: "總校確認付款",
+      message: "請確認是否已收到該批次的考試費用？確認後狀態將轉為「待考試」。",
+      confirmLabel: "確認已付款",
+      onConfirm: async () => {
+        const { error } = await supabase.from('applications').update({ 
+          status: 'Confirmed'
+        }).eq('id', appId);
+
+        if (!handleSupabaseError(error, notify)) {
+          setApplications(prev => prev.map(a => a.id === appId ? { ...a, status: 'Confirmed' } : a));
+          notify(`付款已確認，狀態轉為「待考試」。`, "success");
+        }
+      }
+    });
+  };
+
   const handleMarkAsExamined = (appId: string) => {
     const app = applications.find(a => a.id === appId);
-    if (!app || !isMaster) return;
+    if (!app || !isMain) return;
 
     showModal({
       title: "記錄考試完成",
@@ -414,6 +565,7 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
     return filteredApps.filter(app => {
       if (activeHistoryStatus === 'ongoing') return app.status === 'Pending';
       if (activeHistoryStatus === 'completed') return app.status === 'Completed';
+      if (activeHistoryStatus === 'exam_process') return ['Partially Confirmed', 'Pending Payment', 'Confirmed'].includes(app.status);
       if (activeHistoryStatus === 'examined') return app.status === 'Shipped';
       return false;
     });
@@ -502,6 +654,7 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
              <div className="flex items-center bg-gray-100 dark:bg-dark-bg p-1.5 rounded-2xl">
                 <button onClick={() => setActiveHistoryStatus('ongoing')} className={`px-5 py-2 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all ${activeHistoryStatus === 'ongoing' ? 'bg-white dark:bg-dark-card text-brand-blue shadow-md' : 'text-gray-400'}`}>正在處理</button>
                 <button onClick={() => setActiveHistoryStatus('completed')} className={`px-5 py-2 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all ${activeHistoryStatus === 'completed' ? 'bg-white dark:bg-dark-card text-brand-teal shadow-md' : 'text-gray-400'}`}>已登記</button>
+                <button onClick={() => setActiveHistoryStatus('exam_process')} className={`px-5 py-2 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all ${activeHistoryStatus === 'exam_process' ? 'bg-white dark:bg-dark-card text-brand-blue shadow-md' : 'text-gray-400'}`}>考試流程</button>
                 <button onClick={() => setActiveHistoryStatus('examined')} className={`px-5 py-2 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all ${activeHistoryStatus === 'examined' ? 'bg-white dark:bg-dark-card text-brand-pink shadow-md' : 'text-gray-400'}`}>已考試</button>
              </div>
              <button onClick={handleExportCSV} className="h-[48px] px-6 bg-gray-900 dark:bg-gray-100 dark:text-gray-900 text-white rounded-xl text-xs font-black hover:bg-brand-teal hover:text-white transition-all flex items-center justify-center shadow-lg active:scale-95 uppercase tracking-widest"><Download className="w-4 h-4 mr-2" /><span>匯出</span></button>
@@ -518,21 +671,52 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
             <div key={app.id} className="border-2 border-gray-100 dark:border-dark-border rounded-[2.5rem] p-6 hover:bg-gray-50/50 dark:hover:bg-dark-bg/10 hover:border-brand-blue/30 transition-all shadow-sm">
               <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-6 pb-6 border-b-2 dark:border-dark-border">
                 <div className="flex flex-wrap items-center gap-3">
-                  <span className={`px-3 py-1 rounded-full text-[9px] font-black uppercase ${app.status === 'Completed' ? 'bg-brand-teal/10 text-brand-teal' : app.status === 'Shipped' ? 'bg-brand-pink/10 text-brand-pink' : 'bg-brand-yellow/10 text-brand-yellow'}`}>
-                    {app.status === 'Completed' ? '登記完成' : app.status === 'Shipped' ? '已考試' : '總校登記中'}
-                  </span>
+                  {(() => {
+                    const statusMap: Record<string, { label: string, color: string }> = {
+                      'Pending': { label: '總校登記中', color: 'bg-brand-yellow/10 text-brand-yellow' },
+                      'Completed': { label: '登記完成', color: 'bg-brand-teal/10 text-brand-teal' },
+                      'Partially Confirmed': { label: '待總校確認訂單', color: 'bg-orange-500/10 text-orange-500' },
+                      'Pending Payment': { label: '待付款', color: 'bg-brand-blue/10 text-brand-blue' },
+                      'Confirmed': { label: '待考試', color: 'bg-indigo-500/10 text-indigo-500' },
+                      'Shipped': { label: '已考試', color: 'bg-brand-pink/10 text-brand-pink' }
+                    };
+                    const s = statusMap[app.status] || { label: app.status, color: 'bg-gray-100 text-gray-400' };
+                    return (
+                      <span className={`px-3 py-1 rounded-full text-[9px] font-black uppercase ${s.color}`}>
+                        {s.label}
+                      </span>
+                    );
+                  })()}
                   <span className="text-xs font-black text-gray-400 tracking-widest">#{app.id}</span>
+                  {app.referenceId && (
+                    <span className="px-2 py-0.5 bg-gray-100 dark:bg-dark-bg rounded text-[9px] font-black text-gray-500 border dark:border-dark-border">單號: {app.referenceId}</span>
+                  )}
                   <span className="text-sm font-black text-gray-600 dark:text-gray-400">{branches.find(b => b.id === app.fromBranchId)?.name}</span>
                 </div>
                 <div className="flex items-center space-x-3">
-                  {/* 更新權限：Master 或 分校在 Pending 狀態下可以刪除 */}
                   {(isMaster || (!isMain && app.fromBranchId === branch.id && app.status === 'Pending')) && (
                     <button onClick={() => handleDeleteApp(app.id)} className="p-2 text-gray-300 hover:text-red-500 transition-colors" title="刪除紀錄"><Trash2 className="w-5 h-5" /></button>
                   )}
                   {isMain && app.status === 'Pending' && (
                     <button onClick={() => handleConfirmApp(app.id)} className="px-6 py-2 bg-brand-blue text-white rounded-xl text-xs font-black shadow-lg hover:bg-brand-teal transition-all active:scale-95">確認登記完成</button>
                   )}
-                  {isMaster && app.status === 'Completed' && (
+                  {!isMain && app.status === 'Completed' && (
+                    <button 
+                      onClick={() => handleApplyForExam(app.id)} 
+                      disabled={!(selectedStudents[app.id]?.length > 0)}
+                      className={`px-6 py-2 text-white rounded-xl text-xs font-black shadow-lg transition-all active:scale-95 flex items-center gap-2 ${selectedStudents[app.id]?.length > 0 ? 'bg-brand-pink hover:brightness-110' : 'bg-gray-300 cursor-not-allowed'}`}
+                    >
+                      <CalendarCheck className="w-4 h-4" />
+                      <span>報名考試 ({selectedStudents[app.id]?.length || 0})</span>
+                    </button>
+                  )}
+                  {isMain && app.status === 'Partially Confirmed' && (
+                    <button onClick={() => handleConfirmExamOrder(app.id)} className="px-6 py-2 bg-orange-500 text-white rounded-xl text-xs font-black shadow-lg hover:brightness-110 transition-all active:scale-95">確認考試訂單</button>
+                  )}
+                  {isMain && app.status === 'Pending Payment' && (
+                    <button onClick={() => handleConfirmExamPayment(app.id)} className="px-6 py-2 bg-brand-blue text-white rounded-xl text-xs font-black shadow-lg hover:brightness-110 transition-all active:scale-95">確認已付款</button>
+                  )}
+                  {isMain && app.status === 'Confirmed' && (
                     <button onClick={() => handleMarkAsExamined(app.id)} className="px-6 py-2 bg-brand-pink text-white rounded-xl text-xs font-black shadow-lg hover:brightness-110 transition-all active:scale-95 flex items-center gap-2">
                       <ClipboardCheck className="w-4 h-4" />
                       <span>標記為已考試</span>
@@ -543,10 +727,35 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
               
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
                 {app.items.map((item, idx) => {
+                  const isSelected = selectedStudents[app.id]?.includes(idx);
                   const isFilteredMatch = selectedExamDateFilter && item.expectedCompletionDate && parseDateString(item.expectedCompletionDate).getTime() <= parseDateString(selectedExamDateFilter).getTime();
                   return (
-                    <div key={idx} className={`bg-white dark:bg-dark-card p-5 rounded-3xl border-2 shadow-sm flex flex-col transition-all relative group ${isFilteredMatch ? 'border-brand-teal ring-4 ring-brand-teal/10 scale-[1.02]' : 'dark:border-dark-border hover:shadow-md'}`}>
-                      <div className="flex items-center justify-between mb-2"><span className="font-black text-gray-900 dark:text-gray-100 text-base leading-tight">{item.studentName}</span><span className="text-[9px] text-brand-pink font-black uppercase tracking-tighter shrink-0 ml-2">TQUK</span></div>
+                    <div 
+                      key={idx} 
+                      onClick={() => {
+                        if (app.status === 'Completed' && !isMain) {
+                          setSelectedStudents(prev => {
+                            const current = prev[app.id] || [];
+                            const next = current.includes(idx) 
+                              ? current.filter(i => i !== idx) 
+                              : [...current, idx];
+                            return { ...prev, [app.id]: next };
+                          });
+                        }
+                      }}
+                      className={`bg-white dark:bg-dark-card p-5 rounded-3xl border-2 shadow-sm flex flex-col transition-all relative group ${isFilteredMatch ? 'border-brand-teal ring-4 ring-brand-teal/10 scale-[1.02]' : isSelected ? 'border-brand-pink ring-4 ring-brand-pink/10 scale-[1.02]' : 'dark:border-dark-border hover:shadow-md'} ${app.status === 'Completed' && !isMain ? 'cursor-pointer' : ''}`}
+                    >
+                      <div className="flex items-center justify-between mb-2">
+                        <div className="flex items-center gap-2">
+                          {!isMain && app.status === 'Completed' && (
+                            <div className={`w-4 h-4 rounded border-2 flex items-center justify-center transition-all ${isSelected ? 'bg-brand-pink border-brand-pink text-white' : 'border-gray-300'}`}>
+                              {isSelected && <Check className="w-3 h-3 stroke-[4px]" />}
+                            </div>
+                          )}
+                          <span className="font-black text-gray-900 dark:text-gray-100 text-base leading-tight">{item.studentName}</span>
+                        </div>
+                        <span className="text-[9px] text-brand-pink font-black uppercase tracking-tighter shrink-0 ml-2">TQUK</span>
+                      </div>
                       <div className="space-y-2 mt-2 pt-2 border-t dark:border-dark-border/50">
                          <div className="flex items-center text-[10px] text-gray-500 font-bold"><UserIcon className="w-3.5 h-3.5 mr-2" /><span className="uppercase">{item.enLastName} {item.enFirstName}</span></div>
                          <div className="flex items-center text-[10px] text-gray-500 font-bold"><Calendar className="w-3.5 h-3.5 mr-2" /><span>DOB: {item.dob}</span></div>
@@ -557,7 +766,14 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
                         <div className="mt-4 pt-4 border-t-2 border-dashed dark:border-dark-border space-y-4">
                           <div className="space-y-1">
                              <label className="text-[10px] font-black text-brand-teal uppercase flex items-center mb-1.5 ml-1"><CalendarCheck className="w-3.5 h-3.5 mr-1.5" /> 預計完成日期</label>
-                             <div className="flex items-center gap-1.5"><div className="flex-1"><CustomDatePicker value={mainInputs[app.id]?.[idx]?.date || ''} onChange={(val) => setMainInputs(prev => ({...prev, [app.id]: {...(prev[app.id]||{}), [idx]: {...(prev[app.id]?.[idx]||{cn:''}), date: val}}}))} /></div>{examDates.length > 0 && (<div className="relative group"><button type="button" className="p-2.5 bg-gray-100 dark:bg-dark-bg text-gray-400 rounded-xl hover:bg-brand-teal hover:text-white transition-all"><Layers className="w-4 h-4" /></button><div className="absolute right-0 top-full mt-2 w-40 bg-white dark:bg-dark-card border dark:border-dark-border rounded-2xl shadow-2xl opacity-0 invisible group-hover:opacity-100 group-hover:visible transition-all z-[60] p-2 space-y-1"><p className="text-[8px] font-black text-gray-400 uppercase text-center mb-1">官方日期</p>{examDates.map(ed => (<button key={ed} type="button" onClick={() => setMainInputs(prev => ({...prev, [app.id]: {...(prev[app.id]||{}), [idx]: {...(prev[app.id]?.[idx]||{cn:''}), date: ed}}}))} className="w-full text-left px-3 py-1.5 rounded-lg text-[10px] font-bold hover:bg-brand-teal/10 hover:text-brand-teal transition-all">{ed}</button>))}</div></div>)}</div>
+                              <div className="flex items-center gap-1.5">
+                                <div className="flex-1">
+                                  <CustomDatePicker 
+                                    value={mainInputs[app.id]?.[idx]?.date || ''} 
+                                    onChange={(val) => setMainInputs(prev => ({...prev, [app.id]: {...(prev[app.id]||{}), [idx]: {...(prev[app.id]?.[idx]||{cn:''}), date: val}}}))} 
+                                  />
+                                </div>
+                              </div>
                           </div>
                           <div className="space-y-1"><label className="text-[10px] font-black text-brand-blue uppercase flex items-center mb-1.5 ml-1"><FileBadge className="w-3.5 h-3.5 mr-1.5" /> 課程編號</label><input type="text" placeholder="CN-XXXXX" className="w-full px-4 py-3 bg-gray-50 dark:bg-dark-bg border-2 border-gray-100 dark:border-dark-border rounded-xl text-xs font-bold outline-none focus:border-brand-blue transition-all dark:text-white" value={mainInputs[app.id]?.[idx]?.cn || ''} onChange={(e) => setMainInputs(prev => ({...prev, [app.id]: {...(prev[app.id]||{}), [idx]: {...(prev[app.id]?.[idx]||{date:''}), cn: e.target.value}} }))} /></div>
                         </div>

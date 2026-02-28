@@ -1,5 +1,6 @@
 
 import React, { useState, useRef, useEffect, useMemo } from 'react';
+import { createPortal } from 'react-dom';
 import { ChevronDown, X, AlertCircle, CheckCircle, Info, Calendar as CalendarIcon, ChevronLeft, ChevronRight, RefreshCw, Copy } from 'lucide-react';
 
 export const CustomSelect: React.FC<{
@@ -11,7 +12,9 @@ export const CustomSelect: React.FC<{
   className?: string;
 }> = ({ options, value, onChange, label, placeholder, className = "" }) => {
   const [isOpen, setIsOpen] = useState(false);
+  const [coords, setCoords] = useState({ top: 0, left: 0, width: 0 });
   const containerRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
   const selectedOption = options.find(o => o.value === value);
 
   useEffect(() => {
@@ -22,10 +25,39 @@ export const CustomSelect: React.FC<{
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
+  useEffect(() => {
+    if (isOpen && triggerRef.current) {
+      const rect = triggerRef.current.getBoundingClientRect();
+      setCoords({
+        top: rect.bottom + 8,
+        left: rect.left,
+        width: rect.width
+      });
+    }
+  }, [isOpen]);
+
+  // Handle scroll to reposition or close
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleScroll = () => {
+      if (triggerRef.current) {
+        const rect = triggerRef.current.getBoundingClientRect();
+        setCoords({
+          top: rect.bottom + 8,
+          left: rect.left,
+          width: rect.width
+        });
+      }
+    };
+    window.addEventListener('scroll', handleScroll, true);
+    return () => window.removeEventListener('scroll', handleScroll, true);
+  }, [isOpen]);
+
   return (
     <div className={`relative ${className}`} ref={containerRef}>
       {label && <label className="block text-[11px] font-black uppercase tracking-[0.1em] text-gray-500 dark:text-gray-400 mb-2.5 ml-1">{label}</label>}
       <button
+        ref={triggerRef}
         type="button"
         onClick={() => setIsOpen(!isOpen)}
         className={`w-full flex items-center justify-between px-5 py-3.5 bg-gray-50 dark:bg-dark-bg/50 border-2 border-gray-100 dark:border-dark-border rounded-2xl text-sm focus:ring-4 focus:ring-brand-blue/10 focus:border-brand-blue outline-none transition-all font-bold dark:text-gray-100 shadow-sm hover-lift ${isOpen ? 'ring-4 ring-brand-blue/5 border-brand-blue' : ''}`}
@@ -35,8 +67,17 @@ export const CustomSelect: React.FC<{
         </span>
         <ChevronDown className={`w-5 h-5 text-gray-400 transition-transform duration-300 ${isOpen ? 'rotate-180' : ''}`} />
       </button>
-      {isOpen && (
-        <div className="absolute z-[100] w-full mt-3 bg-white/90 dark:bg-dark-card/90 backdrop-blur-2xl border border-white/20 dark:border-dark-border rounded-[2rem] shadow-2xl max-h-64 overflow-y-auto py-3 animate-in fade-in slide-in-from-top-2 custom-scrollbar">
+      {isOpen && createPortal(
+        <div 
+          style={{ 
+            position: 'fixed', 
+            top: coords.top, 
+            left: coords.left, 
+            width: coords.width,
+            zIndex: 9999 
+          }}
+          className="bg-white/95 dark:bg-dark-card/95 backdrop-blur-2xl border border-white/20 dark:border-dark-border rounded-[2rem] shadow-2xl max-h-64 overflow-y-auto py-3 animate-in fade-in slide-in-from-top-2 custom-scrollbar"
+        >
           {options.length > 0 ? options.map((opt) => (
             <button
               key={opt.value}
@@ -49,7 +90,8 @@ export const CustomSelect: React.FC<{
           )) : (
             <div className="px-6 py-4 text-xs font-bold text-gray-400 italic">暫無選項</div>
           )}
-        </div>
+        </div>,
+        document.body
       )}
     </div>
   );
@@ -61,7 +103,9 @@ export const CustomDatePicker: React.FC<{
   label?: string;
 }> = ({ value, onChange, label }) => {
   const [isOpen, setIsOpen] = useState(false);
+  const [coords, setCoords] = useState({ top: 0, left: 0 });
   const containerRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLDivElement>(null);
   
   const parseDate = (str: string) => {
     if (!str) return new Date();
@@ -98,10 +142,37 @@ export const CustomDatePicker: React.FC<{
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
+  useEffect(() => {
+    if (isOpen && triggerRef.current) {
+      const rect = triggerRef.current.getBoundingClientRect();
+      setCoords({
+        top: rect.bottom + 8,
+        left: rect.left
+      });
+    }
+  }, [isOpen]);
+
+  // Handle scroll to reposition
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleScroll = () => {
+      if (triggerRef.current) {
+        const rect = triggerRef.current.getBoundingClientRect();
+        setCoords({
+          top: rect.bottom + 8,
+          left: rect.left
+        });
+      }
+    };
+    window.addEventListener('scroll', handleScroll, true);
+    return () => window.removeEventListener('scroll', handleScroll, true);
+  }, [isOpen]);
+
   return (
     <div className="relative" ref={containerRef}>
       {label && <label className="block text-[11px] font-black uppercase tracking-[0.1em] text-gray-500 dark:text-gray-400 mb-2.5 ml-1">{label}</label>}
       <div 
+        ref={triggerRef}
         onClick={() => setIsOpen(!isOpen)}
         className="flex items-center space-x-4 px-5 py-3.5 bg-gray-50/80 dark:bg-dark-bg/50 border-2 border-gray-100 dark:border-dark-border rounded-2xl cursor-pointer hover:bg-white dark:hover:bg-dark-card hover:border-brand-blue transition-all group shadow-sm hover-lift"
       >
@@ -111,8 +182,16 @@ export const CustomDatePicker: React.FC<{
         </span>
       </div>
 
-      {isOpen && (
-        <div className="absolute z-[200] left-0 md:left-auto mt-3 bg-white/90 dark:bg-dark-card/90 backdrop-blur-2xl border border-white/20 dark:border-dark-border rounded-[2.5rem] shadow-2xl p-7 w-80 animate-in fade-in slide-in-from-top-2">
+      {isOpen && createPortal(
+        <div 
+          style={{ 
+            position: 'fixed', 
+            top: coords.top, 
+            left: coords.left, 
+            zIndex: 9999 
+          }}
+          className="mt-3 bg-white/95 dark:bg-dark-card/95 backdrop-blur-2xl border border-white/20 dark:border-dark-border rounded-[2.5rem] shadow-2xl p-7 w-80 animate-in fade-in slide-in-from-top-2"
+        >
           <div className="flex items-center justify-between mb-6">
             <button onClick={() => setViewDate(new Date(viewDate.getFullYear(), viewDate.getMonth() - 1, 1))} className="p-2.5 hover:bg-gray-100 dark:hover:bg-dark-bg rounded-xl dark:text-gray-300 transition-colors">
               <ChevronLeft className="w-5 h-5" />
@@ -150,7 +229,8 @@ export const CustomDatePicker: React.FC<{
               );
             })}
           </div>
-        </div>
+        </div>,
+        document.body
       )}
     </div>
   );
