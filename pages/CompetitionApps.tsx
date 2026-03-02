@@ -111,14 +111,14 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
 
     const competitionData: any = {
       title: newComp.title,
-      open_date: newComp.openDate || newComp.deadline,
       deadline: newComp.deadline,
       fee: newComp.fee,
       quota: newComp.quota,
       custom_fields: {
         fields: processedFields,
         prefix: newComp.prefix || '',
-        is_shared: newComp.isShared
+        is_shared: newComp.isShared,
+        open_date: newComp.openDate || newComp.deadline
       }
     };
 

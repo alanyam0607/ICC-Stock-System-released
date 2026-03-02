@@ -116,7 +116,7 @@ const mapCompetition = (c: any): Competition => {
   return {
     id: c.id,
     title: c.title,
-    openDate: c.open_date || c.deadline, // Fallback to deadline if not set
+    openDate: isOldArray ? c.deadline : (customData.open_date || c.deadline),
     deadline: c.deadline,
     fee: Number(c.fee),
     quota: Number(c.quota),
