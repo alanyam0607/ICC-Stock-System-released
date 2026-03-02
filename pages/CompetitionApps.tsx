@@ -11,6 +11,7 @@ import {
   Send, 
   Hash,
   History,
+  Clock,
   ClipboardList,
   PlusCircle,
   FileText,
@@ -56,12 +57,16 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
 
   // --- Master 專用：發佈比賽狀態 ---
   const [isCreating, setIsCreating] = useState(false);
+  const [editingCompId, setEditingCompId] = useState<string | null>(null);
   const [newComp, setNewComp] = useState<Omit<Competition, 'id' | 'createdAt'>>({
     title: '',
+    openDate: '',
     deadline: '',
     fee: 0,
     quota: 50,
-    customFields: []
+    customFields: [],
+    prefix: '',
+    isShared: false
   });
 
   const isMaster = user.role === UserRole.MASTER;
@@ -104,21 +109,59 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
         : []
     }));
 
-    const competitionData = {
-      id: `COMP-${Date.now().toString().slice(-6)}`,
+    const competitionData: any = {
       title: newComp.title,
+      open_date: newComp.openDate || newComp.deadline,
       deadline: newComp.deadline,
       fee: newComp.fee,
       quota: newComp.quota,
-      custom_fields: processedFields
+      custom_fields: {
+        fields: processedFields,
+        prefix: newComp.prefix || '',
+        is_shared: newComp.isShared
+      }
     };
 
-    const { error } = await supabase.from('competitions').insert([competitionData]);
-    if (!handleSupabaseError(error, notify)) {
-      notify("比賽項目已成功發佈至雲端", "success");
-      setIsCreating(false);
-      setNewComp({ title: '', deadline: '', fee: 0, quota: 50, customFields: [] });
+    if (editingCompId) {
+      // 更新現有比賽
+      const { error } = await supabase.from('competitions')
+        .update(competitionData)
+        .eq('id', editingCompId);
+      
+      if (!handleSupabaseError(error, notify)) {
+        notify("比賽項目已更新", "success");
+        setIsCreating(false);
+        setEditingCompId(null);
+        setNewComp({ title: '', openDate: '', deadline: '', fee: 0, quota: 50, customFields: [], prefix: '', isShared: false });
+      }
+    } else {
+      // 插入新比賽
+      competitionData.id = `COMP-${Date.now().toString().slice(-6)}`;
+      const { error } = await supabase.from('competitions').insert([competitionData]);
+      if (!handleSupabaseError(error, notify)) {
+        notify("比賽項目已成功發佈至雲端", "success");
+        setIsCreating(false);
+        setNewComp({ title: '', openDate: '', deadline: '', fee: 0, quota: 50, customFields: [], prefix: '', isShared: false });
+      }
     }
+  };
+
+  const handleEditCompetition = (comp: Competition) => {
+    setEditingCompId(comp.id);
+    setNewComp({
+      title: comp.title,
+      openDate: comp.openDate,
+      deadline: comp.deadline,
+      fee: comp.fee,
+      quota: comp.quota,
+      customFields: comp.customFields.map(f => ({
+        ...f,
+        optionsText: f.options?.join(', ') || ''
+      })),
+      prefix: comp.prefix || '',
+      isShared: comp.isShared || false
+    });
+    setIsCreating(true);
   };
 
   // --- 匯出 CSV 功能 ---
@@ -128,7 +171,7 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
     }
 
     const targetComp = competitions.find(c => c.id === selectedCompId);
-    let headers: string[] = ["報名編號", "學生姓名", "分校", "狀態", "參考單號", "提交時間"];
+    let headers: string[] = ["報名單號", "比賽編號", "學生姓名", "分校", "狀態", "參考單號", "提交時間"];
     
     if (targetComp) {
       const customLabels = targetComp.customFields.map(f => f.label);
@@ -144,6 +187,7 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
       
       let rowData: string[] = [
         reg.id,
+        reg.competitionNumber || "N/A",
         reg.studentName,
         branchName,
         statusMap[reg.status as keyof typeof statusMap] || reg.status,
@@ -152,7 +196,11 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
       ];
 
       if (targetComp) {
-        const customValues = targetComp.customFields.map(f => reg.fieldData[f.id] || "");
+        const customValues = targetComp.customFields.map(f => {
+          const val = reg.fieldData[f.id] || "";
+          if (f.type === 'tickbox') return val === 'true' ? '是' : '否';
+          return val;
+        });
         rowData.splice(2, 0, ...customValues);
       } else {
         rowData.splice(1, 0, comp?.title || "未知比賽");
@@ -197,18 +245,60 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
         const { studentName, ...fieldData } = vals;
         if (!studentName?.trim()) return notify("請輸入學員姓名", "error");
 
+        let competitionNumber = '';
+        let finalFieldData = { ...fieldData };
+
+        // 如果是共用比賽，檢查是否有現有報名
+        if (comp.isShared) {
+          const sharedCompIds = competitions.filter(c => c.isShared).map(c => c.id);
+          const existingReg = registrations.find(r => 
+            r.studentName === studentName.trim() && 
+            sharedCompIds.includes(r.competitionId) &&
+            r.competitionNumber
+          );
+
+          if (existingReg) {
+            competitionNumber = existingReg.competitionNumber || '';
+            // 自動填選相同的欄位資料 (如果欄位 ID 相同)
+            finalFieldData = { ...existingReg.fieldData, ...fieldData };
+          }
+        }
+
+        // 如果沒有現有編號，生成一個
+        if (!competitionNumber) {
+          const prefix = comp.prefix || 'COMP';
+          const existingNumbers = registrations
+            .filter(r => {
+              const rComp = competitions.find(c => c.id === r.competitionId);
+              // 如果是共用，則排除所有共用比賽的編號；如果不是，只排除本比賽的
+              if (comp.isShared) return rComp?.isShared;
+              return r.competitionId === comp.id;
+            })
+            .map(r => r.competitionNumber)
+            .filter(Boolean) as string[];
+
+          let num: string;
+          do {
+            num = Math.floor(1000 + Math.random() * 9000).toString();
+          } while (existingNumbers.includes(`${prefix}-${num}`));
+          competitionNumber = `${prefix}-${num}`;
+        }
+
         const regData = {
           id: `REG-${Date.now().toString().slice(-6)}`,
           competition_id: comp.id,
           branch_id: branch.id,
           student_name: studentName.trim(),
-          field_data: fieldData,
+          field_data: {
+            values: finalFieldData,
+            competition_number: competitionNumber
+          },
           status: 'Pending'
         };
 
         const { error } = await supabase.from('competition_registrations').insert([regData]);
         if (!handleSupabaseError(error, notify)) {
-          notify("報名已提交雲端，請等待總校核准", "success");
+          notify(`報名已提交，分配編號: ${competitionNumber}`, "success");
           setActiveTab('history');
           setSelectedCompId(comp.id);
         }
@@ -244,7 +334,13 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
         if (!studentName?.trim()) return notify("學員姓名不能為空", "error");
 
         const { error } = await supabase.from('competition_registrations')
-          .update({ student_name: studentName.trim(), field_data: fieldData })
+          .update({ 
+            student_name: studentName.trim(), 
+            field_data: {
+              values: fieldData,
+              competition_number: reg.competitionNumber
+            }
+          })
           .eq('id', reg.id);
 
         if (!handleSupabaseError(error, notify)) {
@@ -371,7 +467,7 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
                    <input type="text" placeholder="搜尋比賽名稱..." className="w-full pl-10 pr-4 py-3 bg-gray-50 dark:bg-dark-bg border dark:border-dark-border rounded-xl text-xs font-bold outline-none" value={searchTerm} onChange={(e)=>setSearchTerm(e.target.value)} />
                 </div>
                 {isMaster && !isCreating && (
-                  <button onClick={() => setIsCreating(true)} className="px-5 py-3 bg-brand-blue text-white rounded-xl text-xs font-black shadow-lg hover:scale-105 transition-all flex items-center gap-2"><PlusCircle className="w-4 h-4" /><span>發佈新比賽</span></button>
+                  <button onClick={() => { setIsCreating(true); setEditingCompId(null); setNewComp({ title: '', openDate: '', deadline: '', fee: 0, quota: 50, customFields: [], prefix: '', isShared: false }); }} className="px-5 py-3 bg-brand-blue text-white rounded-xl text-xs font-black shadow-lg hover:scale-105 transition-all flex items-center gap-2"><PlusCircle className="w-4 h-4" /><span>發佈新比賽</span></button>
                 )}
              </div>
           </div>
@@ -380,10 +476,10 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
             <div className="bg-white dark:bg-dark-card rounded-[3rem] border-2 border-brand-blue/30 shadow-2xl overflow-visible animate-in slide-in-from-top-4 duration-500">
                <div className="p-8 border-b-2 dark:border-dark-border bg-brand-blue/5 flex items-center justify-between">
                   <div className="flex items-center space-x-3">
-                    <div className="p-2.5 bg-brand-blue text-white rounded-xl shadow-lg"><Plus className="w-5 h-5" /></div>
-                    <h3 className="text-xl font-black text-gray-900 dark:text-gray-100">發佈全新賽事項目</h3>
+                    <div className="p-2.5 bg-brand-blue text-white rounded-xl shadow-lg">{editingCompId ? <Edit3 className="w-5 h-5" /> : <Plus className="w-5 h-5" />}</div>
+                    <h3 className="text-xl font-black text-gray-900 dark:text-gray-100">{editingCompId ? '修改比賽項目' : '發佈全新賽事項目'}</h3>
                   </div>
-                  <button onClick={() => setIsCreating(false)} className="p-2 hover:bg-gray-100 dark:hover:bg-dark-bg rounded-full transition-colors"><X className="w-6 h-6 text-gray-400" /></button>
+                  <button onClick={() => { setIsCreating(false); setEditingCompId(null); }} className="p-2 hover:bg-gray-100 dark:hover:bg-dark-bg rounded-full transition-colors"><X className="w-6 h-6 text-gray-400" /></button>
                </div>
                <div className="p-8 grid grid-cols-1 lg:grid-cols-2 gap-10">
                   <div className="space-y-6">
@@ -391,8 +487,25 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
                     <div className="space-y-4">
                       <div className="space-y-1.5"><label className="text-[10px] font-black uppercase text-gray-500 ml-1">比賽名稱</label><input type="text" className="w-full px-5 py-3.5 bg-gray-50 dark:bg-dark-bg border-2 border-gray-100 dark:border-dark-border rounded-2xl font-bold" placeholder="例如: ICanCode 2024 夏季賽" value={newComp.title} onChange={e => setNewComp({...newComp, title: e.target.value})} /></div>
                       <div className="grid grid-cols-2 gap-4">
+                        <CustomDatePicker label="開放報名日期" value={newComp.openDate} onChange={val => setNewComp({...newComp, openDate: val})} />
                         <CustomDatePicker label="截止報名日期" value={newComp.deadline} onChange={val => setNewComp({...newComp, deadline: val})} />
+                      </div>
+                      <div className="grid grid-cols-2 gap-4">
                         <div className="space-y-1.5"><label className="text-[10px] font-black uppercase text-gray-500 ml-1">名額上限</label><input type="number" className="w-full px-5 py-3.5 bg-gray-50 dark:bg-dark-bg border-2 border-gray-100 dark:border-dark-border rounded-2xl font-bold" value={newComp.quota} onChange={e => setNewComp({...newComp, quota: parseInt(e.target.value) || 0})} /></div>
+                        <div className="space-y-1.5"><label className="text-[10px] font-black uppercase text-gray-500 ml-1">報名費用 (HKD)</label><input type="number" className="w-full px-5 py-3.5 bg-gray-50 dark:bg-dark-bg border-2 border-gray-100 dark:border-dark-border rounded-2xl font-bold" value={newComp.fee} onChange={e => setNewComp({...newComp, fee: parseInt(e.target.value) || 0})} /></div>
+                      </div>
+                      <div className="grid grid-cols-2 gap-4">
+                        <div className="space-y-1.5"><label className="text-[10px] font-black uppercase text-gray-500 ml-1">編號前綴 (Prefix)</label><input type="text" className="w-full px-5 py-3.5 bg-gray-50 dark:bg-dark-bg border-2 border-gray-100 dark:border-dark-border rounded-2xl font-bold" placeholder="例如: MATH" value={newComp.prefix} onChange={e => setNewComp({...newComp, prefix: e.target.value.toUpperCase()})} /></div>
+                        <div className="space-y-1.5">
+                          <label className="text-[10px] font-black uppercase text-gray-500 ml-1">共用編號與資料</label>
+                          <div className="flex items-center h-[54px] px-5 bg-gray-50 dark:bg-dark-bg border-2 border-gray-100 dark:border-dark-border rounded-2xl">
+                            <label className="flex items-center cursor-pointer">
+                              <input type="checkbox" className="sr-only peer" checked={newComp.isShared} onChange={e => setNewComp({...newComp, isShared: e.target.checked})} />
+                              <div className="relative w-11 h-6 bg-gray-200 peer-focus:outline-none rounded-full peer dark:bg-gray-700 peer-checked:after:translate-x-full rtl:peer-checked:after:-translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:start-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all dark:border-gray-600 peer-checked:bg-brand-blue"></div>
+                              <span className="ms-3 text-xs font-bold text-gray-500 dark:text-gray-400">啟用</span>
+                            </label>
+                          </div>
+                        </div>
                       </div>
                       <div className="space-y-1.5"><label className="text-[10px] font-black uppercase text-gray-500 ml-1">報名費用 (HKD)</label><div className="relative"><DollarSign className="absolute left-4 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" /><input type="number" className="w-full pl-10 pr-5 py-3.5 bg-gray-50 dark:bg-dark-bg border-2 border-gray-100 dark:border-dark-border rounded-2xl font-bold" value={newComp.fee} onChange={e => setNewComp({...newComp, fee: parseFloat(e.target.value) || 0})} /></div></div>
                     </div>
@@ -429,6 +542,7 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
                                   <option value="text">標準文字框 (Textbox)</option>
                                   <option value="select">下拉選單 (Dropdown)</option>
                                   <option value="date">日期選擇 (Date Picker)</option>
+                                  <option value="tickbox">勾選框 (Tickbox)</option>
                                </select>
                             </div>
                           </div>
@@ -450,22 +564,37 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
                   </div>
                </div>
                <div className="p-8 bg-gray-50/50 dark:bg-dark-bg/50 border-t-2 dark:border-dark-border flex justify-end space-x-4">
-                  <button onClick={() => setIsCreating(false)} className="px-8 py-3 text-gray-400 font-black text-xs uppercase tracking-widest hover:bg-gray-100 dark:hover:bg-dark-bg rounded-xl transition-all">取消</button>
-                  <button onClick={handleSaveCompetition} className="px-10 py-3 bg-brand-blue text-white rounded-xl text-xs font-black shadow-xl hover:scale-105 transition-all">確認發佈比賽</button>
+                  <button onClick={() => { setIsCreating(false); setEditingCompId(null); }} className="px-8 py-3 text-gray-400 font-black text-xs uppercase tracking-widest hover:bg-gray-100 dark:hover:bg-dark-bg rounded-xl transition-all">取消</button>
+                  <button onClick={handleSaveCompetition} className="px-10 py-3 bg-brand-blue text-white rounded-xl text-xs font-black shadow-xl hover:scale-105 transition-all">{editingCompId ? '儲存變更' : '確認發佈比賽'}</button>
                </div>
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
               {displayComps.map(comp => {
                 const regCount = registrations.filter(r => r.competitionId === comp.id).length;
-                const isClosed = new Date(comp.deadline.split('/').reverse().join('-')) < new Date();
+                const openDateObj = new Date(comp.openDate.split('/').reverse().join('-'));
+                const deadlineObj = new Date(comp.deadline.split('/').reverse().join('-'));
+                const now = new Date();
+                
+                const isNotYetOpen = openDateObj > now;
+                const isClosed = deadlineObj < now;
+                
                 return (
                   <div key={comp.id} className="bg-white dark:bg-dark-card rounded-[2.5rem] border-2 dark:border-dark-border shadow-xl p-6 flex flex-col hover-lift relative group overflow-hidden">
                     {isMaster && (
-                      <button onClick={() => handleDeleteCompetition(comp)} className="absolute top-4 right-4 p-2 text-gray-300 hover:text-red-500 transition-colors z-10"><Trash2 className="w-4 h-4" /></button>
+                      <div className="absolute top-4 right-4 flex items-center space-x-2 z-10">
+                        <button onClick={() => handleEditCompetition(comp)} className="p-2 text-gray-300 hover:text-brand-blue transition-colors"><Edit3 className="w-4 h-4" /></button>
+                        <button onClick={() => handleDeleteCompetition(comp)} className="p-2 text-gray-300 hover:text-red-500 transition-colors"><Trash2 className="w-4 h-4" /></button>
+                      </div>
                     )}
                     <h3 className="text-lg font-black text-gray-900 dark:text-gray-100 mb-4 h-14 line-clamp-2 leading-tight pr-6">{comp.title}</h3>
                     <div className="space-y-3 mb-6 flex-1">
+                      {isNotYetOpen && (
+                        <div className="flex items-center justify-between p-3 bg-brand-blue/5 rounded-2xl border border-brand-blue/10">
+                          <div className="flex items-center space-x-2 text-brand-blue"><Clock className="w-4 h-4" /><span className="text-[9px] font-black uppercase tracking-widest">開放時間</span></div>
+                          <span className="text-xs font-black text-brand-blue">{comp.openDate}</span>
+                        </div>
+                      )}
                       <div className="flex items-center justify-between p-3 bg-gray-50 dark:bg-dark-bg rounded-2xl">
                         <div className="flex items-center space-x-2 text-gray-400"><Calendar className="w-4 h-4" /><span className="text-[9px] font-black uppercase tracking-widest">截止日期</span></div>
                         <span className="text-xs font-black dark:text-gray-200">{comp.deadline}</span>
@@ -480,12 +609,12 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
                       </div>
                     </div>
                     <button 
-                      disabled={isClosed || regCount >= comp.quota}
+                      disabled={isNotYetOpen || isClosed || regCount >= comp.quota}
                       onClick={() => handleRegisterStudent(comp)}
-                      className={`w-full py-4 rounded-2xl font-black text-sm flex items-center justify-center space-x-2 transition-all active:scale-95 shadow-lg ${isClosed || regCount >= comp.quota ? 'bg-gray-100 dark:bg-dark-bg text-gray-400' : 'bg-brand-blue text-white shadow-brand-blue/20 hover:brightness-110'}`}
+                      className={`w-full py-4 rounded-2xl font-black text-sm flex items-center justify-center space-x-2 transition-all active:scale-95 shadow-lg ${isNotYetOpen || isClosed || regCount >= comp.quota ? 'bg-gray-100 dark:bg-dark-bg text-gray-400' : 'bg-brand-blue text-white shadow-brand-blue/20 hover:brightness-110'}`}
                     >
-                      <Send className="w-4 h-4" />
-                      <span>{isClosed ? '已截止報名' : regCount >= comp.quota ? '名額已滿' : '立即報名'}</span>
+                      {isNotYetOpen ? <Clock className="w-4 h-4" /> : <Send className="w-4 h-4" />}
+                      <span>{isNotYetOpen ? '尚未開放報名' : isClosed ? '已截止報名' : regCount >= comp.quota ? '名額已滿' : '立即報名'}</span>
                     </button>
                   </div>
                 );
@@ -549,7 +678,12 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
                           <tr key={reg.id} className="hover:bg-gray-50/30 dark:hover:bg-dark-bg/30 transition-colors group">
                             <td className="px-10 py-5">
                                <p className="font-black text-gray-900 dark:text-gray-100 text-sm">{reg.studentName}</p>
-                               <p className="text-[10px] text-gray-400 font-bold mt-1 uppercase tracking-tighter">單號: #{reg.id}</p>
+                               <div className="flex items-center gap-2 mt-1">
+                                 <p className="text-[10px] text-gray-400 font-bold uppercase tracking-tighter">單號: #{reg.id}</p>
+                                 {reg.competitionNumber && (
+                                   <span className="px-2 py-0.5 bg-brand-pink/10 text-brand-pink rounded text-[8px] font-black uppercase tracking-widest">編號: {reg.competitionNumber}</span>
+                                 )}
+                               </div>
                                {!selectedCompId && <p className="text-[9px] font-black text-brand-blue uppercase mt-1">項目: {comp?.title}</p>}
                             </td>
                             <td className="px-10 py-5">
@@ -559,7 +693,9 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
                                    return (
                                      <div key={fid} className="px-2 py-1 bg-gray-100 dark:bg-dark-bg rounded-lg text-[9px] font-black border dark:border-dark-border">
                                        <span className="text-gray-400 uppercase mr-1">{field?.label || '未知欄位'}:</span>
-                                       <span className="text-gray-700 dark:text-gray-300">{val}</span>
+                                       <span className="text-gray-700 dark:text-gray-300">
+                                         {field?.type === 'tickbox' ? (val === 'true' ? '是' : '否') : val}
+                                       </span>
                                      </div>
                                    );
                                  })}

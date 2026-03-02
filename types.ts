@@ -123,7 +123,7 @@ export interface StocktakeRecord {
 
 // --- 比賽報名系統資料結構 ---
 
-export type CompetitionFieldType = 'text' | 'select' | 'date';
+export type CompetitionFieldType = 'text' | 'select' | 'date' | 'tickbox';
 
 export interface CompetitionField {
   id: string;
@@ -137,11 +137,14 @@ export interface CompetitionField {
 export interface Competition {
   id: string;
   title: string;
+  openDate: string;
   deadline: string;
   fee: number;
   quota: number;
   customFields: CompetitionField[];
   createdAt: string;
+  prefix?: string;
+  isShared?: boolean;
 }
 
 export interface CompetitionRegistration {
@@ -152,5 +155,6 @@ export interface CompetitionRegistration {
   fieldData: Record<string, string>;
   status: 'Pending' | 'Pending Payment' | 'Registered';
   referenceId?: string;
+  competitionNumber?: string;
   createdAt: string;
 }

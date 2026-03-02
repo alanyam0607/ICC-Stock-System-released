@@ -15,11 +15,18 @@ export const CustomSelect: React.FC<{
   const [coords, setCoords] = useState({ top: 0, left: 0, width: 0 });
   const containerRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const portalRef = useRef<HTMLDivElement>(null);
   const selectedOption = options.find(o => o.value === value);
 
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
-      if (containerRef.current && !containerRef.current.contains(event.target as Node)) setIsOpen(false);
+      const target = event.target as Node;
+      const isOutsideTrigger = containerRef.current && !containerRef.current.contains(target);
+      const isOutsidePortal = portalRef.current && !portalRef.current.contains(target);
+      
+      if (isOutsideTrigger && isOutsidePortal) {
+        setIsOpen(false);
+      }
     };
     document.addEventListener('mousedown', handleClickOutside);
     return () => document.removeEventListener('mousedown', handleClickOutside);
@@ -69,6 +76,7 @@ export const CustomSelect: React.FC<{
       </button>
       {isOpen && createPortal(
         <div 
+          ref={portalRef}
           style={{ 
             position: 'fixed', 
             top: coords.top, 
@@ -106,6 +114,7 @@ export const CustomDatePicker: React.FC<{
   const [coords, setCoords] = useState({ top: 0, left: 0 });
   const containerRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLDivElement>(null);
+  const portalRef = useRef<HTMLDivElement>(null);
   
   const parseDate = (str: string) => {
     if (!str) return new Date();
@@ -123,6 +132,13 @@ export const CustomDatePicker: React.FC<{
   const [viewDate, setViewDate] = useState(new Date(now.getFullYear(), now.getMonth(), 1));
   const [selectedDate, setSelectedDate] = useState(now);
 
+  // Sync with prop changes
+  useEffect(() => {
+    const d = value ? parseDate(value) : new Date();
+    setSelectedDate(d);
+    setViewDate(new Date(d.getFullYear(), d.getMonth(), 1));
+  }, [value]);
+
   const daysInMonth = new Date(viewDate.getFullYear(), viewDate.getMonth() + 1, 0).getDate();
   const startDay = new Date(viewDate.getFullYear(), viewDate.getMonth(), 1).getDay();
 
@@ -136,7 +152,13 @@ export const CustomDatePicker: React.FC<{
 
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
-      if (containerRef.current && !containerRef.current.contains(event.target as Node)) setIsOpen(false);
+      const target = event.target as Node;
+      const isOutsideTrigger = containerRef.current && !containerRef.current.contains(target);
+      const isOutsidePortal = portalRef.current && !portalRef.current.contains(target);
+      
+      if (isOutsideTrigger && isOutsidePortal) {
+        setIsOpen(false);
+      }
     };
     document.addEventListener('mousedown', handleClickOutside);
     return () => document.removeEventListener('mousedown', handleClickOutside);
@@ -184,6 +206,7 @@ export const CustomDatePicker: React.FC<{
 
       {isOpen && createPortal(
         <div 
+          ref={portalRef}
           style={{ 
             position: 'fixed', 
             top: coords.top, 
@@ -315,10 +338,11 @@ export const NotificationToast: React.FC<{ notification: Notification; onClose: 
 export interface ModalField {
   id: string;
   label: string;
-  type: 'text' | 'password' | 'number' | 'select' | 'date' | 'textarea';
+  type: 'text' | 'password' | 'number' | 'select' | 'date' | 'textarea' | 'tickbox';
   placeholder?: string;
   options?: { value: string; label: string }[];
   defaultValue?: string;
+  required?: boolean;
 }
 
 export interface ModalConfig { 
@@ -342,7 +366,7 @@ export const CustomModal: React.FC<{ config: ModalConfig }> = ({ config }) => {
     if (config.fields) {
       const initialValues: Record<string, string> = {};
       config.fields.forEach(f => {
-        initialValues[f.id] = f.defaultValue || '';
+        initialValues[f.id] = f.defaultValue || (f.type === 'tickbox' ? 'false' : '');
       });
       setFieldValues(initialValues);
     }
@@ -352,7 +376,11 @@ export const CustomModal: React.FC<{ config: ModalConfig }> = ({ config }) => {
   const isConfirmDisabled = useMemo(() => {
     if (isSubmitting) return true;
     if (config.fields) {
-      return config.fields.some(f => !fieldValues[f.id]?.trim());
+      return config.fields.some(f => {
+        if (f.type === 'tickbox') return false; // Tickbox is always "valid" (either true or false)
+        if (f.required === false) return false;
+        return !fieldValues[f.id]?.trim();
+      });
     }
     if (config.inputType) {
       return !inputValue.trim();
@@ -405,6 +433,13 @@ export const CustomModal: React.FC<{ config: ModalConfig }> = ({ config }) => {
                       value={fieldValues[field.id] || ''}
                       onChange={(val) => setFieldValues(prev => ({ ...prev, [field.id]: val }))}
                     />
+                  ) : field.type === 'tickbox' ? (
+                    <div className="flex items-center space-x-3 p-4 bg-gray-50/50 dark:bg-dark-bg/50 border-2 border-gray-100 dark:border-dark-border rounded-2xl cursor-pointer hover:bg-white dark:hover:bg-dark-card transition-all shadow-sm" onClick={() => setFieldValues(prev => ({ ...prev, [field.id]: prev[field.id] === 'true' ? 'false' : 'true' }))}>
+                      <div className={`w-6 h-6 rounded-lg border-2 flex items-center justify-center transition-all ${fieldValues[field.id] === 'true' ? 'bg-brand-blue border-brand-blue' : 'border-gray-300 dark:border-gray-600'}`}>
+                        {fieldValues[field.id] === 'true' && <CheckCircle className="w-4 h-4 text-white" />}
+                      </div>
+                      <span className="text-sm font-bold text-gray-700 dark:text-gray-300">{field.label}</span>
+                    </div>
                   ) : field.type === 'textarea' ? (
                     <>
                       <label className="text-[10px] font-black uppercase tracking-widest text-gray-400 dark:text-gray-500 ml-1">{field.label}</label>

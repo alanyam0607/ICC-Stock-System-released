@@ -109,26 +109,38 @@ const mapDistribution = (d: any): DistributionRecord => {
   };
 };
 
-const mapCompetition = (c: any): Competition => ({
-  id: c.id,
-  title: c.title,
-  deadline: c.deadline,
-  fee: Number(c.fee),
-  quota: Number(c.quota),
-  customFields: c.custom_fields || [],
-  createdAt: c.created_at
-});
+const mapCompetition = (c: any): Competition => {
+  const customData = c.custom_fields || {};
+  const isOldArray = Array.isArray(customData);
+  
+  return {
+    id: c.id,
+    title: c.title,
+    openDate: c.open_date || c.deadline, // Fallback to deadline if not set
+    deadline: c.deadline,
+    fee: Number(c.fee),
+    quota: Number(c.quota),
+    customFields: isOldArray ? customData : (customData.fields || []),
+    prefix: isOldArray ? undefined : customData.prefix,
+    isShared: isOldArray ? undefined : customData.is_shared,
+    createdAt: c.created_at
+  };
+};
 
-const mapRegistration = (r: any): CompetitionRegistration => ({
-  id: r.id,
-  competitionId: r.competition_id,
-  branchId: r.branch_id,
-  studentName: r.student_name,
-  fieldData: r.field_data || {},
-  status: r.status,
-  referenceId: r.reference_id,
-  createdAt: r.created_at
-});
+const mapRegistration = (r: any): CompetitionRegistration => {
+  const fieldData = r.field_data || {};
+  return {
+    id: r.id,
+    competitionId: r.competition_id,
+    branchId: r.branch_id,
+    studentName: r.student_name,
+    fieldData: fieldData.values || fieldData,
+    status: r.status,
+    referenceId: r.reference_id,
+    competitionNumber: fieldData.competition_number,
+    createdAt: r.created_at
+  };
+};
 
 const StarBackground: React.FC = () => {
   const stars = useMemo(() => {
@@ -530,6 +542,40 @@ const App: React.FC = () => {
         }
         if (payload.eventType === 'DELETE') {
           setAttendanceLogs(prev => prev.filter(l => l.id !== payload.old.id));
+        }
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'competitions' }, (payload) => {
+        if (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') {
+          const mapped = mapCompetition(payload.new);
+          setCompetitions(prev => {
+            const idx = prev.findIndex(c => c.id === mapped.id);
+            if (idx !== -1) {
+              const next = [...prev];
+              next[idx] = mapped;
+              return next;
+            }
+            return [mapped, ...prev];
+          });
+        }
+        if (payload.eventType === 'DELETE') {
+          setCompetitions(prev => prev.filter(c => c.id !== payload.old.id));
+        }
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'competition_registrations' }, (payload) => {
+        if (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') {
+          const mapped = mapRegistration(payload.new);
+          setRegistrations(prev => {
+            const idx = prev.findIndex(r => r.id === mapped.id);
+            if (idx !== -1) {
+              const next = [...prev];
+              next[idx] = mapped;
+              return next;
+            }
+            return [mapped, ...prev];
+          });
+        }
+        if (payload.eventType === 'DELETE') {
+          setRegistrations(prev => prev.filter(r => r.id !== payload.old.id));
         }
       })
       .subscribe((status) => {
