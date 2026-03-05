@@ -105,7 +105,7 @@ const Applications: React.FC<ApplicationsProps> = ({
   
   const appItems = useMemo(() => 
     items
-      .filter(i => !['Certificate', 'Account', 'Non-Stock', 'Part', 'Exam'].includes(i.category))
+      .filter(i => !['Account', 'Non-Stock', 'Part', 'Exam'].includes(i.category))
       .sort((a, b) => (a.sortOrder ?? 999) - (b.sortOrder ?? 999)),
     [items]
   );
@@ -353,15 +353,22 @@ const Applications: React.FC<ApplicationsProps> = ({
     });
   };
 
-  const executeShip = async (app: ApplicationRequest) => {
+  const executeShip = async (app: ApplicationRequest, shipItems: ApplicationItem[], remainingItems: ApplicationItem[]) => {
     const shippedAt = `${new Date().toLocaleDateString('en-GB')} ${new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}`;
-    const { error } = await supabase.from('applications').update({ status: 'Shipped', shippedAt }).eq('id', app.id);
+    
+    // 更新當前申請單為已發貨，並只保留本次發貨的項目
+    const { error } = await supabase.from('applications').update({ 
+      status: 'Shipped', 
+      shippedAt,
+      items: shipItems 
+    }).eq('id', app.id);
+
     if (!handleSupabaseError(error, notify)) {
       const stockUpdates: any[] = [];
       const next = [...stocks];
       const fromBranchName = branches.find(b => b.id === app.fromBranchId)?.name || app.fromBranchId;
 
-      app.items.forEach(item => {
+      shipItems.forEach(item => {
         if (item.isNonStock) return;
         const qtyToMove = item.confirmedQty;
 
@@ -410,16 +417,55 @@ const Applications: React.FC<ApplicationsProps> = ({
       }
 
       setStocks(next);
-      setApplications(prev => prev.map(a => a.id === app.id ? { ...a, status: 'Shipped', shippedAt } : a));
+      
+      // 處理剩餘項目
+      if (remainingItems.length > 0) {
+        const newId = `MAT-PART-${Date.now().toString().slice(-4)}`;
+        const splitApp: ApplicationRequest = { 
+          ...app, 
+          id: newId, 
+          status: 'Partially Confirmed', 
+          items: remainingItems,
+          createdAt: app.createdAt 
+        };
+        supabase.from('applications').insert([splitApp]).then(({ error: insertError }) => {
+          if (insertError) handleSupabaseError(insertError, notify);
+        });
+        setApplications(prev => [splitApp, ...prev.map(a => a.id === app.id ? { ...a, status: 'Shipped', shippedAt, items: shipItems } : a)]);
+      } else {
+        setApplications(prev => prev.map(a => a.id === app.id ? { ...a, status: 'Shipped', shippedAt, items: shipItems } : a));
+      }
+      
       notify("發貨完成並已同步雲端庫存", "success");
+      setConfirmQty(prev => { const next = { ...prev }; delete next[app.id]; return next; });
     }
   };
 
   const handleShip = async (appId: string) => {
     const app = applications.find(a => a.id === appId);
     if (!app) return;
-    const itemsGoingNegative: string[] = [];
+    
+    const currentConfirms = confirmQty[appId] || {};
+    const shipItems: ApplicationItem[] = [];
+    const remainingItems: ApplicationItem[] = [];
+    
     app.items.forEach(item => {
+      const sQty = currentConfirms[item.itemId] ?? item.confirmedQty;
+      if (sQty > 0) {
+        shipItems.push({ ...item, confirmedQty: sQty, requestedQty: sQty });
+      }
+      if (item.confirmedQty - sQty > 0) {
+        remainingItems.push({ ...item, confirmedQty: item.confirmedQty - sQty, requestedQty: item.confirmedQty - sQty });
+      }
+    });
+
+    if (shipItems.length === 0) {
+      notify("請選擇至少一項物資的發貨數量", "error");
+      return;
+    }
+
+    const itemsGoingNegative: string[] = [];
+    shipItems.forEach(item => {
       if (item.isNonStock) return; 
       const currentStock = stocks.find(s => s.branchId === app.toBranchId && s.itemId === item.itemId)?.quantity || 0;
       if (currentStock < item.confirmedQty) {
@@ -427,15 +473,16 @@ const Applications: React.FC<ApplicationsProps> = ({
         itemsGoingNegative.push(`${itemName} (現有: ${currentStock}, 需扣除: ${item.confirmedQty})`);
       }
     });
+
     if (itemsGoingNegative.length > 0) {
       showModal({
         title: "⚠️ 總校庫存不足警告",
         message: `以下項目發貨後，總校庫存將變為負數，是否仍要強制發貨？\n\n${itemsGoingNegative.join('\n')}`,
         confirmLabel: "確認並強制發貨",
-        onConfirm: () => executeShip(app)
+        onConfirm: () => executeShip(app, shipItems, remainingItems)
       });
     } else {
-      executeShip(app);
+      executeShip(app, shipItems, remainingItems);
     }
   };
 
@@ -628,7 +675,7 @@ const Applications: React.FC<ApplicationsProps> = ({
                 </BarChart>
               </ResponsiveContainer>
             </div>
-            <p className="text-[9px] text-center text-gray-400 font-bold uppercase tracking-widest mt-6">提示：僅顯示核心硬體與套件，不包含 Workbook、證書、帳號、考試及非監管項目</p>
+            <p className="text-[9px] text-center text-gray-400 font-bold uppercase tracking-widest mt-6">提示：僅顯示核心硬體與套件，不包含 Workbook、帳號、考試及非監管項目</p>
           </div>
         )}
       </div>
@@ -715,7 +762,25 @@ const Applications: React.FC<ApplicationsProps> = ({
                 {app.items.map((item, idx) => (
                   <div key={idx} className={`p-4 rounded-xl border-2 flex items-center justify-between shadow-sm group transition-all ${item.isNonStock ? 'bg-brand-teal/5 border-brand-teal/10' : 'bg-white dark:bg-dark-bg border-gray-50 dark:border-dark-border hover:border-brand-blue/30'}`}>
                     <div className="flex flex-col min-w-0"><span className="text-xs font-bold text-gray-700 dark:text-gray-300 truncate">{item.isNonStock ? item.customName : (items.find(i => i.id === item.itemId)?.name)}</span><p className="text-[8px] font-black uppercase mt-0.5 tracking-tighter"><span className={item.isNonStock ? "text-brand-teal" : "text-gray-400"}>{item.isNonStock ? "非庫存 • " : ""}申請數量: {item.requestedQty}</span></p></div>
-                    <span className="text-lg font-black text-brand-blue shrink-0 tabular-nums ml-2">{isMain && app.status === 'Pending' ? (<input type="number" className="w-14 p-1 bg-gray-50 dark:bg-dark-card border-2 border-brand-blue rounded-lg text-center text-sm font-black focus:ring-4 focus:ring-brand-blue/10 outline-none" max={item.requestedQty} min={0} value={confirmQty[app.id]?.[item.itemId] ?? 0} onFocus={(e) => e.target.select()} onChange={(e) => setConfirmQty(prev => ({ ...prev, [app.id]: { ...(prev[app.id] || {}), [item.itemId]: Math.min(item.requestedQty, parseInt(e.target.value) || 0) } }))} />) : (item.confirmedQty || item.requestedQty)}</span>
+                    <span className="text-lg font-black text-brand-blue shrink-0 tabular-nums ml-2">
+                      {isMain && (app.status === 'Pending' || app.status === 'Partially Confirmed') ? (
+                        <input 
+                          type="number" 
+                          className="w-14 p-1 bg-gray-50 dark:bg-dark-card border-2 border-brand-blue rounded-lg text-center text-sm font-black focus:ring-4 focus:ring-brand-blue/10 outline-none" 
+                          max={app.status === 'Pending' ? item.requestedQty : item.confirmedQty} 
+                          min={0} 
+                          value={confirmQty[app.id]?.[item.itemId] ?? (app.status === 'Partially Confirmed' ? item.confirmedQty : 0)} 
+                          onFocus={(e) => e.target.select()} 
+                          onChange={(e) => setConfirmQty(prev => ({ 
+                            ...prev, 
+                            [app.id]: { 
+                              ...(prev[app.id] || {}), 
+                              [item.itemId]: Math.min(app.status === 'Pending' ? item.requestedQty : item.confirmedQty, parseInt(e.target.value) || 0) 
+                            } 
+                          }))} 
+                        />
+                      ) : (item.confirmedQty || item.requestedQty)}
+                    </span>
                   </div>
                 ))}
               </div>

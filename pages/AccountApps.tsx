@@ -33,7 +33,8 @@ import {
   Edit3,
   Edit2,
   RotateCcw,
-  Wrench
+  Wrench,
+  FileText
 } from 'lucide-react';
 import { Stock, Branch, User, ApplicationRequest, InventoryItem, ApplicationItem, UserRole, DistributionRecord } from '../types';
 import { CustomSelect, CustomDatePicker } from '../components/UI';

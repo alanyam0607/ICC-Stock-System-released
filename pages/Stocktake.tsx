@@ -105,7 +105,7 @@ const Stocktake: React.FC<StocktakeProps> = ({ stocks, setStocks, branch, user, 
     return stocks
       .filter(s => {
         const item = items.find(i => i.id === s.itemId);
-        return s.branchId === branch.id && item && !['Certificate', 'Account', 'Non-Stock', 'Part'].includes(item.category);
+        return s.branchId === branch.id && item && !['Account', 'Non-Stock', 'Part'].includes(item.category);
       })
       .sort((a, b) => getItemSortOrder(a.itemId) - getItemSortOrder(b.itemId));
   }, [stocks, branch.id, items]);
@@ -329,7 +329,7 @@ INSERT INTO public.stocks (branch_id, item_id, quantity, min_threshold, is_thres
 SELECT b.id, i.id, 0, 10, true
 FROM public.branches b
 CROSS JOIN public.inventory_items i
-WHERE i.category NOT IN ('Certificate', 'Account', 'Part', 'Non-Stock')
+WHERE i.category NOT IN ('Account', 'Part', 'Non-Stock')
 ON CONFLICT (branch_id, item_id) DO NOTHING;
 
 -- 4. 基礎表結構建立 (確保盤點紀錄表正確)

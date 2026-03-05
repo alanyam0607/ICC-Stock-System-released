@@ -41,7 +41,6 @@ const ItemManagement: React.FC<ItemManagementProps> = ({ items, setItems, branch
   
   const mainCategories = [
     { id: 'Material', label: '教材物資', icon: BookOpen, activeClass: 'bg-brand-blue shadow-brand-blue/30 text-white', hoverClass: 'hover:text-brand-blue' },
-    { id: 'Certificate', label: '證書模板', icon: Award, activeClass: 'bg-brand-pink shadow-brand-pink/30 text-white', hoverClass: 'hover:text-brand-pink' },
     { id: 'Account', label: '編程帳戶', icon: Smartphone, activeClass: 'bg-brand-teal shadow-brand-teal/30 text-white', hoverClass: 'hover:text-brand-teal' },
     { id: 'Exam', label: '考試報名', icon: PenTool, activeClass: 'bg-brand-blue shadow-brand-blue/30 text-white', hoverClass: 'hover:text-brand-blue' },
     { id: 'Non-Stock', label: '非監管項目', icon: FileText, activeClass: 'bg-gray-800 shadow-gray-800/30 text-white', hoverClass: 'hover:text-gray-800' }
@@ -51,7 +50,7 @@ const ItemManagement: React.FC<ItemManagementProps> = ({ items, setItems, branch
 
   const materialSubCategories = useMemo(() => {
     const cats: string[] = Array.from(new Set(items.map(i => i.category)));
-    return cats.filter(c => !['Certificate', 'Account', 'Material', 'Non-Stock', 'Part', 'Exam'].includes(c)).sort();
+    return cats.filter(c => !['Account', 'Material', 'Non-Stock', 'Part', 'Exam'].includes(c)).sort();
   }, [items]);
 
   if (user.role !== UserRole.MASTER) return null;
@@ -63,11 +62,10 @@ const ItemManagement: React.FC<ItemManagementProps> = ({ items, setItems, branch
                               item.sku.toLowerCase().includes(searchTerm.toLowerCase());
         
         let matchesCategory = false;
-        if (activeTab === 'Certificate') matchesCategory = item.category === 'Certificate';
-        else if (activeTab === 'Account') matchesCategory = item.category === 'Account';
+        if (activeTab === 'Account') matchesCategory = item.category === 'Account';
         else if (activeTab === 'Exam') matchesCategory = item.category === 'Exam';
         else if (activeTab === 'Non-Stock') matchesCategory = item.category === 'Non-Stock';
-        else matchesCategory = !['Certificate', 'Account', 'Non-Stock', 'Part', 'Exam'].includes(item.category);
+        else matchesCategory = !['Account', 'Non-Stock', 'Part', 'Exam'].includes(item.category);
 
         return matchesSearch && matchesCategory;
       })
@@ -321,7 +319,7 @@ const ItemManagement: React.FC<ItemManagementProps> = ({ items, setItems, branch
 
       <div className="bg-white dark:bg-dark-card rounded-[3rem] border-2 dark:border-dark-border shadow-2xl overflow-hidden flex flex-col">
         <div className="p-2.5">
-          <div className="grid grid-cols-5 gap-1 bg-gray-100/80 dark:bg-dark-bg/50 p-1.5 rounded-[2.2rem] shadow-inner border dark:border-dark-border">
+          <div className="grid grid-cols-4 gap-1 bg-gray-100/80 dark:bg-dark-bg/50 p-1.5 rounded-[2.2rem] shadow-inner border dark:border-dark-border">
             {mainCategories.map(cat => (
               <button key={cat.id} disabled={isSortingMode} onClick={() => setActiveTab(cat.id)} className={`relative py-3.5 font-black text-[10px] flex flex-col sm:flex-row items-center justify-center sm:space-x-2 rounded-[1.8rem] transition-all duration-500 uppercase tracking-widest ${activeTab === cat.id ? `${cat.activeClass} scale-[1.02] z-10` : `text-gray-400 dark:text-gray-500 ${cat.hoverClass} hover:bg-white/50 dark:hover:bg-dark-card/50 disabled:opacity-30`}`}>
                 <cat.icon className={`w-3.5 h-3.5 transition-transform duration-500 ${activeTab === cat.id ? 'scale-110' : ''}`} />

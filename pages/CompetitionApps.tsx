@@ -492,7 +492,6 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
                       </div>
                       <div className="grid grid-cols-2 gap-4">
                         <div className="space-y-1.5"><label className="text-[10px] font-black uppercase text-gray-500 ml-1">名額上限</label><input type="number" className="w-full px-5 py-3.5 bg-gray-50 dark:bg-dark-bg border-2 border-gray-100 dark:border-dark-border rounded-2xl font-bold" value={newComp.quota} onChange={e => setNewComp({...newComp, quota: parseInt(e.target.value) || 0})} /></div>
-                        <div className="space-y-1.5"><label className="text-[10px] font-black uppercase text-gray-500 ml-1">報名費用 (HKD)</label><input type="number" className="w-full px-5 py-3.5 bg-gray-50 dark:bg-dark-bg border-2 border-gray-100 dark:border-dark-border rounded-2xl font-bold" value={newComp.fee} onChange={e => setNewComp({...newComp, fee: parseInt(e.target.value) || 0})} /></div>
                       </div>
                       <div className="grid grid-cols-2 gap-4">
                         <div className="space-y-1.5"><label className="text-[10px] font-black uppercase text-gray-500 ml-1">編號前綴 (Prefix)</label><input type="text" className="w-full px-5 py-3.5 bg-gray-50 dark:bg-dark-bg border-2 border-gray-100 dark:border-dark-border rounded-2xl font-bold" placeholder="例如: MATH" value={newComp.prefix} onChange={e => setNewComp({...newComp, prefix: e.target.value.toUpperCase()})} /></div>
