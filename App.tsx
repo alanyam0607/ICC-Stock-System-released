@@ -75,13 +75,39 @@ interface NavigationGroup {
 
 const mapApplication = (a: any): ApplicationRequest => {
   if (!a) return a;
+  
+  // Normalize type to ensure filtering works correctly
+  let type = a.type || a.application_type || a.applicationtype;
+  if (!type && a.id) {
+    // Heuristic: infer type from ID prefix if missing
+    if (a.id.startsWith('CERT-')) type = 'Certificate';
+    else if (a.id.startsWith('ACC-')) type = 'Account';
+    else if (a.id.startsWith('EXAM-')) type = 'Exam';
+    else if (a.id.startsWith('MAT-')) type = 'Material';
+    else if (a.id.startsWith('TQUK-')) type = 'TQUK';
+    else if (a.id.startsWith('PART-')) type = 'Part';
+  }
+  
+  if (type) {
+    const t = type.toLowerCase();
+    if (t === 'certificate') type = 'Certificate';
+    else if (t === 'account') type = 'Account';
+    else if (t === 'exam') type = 'Exam';
+    else if (t === 'material') type = 'Material';
+    else if (t === 'tquk') type = 'TQUK';
+    else if (t === 'part') type = 'Part';
+  }
+
   return {
     ...a,
     fromBranchId: a.from_branch_id || a.frombranchid || a.fromBranchId,
     toBranchId: a.to_branch_id || a.tobranchid || a.toBranchId,
     createdAt: a.created_at || a.createdat || a.createdAt,
     shippedAt: a.shipped_at || a.shippedat || a.shippedAt,
-    referenceId: a.reference_id || a.referenceid || a.referenceId
+    referenceId: a.reference_id || a.referenceid || a.referenceId,
+    type: type,
+    status: a.status || a.application_status || a.applicationstatus,
+    items: a.items || a.application_items || []
   };
 };
 
@@ -403,7 +429,7 @@ const App: React.FC = () => {
       if (appsRes.data) {
         const mappedApps = appsRes.data.map(mapApplication);
         setApplications(mappedApps.filter(a => a.type === 'Material'));
-        setCertAccountApps(mappedApps.filter(a => ['Account', 'Exam'].includes(a.type)));
+        setCertAccountApps(mappedApps.filter(a => ['Certificate', 'Account', 'Exam'].includes(a.type)));
         setTqukApps(mappedApps.filter(a => a.type === 'TQUK'));
         setPartsApps(mappedApps.filter(a => a.type === 'Part'));
       }
@@ -791,7 +817,7 @@ const App: React.FC = () => {
       category: '行政與比賽',
       items: [
         { name: '補貨申請', id: 'applications', icon: ClipboardCheck, roles: [UserRole.MASTER, UserRole.ADMIN], excludeBranchTypes: [BranchType.WAREHOUSE] },
-        { name: '帳戶與考試', id: 'accountApps', icon: Smartphone, roles: [UserRole.MASTER, UserRole.ADMIN], excludeBranchTypes: [BranchType.WAREHOUSE] },
+        { name: '證書與帳戶', id: 'accountApps', icon: Smartphone, roles: [UserRole.MASTER, UserRole.ADMIN], excludeBranchTypes: [BranchType.WAREHOUSE] },
         { name: '零件與配件', id: 'partsApp', icon: Wrench, roles: [UserRole.MASTER, UserRole.ADMIN], excludeBranchTypes: [BranchType.WAREHOUSE] },
         { name: 'TQUK 課程登記', id: 'tqukApps', icon: GraduationCap, roles: [UserRole.MASTER, UserRole.ADMIN], excludeBranchTypes: [BranchType.WAREHOUSE] },
         { name: '比賽報名', id: 'competitions', icon: Trophy, roles: [UserRole.MASTER, UserRole.ADMIN], excludeBranchTypes: [BranchType.WAREHOUSE] },
