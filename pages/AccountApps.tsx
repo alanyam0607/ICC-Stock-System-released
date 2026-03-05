@@ -39,6 +39,7 @@ import {
 import { Stock, Branch, User, ApplicationRequest, InventoryItem, ApplicationItem, UserRole, DistributionRecord } from '../types';
 import { CustomSelect, CustomDatePicker } from '../components/UI';
 import { supabase, handleSupabaseError } from '../supabase';
+import { CertificateTemplate, generateCertificatePDF } from '../components/CertificateGenerator';
 
 interface AccountAppsProps {
   stocks: Stock[];
@@ -90,6 +91,13 @@ const AccountApps: React.FC<AccountAppsProps> = ({
   const [refInput, setRefInput] = useState<Record<string, string>>({});
   const [accCredentials, setAccCredentials] = useState<Record<string, Record<number, { u: string, p: string }>>>({});
   const [showPasswords, setShowPasswords] = useState<Record<string, boolean>>({});
+  const [certData, setCertData] = useState({
+    studentName: '',
+    courseName: '',
+    completionDate: '',
+    completionYear: '',
+    issueDate: ''
+  });
 
   const examItems = useMemo(() => items.filter(i => i.category === 'Exam'), [items]);
 
@@ -374,6 +382,37 @@ const AccountApps: React.FC<AccountAppsProps> = ({
     }
   };
 
+  const handleGenerateCert = async (item: ApplicationItem) => {
+    if (!item.studentName || !item.metaDate) {
+      notify("資料不完整，無法生成證書", "error");
+      return;
+    }
+
+    const compDate = parseDateString(item.metaDate);
+    const day = compDate.getDate();
+    const month = MONTHS_SHORT[compDate.getMonth()];
+    const year = compDate.getFullYear().toString();
+    
+    // Use expectedDate (領取日期) for issueDate as requested
+    const issueDate = item.expectedDate || 'N/A';
+
+    const data = {
+      studentName: item.studentName,
+      courseName: item.courseName || items.find(i => i.id === item.itemId)?.name || 'Robotic Engineering',
+      completionDate: `${day}-${month}`,
+      completionYear: year,
+      issueDate: issueDate
+    };
+
+    setCertData(data);
+    
+    // Wait for state update and render
+    setTimeout(() => {
+      generateCertificatePDF(data);
+      notify(`正在生成 ${item.studentName} 的證書...`, "info");
+    }, 100);
+  };
+
   const handleDeleteApplication = (appId: string) => {
     const app = applications.find(a => a.id === appId);
     if (!app) return;
@@ -646,6 +685,9 @@ const AccountApps: React.FC<AccountAppsProps> = ({
                         <div className="flex items-center justify-between mb-1">
                           <p className="font-black text-gray-900 dark:text-gray-100 text-xs leading-tight">{item.studentName}</p>
                           <div className="flex items-center space-x-1">
+                            {app.type === 'Certificate' && ['Shipped', 'Confirmed', 'Completed'].includes(app.status) && (
+                               <button onClick={(e) => { e.stopPropagation(); handleGenerateCert(item); }} className="p-1 hover:bg-brand-pink/10 rounded text-gray-300 hover:text-brand-pink transition-colors" title="生成 PDF 證書"><FileText className="w-3 h-3" /></button>
+                            )}
                             {(app.type === 'Account' || app.type === 'Exam') && (isInputtingCreds || isVisibleCreds) && (
                                <button onClick={(e) => { e.stopPropagation(); setShowPasswords(prev => ({...prev, [itemKey]: !prev[itemKey]})); }} className="p-1 hover:bg-brand-blue/10 rounded text-gray-300 hover:text-brand-blue transition-colors">{showPasswords[itemKey] ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}</button>
                             )}
@@ -673,6 +715,7 @@ const AccountApps: React.FC<AccountAppsProps> = ({
           {displayApps.length === 0 && <div className="py-24 text-center border-2 border-dashed border-gray-100 dark:border-dark-border rounded-[3rem] flex flex-col items-center justify-center text-gray-300"><ClipboardList className="w-12 h-12 mb-3 opacity-20" /><p className="italic font-black text-sm uppercase tracking-widest">目前該分類下暫無紀錄</p></div>}
         </div>
       </div>
+      <CertificateTemplate data={certData} />
     </div>
   );
 };

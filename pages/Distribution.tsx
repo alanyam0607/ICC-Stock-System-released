@@ -373,6 +373,9 @@ const Distribution: React.FC<DistributionProps> = ({
     
     if (!item) return { label: '未知', icon: Box, border: 'border-gray-200', text: 'text-gray-400', badge: 'bg-gray-100', btn: 'bg-gray-800', category: 'General' };
 
+    if (item.category === 'Certificate') {
+      return { label: '證書', icon: Award, border: 'border-brand-pink/60 shadow-brand-pink/5', text: 'text-brand-pink', badge: 'bg-brand-pink text-white', btn: 'bg-brand-pink', category: 'Certificate' };
+    }
     if (item.category === 'Account') {
       return { label: '帳號', icon: Smartphone, border: 'border-brand-blue/60 shadow-brand-blue/5', text: 'text-brand-blue', badge: 'bg-brand-blue text-white', btn: 'bg-brand-blue', category: 'Account' };
     }
