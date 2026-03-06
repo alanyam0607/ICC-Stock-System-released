@@ -75,13 +75,39 @@ interface NavigationGroup {
 
 const mapApplication = (a: any): ApplicationRequest => {
   if (!a) return a;
+  
+  // Normalize type to ensure filtering works correctly
+  let type = a.type || a.application_type || a.applicationtype;
+  if (!type && a.id) {
+    // Heuristic: infer type from ID prefix if missing
+    if (a.id.startsWith('CERT-')) type = 'Certificate';
+    else if (a.id.startsWith('ACC-')) type = 'Account';
+    else if (a.id.startsWith('EXAM-')) type = 'Exam';
+    else if (a.id.startsWith('MAT-')) type = 'Material';
+    else if (a.id.startsWith('TQUK-')) type = 'TQUK';
+    else if (a.id.startsWith('PART-')) type = 'Part';
+  }
+  
+  if (type) {
+    const t = type.toLowerCase();
+    if (t === 'certificate') type = 'Certificate';
+    else if (t === 'account') type = 'Account';
+    else if (t === 'exam') type = 'Exam';
+    else if (t === 'material') type = 'Material';
+    else if (t === 'tquk') type = 'TQUK';
+    else if (t === 'part') type = 'Part';
+  }
+
   return {
     ...a,
     fromBranchId: a.from_branch_id || a.frombranchid || a.fromBranchId,
     toBranchId: a.to_branch_id || a.tobranchid || a.toBranchId,
     createdAt: a.created_at || a.createdat || a.createdAt,
     shippedAt: a.shipped_at || a.shippedat || a.shippedAt,
-    referenceId: a.reference_id || a.referenceid || a.referenceId
+    referenceId: a.reference_id || a.referenceid || a.referenceId,
+    type: type,
+    status: a.status || a.application_status || a.applicationstatus,
+    items: a.items || a.application_items || []
   };
 };
 
@@ -348,7 +374,7 @@ const App: React.FC = () => {
         supabase.from('stocks').select('*'),
         supabase.from('applications').select('*'),
         supabase.from('distribution_records').select('*'),
-        supabase.from('stock_movements').select('*').order('date', { ascending: false }).limit(300),
+        supabase.from('stock_movements').select('*').order('date', { ascending: false }),
         supabase.from('competitions').select('*'),
         supabase.from('competition_registrations').select('*'),
         supabase.from('attendance_logs').select('*').order('timestamp', { ascending: false }).limit(500),

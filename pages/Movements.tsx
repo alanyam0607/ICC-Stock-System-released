@@ -53,10 +53,13 @@ const Movements: React.FC<MovementsProps> = ({ movements, setMovements, items, u
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
   const [branchFilter, setBranchFilter] = useState(user.role === UserRole.MASTER ? 'All' : user.branchId);
+  const [currentPage, setCurrentPage] = useState(1);
+  const itemsPerPage = 50;
 
   const isMaster = user.role === UserRole.MASTER;
 
   const filteredMovements = useMemo(() => {
+    setCurrentPage(1); // Reset to first page when filters change
     return movements
       .filter(m => {
         const targetBranch = user.role === UserRole.MASTER ? branchFilter : user.branchId;
@@ -76,6 +79,12 @@ const Movements: React.FC<MovementsProps> = ({ movements, setMovements, items, u
         return timeB - timeA;
       });
   }, [movements, items, user, searchTerm, typeFilter, branchFilter, startDate, endDate]);
+
+  const totalPages = Math.ceil(filteredMovements.length / itemsPerPage);
+  const paginatedMovements = useMemo(() => {
+    const startIndex = (currentPage - 1) * itemsPerPage;
+    return filteredMovements.slice(startIndex, startIndex + itemsPerPage);
+  }, [filteredMovements, currentPage]);
 
   const handleDeleteRecord = (mId: string) => {
     if (!isMaster) return;
@@ -204,7 +213,7 @@ const Movements: React.FC<MovementsProps> = ({ movements, setMovements, items, u
               </tr>
             </thead>
             <tbody className="divide-y-2 divide-gray-100 dark:divide-dark-border">
-              {filteredMovements.map((m) => {
+              {paginatedMovements.map((m) => {
                 const { refId, cleanNote } = extractReferenceId(m.note);
                 return (
                   <tr key={m.id} className="hover:bg-gray-50/30 dark:hover:bg-dark-bg/30 transition-colors group">
@@ -263,7 +272,7 @@ const Movements: React.FC<MovementsProps> = ({ movements, setMovements, items, u
 
       {/* Mobile Card View */}
       <div className="lg:hidden space-y-4">
-        {filteredMovements.map((m) => {
+        {paginatedMovements.map((m) => {
           const { refId, cleanNote } = extractReferenceId(m.note);
           return (
             <div key={m.id} className="bg-white dark:bg-dark-card rounded-[2rem] border-2 dark:border-dark-border shadow-lg p-5 animate-in slide-in-from-bottom-4 duration-300">
@@ -333,6 +342,28 @@ const Movements: React.FC<MovementsProps> = ({ movements, setMovements, items, u
           );
         })}
       </div>
+
+      {totalPages > 1 && (
+        <div className="flex items-center justify-center space-x-2 mt-8">
+          <button 
+            disabled={currentPage === 1}
+            onClick={() => setCurrentPage(prev => prev - 1)}
+            className="px-4 py-2 bg-white dark:bg-dark-card border-2 dark:border-dark-border rounded-xl text-xs font-black disabled:opacity-30 transition-all hover:bg-gray-50"
+          >
+            上一頁
+          </button>
+          <div className="px-4 py-2 bg-gray-900 dark:bg-gray-100 text-white dark:text-gray-900 rounded-xl text-[10px] font-black uppercase tracking-widest">
+            第 {currentPage} 頁 / 共 {totalPages} 頁
+          </div>
+          <button 
+            disabled={currentPage === totalPages}
+            onClick={() => setCurrentPage(prev => prev + 1)}
+            className="px-4 py-2 bg-white dark:bg-dark-card border-2 dark:border-dark-border rounded-xl text-xs font-black disabled:opacity-30 transition-all hover:bg-gray-50"
+          >
+            下一頁
+          </button>
+        </div>
+      )}
 
       {filteredMovements.length === 0 && (
         <div className="py-24 text-center bg-white dark:bg-dark-card rounded-[3rem] border-2 border-dashed border-gray-100 dark:border-dark-border">

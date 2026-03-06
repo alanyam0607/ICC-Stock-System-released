@@ -105,7 +105,7 @@ const Applications: React.FC<ApplicationsProps> = ({
   
   const appItems = useMemo(() => 
     items
-      .filter(i => !['Certificate', 'Account', 'Non-Stock', 'Part', 'Exam'].includes(i.category))
+      .filter(i => !['Account', 'Non-Stock', 'Part', 'Exam'].includes(i.category))
       .sort((a, b) => (a.sortOrder ?? 999) - (b.sortOrder ?? 999)),
     [items]
   );
@@ -675,7 +675,7 @@ const Applications: React.FC<ApplicationsProps> = ({
                 </BarChart>
               </ResponsiveContainer>
             </div>
-            <p className="text-[9px] text-center text-gray-400 font-bold uppercase tracking-widest mt-6">提示：僅顯示核心硬體與套件，不包含 Workbook、證書、帳號、考試及非監管項目</p>
+            <p className="text-[9px] text-center text-gray-400 font-bold uppercase tracking-widest mt-6">提示：僅顯示核心硬體與套件，不包含 Workbook、帳號、考試及非監管項目</p>
           </div>
         )}
       </div>

@@ -172,8 +172,8 @@ const Inventory: React.FC<InventoryProps> = ({
 
   const categories = useMemo(() => {
     const cats = new Set(items.map(i => i.category));
-    cats.delete('Certificate');
     cats.delete('Account');
+    cats.delete('Certificate');
     cats.delete('Non-Stock');
     cats.delete('Part'); 
     cats.delete('Exam');
@@ -210,7 +210,7 @@ const Inventory: React.FC<InventoryProps> = ({
   const filteredItems = useMemo(() => {
     return items
       .filter(item => {
-        if (['Certificate', 'Account', 'Non-Stock', 'Part', 'Exam'].includes(item.category)) return false;
+        if (['Account', 'Certificate', 'Non-Stock', 'Part', 'Exam'].includes(item.category)) return false;
         const matchesSearch = item.name.toLowerCase().includes(searchTerm.toLowerCase()) || 
                               item.sku.toLowerCase().includes(searchTerm.toLowerCase());
         const matchesCategory = selectedCategories.length === 0 || selectedCategories.includes(item.category);
