@@ -118,6 +118,9 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
 
   const [isProcessing, setIsProcessing] = useState(false);
   const [isScannerActive, setIsScannerActive] = useState(false);
+  const [isSplitMode, setIsSplitMode] = useState(false);
+  const [splitTime, setSplitTime] = useState('');
+  const [secondPurpose, setSecondPurpose] = useState('Admin');
   const scannerRef = useRef<Html5QrcodeScanner | null>(null);
   const [currentTime, setCurrentTime] = useState(new Date());
   const [showTutorial, setShowTutorial] = useState(false);
@@ -226,28 +229,87 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
     setIsProcessing(true);
     try {
       const nextType = scannedUser.currentStatus === 'IN' ? 'OUT' : 'IN';
-      const newLog: any = { 
-        user_id: scannedUser.userId, 
-        username: scannedUser.username, 
-        branch_id: branch.id, 
-        type: nextType, 
-        purpose, 
-        timestamp: new Date().toISOString() 
-      };
+      const now = new Date();
       
-      if (nextType === 'OUT') {
-        newLog.lunch_minutes = lunchDeduction;
-        newLog.purpose = `簽退 (${scannedUser.lastPurpose || '未知'})`;
-      }
-      
-      const { error, data } = await supabase.from('attendance_logs').insert([newLog]).select();
-      if (error) handleSupabaseError(error, notify);
-      else {
-        if (data && data[0]) {
-          setLogs(prev => [data[0], ...prev]);
+      if (nextType === 'OUT' && isSplitMode && splitTime) {
+        // Split logic: 
+        // 1. OUT at splitTime (original purpose)
+        // 2. IN at splitTime (new purpose)
+        // 3. OUT at now (new purpose + lunch)
+        
+        const [hours, minutes] = splitTime.split(':').map(Number);
+        const splitDate = new Date(scannedUser.lastInTime || now);
+        splitDate.setHours(hours, minutes, 0, 0);
+
+        // Validation: split time must be between lastInTime and now
+        const inTime = new Date(scannedUser.lastInTime || now);
+        if (splitDate <= inTime || splitDate >= now) {
+          notify("拆分時間必須在簽到時間與現在之間", "error");
+          setIsProcessing(false);
+          return;
         }
-        notify(`${scannedUser.username} ${nextType === 'IN' ? '簽到' : '簽退'}成功`, "success");
-        resetUI();
+
+        const logsToInsert = [
+          {
+            user_id: scannedUser.userId,
+            username: scannedUser.username,
+            branch_id: branch.id,
+            type: 'OUT',
+            purpose: `簽退 (${scannedUser.lastPurpose || '未知'}) [拆分前段]`,
+            timestamp: splitDate.toISOString(),
+            lunch_minutes: 0
+          },
+          {
+            user_id: scannedUser.userId,
+            username: scannedUser.username,
+            branch_id: branch.id,
+            type: 'IN',
+            purpose: secondPurpose,
+            timestamp: splitDate.toISOString()
+          },
+          {
+            user_id: scannedUser.userId,
+            username: scannedUser.username,
+            branch_id: branch.id,
+            type: 'OUT',
+            purpose: `簽退 (${secondPurpose}) [拆分後段]`,
+            timestamp: now.toISOString(),
+            lunch_minutes: lunchDeduction
+          }
+        ];
+
+        const { error, data } = await supabase.from('attendance_logs').insert(logsToInsert).select();
+        if (error) handleSupabaseError(error, notify);
+        else {
+          if (data) setLogs(prev => [...data, ...prev]);
+          notify(`${scannedUser.username} 拆分簽退成功`, "success");
+          resetUI();
+        }
+      } else {
+        // Standard logic
+        const newLog: any = { 
+          user_id: scannedUser.userId, 
+          username: scannedUser.username, 
+          branch_id: branch.id, 
+          type: nextType, 
+          purpose, 
+          timestamp: now.toISOString() 
+        };
+        
+        if (nextType === 'OUT') {
+          newLog.lunch_minutes = lunchDeduction;
+          newLog.purpose = `簽退 (${scannedUser.lastPurpose || '未知'})`;
+        }
+        
+        const { error, data } = await supabase.from('attendance_logs').insert([newLog]).select();
+        if (error) handleSupabaseError(error, notify);
+        else {
+          if (data && data[0]) {
+            setLogs(prev => [data[0], ...prev]);
+          }
+          notify(`${scannedUser.username} ${nextType === 'IN' ? '簽到' : '簽退'}成功`, "success");
+          resetUI();
+        }
       }
     } catch (err) { notify("操作失敗", "error"); } 
     finally { setIsProcessing(false); }
@@ -449,6 +511,9 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
     setLunchMode('none');
     setCustomLunchMins(0);
     setIsScannerActive(false);
+    setIsSplitMode(false);
+    setSplitTime('');
+    setSecondPurpose('Admin');
   };
 
   const allSessions = useMemo(() => {
@@ -761,6 +826,71 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
 
                 {scannedUser.currentStatus === 'IN' ? (
                   <div className="space-y-6 animate-in slide-in-from-bottom-4 duration-500">
+                    <div className="bg-gray-50 dark:bg-dark-bg/50 rounded-[2.5rem] border-2 border-gray-100 dark:border-dark-border overflow-hidden">
+                      <div className="bg-brand-blue/10 p-5 border-b-2 border-brand-blue/20 flex items-center justify-between">
+                        <div className="flex items-center space-x-3">
+                          <LayoutList className="w-5 h-5 text-brand-blue" />
+                          <h4 className="text-xs font-black text-gray-900 dark:text-brand-blue uppercase tracking-[0.2em]">拆分時段 (選填)</h4>
+                        </div>
+                        <button 
+                          onClick={() => {
+                            setIsSplitMode(!isSplitMode);
+                            if (!isSplitMode && !splitTime) {
+                              const now = new Date();
+                              setSplitTime(`${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`);
+                            }
+                          }}
+                          className={`px-4 py-1.5 rounded-full text-[10px] font-black uppercase tracking-widest transition-all border-2 ${isSplitMode ? 'bg-brand-blue border-brand-blue text-white' : 'bg-white dark:bg-dark-card border-gray-200 text-gray-400'}`}
+                        >
+                          {isSplitMode ? '已開啟拆分' : '開啟拆分'}
+                        </button>
+                      </div>
+
+                      {isSplitMode && (
+                        <div className="p-6 space-y-6 animate-in slide-in-from-top-2 duration-300">
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-6">
+                            <div className="space-y-3">
+                              <label className="text-[10px] font-black text-gray-400 uppercase tracking-widest flex items-center">
+                                <Clock className="w-3 h-3 mr-1.5" /> 拆分時間點
+                              </label>
+                              <input 
+                                type="time" 
+                                value={splitTime}
+                                onChange={(e) => setSplitTime(e.target.value)}
+                                className="w-full p-4 bg-white dark:bg-dark-bg border-2 border-gray-100 dark:border-dark-border rounded-2xl font-black text-xl outline-none focus:border-brand-blue transition-all"
+                              />
+                              <p className="text-[9px] font-bold text-gray-400 italic">
+                                簽到時間: {scannedUser.lastInTime ? new Date(scannedUser.lastInTime).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' }) : '未知'}
+                              </p>
+                            </div>
+                            <div className="space-y-3">
+                              <label className="text-[10px] font-black text-gray-400 uppercase tracking-widest flex items-center">
+                                <PenTool className="w-3 h-3 mr-1.5" /> 第二段工作目的
+                              </label>
+                              <div className="grid grid-cols-2 gap-2">
+                                {purposes.map(p => (
+                                  <button 
+                                    key={p.name}
+                                    onClick={() => setSecondPurpose(p.name)}
+                                    className={`py-3 rounded-xl border-2 text-[10px] font-black uppercase tracking-widest transition-all ${secondPurpose === p.name ? 'bg-brand-blue border-brand-blue text-white shadow-md' : 'bg-white dark:bg-dark-card border-gray-100 text-gray-400'}`}
+                                  >
+                                    {p.name}
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                          </div>
+                          <div className="bg-brand-blue/5 border-2 border-brand-blue/10 rounded-2xl p-4">
+                            <p className="text-[10px] font-bold text-brand-blue/80 leading-relaxed">
+                              系統將自動把時段拆分為兩節：<br/>
+                              1. {scannedUser.lastInTime ? new Date(scannedUser.lastInTime).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' }) : '?'} 至 {splitTime} ({scannedUser.lastPurpose || '原目的'})<br/>
+                              2. {splitTime} 至 現在 ({secondPurpose})
+                            </p>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+
                     <div className="bg-gray-50 dark:bg-dark-bg/50 rounded-[2.5rem] border-2 border-gray-100 dark:border-dark-border overflow-hidden">
                       <div className="bg-brand-yellow/10 p-5 border-b-2 border-brand-yellow/20 flex items-center justify-center space-x-3">
                         <UtensilsCrossed className="w-5 h-5 text-brand-yellow" />
