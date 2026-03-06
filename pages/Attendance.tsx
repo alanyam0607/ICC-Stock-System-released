@@ -5,6 +5,7 @@ import {
   UserCheck, 
   History, 
   QrCode, 
+  Plus,
   AlertCircle, 
   HelpCircle,
   CheckCircle2, 
@@ -80,11 +81,12 @@ interface AttendanceProps {
   notify: (msg: string, type?: 'success' | 'error' | 'info') => void;
   showModal: (config: any) => void;
   branches: Branch[];
+  users: User[];
   logs: AttendanceLog[];
   setLogs: React.Dispatch<React.SetStateAction<AttendanceLog[]>>;
 }
 
-const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal, branches, logs, setLogs }) => {
+const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal, branches, users, logs, setLogs }) => {
   const isTerminal = user.role === UserRole.TERMINAL;
   const isTutor = user.role === UserRole.TUTOR;
   const isMaster = user.role === UserRole.MASTER;
@@ -124,6 +126,21 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
     const timer = setInterval(() => setCurrentTime(new Date()), 1000);
     return () => clearInterval(timer);
   }, []);
+
+  const allTutors = useMemo(() => {
+    return users.filter(u => {
+      if (u.role !== UserRole.TUTOR) return false;
+      if (isMaster) return true;
+      
+      // Special logic for Main and Fortress Hill
+      const linkedBranches = ['main', 'fortress-hill'];
+      if (linkedBranches.includes(branch.id)) {
+        return linkedBranches.includes(u.branchId);
+      }
+      
+      return u.branchId === branch.id;
+    });
+  }, [users, isMaster, branch.id]);
 
   const filteredLogs = useMemo(() => {
     return logs.filter(log => {
@@ -234,6 +251,89 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
       }
     } catch (err) { notify("操作失敗", "error"); } 
     finally { setIsProcessing(false); }
+  };
+
+  const handleManualInsertRecord = () => {
+    if (!isManagement) return;
+
+    const tzOffset = currentTime.getTimezoneOffset() * 60000;
+    const nowLocal = new Date(currentTime.getTime() - tzOffset).toISOString().slice(0, 16);
+    
+    // Default start time: 3 hours ago
+    const startLocal = new Date(currentTime.getTime() - tzOffset - 3 * 3600000).toISOString().slice(0, 16);
+
+    showModal({
+      title: "手動加插考勤時段 (ADMIN)",
+      message: "請選擇導師及設定簽到/簽退時間。系統將自動建立一對完整的考勤紀錄。",
+      fields: [
+        { 
+          id: 'userId', 
+          label: '選擇導師', 
+          type: 'select', 
+          options: allTutors.map(t => ({ value: t.id, label: t.username })),
+          placeholder: '請選擇導師...'
+        },
+        { 
+          id: 'purpose', 
+          label: '工作目的', 
+          type: 'select', 
+          options: purposes.map(p => ({ value: p.name, label: p.name })),
+          defaultValue: '上課'
+        },
+        { id: 'inTime', label: '簽到時間 (IN)', type: 'datetime-local', defaultValue: startLocal },
+        { id: 'outTime', label: '簽退時間 (OUT)', type: 'datetime-local', defaultValue: nowLocal },
+        { id: 'lunch_minutes', label: '午餐/休息扣除 (分鐘)', type: 'number', defaultValue: '0', placeholder: '60' }
+      ],
+      confirmLabel: "建立時段紀錄",
+      onConfirm: async (vals: any) => {
+        const { userId, purpose, inTime, outTime, lunch_minutes } = vals;
+        if (!userId) { notify("請選擇導師", "error"); return false; }
+        
+        const inTimestamp = new Date(inTime);
+        const outTimestamp = new Date(outTime);
+        const tutor = allTutors.find(t => t.id === userId);
+
+        if (outTimestamp <= inTimestamp) {
+          notify("簽退時間必須晚於簽到時間", "error");
+          return false;
+        }
+
+        const lunchMins = parseInt(lunch_minutes) || 0;
+        const inLog = {
+          user_id: userId,
+          username: tutor?.username || '未知',
+          branch_id: branch.id,
+          type: 'IN',
+          purpose: purpose,
+          timestamp: inTimestamp.toISOString()
+        };
+
+        const outLog = {
+          user_id: userId,
+          username: tutor?.username || '未知',
+          branch_id: branch.id,
+          type: 'OUT',
+          purpose: `簽退 (${purpose})`,
+          timestamp: outTimestamp.toISOString(),
+          lunch_minutes: lunchMins
+        };
+
+        setIsProcessing(true);
+        try {
+          const { data, error } = await supabase.from('attendance_logs').insert([inLog, outLog]).select();
+          if (!handleSupabaseError(error, notify)) {
+            if (data) setLogs(prev => [...data, ...prev]);
+            notify(`已成功為 ${tutor?.username} 加插考勤時段`, "success");
+            return true;
+          }
+        } catch (err) {
+          notify("操作失敗", "error");
+        } finally {
+          setIsProcessing(false);
+        }
+        return false;
+      }
+    });
   };
 
   const handleManualSignOut = (session: WorkSession) => {
@@ -769,6 +869,11 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
                )}
             </div>
             <div className="flex items-center space-x-3">
+              {isManagement && (
+                <button onClick={handleManualInsertRecord} className="px-6 py-3 bg-brand-blue/10 text-brand-blue border-2 border-brand-blue/30 rounded-xl text-[10px] font-black uppercase tracking-widest flex items-center gap-2 shadow-md hover:bg-brand-blue hover:text-white transition-all">
+                  <Plus className="w-4 h-4" /> 手動加插
+                </button>
+              )}
               <button onClick={handleExportCSV} className="px-6 py-3 bg-white dark:bg-dark-bg border-2 border-brand-teal/30 text-brand-teal rounded-xl text-[10px] font-black uppercase tracking-widest flex items-center gap-2 shadow-md hover:bg-brand-teal hover:text-white transition-all"><Download className="w-4 h-4" /> 匯出 CSV</button>
               <div className="flex items-center px-4 py-2 bg-brand-teal/10 text-brand-teal rounded-xl border border-brand-teal/20 text-[9px] font-black uppercase tracking-widest animate-pulse">
                 <Wifi className="w-3.5 h-3.5 mr-1.5" /> Realtime Active
