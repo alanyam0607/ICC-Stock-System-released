@@ -41,6 +41,7 @@ const ItemManagement: React.FC<ItemManagementProps> = ({ items, setItems, branch
   
   const mainCategories = [
     { id: 'Material', label: '教材物資', icon: BookOpen, activeClass: 'bg-brand-blue shadow-brand-blue/30 text-white', hoverClass: 'hover:text-brand-blue' },
+    { id: 'Certificate', label: '證書管理', icon: Award, activeClass: 'bg-brand-pink shadow-brand-pink/30 text-white', hoverClass: 'hover:text-brand-pink' },
     { id: 'Account', label: '編程帳戶', icon: Smartphone, activeClass: 'bg-brand-teal shadow-brand-teal/30 text-white', hoverClass: 'hover:text-brand-teal' },
     { id: 'Exam', label: '考試報名', icon: PenTool, activeClass: 'bg-brand-blue shadow-brand-blue/30 text-white', hoverClass: 'hover:text-brand-blue' },
     { id: 'Non-Stock', label: '非監管項目', icon: FileText, activeClass: 'bg-gray-800 shadow-gray-800/30 text-white', hoverClass: 'hover:text-gray-800' }
@@ -50,7 +51,7 @@ const ItemManagement: React.FC<ItemManagementProps> = ({ items, setItems, branch
 
   const materialSubCategories = useMemo(() => {
     const cats: string[] = Array.from(new Set(items.map(i => i.category)));
-    return cats.filter(c => !['Account', 'Material', 'Non-Stock', 'Part', 'Exam'].includes(c)).sort();
+    return cats.filter(c => !['Account', 'Certificate', 'Material', 'Non-Stock', 'Part', 'Exam'].includes(c)).sort();
   }, [items]);
 
   if (user.role !== UserRole.MASTER) return null;
@@ -63,9 +64,10 @@ const ItemManagement: React.FC<ItemManagementProps> = ({ items, setItems, branch
         
         let matchesCategory = false;
         if (activeTab === 'Account') matchesCategory = item.category === 'Account';
+        else if (activeTab === 'Certificate') matchesCategory = item.category === 'Certificate';
         else if (activeTab === 'Exam') matchesCategory = item.category === 'Exam';
         else if (activeTab === 'Non-Stock') matchesCategory = item.category === 'Non-Stock';
-        else matchesCategory = !['Account', 'Non-Stock', 'Part', 'Exam'].includes(item.category);
+        else matchesCategory = !['Account', 'Certificate', 'Non-Stock', 'Part', 'Exam'].includes(item.category);
 
         return matchesSearch && matchesCategory;
       })
@@ -131,7 +133,7 @@ const ItemManagement: React.FC<ItemManagementProps> = ({ items, setItems, branch
 
   const handleOpenAddModal = () => {
     const fields: any[] = [
-      { id: 'name', label: '項目名稱', type: 'text', placeholder: activeTab === 'Exam' ? '例如：Elite Coder - Basic' : '例如：Robotics Level 1 Kit' }
+      { id: 'name', label: '項目名稱', type: 'text', placeholder: activeTab === 'Exam' ? '例如：Elite Coder - Basic' : (activeTab === 'Certificate' ? '例如：ICanCode 證書 - Level 1' : '例如：Robotics Level 1 Kit') }
     ];
 
     if (activeTab === 'Material') {
@@ -355,7 +357,7 @@ const ItemManagement: React.FC<ItemManagementProps> = ({ items, setItems, branch
                   <td className="px-10 py-5"><span className="font-black text-gray-900 dark:text-gray-100 text-sm tracking-tight leading-tight">{item.name}</span></td>
                   <td className="px-10 py-5">
                     <span className="text-[9px] font-black uppercase tracking-widest px-2.5 py-1 rounded-lg bg-gray-100 dark:bg-dark-bg text-gray-500 dark:text-gray-400 border dark:border-dark-border">
-                      {item.category === 'Non-Stock' ? '非監管項目' : item.category === 'Account' ? '編程帳戶' : item.category === 'Exam' ? '考試科目' : item.category}
+                      {item.category === 'Non-Stock' ? '非監管項目' : item.category === 'Account' ? '編程帳戶' : item.category === 'Exam' ? '考試科目' : item.category === 'Certificate' ? '證書模板' : item.category}
                     </span>
                   </td>
                   <td className="px-10 py-5 text-center font-black font-mono text-xs text-brand-blue">{formatSku(item.sku)}</td>

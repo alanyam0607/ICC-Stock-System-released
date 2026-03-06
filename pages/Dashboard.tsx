@@ -86,8 +86,8 @@ const Dashboard: React.FC<DashboardProps> = ({
   const currentBranchStocks = useMemo(() => {
     return stocks.filter(s => {
       const item = items.find(i => i.id === s.itemId);
-      // 排除非核心實體物資：帳號、教材、非監管項目、零件、考試報名
-      return s.branchId === branch.id && item && !['Account', 'Textbook', 'Non-Stock', 'Part', 'Exam'].includes(item.category);
+      // 排除非核心實體物資：帳號、教材、非監管項目、零件、考試報名、證書
+      return s.branchId === branch.id && item && !['Account', 'Certificate', 'Textbook', 'Non-Stock', 'Part', 'Exam'].includes(item.category);
     });
   }, [stocks, branch.id, items]);
 
@@ -109,7 +109,7 @@ const Dashboard: React.FC<DashboardProps> = ({
       if (!isMine) return false;
 
       if (a.type === 'Material') return !['Shipped', 'Completed'].includes(a.status);
-      if (a.type === 'Account' || a.type === 'Exam') return !['Completed', 'Confirmed'].includes(a.status);
+      if (a.type === 'Account' || a.type === 'Exam' || a.type === 'Certificate') return !['Completed', 'Confirmed'].includes(a.status);
       if (a.type === 'TQUK') return a.status !== 'Completed';
       return true;
     }).length;
