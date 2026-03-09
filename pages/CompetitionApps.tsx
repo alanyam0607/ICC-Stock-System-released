@@ -30,7 +30,7 @@ import {
   Edit3
 } from 'lucide-react';
 import { Branch, User, Competition, CompetitionRegistration, UserRole, CompetitionField, CompetitionFieldType } from '../types';
-import { CustomSelect, CustomDatePicker } from '../components/UI';
+import { CustomSelect, CustomDatePicker, CustomDateTimePicker } from '../components/UI';
 import { supabase, handleSupabaseError } from '../supabase';
 
 interface CompetitionAppsProps {
@@ -487,7 +487,7 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
                     <div className="space-y-4">
                       <div className="space-y-1.5"><label className="text-[10px] font-black uppercase text-gray-500 ml-1">比賽名稱</label><input type="text" className="w-full px-5 py-3.5 bg-gray-50 dark:bg-dark-bg border-2 border-gray-100 dark:border-dark-border rounded-2xl font-bold" placeholder="例如: ICanCode 2024 夏季賽" value={newComp.title} onChange={e => setNewComp({...newComp, title: e.target.value})} /></div>
                       <div className="grid grid-cols-2 gap-4">
-                        <CustomDatePicker label="開放報名日期" value={newComp.openDate} onChange={val => setNewComp({...newComp, openDate: val})} />
+                        <CustomDateTimePicker label="開放報名日期與時間" value={newComp.openDate} onChange={val => setNewComp({...newComp, openDate: val})} />
                         <CustomDatePicker label="截止報名日期" value={newComp.deadline} onChange={val => setNewComp({...newComp, deadline: val})} />
                       </div>
                       <div className="grid grid-cols-2 gap-4">
@@ -571,8 +571,24 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
               {displayComps.map(comp => {
                 const regCount = registrations.filter(r => r.competitionId === comp.id).length;
-                const openDateObj = new Date(comp.openDate.split('/').reverse().join('-'));
-                const deadlineObj = new Date(comp.deadline.split('/').reverse().join('-'));
+                
+                // 解析開放日期時間 DD/MM/YYYY HH:mm
+                const parseCompDate = (str: string) => {
+                  if (!str) return new Date();
+                  const [datePart, timePart] = str.split(' ');
+                  const [d, m, y] = datePart.split('/').map(Number);
+                  const date = new Date(y, m - 1, d);
+                  if (timePart) {
+                    const [h, min] = timePart.split(':').map(Number);
+                    date.setHours(h, min, 0, 0);
+                  } else {
+                    date.setHours(0, 0, 0, 0);
+                  }
+                  return date;
+                };
+
+                const openDateObj = parseCompDate(comp.openDate);
+                const deadlineObj = parseCompDate(comp.deadline);
                 const now = new Date();
                 
                 const isNotYetOpen = openDateObj > now;
