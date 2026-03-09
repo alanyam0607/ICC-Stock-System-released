@@ -152,6 +152,7 @@ export const CustomDateTimePicker: React.FC<{
   const [viewDate, setViewDate] = useState(new Date(now.getFullYear(), now.getMonth(), 1));
   const [selectedDate, setSelectedDate] = useState(now);
   const [selectedTime, setSelectedTime] = useState(`${now.getHours().toString().padStart(2, '0')}:${now.getMinutes().toString().padStart(2, '0')}`);
+  const [pickerMode, setPickerMode] = useState<'calendar' | 'month' | 'year'>('calendar');
 
   useEffect(() => {
     const d = value ? parseDateTime(value) : new Date();
@@ -174,6 +175,16 @@ export const CustomDateTimePicker: React.FC<{
     updateValue(newDate, selectedTime);
   };
 
+  const handleMonthSelect = (month: number) => {
+    setViewDate(new Date(viewDate.getFullYear(), month, 1));
+    setPickerMode('calendar');
+  };
+
+  const handleYearSelect = (year: number) => {
+    setViewDate(new Date(year, viewDate.getMonth(), 1));
+    setPickerMode('month');
+  };
+
   const handleTimeChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const newTime = e.target.value;
     setSelectedTime(newTime);
@@ -185,6 +196,7 @@ export const CustomDateTimePicker: React.FC<{
       const target = event.target as Node;
       if (containerRef.current && !containerRef.current.contains(target) && portalRef.current && !portalRef.current.contains(target)) {
         setIsOpen(false);
+        setPickerMode('calendar');
       }
     };
     document.addEventListener('mousedown', handleClickOutside);
@@ -248,52 +260,98 @@ export const CustomDateTimePicker: React.FC<{
           style={{ position: 'fixed', top: coords.top, left: coords.left, zIndex: 9999 }}
           className="mt-3 bg-white/95 dark:bg-dark-card/95 backdrop-blur-2xl border border-white/20 dark:border-dark-border rounded-[2.5rem] shadow-2xl p-7 w-80 animate-in fade-in slide-in-from-top-2"
         >
-          <div className="flex items-center justify-between mb-6">
-            <button onClick={() => setViewDate(new Date(viewDate.getFullYear(), viewDate.getMonth() - 1, 1))} className="p-2.5 hover:bg-gray-100 dark:hover:bg-dark-bg rounded-xl dark:text-gray-300 transition-colors">
-              <ChevronLeft className="w-5 h-5" />
-            </button>
-            <span className="font-black text-base text-gray-900 dark:text-gray-100">{viewDate.getFullYear()}年 {viewDate.getMonth() + 1}月</span>
-            <button onClick={() => setViewDate(new Date(viewDate.getFullYear(), viewDate.getMonth() + 1, 1))} className="p-2.5 hover:bg-gray-100 dark:hover:bg-dark-bg rounded-xl dark:text-gray-300 transition-colors">
-              <ChevronRight className="w-5 h-5" />
-            </button>
-          </div>
-
-          <div className="grid grid-cols-7 gap-1 text-center mb-2">
-            {['日','一','二','三','四','五','六'].map(d => (
-              <div key={d} className="text-[11px] font-black text-gray-400 dark:text-gray-600 uppercase py-1">{d}</div>
-            ))}
-          </div>
-          <div className="grid grid-cols-7 gap-1.5 mb-6">
-            {Array.from({ length: startDay }).map((_, i) => <div key={`empty-${i}`} />)}
-            {Array.from({ length: daysInMonth }).map((_, i) => {
-              const day = i + 1;
-              const isSelected = selectedDate.getDate() === day && selectedDate.getMonth() === viewDate.getMonth() && selectedDate.getFullYear() === viewDate.getFullYear();
-              const isToday = new Date().getDate() === day && new Date().getMonth() === viewDate.getMonth() && new Date().getFullYear() === viewDate.getFullYear();
-              return (
-                <button
-                  key={day}
-                  type="button"
-                  onClick={() => handleDaySelect(day)}
-                  className={`aspect-square flex items-center justify-center text-sm font-bold rounded-2xl transition-all ${
-                    isSelected ? 'bg-brand-blue text-white shadow-xl scale-110' : 
-                    isToday ? 'text-brand-blue bg-brand-blue/5 border border-brand-blue/20' : 'hover:bg-brand-blue/10 dark:hover:bg-brand-blue/20 text-gray-700 dark:text-gray-300'
-                  }`}
-                >
-                  {day}
+          {pickerMode === 'calendar' ? (
+            <>
+              <div className="flex items-center justify-between mb-6">
+                <button onClick={() => setViewDate(new Date(viewDate.getFullYear(), viewDate.getMonth() - 1, 1))} className="p-2.5 hover:bg-gray-100 dark:hover:bg-dark-bg rounded-xl dark:text-gray-300 transition-colors">
+                  <ChevronLeft className="w-5 h-5" />
                 </button>
-              );
-            })}
-          </div>
+                <div className="flex items-center gap-1 cursor-pointer hover:text-brand-blue transition-colors" onClick={() => setPickerMode('year')}>
+                  <span className="font-black text-base text-gray-900 dark:text-gray-100">{viewDate.getFullYear()}年 {viewDate.getMonth() + 1}月</span>
+                  <ChevronDown className="w-4 h-4" />
+                </div>
+                <button onClick={() => setViewDate(new Date(viewDate.getFullYear(), viewDate.getMonth() + 1, 1))} className="p-2.5 hover:bg-gray-100 dark:hover:bg-dark-bg rounded-xl dark:text-gray-300 transition-colors">
+                  <ChevronRight className="w-5 h-5" />
+                </button>
+              </div>
 
-          <div className="pt-4 border-t dark:border-dark-border">
-            <label className="block text-[10px] font-black uppercase tracking-widest text-gray-400 mb-2 ml-1">時間設定</label>
-            <input 
-              type="time" 
-              value={selectedTime} 
-              onChange={handleTimeChange}
-              className="w-full px-4 py-3 bg-gray-50 dark:bg-dark-bg border-2 border-gray-100 dark:border-dark-border rounded-xl font-bold text-sm outline-none focus:border-brand-blue transition-all"
-            />
-          </div>
+              <div className="grid grid-cols-7 gap-1 text-center mb-2">
+                {['日','一','二','三','四','五','六'].map(d => (
+                  <div key={d} className="text-[11px] font-black text-gray-400 dark:text-gray-600 uppercase py-1">{d}</div>
+                ))}
+              </div>
+              <div className="grid grid-cols-7 gap-1.5 mb-6">
+                {Array.from({ length: startDay }).map((_, i) => <div key={`empty-${i}`} />)}
+                {Array.from({ length: daysInMonth }).map((_, i) => {
+                  const day = i + 1;
+                  const isSelected = selectedDate.getDate() === day && selectedDate.getMonth() === viewDate.getMonth() && selectedDate.getFullYear() === viewDate.getFullYear();
+                  const isToday = new Date().getDate() === day && new Date().getMonth() === viewDate.getMonth() && new Date().getFullYear() === viewDate.getFullYear();
+                  return (
+                    <button
+                      key={day}
+                      type="button"
+                      onClick={() => handleDaySelect(day)}
+                      className={`aspect-square flex items-center justify-center text-sm font-bold rounded-2xl transition-all ${
+                        isSelected ? 'bg-brand-blue text-white shadow-xl scale-110' : 
+                        isToday ? 'text-brand-blue bg-brand-blue/5 border border-brand-blue/20' : 'hover:bg-brand-blue/10 dark:hover:bg-brand-blue/20 text-gray-700 dark:text-gray-300'
+                      }`}
+                    >
+                      {day}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="pt-4 border-t dark:border-dark-border">
+                <label className="block text-[10px] font-black uppercase tracking-widest text-gray-400 mb-2 ml-1">時間設定</label>
+                <input 
+                  type="time" 
+                  value={selectedTime} 
+                  onChange={handleTimeChange}
+                  className="w-full px-4 py-3 bg-gray-50 dark:bg-dark-bg border-2 border-gray-100 dark:border-dark-border rounded-xl font-bold text-sm outline-none focus:border-brand-blue transition-all"
+                />
+              </div>
+            </>
+          ) : pickerMode === 'month' ? (
+            <div className="space-y-6">
+              <div className="flex items-center justify-between mb-4">
+                <h3 className="font-black text-gray-900 dark:text-gray-100">選擇月份 ({viewDate.getFullYear()})</h3>
+                <button onClick={() => setPickerMode('calendar')} className="text-xs font-black text-brand-blue uppercase tracking-widest">返回日曆</button>
+              </div>
+              <div className="grid grid-cols-3 gap-3">
+                {Array.from({ length: 12 }).map((_, i) => (
+                  <button
+                    key={i}
+                    onClick={() => handleMonthSelect(i)}
+                    className={`py-3 rounded-xl text-sm font-bold transition-all ${viewDate.getMonth() === i ? 'bg-brand-blue text-white' : 'hover:bg-brand-blue/10 dark:text-gray-300'}`}
+                  >
+                    {i + 1}月
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-6">
+              <div className="flex items-center justify-between mb-4">
+                <h3 className="font-black text-gray-900 dark:text-gray-100">選擇年份</h3>
+                <button onClick={() => setPickerMode('calendar')} className="text-xs font-black text-brand-blue uppercase tracking-widest">返回日曆</button>
+              </div>
+              <div className="grid grid-cols-3 gap-3 max-h-64 overflow-y-auto custom-scrollbar p-1">
+                {Array.from({ length: 21 }).map((_, i) => {
+                  const year = new Date().getFullYear() - 10 + i;
+                  return (
+                    <button
+                      key={year}
+                      onClick={() => handleYearSelect(year)}
+                      className={`py-3 rounded-xl text-sm font-bold transition-all ${viewDate.getFullYear() === year ? 'bg-brand-blue text-white' : 'hover:bg-brand-blue/10 dark:text-gray-300'}`}
+                    >
+                      {year}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </div>,
         document.body
       )}
@@ -327,6 +385,7 @@ export const CustomDatePicker: React.FC<{
   const now = value ? parseDate(value) : new Date();
   const [viewDate, setViewDate] = useState(new Date(now.getFullYear(), now.getMonth(), 1));
   const [selectedDate, setSelectedDate] = useState(now);
+  const [pickerMode, setPickerMode] = useState<'calendar' | 'month' | 'year'>('calendar');
 
   // Sync with prop changes
   useEffect(() => {
@@ -346,6 +405,16 @@ export const CustomDatePicker: React.FC<{
     setIsOpen(false);
   };
 
+  const handleMonthSelect = (month: number) => {
+    setViewDate(new Date(viewDate.getFullYear(), month, 1));
+    setPickerMode('calendar');
+  };
+
+  const handleYearSelect = (year: number) => {
+    setViewDate(new Date(year, viewDate.getMonth(), 1));
+    setPickerMode('month');
+  };
+
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
       const target = event.target as Node;
@@ -354,6 +423,7 @@ export const CustomDatePicker: React.FC<{
       
       if (isOutsideTrigger && isOutsidePortal) {
         setIsOpen(false);
+        setPickerMode('calendar');
       }
     };
     document.addEventListener('mousedown', handleClickOutside);
@@ -423,43 +493,89 @@ export const CustomDatePicker: React.FC<{
           }}
           className="mt-3 bg-white/95 dark:bg-dark-card/95 backdrop-blur-2xl border border-white/20 dark:border-dark-border rounded-[2.5rem] shadow-2xl p-7 w-80 animate-in fade-in slide-in-from-top-2"
         >
-          <div className="flex items-center justify-between mb-6">
-            <button onClick={() => setViewDate(new Date(viewDate.getFullYear(), viewDate.getMonth() - 1, 1))} className="p-2.5 hover:bg-gray-100 dark:hover:bg-dark-bg rounded-xl dark:text-gray-300 transition-colors">
-              <ChevronLeft className="w-5 h-5" />
-            </button>
-            <span className="font-black text-base text-gray-900 dark:text-gray-100">{viewDate.getFullYear()}年 {viewDate.getMonth() + 1}月</span>
-            <button onClick={() => setViewDate(new Date(viewDate.getFullYear(), viewDate.getMonth() + 1, 1))} className="p-2.5 hover:bg-gray-100 dark:hover:bg-dark-bg rounded-xl dark:text-gray-300 transition-colors">
-              <ChevronRight className="w-5 h-5" />
-            </button>
-          </div>
-
-          <div className="grid grid-cols-7 gap-1 text-center mb-2">
-            {['日','一','二','三','四','五','六'].map(d => (
-              <div key={d} className="text-[11px] font-black text-gray-400 dark:text-gray-600 uppercase py-1">{d}</div>
-            ))}
-          </div>
-          <div className="grid grid-cols-7 gap-1.5">
-            {Array.from({ length: startDay }).map((_, i) => <div key={`empty-${i}`} />)}
-            {Array.from({ length: daysInMonth }).map((_, i) => {
-              const day = i + 1;
-              const isSelected = selectedDate.getDate() === day && selectedDate.getMonth() === viewDate.getMonth() && selectedDate.getFullYear() === viewDate.getFullYear();
-              const isToday = new Date().getDate() === day && new Date().getMonth() === viewDate.getMonth() && new Date().getFullYear() === viewDate.getFullYear();
-              
-              return (
-                <button
-                  key={day}
-                  type="button"
-                  onClick={() => handleDaySelect(day)}
-                  className={`aspect-square flex items-center justify-center text-sm font-bold rounded-2xl transition-all ${
-                    isSelected ? 'bg-brand-blue text-white shadow-xl scale-110' : 
-                    isToday ? 'text-brand-blue bg-brand-blue/5 border border-brand-blue/20' : 'hover:bg-brand-blue/10 dark:hover:bg-brand-blue/20 text-gray-700 dark:text-gray-300'
-                  }`}
-                >
-                  {day}
+          {pickerMode === 'calendar' ? (
+            <>
+              <div className="flex items-center justify-between mb-6">
+                <button onClick={() => setViewDate(new Date(viewDate.getFullYear(), viewDate.getMonth() - 1, 1))} className="p-2.5 hover:bg-gray-100 dark:hover:bg-dark-bg rounded-xl dark:text-gray-300 transition-colors">
+                  <ChevronLeft className="w-5 h-5" />
                 </button>
-              );
-            })}
-          </div>
+                <div className="flex items-center gap-1 cursor-pointer hover:text-brand-blue transition-colors" onClick={() => setPickerMode('year')}>
+                  <span className="font-black text-base text-gray-900 dark:text-gray-100">{viewDate.getFullYear()}年 {viewDate.getMonth() + 1}月</span>
+                  <ChevronDown className="w-4 h-4" />
+                </div>
+                <button onClick={() => setViewDate(new Date(viewDate.getFullYear(), viewDate.getMonth() + 1, 1))} className="p-2.5 hover:bg-gray-100 dark:hover:bg-dark-bg rounded-xl dark:text-gray-300 transition-colors">
+                  <ChevronRight className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div className="grid grid-cols-7 gap-1 text-center mb-2">
+                {['日','一','二','三','四','五','六'].map(d => (
+                  <div key={d} className="text-[11px] font-black text-gray-400 dark:text-gray-600 uppercase py-1">{d}</div>
+                ))}
+              </div>
+              <div className="grid grid-cols-7 gap-1.5">
+                {Array.from({ length: startDay }).map((_, i) => <div key={`empty-${i}`} />)}
+                {Array.from({ length: daysInMonth }).map((_, i) => {
+                  const day = i + 1;
+                  const isSelected = selectedDate.getDate() === day && selectedDate.getMonth() === viewDate.getMonth() && selectedDate.getFullYear() === viewDate.getFullYear();
+                  const isToday = new Date().getDate() === day && new Date().getMonth() === viewDate.getMonth() && new Date().getFullYear() === viewDate.getFullYear();
+                  
+                  return (
+                    <button
+                      key={day}
+                      type="button"
+                      onClick={() => handleDaySelect(day)}
+                      className={`aspect-square flex items-center justify-center text-sm font-bold rounded-2xl transition-all ${
+                        isSelected ? 'bg-brand-blue text-white shadow-xl scale-110' : 
+                        isToday ? 'text-brand-blue bg-brand-blue/5 border border-brand-blue/20' : 'hover:bg-brand-blue/10 dark:hover:bg-brand-blue/20 text-gray-700 dark:text-gray-300'
+                      }`}
+                    >
+                      {day}
+                    </button>
+                  );
+                })}
+              </div>
+            </>
+          ) : pickerMode === 'month' ? (
+            <div className="space-y-6">
+              <div className="flex items-center justify-between mb-4">
+                <h3 className="font-black text-gray-900 dark:text-gray-100">選擇月份 ({viewDate.getFullYear()})</h3>
+                <button onClick={() => setPickerMode('calendar')} className="text-xs font-black text-brand-blue uppercase tracking-widest">返回日曆</button>
+              </div>
+              <div className="grid grid-cols-3 gap-3">
+                {Array.from({ length: 12 }).map((_, i) => (
+                  <button
+                    key={i}
+                    onClick={() => handleMonthSelect(i)}
+                    className={`py-3 rounded-xl text-sm font-bold transition-all ${viewDate.getMonth() === i ? 'bg-brand-blue text-white' : 'hover:bg-brand-blue/10 dark:text-gray-300'}`}
+                  >
+                    {i + 1}月
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-6">
+              <div className="flex items-center justify-between mb-4">
+                <h3 className="font-black text-gray-900 dark:text-gray-100">選擇年份</h3>
+                <button onClick={() => setPickerMode('calendar')} className="text-xs font-black text-brand-blue uppercase tracking-widest">返回日曆</button>
+              </div>
+              <div className="grid grid-cols-3 gap-3 max-h-64 overflow-y-auto custom-scrollbar p-1">
+                {Array.from({ length: 21 }).map((_, i) => {
+                  const year = new Date().getFullYear() - 10 + i;
+                  return (
+                    <button
+                      key={year}
+                      onClick={() => handleYearSelect(year)}
+                      className={`py-3 rounded-xl text-sm font-bold transition-all ${viewDate.getFullYear() === year ? 'bg-brand-blue text-white' : 'hover:bg-brand-blue/10 dark:text-gray-300'}`}
+                    >
+                      {year}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </div>,
         document.body
       )}

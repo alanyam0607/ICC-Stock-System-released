@@ -185,11 +185,15 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
     const targetComp = competitions.find(c => c.id === selectedCompId);
     let headers: string[] = ["報名單號", "比賽編號", "學生姓名", "分校", "狀態", "參考單號", "提交時間"];
     
+    // Collect all unique labels across all competitions if no specific competition is selected
+    const allCustomLabels: string[] = Array.from(new Set(competitions.flatMap(c => c.customFields.map(f => f.label))));
+
     if (targetComp) {
       const customLabels = targetComp.customFields.map(f => f.label);
-      headers.splice(2, 0, ...customLabels);
+      headers.splice(3, 0, ...customLabels);
     } else {
       headers.splice(1, 0, "比賽項目");
+      headers.splice(4, 0, ...allCustomLabels);
     }
 
     const rows = displayRegs.map(reg => {
@@ -213,9 +217,17 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
           if (f.type === 'tickbox') return val === 'true' ? '是' : '否';
           return val;
         });
-        rowData.splice(2, 0, ...customValues);
+        rowData.splice(3, 0, ...customValues);
       } else {
         rowData.splice(1, 0, comp?.title || "未知比賽");
+        const customValues = allCustomLabels.map(label => {
+          const field = comp?.customFields.find(f => f.label === label);
+          if (!field) return "";
+          const val = reg.fieldData[field.id] || "";
+          if (field.type === 'tickbox') return val === 'true' ? '是' : '否';
+          return val;
+        });
+        rowData.splice(4, 0, ...customValues);
       }
 
       return rowData.map(val => `"${val}"`).join(",");
@@ -319,10 +331,14 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
     });
   };
 
-  // --- Master 專用：編輯報名紀錄 ---
+  // --- 編輯報名紀錄 ---
   const handleEditRegistration = (reg: CompetitionRegistration) => {
     const comp = competitions.find(c => c.id === reg.competitionId);
     if (!comp) return;
+
+    if (!isMaster && reg.status !== 'Pending') {
+      return notify("報名已核准，如需修改請聯絡總校 MASTER", "error");
+    }
 
     const modalFields = [
       { id: 'studentName', label: '學員姓名', type: 'text' as const, placeholder: '輸入姓名', required: true, defaultValue: reg.studentName },
@@ -338,7 +354,7 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
     ];
 
     showModal({
-      title: "編輯報名資料 (MASTER)",
+      title: isMaster ? "編輯報名資料 (MASTER)" : "編輯報名資料",
       message: `正在修改學員「${reg.studentName}」的參賽資訊。注意：修改後將實時同步至雲端。`,
       fields: modalFields,
       confirmLabel: "儲存變更",
@@ -797,11 +813,11 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
                                </div>
                             </td>
                             {isMaster && (<td className="px-10 py-5"><span className="text-[10px] font-black text-brand-blue uppercase">{branches.find(b => b.id === reg.branchId)?.name}</span></td>)}
-                            <td className="px-10 py-5 text-center"><span className={`px-4 py-1.5 rounded-full text-[9px] font-black uppercase tracking-widest ${getStatusStyle(reg.status)}`}>{reg.status === 'Pending' ? '待核准' : reg.status === 'Pending Payment' ? '待付款' : '報名完成'}</span></td>
+                            <td className="px-10 py-5 text-center"><span className={`px-4 py-1.5 rounded-full text-[9px] font-black uppercase tracking-widest whitespace-nowrap ${getStatusStyle(reg.status)}`}>{reg.status === 'Pending' ? '待核准' : reg.status === 'Pending Payment' ? '待付款' : '報名完成'}</span></td>
                             <td className="px-10 py-5 text-center">{reg.referenceId ? (<span className="px-3 py-1 bg-brand-blue/5 border border-brand-blue/20 rounded-xl text-[10px] font-black text-brand-blue font-mono"><Hash className="w-2.5 h-2.5 inline mr-1" />{reg.referenceId}</span>) : <span className="text-[10px] font-black text-gray-300 dark:text-gray-600 italic opacity-50">尚未核准</span>}</td>
                             <td className="px-10 py-5 text-right">
                                <div className="flex items-center justify-end space-x-2">
-                                  {isMaster && (
+                                  {(isMaster || reg.status === 'Pending') && (
                                     <button onClick={() => handleEditRegistration(reg)} className="p-2 text-gray-300 hover:text-brand-blue transition-all" title="編輯報名資料"><Edit3 className="w-4 h-4" /></button>
                                   )}
                                   {isMaster && reg.status === 'Pending' && (

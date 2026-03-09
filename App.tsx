@@ -283,6 +283,7 @@ const App: React.FC = () => {
   
   const competitionsRef = useRef<Competition[]>([]);
   const registrationsRef = useRef<CompetitionRegistration[]>([]);
+  const currentUserRef = useRef<User | null>(null);
 
   useEffect(() => {
     competitionsRef.current = competitions;
@@ -291,6 +292,10 @@ const App: React.FC = () => {
   useEffect(() => {
     registrationsRef.current = registrations;
   }, [registrations]);
+
+  useEffect(() => {
+    currentUserRef.current = currentUser;
+  }, [currentUser]);
 
   const realtimeChannelRef = useRef<any>(null);
   const wakeLockRef = useRef<any>(null);
@@ -604,7 +609,9 @@ const App: React.FC = () => {
           
           if (payload.eventType === 'INSERT') {
             const comp = competitionsRef.current.find(c => c.id === mapped.competitionId);
-            addNotification(`[實時] 收到新報名: ${mapped.studentName} (${comp?.title || '未知項目'})`, "info");
+            if (currentUserRef.current?.role === UserRole.MASTER) {
+              addNotification(`[實時] 收到新報名: ${mapped.studentName} (${comp?.title || '未知項目'})`, "info");
+            }
           } else if (payload.eventType === 'UPDATE') {
             const oldData = payload.old as any;
             if (oldData && oldData.status && oldData.status !== (payload.new as any).status) {
