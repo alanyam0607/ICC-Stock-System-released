@@ -84,7 +84,7 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
     const fieldId = `field-${Math.random().toString(36).substr(2, 5)}`;
     setNewComp(prev => ({
       ...prev,
-      customFields: [...prev.customFields, { id: fieldId, label: '', type: 'text', required: true, options: [], optionsText: '' }]
+      customFields: [...prev.customFields, { id: fieldId, label: '', type: 'text', required: true, options: [], optionsText: '', extraFee: 0 }]
     }));
   };
 
@@ -114,7 +114,8 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
       ...f,
       options: f.type === 'select' 
         ? (f.optionsText || '').split(',').map(s => s.trim()).filter(Boolean)
-        : []
+        : [],
+      extraFee: f.type === 'tickbox' ? (f.extraFee || 0) : 0
     }));
 
     const competitionData: any = {
@@ -240,13 +241,14 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
         type: f.type, 
         placeholder: f.type === 'select' ? '請選擇...' : `請輸入${f.label}`,
         options: f.options?.map(opt => ({ value: opt, label: opt })),
-        required: f.required
+        required: f.required,
+        extraFee: f.extraFee
       }))
     ];
 
     showModal({
       title: `學員報名 - ${comp.title}`,
-      message: `報名費用為 HKD ${comp.fee}。請填寫學員參賽資料：`,
+      message: `基礎報名費用為 HKD ${comp.fee}。${comp.customFields.some(f => f.extraFee && f.extraFee > 0) ? '部分選項可能產生額外費用。' : ''}請填寫學員參賽資料：`,
       fields: modalFields,
       confirmLabel: "提交報名",
       onConfirm: async (vals: any) => {
@@ -553,6 +555,18 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
                                </select>
                             </div>
                           </div>
+                          {field.type === 'tickbox' && (
+                            <div className="animate-in fade-in duration-300">
+                               <label className="text-[9px] font-black uppercase text-gray-400 ml-1">勾選時額外收費 (HKD)</label>
+                               <input 
+                                  type="number" 
+                                  placeholder="0" 
+                                  className="w-full px-4 py-2.5 bg-white dark:bg-dark-card border border-brand-pink/20 rounded-xl text-xs font-bold" 
+                                  value={field.extraFee || 0} 
+                                  onChange={e => updateField(field.id, { extraFee: parseFloat(e.target.value) || 0 })} 
+                                />
+                            </div>
+                          )}
                           {field.type === 'select' && (
                             <div className="animate-in fade-in duration-300">
                                <label className="text-[9px] font-black uppercase text-gray-400 ml-1">選單選項 (請以逗號隔開)</label>
@@ -715,6 +729,16 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
                    <tbody className="divide-y-2 divide-gray-100 dark:divide-dark-border">
                       {displayRegs.map(reg => {
                         const comp = competitions.find(c => c.id === reg.competitionId);
+                        const baseFee = comp?.fee || 0;
+                        const extraFees = Object.entries(reg.fieldData).reduce((acc, [fid, val]) => {
+                          const field = comp?.customFields.find(f => f.id === fid);
+                          if (field?.type === 'tickbox' && val === 'true' && field.extraFee) {
+                            return acc + field.extraFee;
+                          }
+                          return acc;
+                        }, 0);
+                        const totalFee = baseFee + extraFees;
+
                         return (
                           <tr key={reg.id} className="hover:bg-gray-50/30 dark:hover:bg-dark-bg/30 transition-colors group">
                             <td className="px-10 py-5">
@@ -726,6 +750,10 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
                                  )}
                                </div>
                                {!selectedCompId && <p className="text-[9px] font-black text-brand-blue uppercase mt-1">項目: {comp?.title}</p>}
+                               <div className="mt-1 flex items-center gap-2">
+                                 <span className="text-[10px] font-black text-gray-400 uppercase tracking-widest">總費用: HKD {totalFee}</span>
+                                 {extraFees > 0 && <span className="text-[8px] font-black text-brand-pink uppercase tracking-widest">(含額外費用 HKD {extraFees})</span>}
+                               </div>
                             </td>
                             <td className="px-10 py-5">
                                <div className="flex flex-wrap gap-2">
@@ -736,6 +764,9 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
                                        <span className="text-gray-400 uppercase mr-1">{field?.label || '未知欄位'}:</span>
                                        <span className="text-gray-700 dark:text-gray-300">
                                          {field?.type === 'tickbox' ? (val === 'true' ? '是' : '否') : val}
+                                         {field?.type === 'tickbox' && val === 'true' && field.extraFee && field.extraFee > 0 && (
+                                           <span className="ml-1 text-brand-pink"> (+$ {field.extraFee})</span>
+                                         )}
                                        </span>
                                      </div>
                                    );

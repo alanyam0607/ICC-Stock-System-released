@@ -132,6 +132,7 @@ export interface CompetitionField {
   options?: string[]; // 最終儲存的陣列
   optionsText?: string; // 編輯時用的字串，解決逗號輸入問題
   required: boolean;
+  extraFee?: number;
 }
 
 export interface Competition {

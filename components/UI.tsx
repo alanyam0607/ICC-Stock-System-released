@@ -551,6 +551,7 @@ export interface ModalField {
   options?: { value: string; label: string }[];
   defaultValue?: string;
   required?: boolean;
+  extraFee?: number;
 }
 
 export interface ModalConfig { 
@@ -642,11 +643,16 @@ export const CustomModal: React.FC<{ config: ModalConfig }> = ({ config }) => {
                       onChange={(val) => setFieldValues(prev => ({ ...prev, [field.id]: val }))}
                     />
                   ) : field.type === 'tickbox' ? (
-                    <div className="flex items-center space-x-3 p-4 bg-gray-50/50 dark:bg-dark-bg/50 border-2 border-gray-100 dark:border-dark-border rounded-2xl cursor-pointer hover:bg-white dark:hover:bg-dark-card transition-all shadow-sm" onClick={() => setFieldValues(prev => ({ ...prev, [field.id]: prev[field.id] === 'true' ? 'false' : 'true' }))}>
-                      <div className={`w-6 h-6 rounded-lg border-2 flex items-center justify-center transition-all ${fieldValues[field.id] === 'true' ? 'bg-brand-blue border-brand-blue' : 'border-gray-300 dark:border-gray-600'}`}>
-                        {fieldValues[field.id] === 'true' && <CheckCircle className="w-4 h-4 text-white" />}
+                    <div className="flex items-center justify-between p-4 bg-gray-50/50 dark:bg-dark-bg/50 border-2 border-gray-100 dark:border-dark-border rounded-2xl cursor-pointer hover:bg-white dark:hover:bg-dark-card transition-all shadow-sm" onClick={() => setFieldValues(prev => ({ ...prev, [field.id]: prev[field.id] === 'true' ? 'false' : 'true' }))}>
+                      <div className="flex items-center space-x-3">
+                        <div className={`w-6 h-6 rounded-lg border-2 flex items-center justify-center transition-all ${fieldValues[field.id] === 'true' ? 'bg-brand-blue border-brand-blue' : 'border-gray-300 dark:border-gray-600'}`}>
+                          {fieldValues[field.id] === 'true' && <CheckCircle className="w-4 h-4 text-white" />}
+                        </div>
+                        <span className="text-sm font-bold text-gray-700 dark:text-gray-300">{field.label}</span>
                       </div>
-                      <span className="text-sm font-bold text-gray-700 dark:text-gray-300">{field.label}</span>
+                      {field.extraFee && field.extraFee > 0 && (
+                        <span className="text-[10px] font-black text-brand-pink bg-brand-pink/10 px-2 py-1 rounded-lg">+$ {field.extraFee}</span>
+                      )}
                     </div>
                   ) : field.type === 'textarea' ? (
                     <>
