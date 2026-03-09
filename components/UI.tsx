@@ -32,32 +32,44 @@ export const CustomSelect: React.FC<{
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
-  useEffect(() => {
-    if (isOpen && triggerRef.current) {
+  const updateCoords = () => {
+    if (triggerRef.current) {
       const rect = triggerRef.current.getBoundingClientRect();
-      setCoords({
-        top: rect.bottom + 8,
-        left: rect.left,
-        width: rect.width
-      });
-    }
-  }, [isOpen]);
-
-  // Handle scroll to reposition or close
-  useEffect(() => {
-    if (!isOpen) return;
-    const handleScroll = () => {
-      if (triggerRef.current) {
-        const rect = triggerRef.current.getBoundingClientRect();
+      const spaceBelow = window.innerHeight - rect.bottom;
+      const spaceAbove = rect.top;
+      const menuHeight = 256; // max-h-64
+      
+      if (spaceBelow < menuHeight && spaceAbove > spaceBelow) {
+        setCoords({
+          top: rect.top - menuHeight - 8,
+          left: rect.left,
+          width: rect.width
+        });
+      } else {
         setCoords({
           top: rect.bottom + 8,
           left: rect.left,
           width: rect.width
         });
       }
+    }
+  };
+
+  useEffect(() => {
+    if (isOpen) {
+      updateCoords();
+    }
+  }, [isOpen]);
+
+  // Handle scroll to reposition or close
+  useEffect(() => {
+    if (!isOpen) return;
+    window.addEventListener('scroll', updateCoords, true);
+    window.addEventListener('resize', updateCoords);
+    return () => {
+      window.removeEventListener('scroll', updateCoords, true);
+      window.removeEventListener('resize', updateCoords);
     };
-    window.addEventListener('scroll', handleScroll, true);
-    return () => window.removeEventListener('scroll', handleScroll, true);
   }, [isOpen]);
 
   return (
@@ -179,11 +191,41 @@ export const CustomDateTimePicker: React.FC<{
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
-  useEffect(() => {
-    if (isOpen && triggerRef.current) {
+  const updateCoords = () => {
+    if (triggerRef.current) {
       const rect = triggerRef.current.getBoundingClientRect();
-      setCoords({ top: rect.bottom + 8, left: rect.left });
+      const spaceBelow = window.innerHeight - rect.bottom;
+      const spaceAbove = rect.top;
+      const pickerHeight = 450; // estimated height for DateTimePicker
+      
+      if (spaceBelow < pickerHeight && spaceAbove > spaceBelow) {
+        setCoords({
+          top: Math.max(8, rect.top - pickerHeight - 8),
+          left: rect.left
+        });
+      } else {
+        setCoords({
+          top: rect.bottom + 8,
+          left: rect.left
+        });
+      }
     }
+  };
+
+  useEffect(() => {
+    if (isOpen) {
+      updateCoords();
+    }
+  }, [isOpen]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    window.addEventListener('scroll', updateCoords, true);
+    window.addEventListener('resize', updateCoords);
+    return () => {
+      window.removeEventListener('scroll', updateCoords, true);
+      window.removeEventListener('resize', updateCoords);
+    };
   }, [isOpen]);
 
   return (
@@ -318,30 +360,42 @@ export const CustomDatePicker: React.FC<{
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
-  useEffect(() => {
-    if (isOpen && triggerRef.current) {
+  const updateCoords = () => {
+    if (triggerRef.current) {
       const rect = triggerRef.current.getBoundingClientRect();
-      setCoords({
-        top: rect.bottom + 8,
-        left: rect.left
-      });
+      const spaceBelow = window.innerHeight - rect.bottom;
+      const spaceAbove = rect.top;
+      const pickerHeight = 400; // estimated height
+      
+      if (spaceBelow < pickerHeight && spaceAbove > spaceBelow) {
+        setCoords({
+          top: Math.max(8, rect.top - pickerHeight - 8),
+          left: rect.left
+        });
+      } else {
+        setCoords({
+          top: rect.bottom + 8,
+          left: rect.left
+        });
+      }
+    }
+  };
+
+  useEffect(() => {
+    if (isOpen) {
+      updateCoords();
     }
   }, [isOpen]);
 
   // Handle scroll to reposition
   useEffect(() => {
     if (!isOpen) return;
-    const handleScroll = () => {
-      if (triggerRef.current) {
-        const rect = triggerRef.current.getBoundingClientRect();
-        setCoords({
-          top: rect.bottom + 8,
-          left: rect.left
-        });
-      }
+    window.addEventListener('scroll', updateCoords, true);
+    window.addEventListener('resize', updateCoords);
+    return () => {
+      window.removeEventListener('scroll', updateCoords, true);
+      window.removeEventListener('resize', updateCoords);
     };
-    window.addEventListener('scroll', handleScroll, true);
-    return () => window.removeEventListener('scroll', handleScroll, true);
   }, [isOpen]);
 
   return (

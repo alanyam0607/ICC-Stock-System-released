@@ -27,7 +27,8 @@ import {
   List,
   CalendarDays,
   Download,
-  Edit3
+  Edit3,
+  Timer
 } from 'lucide-react';
 import { Branch, User, Competition, CompetitionRegistration, UserRole, CompetitionField, CompetitionFieldType } from '../types';
 import { CustomSelect, CustomDatePicker, CustomDateTimePicker } from '../components/UI';
@@ -54,6 +55,13 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
   const [selectedCompId, setSelectedCompId] = useState<string | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedBranchFilter, setSelectedBranchFilter] = useState('All');
+  const [now, setNow] = useState(new Date());
+
+  // 每秒更新現在時間，用於倒數計時
+  React.useEffect(() => {
+    const timer = setInterval(() => setNow(new Date()), 1000);
+    return () => clearInterval(timer);
+  }, []);
 
   // --- Master 專用：發佈比賽狀態 ---
   const [isCreating, setIsCreating] = useState(false);
@@ -589,10 +597,22 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
 
                 const openDateObj = parseCompDate(comp.openDate);
                 const deadlineObj = parseCompDate(comp.deadline);
-                const now = new Date();
                 
                 const isNotYetOpen = openDateObj > now;
                 const isClosed = deadlineObj < now;
+
+                // 計算倒數計時
+                const getCountdown = () => {
+                  if (!isNotYetOpen) return null;
+                  const diff = openDateObj.getTime() - now.getTime();
+                  const days = Math.floor(diff / (1000 * 60 * 60 * 24));
+                  const hours = Math.floor((diff % (1000 * 60 * 60 * 24)) / (1000 * 60 * 60));
+                  const mins = Math.floor((diff % (1000 * 60 * 60)) / (1000 * 60));
+                  const secs = Math.floor((diff % (1000 * 60)) / 1000);
+                  
+                  if (days > 0) return `${days}天 ${hours}小時 ${mins}分`;
+                  return `${hours.toString().padStart(2, '0')}:${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
+                };
                 
                 return (
                   <div key={comp.id} className="bg-white dark:bg-dark-card rounded-[2.5rem] border-2 dark:border-dark-border shadow-xl p-6 flex flex-col hover-lift relative group overflow-hidden">
@@ -605,9 +625,15 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
                     <h3 className="text-lg font-black text-gray-900 dark:text-gray-100 mb-4 h-14 line-clamp-2 leading-tight pr-6">{comp.title}</h3>
                     <div className="space-y-3 mb-6 flex-1">
                       {isNotYetOpen && (
-                        <div className="flex items-center justify-between p-3 bg-brand-blue/5 rounded-2xl border border-brand-blue/10">
-                          <div className="flex items-center space-x-2 text-brand-blue"><Clock className="w-4 h-4" /><span className="text-[9px] font-black uppercase tracking-widest">開放時間</span></div>
-                          <span className="text-xs font-black text-brand-blue">{comp.openDate}</span>
+                        <div className="space-y-2">
+                          <div className="flex items-center justify-between p-3 bg-brand-blue/5 rounded-2xl border border-brand-blue/10">
+                            <div className="flex items-center space-x-2 text-brand-blue"><Clock className="w-4 h-4" /><span className="text-[9px] font-black uppercase tracking-widest">開放時間</span></div>
+                            <span className="text-xs font-black text-brand-blue">{comp.openDate}</span>
+                          </div>
+                          <div className="flex items-center justify-between p-3 bg-brand-blue/10 rounded-2xl border-2 border-brand-blue/20 animate-pulse">
+                            <div className="flex items-center space-x-2 text-brand-blue"><Timer className="w-4 h-4" /><span className="text-[9px] font-black uppercase tracking-widest">距離開放</span></div>
+                            <span className="text-sm font-black text-brand-blue font-mono">{getCountdown()}</span>
+                          </div>
                         </div>
                       )}
                       <div className="flex items-center justify-between p-3 bg-gray-50 dark:bg-dark-bg rounded-2xl">
