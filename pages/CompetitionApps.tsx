@@ -28,7 +28,8 @@ import {
   CalendarDays,
   Download,
   Edit3,
-  Timer
+  Timer,
+  Radio
 } from 'lucide-react';
 import { Branch, User, Competition, CompetitionRegistration, UserRole, CompetitionField, CompetitionFieldType } from '../types';
 import { CustomSelect, CustomDatePicker, CustomDateTimePicker } from '../components/UI';
@@ -44,12 +45,14 @@ interface CompetitionAppsProps {
   setCompetitions: React.Dispatch<React.SetStateAction<Competition[]>>;
   registrations: CompetitionRegistration[];
   setRegistrations: React.Dispatch<React.SetStateAction<CompetitionRegistration[]>>;
+  isRealtimeActive?: boolean;
 }
 
 const CompetitionApps: React.FC<CompetitionAppsProps> = ({ 
   branch, user, notify, showModal, branches,
   competitions, setCompetitions,
-  registrations, setRegistrations
+  registrations, setRegistrations,
+  isRealtimeActive
 }) => {
   const [activeTab, setActiveTab] = useState<'available' | 'history'>('available');
   const [selectedCompId, setSelectedCompId] = useState<string | null>(null);
@@ -467,7 +470,15 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
              <div className="flex items-center space-x-4">
                 <div className="p-3 bg-brand-blue/10 rounded-2xl text-brand-blue shadow-inner"><Trophy className="w-7 h-7" /></div>
                 <div>
-                  <h2 className="text-lg font-black text-gray-900 dark:text-gray-100 leading-none tracking-tight">比賽大廳</h2>
+                  <div className="flex items-center gap-2">
+                    <h2 className="text-lg font-black text-gray-900 dark:text-gray-100 leading-none tracking-tight">比賽大廳</h2>
+                    {isRealtimeActive && (
+                      <div className="flex items-center space-x-1 px-2 py-0.5 bg-green-500/10 text-green-500 rounded-full text-[8px] font-black uppercase tracking-widest border border-green-500/20 animate-pulse">
+                        <Radio className="w-2.5 h-2.5" />
+                        <span>LIVE</span>
+                      </div>
+                    )}
+                  </div>
                   <p className="text-[10px] text-gray-500 dark:text-gray-400 font-black uppercase tracking-widest mt-1.5">查看當前開放報名的全港賽事</p>
                 </div>
              </div>
@@ -692,7 +703,18 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
           </div>
 
           <div className="bg-white/50 dark:bg-dark-card/50 backdrop-blur-md p-6 rounded-[2.5rem] border-2 dark:border-dark-border shadow-lg flex flex-col md:flex-row md:items-center justify-between gap-6">
-             <div className="flex items-center space-x-3"><ClipboardList className="w-6 h-6 text-brand-teal" /><h2 className="text-lg font-black text-gray-900 dark:text-gray-100">{selectedCompId ? competitions.find(c => c.id === selectedCompId)?.title : '全項目報名清單'}</h2></div>
+             <div className="flex items-center space-x-3">
+               <ClipboardList className="w-6 h-6 text-brand-teal" />
+               <div className="flex items-center gap-2">
+                 <h2 className="text-lg font-black text-gray-900 dark:text-gray-100">{selectedCompId ? competitions.find(c => c.id === selectedCompId)?.title : '全項目報名清單'}</h2>
+                 {isRealtimeActive && (
+                   <div className="flex items-center space-x-1 px-2 py-0.5 bg-brand-teal/10 text-brand-teal rounded-full text-[8px] font-black uppercase tracking-widest border border-brand-teal/20 animate-pulse">
+                     <Radio className="w-2.5 h-2.5" />
+                     <span>LIVE</span>
+                   </div>
+                 )}
+               </div>
+             </div>
              <div className="flex flex-wrap items-center gap-4">
                 {isMaster && (
                   <div className="flex items-center space-x-4">

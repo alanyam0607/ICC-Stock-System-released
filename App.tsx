@@ -281,6 +281,17 @@ const App: React.FC = () => {
   const [notifications, setNotifications] = useState<Notification[]>([]);
   const [modalConfig, setModalConfig] = useState<ModalConfig | null>(null);
   
+  const competitionsRef = useRef<Competition[]>([]);
+  const registrationsRef = useRef<CompetitionRegistration[]>([]);
+
+  useEffect(() => {
+    competitionsRef.current = competitions;
+  }, [competitions]);
+
+  useEffect(() => {
+    registrationsRef.current = registrations;
+  }, [registrations]);
+
   const realtimeChannelRef = useRef<any>(null);
   const wakeLockRef = useRef<any>(null);
 
@@ -590,6 +601,17 @@ const App: React.FC = () => {
       .on('postgres_changes', { event: '*', schema: 'public', table: 'competition_registrations' }, (payload) => {
         if (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') {
           const mapped = mapRegistration(payload.new);
+          
+          if (payload.eventType === 'INSERT') {
+            const comp = competitionsRef.current.find(c => c.id === mapped.competitionId);
+            addNotification(`[實時] 收到新報名: ${mapped.studentName} (${comp?.title || '未知項目'})`, "info");
+          } else if (payload.eventType === 'UPDATE') {
+            const oldData = payload.old as any;
+            if (oldData && oldData.status && oldData.status !== (payload.new as any).status) {
+              addNotification(`[實時] 報名狀態更新: ${mapped.studentName} -> ${mapped.status}`, "success");
+            }
+          }
+
           setRegistrations(prev => {
             const idx = prev.findIndex(r => r.id === mapped.id);
             if (idx !== -1) {
@@ -848,7 +870,7 @@ const App: React.FC = () => {
       case 'sales': return <Sales {...props} />;
       case 'distribution': return <Distribution {...props} applications={[...applications, ...certAccountApps, ...tqukApps, ...partsApps]} />;
       case 'applications': return <Applications {...props} applications={applications} setApplications={setApplications} />;
-      case 'competitions': return <CompetitionApps {...props} />;
+      case 'competitions': return <CompetitionApps {...props} isRealtimeActive={isRealtimeActive} />;
       case 'accountApps': return <AccountApps {...props} applications={certAccountApps} setApplications={setCertAccountApps} />;
       case 'tqukApps': return <TQUKApps {...props} applications={tqukApps} setApplications={setTqukApps} />;
       case 'partsApp': return <PartsApps {...props} applications={partsApps} setApplications={setPartsApps} />;
