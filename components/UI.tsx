@@ -337,8 +337,8 @@ export const CustomDateTimePicker: React.FC<{
                 <button onClick={() => setPickerMode('calendar')} className="text-xs font-black text-brand-blue uppercase tracking-widest">返回日曆</button>
               </div>
               <div className="grid grid-cols-3 gap-3 max-h-64 overflow-y-auto custom-scrollbar p-1">
-                {Array.from({ length: 21 }).map((_, i) => {
-                  const year = new Date().getFullYear() - 10 + i;
+                {Array.from({ length: 121 }).map((_, i) => {
+                  const year = new Date().getFullYear() + 10 - i;
                   return (
                     <button
                       key={year}
@@ -561,8 +561,8 @@ export const CustomDatePicker: React.FC<{
                 <button onClick={() => setPickerMode('calendar')} className="text-xs font-black text-brand-blue uppercase tracking-widest">返回日曆</button>
               </div>
               <div className="grid grid-cols-3 gap-3 max-h-64 overflow-y-auto custom-scrollbar p-1">
-                {Array.from({ length: 21 }).map((_, i) => {
-                  const year = new Date().getFullYear() - 10 + i;
+                {Array.from({ length: 121 }).map((_, i) => {
+                  const year = new Date().getFullYear() + 10 - i;
                   return (
                     <button
                       key={year}
