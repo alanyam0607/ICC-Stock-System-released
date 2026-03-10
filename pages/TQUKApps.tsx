@@ -72,6 +72,7 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
   const [examDates, setExamDates] = useState<string[]>([]);
   const [selectedExamDateFilter, setSelectedExamDateFilter] = useState<string | null>(null);
   const [newExamDate, setNewExamDate] = useState('');
+  const [searchQuery, setSearchQuery] = useState('');
   
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [isImporting, setIsImporting] = useState(false);
@@ -544,7 +545,22 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
     const base = applications.filter(a => {
       if (a.type !== 'TQUK') return false;
       const branchMatch = isMain ? (selectedBranchFilter === 'All' || a.fromBranchId === selectedBranchFilter) : (a.fromBranchId === branch.id);
-      return branchMatch;
+      if (!branchMatch) return false;
+
+      if (searchQuery.trim()) {
+        const query = searchQuery.toLowerCase();
+        const idMatch = a.id.toLowerCase().includes(query);
+        const itemMatch = a.items.some(item => 
+          (item.studentName || '').toLowerCase().includes(query) ||
+          (item.enLastName || '').toLowerCase().includes(query) ||
+          (item.enFirstName || '').toLowerCase().includes(query) ||
+          (item.courseName || '').toLowerCase().includes(query) ||
+          (item.courseNumber || '').toLowerCase().includes(query)
+        );
+        if (!idMatch && !itemMatch) return false;
+      }
+
+      return true;
     });
 
     if (!selectedExamDateFilter) {
@@ -560,7 +576,7 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
         return completionDateObj.getTime() <= selectedExamDateObj.getTime();
       });
     }).sort((a, b) => parseDateString(b.createdAt).getTime() - parseDateString(a.createdAt).getTime());
-  }, [applications, isMain, branch.id, selectedBranchFilter, selectedExamDateFilter]);
+  }, [applications, isMain, branch.id, selectedBranchFilter, selectedExamDateFilter, searchQuery]);
 
   const displayApps = useMemo(() => {
     return filteredApps.filter(app => {
@@ -651,6 +667,16 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
         <div className="flex flex-col md:flex-row md:items-center justify-between mb-8 gap-6">
           <h2 className="text-lg font-black text-gray-900 dark:text-gray-100 flex items-center space-x-3 tracking-tight leading-none"><CheckCircle className="w-6 h-6 text-brand-teal" /><span>課程登記管理中心</span></h2>
           <div className="flex flex-wrap items-center gap-4">
+             <div className="relative min-w-[240px]">
+                <Search className="absolute left-4 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
+                <input 
+                  type="text" 
+                  placeholder="搜尋學員、課程或單號..." 
+                  className="w-full pl-11 pr-4 py-3 bg-gray-100 dark:bg-dark-bg border-2 border-transparent focus:border-brand-blue/30 rounded-2xl text-xs font-bold outline-none transition-all"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                />
+             </div>
              {isMain && <div className="min-w-[200px]"><CustomSelect placeholder="篩選分校" options={[{ value: 'All', label: '所有分校' }, ...branches.map(b => ({ value: b.id, label: b.name }))]} value={selectedBranchFilter} onChange={setSelectedBranchFilter} /></div>}
              <div className="flex items-center bg-gray-100 dark:bg-dark-bg p-1.5 rounded-2xl">
                 <button onClick={() => setActiveHistoryStatus('ongoing')} className={`px-5 py-2 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all ${activeHistoryStatus === 'ongoing' ? 'bg-white dark:bg-dark-card text-brand-blue shadow-md' : 'text-gray-400'}`}>正在處理</button>
