@@ -67,6 +67,7 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
   branch, user, applications, setApplications, notify, showModal, branches 
 }) => {
   const [activeHistoryStatus, setActiveHistoryStatus] = useState<'ongoing' | 'completed' | 'exam_process' | 'examined'>('ongoing');
+  const [completedViewMode, setCompletedViewMode] = useState<'batch' | 'list' | 'course' | 'student' | 'branch'>('batch');
   const [selectedBranchFilter, setSelectedBranchFilter] = useState('All');
   const [examDates, setExamDates] = useState<string[]>([]);
   const [selectedExamDateFilter, setSelectedExamDateFilter] = useState<string | null>(null);
@@ -661,13 +662,150 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
           </div>
         </div>
 
+        {activeHistoryStatus === 'completed' && (
+          <div className="mb-8 flex flex-wrap items-center gap-3 p-4 bg-gray-50/50 dark:bg-dark-bg/20 rounded-3xl border-2 border-dashed dark:border-dark-border">
+            <span className="text-[10px] font-black text-gray-400 uppercase tracking-widest mr-2">檢視模式:</span>
+            <button onClick={() => setCompletedViewMode('batch')} className={`px-4 py-2 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all ${completedViewMode === 'batch' ? 'bg-brand-teal text-white shadow-md' : 'bg-white dark:bg-dark-card text-gray-400 border dark:border-dark-border'}`}>批次檢視</button>
+            <button onClick={() => setCompletedViewMode('list')} className={`px-4 py-2 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all ${completedViewMode === 'list' ? 'bg-brand-teal text-white shadow-md' : 'bg-white dark:bg-dark-card text-gray-400 border dark:border-dark-border'}`}>清單檢視</button>
+            <button onClick={() => setCompletedViewMode('course')} className={`px-4 py-2 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all ${completedViewMode === 'course' ? 'bg-brand-teal text-white shadow-md' : 'bg-white dark:bg-dark-card text-gray-400 border dark:border-dark-border'}`}>按課程編號</button>
+            <button onClick={() => setCompletedViewMode('student')} className={`px-4 py-2 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all ${completedViewMode === 'student' ? 'bg-brand-teal text-white shadow-md' : 'bg-white dark:bg-dark-card text-gray-400 border dark:border-dark-border'}`}>按學生名字</button>
+          </div>
+        )}
+
         {/* 智慧日期快速篩選條 */}
         <div className="mb-10 p-5 bg-gray-50/50 dark:bg-dark-bg/20 rounded-3xl border-2 border-dashed dark:border-dark-border">
            <div className="flex items-center gap-3 overflow-x-auto pb-3 custom-scrollbar"><button onClick={() => setSelectedExamDateFilter(null)} className={`px-5 py-2.5 rounded-xl text-[10px] font-black whitespace-nowrap transition-all uppercase tracking-widest border-2 ${!selectedExamDateFilter ? 'bg-gray-900 dark:bg-gray-100 text-white dark:text-gray-900 border-gray-900' : 'bg-white dark:bg-dark-card text-gray-400 border-transparent'}`}>顯示全部</button>{examDates.map(date => (<button key={date} onClick={() => setSelectedExamDateFilter(date)} className={`px-5 py-2.5 rounded-xl text-[10px] font-black whitespace-nowrap transition-all uppercase tracking-widest border-2 flex items-center gap-2 ${selectedExamDateFilter === date ? 'bg-brand-teal text-white shadow-lg shadow-brand-teal/30 border-brand-teal scale-[1.02]' : 'bg-white dark:bg-dark-card text-gray-500 border-transparent hover:text-brand-teal'}`}><CalendarCheck className="w-4 h-4" /><span>{date} 考試</span></button>))}</div>
         </div>
 
-        <div className="space-y-6">
-          {displayApps.map(app => (
+        <div className="space-y-12">
+          {(() => {
+            const branchGroups: Record<string, ApplicationRequest[]> = {};
+            displayApps.forEach(app => {
+              if (!branchGroups[app.fromBranchId]) branchGroups[app.fromBranchId] = [];
+              branchGroups[app.fromBranchId].push(app);
+            });
+
+            const sortedBranchIds = Object.keys(branchGroups).sort((a, b) => {
+              const nameA = branches.find(br => br.id === a)?.name || '';
+              const nameB = branches.find(br => br.id === b)?.name || '';
+              return nameA.localeCompare(nameB);
+            });
+
+            if (sortedBranchIds.length === 0) {
+              return <div className="py-24 text-center text-gray-300 italic font-black text-sm uppercase tracking-widest border-2 border-dashed border-gray-100 dark:border-dark-border rounded-[2.8rem]">目前暫無相關紀錄</div>;
+            }
+
+            return sortedBranchIds.map(branchId => {
+              const branchApps = branchGroups[branchId];
+              const branchName = branches.find(b => b.id === branchId)?.name || "未知分校";
+
+              return (
+                <div key={branchId} className="space-y-6">
+                  {isMaster && selectedBranchFilter === 'All' && (
+                    <div className="flex items-center gap-4 mb-6">
+                      <div className="h-px flex-1 bg-brand-teal/20"></div>
+                      <h3 className="px-6 py-2 bg-brand-teal/5 border-2 border-brand-teal/20 rounded-2xl text-xs font-black text-brand-teal uppercase tracking-[0.3em] shadow-sm">
+                        {branchName} ({branchApps.length} 批次)
+                      </h3>
+                      <div className="h-px flex-1 bg-brand-teal/20"></div>
+                    </div>
+                  )}
+
+                  <div className="space-y-6">
+                    {activeHistoryStatus === 'completed' && completedViewMode !== 'batch' ? (
+                      <div className="space-y-8">
+                        {(() => {
+                          const allItems = branchApps.flatMap(app => 
+                            app.items.map(item => ({ ...item, appId: app.id, fromBranchId: app.fromBranchId, createdAt: app.createdAt }))
+                          );
+
+                          if (completedViewMode === 'list') {
+                            return (
+                              <div className="bg-white dark:bg-dark-card rounded-[2.5rem] border-2 dark:border-dark-border shadow-xl overflow-hidden">
+                                <div className="overflow-x-auto">
+                                  <table className="w-full text-left border-collapse">
+                                    <thead className="bg-gray-50 dark:bg-dark-bg/40 text-[10px] font-black text-gray-400 uppercase tracking-widest border-b-2 dark:border-dark-border">
+                                      <tr>
+                                        <th className="px-6 py-4">學生姓名</th>
+                                        <th className="px-6 py-4">英文姓名</th>
+                                        <th className="px-6 py-4">課程名稱</th>
+                                        <th className="px-6 py-4">課程編號</th>
+                                        <th className="px-6 py-4">預計完成</th>
+                                        <th className="px-6 py-4">單號</th>
+                                      </tr>
+                                    </thead>
+                                    <tbody className="divide-y dark:divide-dark-border">
+                                      {allItems.map((item, idx) => (
+                                        <tr key={idx} className="hover:bg-gray-50 dark:hover:bg-dark-bg/20 transition-colors">
+                                          <td className="px-6 py-4 font-black text-gray-900 dark:text-gray-100 text-sm">{item.studentName}</td>
+                                          <td className="px-6 py-4 text-xs font-bold text-gray-500 uppercase">{item.enLastName} {item.enFirstName}</td>
+                                          <td className="px-6 py-4 text-xs font-bold text-gray-700 dark:text-gray-300">{item.courseName}</td>
+                                          <td className="px-6 py-4 text-xs font-black text-brand-blue tabular-nums">{item.courseNumber}</td>
+                                          <td className="px-6 py-4 text-xs font-black text-gray-500 tabular-nums">{item.expectedCompletionDate}</td>
+                                          <td className="px-6 py-4 text-[10px] font-black text-gray-400 tracking-widest">#{item.appId}</td>
+                                        </tr>
+                                      ))}
+                                    </tbody>
+                                  </table>
+                                </div>
+                              </div>
+                            );
+                          }
+
+                          let groups: Record<string, any[]> = {};
+                          if (completedViewMode === 'course') {
+                            allItems.forEach(item => {
+                              const key = item.courseNumber || '未分配編號';
+                              if (!groups[key]) groups[key] = [];
+                              groups[key].push(item);
+                            });
+                          } else if (completedViewMode === 'student') {
+                            allItems.forEach(item => {
+                              const key = (item.studentName === '未知' || !item.studentName) 
+                                ? `${item.enLastName} ${item.enFirstName}`.trim() || '未知學生'
+                                : item.studentName;
+                              if (!groups[key]) groups[key] = [];
+                              groups[key].push(item);
+                            });
+                          }
+
+                          return Object.entries(groups).sort((a, b) => a[0].localeCompare(b[0])).map(([groupName, items]) => (
+                            <div key={groupName} className="space-y-4">
+                              <div className="flex items-center space-x-3 px-4">
+                                <div className="h-px flex-1 bg-gray-100 dark:bg-dark-border"></div>
+                                <h3 className="text-[10px] font-black text-gray-400 uppercase tracking-[0.2em] flex items-center gap-2">
+                                  {completedViewMode === 'course' && <FileBadge className="w-3.5 h-3.5 text-brand-blue" />}
+                                  {completedViewMode === 'student' && <UserIcon className="w-3.5 h-3.5 text-brand-pink" />}
+                                  {groupName} ({items.length})
+                                </h3>
+                                <div className="h-px flex-1 bg-gray-100 dark:bg-dark-border"></div>
+                              </div>
+                              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+                                {items.map((item, idx) => (
+                                  <div key={idx} className="bg-white dark:bg-dark-card p-5 rounded-3xl border-2 dark:border-dark-border shadow-sm flex flex-col transition-all hover:shadow-md">
+                                    <div className="flex items-center justify-between mb-2">
+                                      <span className="font-black text-gray-900 dark:text-gray-100 text-base leading-tight">{item.studentName}</span>
+                                      <span className="text-[9px] text-brand-pink font-black uppercase tracking-tighter shrink-0 ml-2">TQUK</span>
+                                    </div>
+                                    <div className="space-y-2 mt-2 pt-2 border-t dark:border-dark-border/50">
+                                      <div className="flex items-center text-[10px] text-gray-500 font-bold"><UserIcon className="w-3.5 h-3.5 mr-2" /><span className="uppercase">{item.enLastName} {item.enFirstName}</span></div>
+                                      <div className="flex items-center text-[10px] text-gray-500 font-bold"><Calendar className="w-3.5 h-3.5 mr-2" /><span>DOB: {item.dob}</span></div>
+                                      <div className="flex items-start text-[10px] text-gray-900 dark:text-gray-100 font-black mt-2"><GraduationCap className="w-4 h-4 mr-2 text-brand-blue shrink-0 mt-0.5" /><span className="leading-snug">{item.courseName}</span></div>
+                                    </div>
+                                    <div className="mt-4 pt-4 border-t-2 border-dashed dark:border-dark-border space-y-2">
+                                      {item.expectedCompletionDate && (<div className="flex items-center justify-between"><span className="text-[9px] font-black text-gray-400 uppercase">預計完成</span><span className="text-[10px] font-black text-gray-900 dark:text-gray-100 tabular-nums">{item.expectedCompletionDate}</span></div>)}
+                                      {item.courseNumber && (<div className="flex items-center justify-between"><span className="text-[9px] font-black text-gray-400 uppercase">編號</span><span className="text-[10px] font-black text-brand-blue tabular-nums text-right ml-2">{item.courseNumber}</span></div>)}
+                                      <div className="flex items-center justify-between"><span className="text-[9px] font-black text-gray-400 uppercase">單號</span><span className="text-[10px] font-black text-gray-400 tracking-widest">#{item.appId}</span></div>
+                                    </div>
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          ));
+                        })()}
+                      </div>
+                    ) : (
+                      branchApps.map(app => (
             <div key={app.id} className="border-2 border-gray-100 dark:border-dark-border rounded-[2.5rem] p-6 hover:bg-gray-50/50 dark:hover:bg-dark-bg/10 hover:border-brand-blue/30 transition-all shadow-sm">
               <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-6 pb-6 border-b-2 dark:border-dark-border">
                 <div className="flex flex-wrap items-center gap-3">
@@ -794,11 +932,16 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
                     </div>
                   );
                 })}
-              </div>
-            </div>
-          ))}
-          {displayApps.length === 0 && <div className="py-24 text-center text-gray-300 italic font-black text-sm uppercase tracking-widest border-2 border-dashed border-gray-100 dark:border-dark-border rounded-[2.8rem]">目前暫無相關紀錄</div>}
-        </div>
+                            </div>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  </div>
+                );
+              });
+            })()}
+          </div>
       </div>
     </div>
   );
