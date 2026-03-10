@@ -444,7 +444,7 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
   };
 
   const handleDeleteLog = (log: AttendanceLog, companionLog?: AttendanceLog) => {
-    if (!isMaster) return;
+    if (!isManagement) return;
     const idsToDelete = [log.id];
     if (companionLog) idsToDelete.push(companionLog.id);
 
@@ -469,14 +469,14 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
   };
 
   const handleEditLog = (log: AttendanceLog) => {
-    if (!isMaster) return;
+    if (!isManagement) return;
     
     const localTime = new Date(log.timestamp);
     const tzOffset = localTime.getTimezoneOffset() * 60000; 
     const formattedDate = new Date(localTime.getTime() - tzOffset).toISOString().slice(0, 16);
 
     showModal({
-      title: "修改考勤紀錄 (MASTER)",
+      title: isMaster ? "修改考勤紀錄 (MASTER)" : "修改考勤紀錄 (ADMIN)",
       message: `正在編輯「${log.username}」的考勤細節。`,
       fields: [
         { id: 'timestamp', label: '簽到/簽退日期時間', type: 'datetime-local', defaultValue: formattedDate },
@@ -1094,9 +1094,9 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
                           {isManagement && (
                             <td className="px-10 py-5 text-right min-w-[150px]">
                               <div className="flex items-center justify-end space-x-2">
-                                {isMaster && <button onClick={() => handleEditLog(session.in)} className="p-2 text-gray-300 hover:text-brand-blue" title="編輯簽到時間/備註"><CalendarClock className="w-4 h-4" /></button>}
-                                {isMaster && session.out && <button onClick={() => handleEditLog(session.out)} className="p-2 text-gray-300 hover:text-brand-pink" title="編輯簽退時間/備註"><CalendarClock className="w-4 h-4" /></button>}
-                                {isMaster && <button onClick={() => handleDeleteLog(session.in, session.out)} className="p-2 text-gray-300 hover:text-red-500" title="刪除整組紀錄"><Trash2 className="w-4 h-4" /></button>}
+                                <button onClick={() => handleEditLog(session.in)} className="p-2 text-gray-300 hover:text-brand-blue" title="編輯簽到時間/備註"><CalendarClock className="w-4 h-4" /></button>
+                                {session.out && <button onClick={() => handleEditLog(session.out)} className="p-2 text-gray-300 hover:text-brand-pink" title="編輯簽退時間/備註"><CalendarClock className="w-4 h-4" /></button>}
+                                <button onClick={() => handleDeleteLog(session.in, session.out)} className="p-2 text-gray-300 hover:text-red-500" title="刪除整組紀錄"><Trash2 className="w-4 h-4" /></button>
                               </div>
                             </td>
                           )}
@@ -1154,9 +1154,9 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
                           {isManagement && (
                             <td className="px-10 py-5 text-right">
                                <div className="flex items-center justify-end space-x-1">
-                                 {isMaster && <button onClick={() => handleEditLog(session.in)} className="p-2 text-gray-300 hover:text-brand-blue" title="編輯簽到"><CalendarClock className="w-4 h-4" /></button>}
-                                 {isMaster && session.out && <button onClick={() => handleEditLog(session.out)} className="p-2 text-gray-300 hover:text-brand-pink" title="編輯簽退"><CalendarClock className="w-4 h-4" /></button>}
-                                 {isMaster && <button onClick={() => handleDeleteLog(session.in, session.out)} className="p-2 text-gray-300 hover:text-red-500" title="刪除整段"><Trash2 className="w-4 h-4" /></button>}
+                                 <button onClick={() => handleEditLog(session.in)} className="p-2 text-gray-300 hover:text-brand-blue" title="編輯簽到"><CalendarClock className="w-4 h-4" /></button>
+                                 {session.out && <button onClick={() => handleEditLog(session.out)} className="p-2 text-gray-300 hover:text-brand-pink" title="編輯簽退"><CalendarClock className="w-4 h-4" /></button>}
+                                 <button onClick={() => handleDeleteLog(session.in, session.out)} className="p-2 text-gray-300 hover:text-red-500" title="刪除整段"><Trash2 className="w-4 h-4" /></button>
                                </div>
                             </td>
                           )}
