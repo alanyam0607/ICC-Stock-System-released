@@ -962,7 +962,7 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
                         </div>
                       )}
 
-                      {(app.status === 'Completed' || app.status === 'Shipped') && (
+                      {(['Completed', 'Shipped', 'Partially Confirmed', 'Pending Payment', 'Confirmed'].includes(app.status)) && (
                         <div className="mt-4 pt-4 border-t-2 border-dashed dark:border-dark-border space-y-2">
                           {item.expectedCompletionDate && (<div className="flex items-center justify-between"><span className="text-[9px] font-black text-gray-400 uppercase">預計完成</span><div className="flex flex-col items-end"><span className={`text-[10px] font-black tabular-nums ${isFilteredMatch ? 'text-brand-teal' : 'text-gray-900 dark:text-gray-100'}`}>{item.expectedCompletionDate}</span></div></div>)}
                           {item.courseNumber && (<div className="flex items-center justify-between"><span className="text-[9px] font-black text-gray-400 uppercase">編號</span><span className="text-[10px] font-black text-brand-blue tabular-nums text-right ml-2">{item.courseNumber}</span></div>)}
