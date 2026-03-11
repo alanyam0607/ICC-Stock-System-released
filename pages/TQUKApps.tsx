@@ -705,33 +705,46 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
 
         <div className="space-y-12">
           {(() => {
-            const branchGroups: Record<string, ApplicationRequest[]> = {};
+            const groups: Record<string, ApplicationRequest[]> = {};
+            const isExamProcess = activeHistoryStatus === 'exam_process';
+            
             displayApps.forEach(app => {
-              if (!branchGroups[app.fromBranchId]) branchGroups[app.fromBranchId] = [];
-              branchGroups[app.fromBranchId].push(app);
+              const key = isExamProcess 
+                ? (app.items[0]?.examDate || '未定日期')
+                : app.fromBranchId;
+              if (!groups[key]) groups[key] = [];
+              groups[key].push(app);
             });
 
-            const sortedBranchIds = Object.keys(branchGroups).sort((a, b) => {
+            const sortedKeys = Object.keys(groups).sort((a, b) => {
+              if (isExamProcess) {
+                if (a === '未定日期') return 1;
+                if (b === '未定日期') return -1;
+                return parseDateString(b).getTime() - parseDateString(a).getTime();
+              }
               const nameA = branches.find(br => br.id === a)?.name || '';
               const nameB = branches.find(br => br.id === b)?.name || '';
               return nameA.localeCompare(nameB);
             });
 
-            if (sortedBranchIds.length === 0) {
+            if (sortedKeys.length === 0) {
               return <div className="py-24 text-center text-gray-300 italic font-black text-sm uppercase tracking-widest border-2 border-dashed border-gray-100 dark:border-dark-border rounded-[2.8rem]">目前暫無相關紀錄</div>;
             }
 
-            return sortedBranchIds.map(branchId => {
-              const branchApps = branchGroups[branchId];
-              const branchName = branches.find(b => b.id === branchId)?.name || "未知分校";
+            return sortedKeys.map(key => {
+              const groupApps = groups[key];
+              const groupLabel = isExamProcess 
+                ? `${key} 考試批次`
+                : (branches.find(b => b.id === key)?.name || "未知分校");
 
               return (
-                <div key={branchId} className="space-y-6">
-                  {isMaster && selectedBranchFilter === 'All' && (
+                <div key={key} className="space-y-6">
+                  {(isMaster || isExamProcess) && (
                     <div className="flex items-center gap-4 mb-6">
                       <div className="h-px flex-1 bg-brand-teal/20"></div>
-                      <h3 className="px-6 py-2 bg-brand-teal/5 border-2 border-brand-teal/20 rounded-2xl text-xs font-black text-brand-teal uppercase tracking-[0.3em] shadow-sm">
-                        {branchName} ({branchApps.length} 批次)
+                      <h3 className="px-6 py-2 bg-brand-teal/5 border-2 border-brand-teal/20 rounded-2xl text-xs font-black text-brand-teal uppercase tracking-[0.3em] shadow-sm flex items-center gap-2">
+                        {isExamProcess ? <CalendarCheck className="w-4 h-4" /> : null}
+                        {groupLabel} ({groupApps.length} 批次)
                       </h3>
                       <div className="h-px flex-1 bg-brand-teal/20"></div>
                     </div>
@@ -741,7 +754,7 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
                     {activeHistoryStatus === 'completed' && completedViewMode !== 'batch' ? (
                       <div className="space-y-8">
                         {(() => {
-                          const allItems = branchApps.flatMap(app => 
+                          const allItems = groupApps.flatMap(app => 
                             app.items.map(item => ({ ...item, appId: app.id, fromBranchId: app.fromBranchId, createdAt: app.createdAt }))
                           );
 
@@ -831,7 +844,7 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
                         })()}
                       </div>
                     ) : (
-                      branchApps.map(app => (
+                      groupApps.map(app => (
             <div key={app.id} className="border-2 border-gray-100 dark:border-dark-border rounded-[2.5rem] p-6 hover:bg-gray-50/50 dark:hover:bg-dark-bg/10 hover:border-brand-blue/30 transition-all shadow-sm">
               <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-6 pb-6 border-b-2 dark:border-dark-border">
                 <div className="flex flex-wrap items-center gap-3">
