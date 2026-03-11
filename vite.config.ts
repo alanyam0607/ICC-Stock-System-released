@@ -18,7 +18,7 @@ export default defineConfig(({ mode }) => {
         react()
       ],
       define: {
-        // API keys are now handled by the backend server
+        'process.env.GEMINI_API_KEY': JSON.stringify(env.GEMINI_API_KEY),
       },
       resolve: {
         alias: {
