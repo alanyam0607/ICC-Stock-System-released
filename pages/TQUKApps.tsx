@@ -391,7 +391,7 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
 
   const handleMarkAsExamined = (appId: string) => {
     const app = applications.find(a => a.id === appId);
-    if (!app || !isMain) return;
+    if (!app || (!isMain && !isMaster)) return;
 
     showModal({
       title: "記錄考試完成",
@@ -872,6 +872,12 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
                     >
                       <CalendarCheck className="w-4 h-4" />
                       <span>報名考試 ({selectedStudents[app.id]?.length || 0})</span>
+                    </button>
+                  )}
+                  {isMaster && app.status === 'Completed' && (
+                    <button onClick={() => handleMarkAsExamined(app.id)} className="px-6 py-2 bg-brand-pink text-white rounded-xl text-xs font-black shadow-lg hover:brightness-110 transition-all active:scale-95 flex items-center gap-2">
+                      <ClipboardCheck className="w-4 h-4" />
+                      <span>直接標記為已考試</span>
                     </button>
                   )}
                   {isMain && app.status === 'Partially Confirmed' && (
