@@ -26,7 +26,8 @@ import {
   PenTool,
   CalendarDays,
   RotateCcw,
-  XCircle
+  XCircle,
+  GraduationCap
 } from 'lucide-react';
 import { DistributionRecord, Branch, User as UserType, InventoryItem, ApplicationRequest, UserRole, StockMovement, Stock } from '../types';
 import { supabase, handleSupabaseError } from '../supabase';
@@ -366,9 +367,19 @@ const Distribution: React.FC<DistributionProps> = ({
   const getItemInfo = (record: DistributionRecord) => {
     const item = items.find(i => i.id === record.itemId);
     const isExam = record.orderId.startsWith('EXAM');
+    const isTquk = record.orderId.startsWith('TQUK');
+    const isCert = record.orderId.startsWith('CERT');
 
     if (isExam) {
       return { label: '考試報名', icon: PenTool, border: 'border-brand-teal/60 shadow-brand-teal/5', text: 'text-brand-teal', badge: 'bg-brand-teal text-white', btn: 'bg-brand-teal', category: 'Exam' };
+    }
+
+    if (isTquk) {
+      return { label: 'TQUK 證書', icon: GraduationCap, border: 'border-brand-blue/60 shadow-brand-blue/5', text: 'text-brand-blue', badge: 'bg-brand-blue text-white', btn: 'bg-brand-blue', category: 'TQUK' };
+    }
+
+    if (isCert || (item && item.category === 'Certificate')) {
+      return { label: '證書', icon: Award, border: 'border-brand-pink/60 shadow-brand-pink/5', text: 'text-brand-pink', badge: 'bg-brand-pink text-white', btn: 'bg-brand-pink', category: 'Certificate' };
     }
     
     if (!item) return { label: '未知', icon: Box, border: 'border-gray-200', text: 'text-gray-400', badge: 'bg-gray-100', btn: 'bg-gray-800', category: 'General' };
