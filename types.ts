@@ -68,6 +68,7 @@ export interface ApplicationItem {
   expectedCompletionDate?: string;
   courseNumber?: string;
   examDate?: string;
+  examTime?: string;
 }
 
 export interface ApplicationRequest {

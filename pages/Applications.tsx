@@ -610,123 +610,177 @@ const Applications: React.FC<ApplicationsProps> = ({
     for (const branchId of branchIds) {
       const branchApps = selectedApps.filter(a => a.fromBranchId === branchId);
       const branchName = branches.find(b => b.id === branchId)?.name || branchId;
+      const refIds = Array.from(new Set(branchApps.map(a => a.referenceId).filter(Boolean))).join(', ') || branchApps.map(a => a.id).join(', ');
       
-      // Create a temporary container for rendering
-      const container = document.createElement('div');
-      container.style.width = '800px';
-      container.style.padding = '40px';
-      container.style.background = 'white';
-      container.style.position = 'absolute';
-      container.style.left = '-9999px';
-      container.style.top = '0';
-      // Use a set of common Chinese fonts
-      container.style.fontFamily = '"PingFang TC", "Heiti TC", "Microsoft JhengHei", sans-serif';
+      const aggregatedItemsList: { name: string, qty: number }[] = [];
+      const aggregatedItemsMap: Record<string, { name: string, qty: number }> = {};
       
-      const aggregatedItems: Record<string, { name: string, qty: number }> = {};
       branchApps.forEach(app => {
         app.items.forEach(item => {
           const cQty = confirmQty[app.id]?.[item.itemId] ?? item.confirmedQty;
           if (cQty <= 0) return;
           
           const itemName = item.isNonStock ? item.customName : (items.find(i => i.id === item.itemId)?.name || item.itemId);
-          if (aggregatedItems[item.itemId]) {
-            aggregatedItems[item.itemId].qty += cQty;
+          if (aggregatedItemsMap[item.itemId]) {
+            aggregatedItemsMap[item.itemId].qty += cQty;
           } else {
-            aggregatedItems[item.itemId] = { name: itemName || 'Unknown', qty: cQty };
+            aggregatedItemsMap[item.itemId] = { name: itemName || 'Unknown', qty: cQty };
           }
         });
       });
-
-      const itemsHtml = Object.values(aggregatedItems).map((item, index) => `
-        <tr style="border-bottom: 1px solid #e2e8f0; color: #1e293b;">
-          <td style="padding: 12px; text-align: center; border: 1px solid #e2e8f0;">${index + 1}</td>
-          <td style="padding: 12px; border: 1px solid #e2e8f0;">${item.name}</td>
-          <td style="padding: 12px; text-align: center; font-weight: bold; border: 1px solid #e2e8f0;">${item.qty}</td>
-          <td style="padding: 12px; border: 1px solid #e2e8f0;"></td>
-        </tr>
-      `).join('');
-
-      container.innerHTML = `
-        <div style="padding: 20px; border: 1px solid #e2e8f0; border-radius: 8px; color: #1e293b;">
-          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 30px; border-bottom: 2px solid #01abd5; padding-bottom: 20px;">
-            <div>
-              <h1 style="color: #01abd5; margin: 0; font-size: 32px; font-weight: 900;">ICanCode</h1>
-              <p style="margin: 5px 0 0 0; color: #64748b; font-size: 12px; font-weight: bold; letter-spacing: 1px;">EDUCATION PORTAL</p>
-            </div>
-            <div style="text-align: right;">
-              <h2 style="margin: 0; font-size: 24px; font-weight: 900; color: #1e293b;">PACKLIST / 發貨單</h2>
-              <p style="margin: 5px 0 0 0; color: #94a3b8; font-size: 14px; font-weight: bold;">${new Date().toLocaleDateString('zh-HK')}</p>
-            </div>
-          </div>
-
-          <div style="display: flex; justify-content: space-between; margin-bottom: 40px; background: #f8fafc; padding: 20px; border-radius: 16px; border: 1px solid #e2e8f0;">
-            <div>
-              <p style="margin: 0 0 5px 0; color: #64748b; font-size: 10px; font-weight: 900; text-transform: uppercase; letter-spacing: 1px;">收貨分校 / Recipient Branch</p>
-              <p style="margin: 0; font-size: 18px; font-weight: 900; color: #0f172a;">${branchName}</p>
-            </div>
-            <div style="text-align: right;">
-              <p style="margin: 0 0 5px 0; color: #64748b; font-size: 10px; font-weight: 900; text-transform: uppercase; letter-spacing: 1px;">單號 / Reference</p>
-              <p style="margin: 0; font-size: 14px; font-weight: bold; color: #0f172a;">#PL-${new Date().getTime().toString().slice(-6)}</p>
-            </div>
-          </div>
-
-          <table style="width: 100%; border-collapse: collapse; margin-bottom: 60px; border: 1px solid #e2e8f0;">
-            <thead>
-              <tr style="background: #01abd5; color: white;">
-                <th style="padding: 12px; text-align: center; border: 1px solid #01abd5;">#</th>
-                <th style="padding: 12px; text-align: left; border: 1px solid #01abd5;">項目名稱 / Item Name</th>
-                <th style="padding: 12px; text-align: center; border: 1px solid #01abd5;">數量 / Qty</th>
-                <th style="padding: 12px; text-align: left; border: 1px solid #01abd5;">備註 / Remarks</th>
-              </tr>
-            </thead>
-            <tbody>
-              ${itemsHtml}
-            </tbody>
-          </table>
-
-          <div style="display: flex; justify-content: space-between; margin-top: 100px;">
-            <div style="width: 250px;">
-              <div style="border-bottom: 1px solid #1e293b; height: 60px;"></div>
-              <p style="margin: 10px 0 0 0; color: #64748b; font-size: 12px; font-weight: 900; text-align: center;">總校簽署 / HQ Signature</p>
-            </div>
-            <div style="width: 250px;">
-              <div style="border-bottom: 1px solid #1e293b; height: 60px;"></div>
-              <p style="margin: 10px 0 0 0; color: #64748b; font-size: 12px; font-weight: 900; text-align: center;">分校簽收 / Branch Signature</p>
-            </div>
-          </div>
-
-          <div style="margin-top: 80px; text-align: center; border-top: 1px solid #f1f5f9; padding-top: 20px;">
-            <p style="margin: 0; color: #94a3b8; font-size: 10px; font-weight: bold;">© 2026 ICanCode Limited. All rights reserved.</p>
-          </div>
-        </div>
-      `;
-
-      document.body.appendChild(container);
       
-      try {
-        const canvas = await html2canvas(container, {
-          scale: 2,
-          useCORS: true,
-          logging: false,
-          backgroundColor: '#ffffff'
-        });
+      Object.values(aggregatedItemsMap).forEach(item => aggregatedItemsList.push(item));
+
+      const itemsPerPage = 8;
+      const totalPages = Math.ceil(aggregatedItemsList.length / itemsPerPage) || 1;
+      const pdf = new jsPDF('p', 'mm', 'a4');
+
+      for (let pageNum = 0; pageNum < totalPages; pageNum++) {
+        if (pageNum > 0) pdf.addPage();
         
-        const imgData = canvas.toDataURL('image/png');
-        const pdf = new jsPDF('p', 'mm', 'a4');
-        const pdfWidth = pdf.internal.pageSize.getWidth();
+        const startIdx = pageNum * itemsPerPage;
+        const pageItems = aggregatedItemsList.slice(startIdx, startIdx + itemsPerPage);
         
-        const imgProps = pdf.getImageProperties(imgData);
-        const imgWidth = pdfWidth - 20; // 10mm margin on each side
-        const imgHeight = (imgProps.height * imgWidth) / imgProps.width;
+        const container = document.createElement('div');
+        container.style.width = '850px';
+        container.style.height = '1200px'; // Fixed height to match A4 aspect ratio better
+        container.style.padding = '50px';
+        container.style.background = 'white';
+        container.style.position = 'absolute';
+        container.style.left = '-9999px';
+        container.style.top = '0';
+        container.style.display = 'flex';
+        container.style.flexDirection = 'column';
+        container.style.fontFamily = '"PingFang TC", "Heiti TC", "Microsoft JhengHei", sans-serif';
+
+        const itemsHtml = pageItems.map((item, index) => `
+          <tr style="border-bottom: 1px solid #e2e8f0; color: #1e293b;">
+            <td style="padding: 14px 12px; text-align: center; border: 1px solid #e2e8f0;">${startIdx + index + 1}</td>
+            <td style="padding: 14px 12px; border: 1px solid #e2e8f0; font-size: 15px;">${item.name}</td>
+            <td style="padding: 14px 12px; text-align: center; font-weight: bold; border: 1px solid #e2e8f0; font-size: 16px;">${item.qty}</td>
+            <td style="padding: 14px 12px; text-align: center; border: 1px solid #e2e8f0;">
+              <div style="width: 20px; height: 20px; border: 2px solid #cbd5e1; margin: 0 auto;"></div>
+            </td>
+            <td style="padding: 14px 12px; border: 1px solid #e2e8f0;"></td>
+          </tr>
+        `).join('');
+
+        const isLastPage = pageNum === totalPages - 1;
+
+        container.innerHTML = `
+          <div style="flex: 1; display: flex; flex-direction: column; border: 1px solid #e2e8f0; border-radius: 12px; padding: 30px; position: relative;">
+            <!-- Header -->
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 30px; border-bottom: 3px solid #01abd5; padding-bottom: 20px;">
+              <div>
+                <h1 style="color: #01abd5; margin: 0; font-size: 36px; font-weight: 900;">ICanCode</h1>
+                <p style="margin: 5px 0 0 0; color: #64748b; font-size: 14px; font-weight: bold; letter-spacing: 2px;">EDUCATION PORTAL</p>
+              </div>
+              <div style="text-align: right;">
+                <h2 style="margin: 0; font-size: 26px; font-weight: 900; color: #1e293b;">PACKLIST / 發貨單</h2>
+                <p style="margin: 5px 0 0 0; color: #94a3b8; font-size: 16px; font-weight: bold;">${new Date().toLocaleDateString('zh-HK')}</p>
+                <p style="margin: 2px 0 0 0; color: #94a3b8; font-size: 13px;">Page ${pageNum + 1} of ${totalPages}</p>
+              </div>
+            </div>
+
+            <!-- Info Box -->
+            <div style="display: flex; justify-content: space-between; margin-bottom: 30px; background: #f8fafc; padding: 25px; border-radius: 16px; border: 1px solid #e2e8f0;">
+              <div style="max-width: 65%;">
+                <p style="margin: 0 0 8px 0; color: #64748b; font-size: 11px; font-weight: 900; text-transform: uppercase; letter-spacing: 1px;">收貨分校 / Recipient Branch</p>
+                <p style="margin: 0; font-size: 20px; font-weight: 900; color: #0f172a;">${branchName}</p>
+                <p style="margin: 20px 0 8px 0; color: #64748b; font-size: 11px; font-weight: 900; text-transform: uppercase; letter-spacing: 1px;">參考單號 / Ref IDs</p>
+                <p style="margin: 0; font-size: 13px; color: #475569; line-height: 1.5; word-break: break-all;">${refIds}</p>
+              </div>
+              <div style="text-align: right;">
+                <p style="margin: 0 0 8px 0; color: #64748b; font-size: 11px; font-weight: 900; text-transform: uppercase; letter-spacing: 1px;">單號 / Reference</p>
+                <p style="margin: 0; font-size: 16px; font-weight: bold; color: #0f172a;">#PL-${new Date().getTime().toString().slice(-6)}</p>
+              </div>
+            </div>
+
+            <!-- Table -->
+            <div style="flex: 1;">
+              <table style="width: 100%; border-collapse: collapse; border: 1px solid #e2e8f0;">
+                <thead>
+                  <tr style="background: #01abd5; color: white;">
+                    <th style="padding: 14px; text-align: center; border: 1px solid #01abd5; width: 50px;">#</th>
+                    <th style="padding: 14px; text-align: left; border: 1px solid #01abd5;">項目名稱 / Item Name</th>
+                    <th style="padding: 14px; text-align: center; border: 1px solid #01abd5; width: 80px;">數量 / Qty</th>
+                    <th style="padding: 14px; text-align: center; border: 1px solid #01abd5; width: 100px;">已裝箱 / Packed</th>
+                    <th style="padding: 14px; text-align: left; border: 1px solid #01abd5; width: 150px;">備註 / Remarks</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${itemsHtml}
+                </tbody>
+              </table>
+            </div>
+
+            <!-- Footer / Signatures -->
+            <div style="margin-top: auto; padding-top: 40px;">
+              ${isLastPage ? `
+              <div style="display: flex; justify-content: space-between; margin-bottom: 50px;">
+                <div style="width: 280px;">
+                  <div style="border-bottom: 2px solid #1e293b; height: 70px;"></div>
+                  <p style="margin: 12px 0 0 0; color: #1e293b; font-size: 13px; font-weight: 900; text-align: center;">總校簽署 / HQ Signature</p>
+                </div>
+                <div style="width: 280px;">
+                  <div style="border-bottom: 2px solid #1e293b; height: 70px;"></div>
+                  <p style="margin: 12px 0 0 0; color: #1e293b; font-size: 13px; font-weight: 900; text-align: center;">分校簽收 / Branch Signature</p>
+                </div>
+              </div>
+              ` : `
+              <div style="text-align: center; padding: 20px; color: #94a3b8; font-style: italic; font-size: 14px;">
+                (續下頁 / Continued on next page)
+              </div>
+              `}
+
+              <div style="text-align: center; border-top: 2px solid #f1f5f9; padding-top: 20px;">
+                <p style="margin: 0; color: #94a3b8; font-size: 12px; font-weight: bold;">© 2026 ICanCode Limited. All rights reserved.</p>
+              </div>
+            </div>
+          </div>
+        `;
+
+        document.body.appendChild(container);
         
-        pdf.addImage(imgData, 'PNG', 10, 10, imgWidth, imgHeight);
-        pdf.save(`Packlist_${branchName}_${new Date().getTime()}.pdf`);
-      } catch (error) {
-        console.error("PDF Generation Error:", error);
-        notify("PDF 生成失敗", "error");
-      } finally {
-        document.body.removeChild(container);
+        try {
+          const canvas = await html2canvas(container, {
+            scale: 2,
+            useCORS: true,
+            logging: false,
+            backgroundColor: '#ffffff',
+            width: 850,
+            height: 1200
+          });
+          
+          const imgData = canvas.toDataURL('image/png');
+          const pdfWidth = pdf.internal.pageSize.getWidth();
+          const pdfHeight = pdf.internal.pageSize.getHeight();
+          
+          // Calculate dimensions to fit A4 perfectly with margins
+          const margin = 10;
+          const targetWidth = pdfWidth - (margin * 2);
+          const targetHeight = (canvas.height * targetWidth) / canvas.width;
+          
+          // If height still exceeds page, scale down
+          let finalWidth = targetWidth;
+          let finalHeight = targetHeight;
+          if (finalHeight > (pdfHeight - margin * 2)) {
+            finalHeight = pdfHeight - margin * 2;
+            finalWidth = (canvas.width * finalHeight) / canvas.height;
+          }
+
+          const xPos = (pdfWidth - finalWidth) / 2;
+          const yPos = (pdfHeight - finalHeight) / 2;
+          
+          pdf.addImage(imgData, 'PNG', xPos, yPos, finalWidth, finalHeight);
+        } catch (error) {
+          console.error("PDF Page Generation Error:", error);
+        } finally {
+          document.body.removeChild(container);
+        }
       }
+      
+      pdf.save(`Packlist_${branchName}_${new Date().getTime()}.pdf`);
     }
 
     notify("Packlist PDF 已生成", "success");

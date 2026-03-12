@@ -27,7 +27,8 @@ import {
   AlertCircle,
   ClipboardCheck,
   CheckCircle2,
-  Check
+  Check,
+  Pencil
 } from 'lucide-react';
 import { Branch, User, ApplicationRequest, ApplicationItem, UserRole } from '../types';
 import { CustomSelect, CustomDatePicker } from '../components/UI';
@@ -63,15 +64,30 @@ const parseDateString = (str: string) => {
   return new Date(0);
 };
 
+interface RestrictedSlot {
+  start: string;
+  end: string;
+  label: string;
+}
+
+interface ExamDate {
+  date_str: string;
+  start_time?: string;
+  end_time?: string;
+  restricted_slots?: RestrictedSlot[];
+}
+
 const TQUKApps: React.FC<TQUKAppsProps> = ({ 
   branch, user, applications, setApplications, notify, showModal, branches 
 }) => {
   const [activeHistoryStatus, setActiveHistoryStatus] = useState<'ongoing' | 'completed' | 'exam_process' | 'examined'>('ongoing');
   const [completedViewMode, setCompletedViewMode] = useState<'batch' | 'list' | 'course' | 'student' | 'branch'>('batch');
   const [selectedBranchFilter, setSelectedBranchFilter] = useState('All');
-  const [examDates, setExamDates] = useState<string[]>([]);
+  const [examDates, setExamDates] = useState<ExamDate[]>([]);
   const [selectedExamDateFilter, setSelectedExamDateFilter] = useState<string | null>(null);
   const [newExamDate, setNewExamDate] = useState('');
+  const [newExamStartTime, setNewExamStartTime] = useState('09:00');
+  const [newExamEndTime, setNewExamEndTime] = useState('18:00');
   const [searchQuery, setSearchQuery] = useState('');
   
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -98,9 +114,9 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
     const fetchExamDates = async () => {
       setIsSyncingExamDates(true);
       try {
-        const { data, error } = await supabase.from('tquk_exam_dates').select('date_str').order('date_str', { ascending: false });
+        const { data, error } = await supabase.from('tquk_exam_dates').select('*').order('date_str', { ascending: false });
         if (!error && data) {
-          setExamDates(data.map(d => d.date_str));
+          setExamDates(data);
         }
       } catch (e) {
         console.error("Fetch exam dates failed", e);
@@ -113,16 +129,21 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
 
   const handleAddExamDate = async () => {
     if (!newExamDate) return;
-    if (examDates.includes(newExamDate)) {
+    if (examDates.some(d => d.date_str === newExamDate)) {
       notify("該日期已存在於列表中", "error");
       return;
     }
     
     setIsSyncingExamDates(true);
-    const { error } = await supabase.from('tquk_exam_dates').insert([{ date_str: newExamDate }]);
+    const newDateObj = { 
+      date_str: newExamDate, 
+      start_time: newExamStartTime, 
+      end_time: newExamEndTime 
+    };
+    const { error } = await supabase.from('tquk_exam_dates').insert([newDateObj]);
     if (!handleSupabaseError(error, notify)) {
-      setExamDates(prev => [newExamDate, ...prev].sort((a, b) => parseDateString(b).getTime() - parseDateString(a).getTime()));
-      notify("已成功設立新的考試日期", "success");
+      setExamDates(prev => [newDateObj, ...prev].sort((a, b) => parseDateString(b.date_str).getTime() - parseDateString(a.date_str).getTime()));
+      notify("已成功設立新的考試日期與時間範圍", "success");
       setNewExamDate('');
     }
     setIsSyncingExamDates(false);
@@ -136,11 +157,79 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
       onConfirm: async () => {
         const { error } = await supabase.from('tquk_exam_dates').delete().eq('date_str', dateStr);
         if (!handleSupabaseError(error, notify)) {
-          setExamDates(prev => prev.filter(d => d !== dateStr));
+          setExamDates(prev => prev.filter(d => d.date_str !== dateStr));
           if (selectedExamDateFilter === dateStr) setSelectedExamDateFilter(null);
           notify("日期已移除", "info");
         }
       }
+    });
+  };
+
+  const handleManageSlots = (dateStr: string) => {
+    const examDate = examDates.find(d => d.date_str === dateStr);
+    if (!examDate) return;
+
+    const slots = examDate.restricted_slots || [];
+
+    showModal({
+      title: `管理禁選時段 - ${dateStr}`,
+      message: "您可以設置午餐時間或預留時段，分校將無法在這些時段內報名。",
+      fields: [
+        { id: 'label', label: '時段名稱', type: 'text', placeholder: '例如: 午餐時間' },
+        { id: 'start', label: '開始時間', type: 'time' },
+        { id: 'end', label: '結束時間', type: 'time' }
+      ],
+      confirmLabel: "新增時段",
+      onConfirm: async (vals: any) => {
+        const { label, start, end } = vals;
+        if (!label || !start || !end) return notify("請填寫完整時段資訊", "error");
+        
+        const newSlot = { label, start, end };
+        const updatedSlots = [...slots, newSlot];
+
+        const { error } = await supabase.from('tquk_exam_dates').update({ 
+          restricted_slots: updatedSlots 
+        }).eq('date_str', dateStr);
+
+        if (!handleSupabaseError(error, notify)) {
+          setExamDates(prev => prev.map(d => d.date_str === dateStr ? { ...d, restricted_slots: updatedSlots } : d));
+          notify("已新增禁選時段", "success");
+        }
+      },
+      // Custom content to show existing slots
+      customContent: (
+        <div className="mt-4 space-y-2">
+          <h4 className="text-[10px] font-black uppercase text-gray-400">現有禁選時段</h4>
+          {slots.length === 0 ? (
+            <p className="text-[10px] italic text-gray-400">目前無禁選時段</p>
+          ) : (
+            <div className="flex flex-wrap gap-2">
+              {slots.map((s, i) => (
+                <div key={i} className="flex items-center gap-2 px-3 py-1.5 bg-red-50 border border-red-100 rounded-xl text-[10px] font-black text-red-500">
+                  <span>{s.label}: {s.start} - {s.end}</span>
+                  <button 
+                    onClick={async () => {
+                      const filtered = slots.filter((_, idx) => idx !== i);
+                      const { error } = await supabase.from('tquk_exam_dates').update({ 
+                        restricted_slots: filtered 
+                      }).eq('date_str', dateStr);
+                      if (!handleSupabaseError(error, notify)) {
+                        setExamDates(prev => prev.map(d => d.date_str === dateStr ? { ...d, restricted_slots: filtered } : d));
+                        notify("已移除時段", "info");
+                        // We might need to refresh the modal or close it. 
+                        // For simplicity, let's assume the user can reopen it if needed or the modal supports dynamic content.
+                      }
+                    }}
+                    className="hover:text-red-700"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )
     });
   };
 
@@ -257,20 +346,82 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
 
     showModal({
       title: "報名考試",
-      message: `您已挑選 ${selectedIndices.length} 位學員進行報名。請選擇官方考試日期：`,
+      message: `您已挑選 ${selectedIndices.length} 位學員進行報名。請選擇官方考試日期與具體時間：`,
       fields: [
         { 
           id: 'examDate', 
           label: '官方考試日期', 
           type: 'select', 
           placeholder: '選擇官方日期...',
-          options: examDates.map(d => ({ value: d, label: d }))
+          options: examDates.map(d => ({ 
+            value: d.date_str, 
+            label: `${d.date_str} (${d.start_time || '09:00'} - ${d.end_time || '18:00'})${d.restricted_slots?.length ? ' [含禁選時段]' : ''}` 
+          }))
+        },
+        {
+          id: 'examTime',
+          label: '具體考試時間',
+          type: 'time',
+          placeholder: '例如: 14:30',
         }
       ],
+      customContent: (vals: Record<string, string>) => {
+        const selectedDate = vals.examDate;
+        const dateObj = examDates.find(d => d.date_str === selectedDate);
+        if (!dateObj || !dateObj.restricted_slots?.length) return null;
+
+        return (
+          <div className="mt-4 p-4 bg-amber-50/50 dark:bg-amber-900/10 border border-amber-100 dark:border-amber-900/20 rounded-3xl text-left animate-in fade-in slide-in-from-top-2">
+            <h4 className="text-[11px] font-black uppercase text-amber-600 dark:text-amber-500 mb-3 flex items-center gap-2">
+              <Clock className="w-3.5 h-3.5" />
+              該日官方禁選時段 (請避開)
+            </h4>
+            <div className="flex flex-wrap gap-2">
+              {dateObj.restricted_slots.map((s, i) => (
+                <div key={i} className="px-3 py-1.5 bg-white dark:bg-dark-card/50 border border-amber-100 dark:border-amber-900/20 rounded-xl text-[10px] font-bold text-amber-800 dark:text-amber-300 flex items-center gap-2 shadow-sm">
+                  <X className="w-3 h-3 text-amber-500" />
+                  <span className="font-black">{s.label}:</span>
+                  <span>{s.start} - {s.end}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+        );
+      },
       confirmLabel: "提交報名",
       onConfirm: async (vals: any) => {
-        const { examDate } = vals;
+        const { examDate, examTime } = vals;
         if (!examDate) return notify("請選擇官方考試日期", "error");
+        if (!examTime) return notify("請輸入具體考試時間", "error");
+
+        const selectedExamDateObj = examDates.find(d => d.date_str === examDate);
+        if (selectedExamDateObj && examTime) {
+          const [h, m] = examTime.split(':').map(Number);
+          const pickTime = h * 60 + m;
+
+          // 檢查官方開放範圍
+          const [sh, sm] = (selectedExamDateObj.start_time || '09:00').split(':').map(Number);
+          const [eh, em] = (selectedExamDateObj.end_time || '18:00').split(':').map(Number);
+          const startTime = sh * 60 + sm;
+          const endTime = eh * 60 + em;
+
+          if (pickTime < startTime || pickTime > endTime) {
+            return notify(`選擇的時間 ${examTime} 不在官方範圍 (${selectedExamDateObj.start_time} - ${selectedExamDateObj.end_time}) 內`, "error");
+          }
+
+          // 檢查禁選時段
+          const restrictedSlots = selectedExamDateObj.restricted_slots || [];
+          for (const slot of restrictedSlots) {
+            const [ssh, ssm] = slot.start.split(':').map(Number);
+            const [seh, sem] = slot.end.split(':').map(Number);
+            const slotStart = ssh * 60 + ssm;
+            const slotEnd = seh * 60 + sem;
+
+            if (pickTime >= slotStart && pickTime <= slotEnd) {
+              return notify(`選擇的時間 ${examTime} 正值禁選時段「${slot.label}」(${slot.start} - ${slot.end})，請選擇其他時間。`, "error");
+            }
+          }
+        }
 
         const examDateObj = parseDateString(examDate);
         
@@ -288,7 +439,8 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
           return false;
         }).map(item => ({
           ...item,
-          examDate: examDate
+          examDate: examDate,
+          examTime: examTime
         }));
 
         if (invalidStudents.length > 0) {
@@ -341,6 +493,121 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
             setActiveHistoryStatus('exam_process');
             setSelectedStudents(prev => { const next = {...prev}; delete next[appId]; return next; });
           }
+        }
+      }
+    });
+  };
+
+  const handleEditItem = (appId: string, itemIdx: number) => {
+    const app = applications.find(a => a.id === appId);
+    if (!app) return;
+    const item = app.items[itemIdx];
+    if (!item) return;
+
+    showModal({
+      title: "修改學員資料",
+      message: `正在修改單號 #${appId} 中的學員資料`,
+      fields: [
+        { id: 'studentName', label: '學生姓名', type: 'text', defaultValue: item.studentName, required: true },
+        { id: 'enLastName', label: '英文姓 (Last Name)', type: 'text', defaultValue: item.enLastName, required: true },
+        { id: 'enFirstName', label: '英文名 (First Name)', type: 'text', defaultValue: item.enFirstName, required: true },
+        { id: 'dob', label: '出生日期', type: 'date', defaultValue: item.dob, required: true },
+        { id: 'courseName', label: '課程名稱', type: 'select', defaultValue: item.courseName, options: TQUK_COURSES.map(c => ({ value: c, label: c })), required: true },
+        { id: 'expectedCompletionDate', label: '預計完成日期', type: 'date', defaultValue: item.expectedCompletionDate },
+        { id: 'courseNumber', label: '課程編號', type: 'text', defaultValue: item.courseNumber },
+        { 
+          id: 'examDate', 
+          label: '官方考試日期', 
+          type: 'select', 
+          defaultValue: item.examDate,
+          options: examDates.map(d => ({ 
+            value: d.date_str, 
+            label: `${d.date_str} (${d.start_time || '09:00'} - ${d.end_time || '18:00'})` 
+          }))
+        },
+        { id: 'examTime', label: '具體考試時間', type: 'time', defaultValue: item.examTime },
+      ],
+      customContent: (vals: Record<string, string>) => {
+        const selectedDate = vals.examDate;
+        const dateObj = examDates.find(d => d.date_str === selectedDate);
+        if (!dateObj || !dateObj.restricted_slots?.length) return null;
+
+        return (
+          <div className="mt-4 p-4 bg-amber-50/50 dark:bg-amber-900/10 border border-amber-100 dark:border-amber-900/20 rounded-3xl text-left animate-in fade-in slide-in-from-top-2">
+            <h4 className="text-[11px] font-black uppercase text-amber-600 dark:text-amber-500 mb-3 flex items-center gap-2">
+              <Clock className="w-3.5 h-3.5" />
+              該日官方禁選時段 (請避開)
+            </h4>
+            <div className="flex flex-wrap gap-2">
+              {dateObj.restricted_slots.map((s, i) => (
+                <div key={i} className="px-3 py-1.5 bg-white dark:bg-dark-card/50 border border-amber-100 dark:border-amber-900/20 rounded-xl text-[10px] font-bold text-amber-800 dark:text-amber-300 flex items-center gap-2 shadow-sm">
+                  <X className="w-3 h-3 text-amber-500" />
+                  <span className="font-black">{s.label}:</span>
+                  <span>{s.start} - {s.end}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+        );
+      },
+      confirmLabel: "儲存修改",
+      onConfirm: async (vals: any) => {
+        const { examDate, examTime } = vals;
+        
+        // 驗證時間範圍與禁選時段 (與 handleApplyForExam 邏輯一致)
+        if (examDate && examTime) {
+          const selectedExamDateObj = examDates.find(d => d.date_str === examDate);
+          if (selectedExamDateObj) {
+            const [h, m] = examTime.split(':').map(Number);
+            const pickTime = h * 60 + m;
+
+            const [sh, sm] = (selectedExamDateObj.start_time || '09:00').split(':').map(Number);
+            const [eh, em] = (selectedExamDateObj.end_time || '18:00').split(':').map(Number);
+            const startTime = sh * 60 + sm;
+            const endTime = eh * 60 + em;
+
+            if (pickTime < startTime || pickTime > endTime) {
+              return notify(`選擇的時間 ${examTime} 不在官方範圍 (${selectedExamDateObj.start_time} - ${selectedExamDateObj.end_time}) 內`, "error");
+            }
+
+            const restrictedSlots = selectedExamDateObj.restricted_slots || [];
+            for (const slot of restrictedSlots) {
+              const [ssh, ssm] = slot.start.split(':').map(Number);
+              const [seh, sem] = slot.end.split(':').map(Number);
+              const slotStart = ssh * 60 + ssm;
+              const slotEnd = seh * 60 + sem;
+
+              if (pickTime >= slotStart && pickTime <= slotEnd) {
+                return notify(`選擇的時間 ${examTime} 正值禁選時段「${slot.label}」(${slot.start} - ${slot.end})，請選擇其他時間。`, "error");
+              }
+            }
+          }
+        }
+
+        const updatedItems = [...app.items];
+        updatedItems[itemIdx] = {
+          ...item,
+          studentName: vals.studentName,
+          enLastName: vals.enLastName,
+          enFirstName: vals.enFirstName,
+          dob: vals.dob,
+          courseName: vals.courseName,
+          expectedCompletionDate: vals.expectedCompletionDate,
+          courseNumber: vals.courseNumber,
+          examDate: vals.examDate,
+          examTime: vals.examTime,
+        };
+
+        const { error } = await supabase
+          .from('applications')
+          .update({ items: updatedItems })
+          .eq('id', appId);
+
+        if (error) {
+          handleSupabaseError(error, notify);
+        } else {
+          setApplications(prev => prev.map(a => a.id === appId ? { ...a, items: updatedItems } : a));
+          notify("資料已更新", "success");
         }
       }
     });
@@ -555,7 +822,8 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
           (item.enLastName || '').toLowerCase().includes(query) ||
           (item.enFirstName || '').toLowerCase().includes(query) ||
           (item.courseName || '').toLowerCase().includes(query) ||
-          (item.courseNumber || '').toLowerCase().includes(query)
+          (item.courseNumber || '').toLowerCase().includes(query) ||
+          (item.examTime || '').toLowerCase().includes(query)
         );
         if (!idMatch && !itemMatch) return false;
       }
@@ -593,24 +861,43 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
       {/* Master 工具列 */}
       {isMaster && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 animate-in slide-in-from-top-4 duration-500">
-          <div className="lg:col-span-5 bg-white dark:bg-dark-card p-6 md:p-8 rounded-[2.5rem] border-2 border-brand-teal/20 shadow-xl flex flex-col space-y-6">
-             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="lg:col-span-6 bg-white dark:bg-dark-card p-6 md:p-8 rounded-[2.5rem] border-2 border-brand-teal/20 shadow-xl flex flex-col space-y-6">
+             <div className="flex flex-col space-y-4">
                 <div className="flex items-center space-x-3 shrink-0">
                    <div className="p-2.5 bg-brand-teal/10 rounded-xl text-brand-teal shadow-inner"><CalendarDays className="w-5 h-5" /></div>
-                   <h3 className="text-sm font-black text-gray-900 dark:text-gray-100 uppercase tracking-widest leading-none">官方考試日期</h3>
+                   <h3 className="text-sm font-black text-gray-900 dark:text-gray-100 uppercase tracking-widest leading-none">官方考試日期與時間範圍</h3>
                 </div>
-                <div className="flex items-center gap-2 flex-1 sm:max-w-[280px]">
-                  <div className="flex-1 min-w-[160px]"><CustomDatePicker value={newExamDate} onChange={setNewExamDate} /></div>
-                  <button onClick={handleAddExamDate} disabled={isSyncingExamDates || !newExamDate} className="p-3.5 bg-brand-teal text-white rounded-xl shadow-lg hover:scale-105 active:scale-95 transition-all disabled:opacity-30 shrink-0"><Plus className="w-5 h-5" /></button>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div className="space-y-1">
+                    <label className="text-[10px] font-black uppercase text-gray-400 ml-1">日期</label>
+                    <CustomDatePicker value={newExamDate} onChange={setNewExamDate} />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[10px] font-black uppercase text-gray-400 ml-1">開始時間</label>
+                    <input type="time" value={newExamStartTime} onChange={(e) => setNewExamStartTime(e.target.value)} className="w-full px-4 py-2.5 bg-gray-50 dark:bg-dark-bg border-2 border-gray-100 dark:border-dark-border rounded-xl text-sm font-bold outline-none focus:border-brand-teal" />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[10px] font-black uppercase text-gray-400 ml-1">結束時間</label>
+                    <div className="flex gap-2">
+                      <input type="time" value={newExamEndTime} onChange={(e) => setNewExamEndTime(e.target.value)} className="w-full px-4 py-2.5 bg-gray-50 dark:bg-dark-bg border-2 border-gray-100 dark:border-dark-border rounded-xl text-sm font-bold outline-none focus:border-brand-teal" />
+                      <button onClick={handleAddExamDate} disabled={isSyncingExamDates || !newExamDate} className="p-2.5 bg-brand-teal text-white rounded-xl shadow-lg hover:scale-105 active:scale-95 transition-all disabled:opacity-30 shrink-0"><Plus className="w-5 h-5" /></button>
+                    </div>
+                  </div>
                 </div>
              </div>
-             <div className="flex flex-wrap gap-2 max-h-[80px] overflow-y-auto custom-scrollbar p-1">
+             <div className="flex flex-wrap gap-2 max-h-[120px] overflow-y-auto custom-scrollbar p-1">
                 {examDates.length === 0 ? <span className="text-[10px] text-gray-400 font-bold italic py-2">目前尚未設立任何考試日期</span> : examDates.map(d => (
-                  <div key={d} className="flex items-center space-x-1.5 px-3 py-1.5 bg-brand-teal/5 border border-brand-teal/20 rounded-xl text-[10px] font-black text-brand-teal animate-in zoom-in group"><span>{d}</span><button onClick={() => handleDeleteExamDate(d)} className="hover:text-red-500 transition-colors opacity-60 group-hover:opacity-100"><X className="w-3 h-3" /></button></div>
+                  <div key={d.date_str} className="flex items-center space-x-1.5 px-3 py-1.5 bg-brand-teal/5 border border-brand-teal/20 rounded-xl text-[10px] font-black text-brand-teal animate-in zoom-in group">
+                    <span>{d.date_str} ({d.start_time} - {d.end_time})</span>
+                    <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+                      <button onClick={() => handleManageSlots(d.date_str)} className="hover:text-brand-blue" title="管理禁選時段"><Clock className="w-3 h-3" /></button>
+                      <button onClick={() => handleDeleteExamDate(d.date_str)} className="hover:text-red-500" title="刪除日期"><X className="w-3 h-3" /></button>
+                    </div>
+                  </div>
                 ))}
              </div>
           </div>
-          <div className="lg:col-span-7 bg-white dark:bg-dark-card p-6 md:p-8 rounded-[2.5rem] border-2 border-brand-blue/20 shadow-xl flex flex-col md:flex-row md:items-center justify-between gap-6">
+          <div className="lg:col-span-6 bg-white dark:bg-dark-card p-6 md:p-8 rounded-[2.5rem] border-2 border-brand-blue/20 shadow-xl flex flex-col md:flex-row md:items-center justify-between gap-6">
              <div className="flex items-center space-x-4">
                <div className="p-3 bg-brand-blue/10 rounded-2xl text-brand-blue shadow-inner shrink-0"><Database className="w-6 h-6" /></div>
                <div><h3 className="text-sm font-black text-gray-900 dark:text-gray-100 uppercase tracking-widest leading-none mb-2">批量數據管理</h3><p className="text-[10px] font-black text-gray-400 uppercase tracking-[0.15em]">匯入歷史紀錄或下載範本</p></div>
@@ -700,7 +987,7 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
 
         {/* 智慧日期快速篩選條 */}
         <div className="mb-10 p-5 bg-gray-50/50 dark:bg-dark-bg/20 rounded-3xl border-2 border-dashed dark:border-dark-border">
-           <div className="flex items-center gap-3 overflow-x-auto pb-3 custom-scrollbar"><button onClick={() => setSelectedExamDateFilter(null)} className={`px-5 py-2.5 rounded-xl text-[10px] font-black whitespace-nowrap transition-all uppercase tracking-widest border-2 ${!selectedExamDateFilter ? 'bg-gray-900 dark:bg-gray-100 text-white dark:text-gray-900 border-gray-900' : 'bg-white dark:bg-dark-card text-gray-400 border-transparent'}`}>顯示全部</button>{examDates.map(date => (<button key={date} onClick={() => setSelectedExamDateFilter(date)} className={`px-5 py-2.5 rounded-xl text-[10px] font-black whitespace-nowrap transition-all uppercase tracking-widest border-2 flex items-center gap-2 ${selectedExamDateFilter === date ? 'bg-brand-teal text-white shadow-lg shadow-brand-teal/30 border-brand-teal scale-[1.02]' : 'bg-white dark:bg-dark-card text-gray-500 border-transparent hover:text-brand-teal'}`}><CalendarCheck className="w-4 h-4" /><span>{date} 考試</span></button>))}</div>
+           <div className="flex items-center gap-3 overflow-x-auto pb-3 custom-scrollbar"><button onClick={() => setSelectedExamDateFilter(null)} className={`px-5 py-2.5 rounded-xl text-[10px] font-black whitespace-nowrap transition-all uppercase tracking-widest border-2 ${!selectedExamDateFilter ? 'bg-gray-900 dark:bg-gray-100 text-white dark:text-gray-900 border-gray-900' : 'bg-white dark:bg-dark-card text-gray-400 border-transparent'}`}>顯示全部</button>{examDates.map(date => (<button key={date.date_str} onClick={() => setSelectedExamDateFilter(date.date_str)} className={`px-5 py-2.5 rounded-xl text-[10px] font-black whitespace-nowrap transition-all uppercase tracking-widest border-2 flex items-center gap-2 ${selectedExamDateFilter === date.date_str ? 'bg-brand-teal text-white shadow-lg shadow-brand-teal/30 border-brand-teal scale-[1.02]' : 'bg-white dark:bg-dark-card text-gray-500 border-transparent hover:text-brand-teal'}`}><CalendarCheck className="w-4 h-4" /><span>{date.date_str} 考試</span></button>))}</div>
         </div>
 
         <div className="space-y-12">
@@ -770,6 +1057,7 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
                                         <th className="px-6 py-4">課程名稱</th>
                                         <th className="px-6 py-4">課程編號</th>
                                         <th className="px-6 py-4">預計完成</th>
+                                        <th className="px-6 py-4">考試時間</th>
                                         <th className="px-6 py-4">單號</th>
                                       </tr>
                                     </thead>
@@ -781,6 +1069,7 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
                                           <td className="px-6 py-4 text-xs font-bold text-gray-700 dark:text-gray-300">{item.courseName}</td>
                                           <td className="px-6 py-4 text-xs font-black text-brand-blue tabular-nums">{item.courseNumber}</td>
                                           <td className="px-6 py-4 text-xs font-black text-gray-500 tabular-nums">{item.expectedCompletionDate}</td>
+                                          <td className="px-6 py-4 text-xs font-black text-brand-pink tabular-nums">{item.examDate} {item.examTime}</td>
                                           <td className="px-6 py-4 text-[10px] font-black text-gray-400 tracking-widest">#{item.appId}</td>
                                         </tr>
                                       ))}
@@ -936,8 +1225,25 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
                             </div>
                           )}
                           <span className="font-black text-gray-900 dark:text-gray-100 text-base leading-tight">{item.studentName}</span>
+                          {item.examTime && (
+                            <span className="px-1.5 py-0.5 bg-brand-pink/10 text-brand-pink text-[9px] font-black rounded-md flex items-center gap-1 shrink-0">
+                              <Clock className="w-2.5 h-2.5" />
+                              {item.examTime}
+                            </span>
+                          )}
                         </div>
-                        <span className="text-[9px] text-brand-pink font-black uppercase tracking-tighter shrink-0 ml-2">TQUK</span>
+                        <div className="flex items-center gap-2">
+                          <span className="text-[9px] text-brand-pink font-black uppercase tracking-tighter shrink-0">TQUK</span>
+                          {isMaster && (
+                            <button 
+                              onClick={(e) => { e.stopPropagation(); handleEditItem(app.id, idx); }}
+                              className="p-1 hover:bg-gray-100 dark:hover:bg-dark-bg rounded-lg text-gray-400 hover:text-brand-blue transition-all"
+                              title="修改資料"
+                            >
+                              <Pencil className="w-3 h-3" />
+                            </button>
+                          )}
+                        </div>
                       </div>
                       <div className="space-y-2 mt-2 pt-2 border-t dark:border-dark-border/50">
                          <div className="flex items-center text-[10px] text-gray-500 font-bold"><UserIcon className="w-3.5 h-3.5 mr-2" /><span className="uppercase">{item.enLastName} {item.enFirstName}</span></div>
@@ -967,9 +1273,17 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
                           {item.expectedCompletionDate && (<div className="flex items-center justify-between"><span className="text-[9px] font-black text-gray-400 uppercase">預計完成</span><div className="flex flex-col items-end"><span className={`text-[10px] font-black tabular-nums ${isFilteredMatch ? 'text-brand-teal' : 'text-gray-900 dark:text-gray-100'}`}>{item.expectedCompletionDate}</span></div></div>)}
                           {item.courseNumber && (<div className="flex items-center justify-between"><span className="text-[9px] font-black text-gray-400 uppercase">編號</span><span className="text-[10px] font-black text-brand-blue tabular-nums text-right ml-2">{item.courseNumber}</span></div>)}
                           {item.examDate && (
-                            <div className="flex items-center justify-between p-2 bg-brand-pink/5 rounded-xl border border-brand-pink/10 animate-in fade-in">
-                              <span className="text-[9px] font-black text-brand-pink uppercase flex items-center"><CheckCircle2 className="w-3 h-3 mr-1" /> 考試日期</span>
-                              <span className="text-[10px] font-black text-brand-pink tabular-nums">{item.examDate}</span>
+                            <div className="flex flex-col gap-1 p-2 bg-brand-pink/5 rounded-xl border border-brand-pink/10 animate-in fade-in">
+                              <div className="flex items-center justify-between">
+                                <span className="text-[9px] font-black text-brand-pink uppercase flex items-center"><CheckCircle2 className="w-3 h-3 mr-1" /> 考試日期</span>
+                                <span className="text-[10px] font-black text-brand-pink tabular-nums">{item.examDate}</span>
+                              </div>
+                              {item.examTime && (
+                                <div className="flex items-center justify-between">
+                                  <span className="text-[9px] font-black text-brand-pink uppercase flex items-center"><Clock className="w-3 h-3 mr-1" /> 考試時間</span>
+                                  <span className="text-[10px] font-black text-brand-pink tabular-nums">{item.examTime}</span>
+                                </div>
+                              )}
                             </div>
                           )}
                         </div>

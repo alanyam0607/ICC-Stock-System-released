@@ -662,7 +662,7 @@ export const NotificationToast: React.FC<{ notification: Notification; onClose: 
 export interface ModalField {
   id: string;
   label: string;
-  type: 'text' | 'password' | 'number' | 'select' | 'date' | 'textarea' | 'tickbox';
+  type: 'text' | 'password' | 'number' | 'select' | 'date' | 'time' | 'textarea' | 'tickbox';
   placeholder?: string;
   options?: { value: string; label: string }[];
   defaultValue?: string;
@@ -675,6 +675,7 @@ export interface ModalConfig {
   message: string; 
   inputType?: 'number' | 'text' | 'password'; 
   fields?: ModalField[];
+  customContent?: React.ReactNode | ((values: Record<string, string>) => React.ReactNode);
   confirmLabel?: string; 
   onConfirm: (val?: any) => Promise<boolean | void> | void; 
   onCancel: () => void;
@@ -813,6 +814,14 @@ export const CustomModal: React.FC<{ config: ModalConfig }> = ({ config }) => {
             </div>
           )}
         </div>
+
+        {config.customContent && (
+          <div className="shrink-0 mb-6">
+            {typeof config.customContent === 'function' 
+              ? config.customContent(fieldValues) 
+              : config.customContent}
+          </div>
+        )}
         
         <div className="shrink-0 flex space-x-4">
           {!config.hideCancel && !isSubmitting && (
