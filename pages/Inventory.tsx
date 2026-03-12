@@ -129,10 +129,11 @@ interface InventoryProps {
   branches: Branch[];
   applications: ApplicationRequest[]; 
   movements: StockMovement[];
+  loadData?: (isManual?: boolean) => Promise<void>;
 }
 
 const Inventory: React.FC<InventoryProps> = ({ 
-  stocks, setStocks, branch, user, items, notify, showModal, recordMovements, branches, applications, movements
+  stocks, setStocks, branch, user, items, notify, showModal, recordMovements, branches, applications, movements, loadData
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedCategories, setSelectedCategories] = useState<string[]>([]);
@@ -669,6 +670,10 @@ const Inventory: React.FC<InventoryProps> = ({
                 <span>{showAllBranches ? '切換單校視圖' : '全港庫存對照'}</span>
               </button>
             )}
+            <button onClick={() => loadData?.(true)} className="px-4 py-3 bg-brand-teal text-white rounded-2xl font-black text-[10px] md:text-xs flex items-center justify-center space-x-2 shadow-lg hover:bg-brand-blue transition-all active:scale-95">
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>強制刷新庫存</span>
+            </button>
             <button onClick={handleExportCSV} className="px-4 py-3 bg-gray-900 dark:bg-gray-100 dark:text-gray-900 text-white rounded-2xl font-black text-[10px] md:text-xs flex items-center justify-center space-x-2 shadow-lg hover:bg-brand-teal hover:text-white transition-all active:scale-95"><Download className="w-3.5 h-3.5" /><span>匯出報告</span></button>
             {canModify && !showAllBranches && (
               <>

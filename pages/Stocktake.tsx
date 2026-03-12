@@ -49,6 +49,7 @@ interface StocktakeProps {
   items: InventoryItem[];
   showModal: (config: any) => void;
   setDistributionRecords: React.Dispatch<React.SetStateAction<DistributionRecord[]>>;
+  loadData?: (isManual?: boolean) => Promise<void>;
 }
 
 const parseDateString = (str: string) => {
@@ -63,7 +64,7 @@ const parseDateString = (str: string) => {
   return new Date(0);
 };
 
-const Stocktake: React.FC<StocktakeProps> = ({ stocks, setStocks, branch, user, notify, items, showModal, setDistributionRecords }) => {
+const Stocktake: React.FC<StocktakeProps> = ({ stocks, setStocks, branch, user, notify, items, showModal, setDistributionRecords, loadData }) => {
   const [activeTab, setActiveTab] = useState<'process' | 'history'>('process');
   const [selectedSessionId, setSelectedSessionId] = useState<string | null>(null);
   const [counts, setCounts] = useState<Record<string, number>>({});
@@ -188,6 +189,9 @@ const Stocktake: React.FC<StocktakeProps> = ({ stocks, setStocks, branch, user, 
 
     setStocks(nextStocks);
     setCounts({});
+    
+    // 強制重新讀取所有庫存以確保同步 (回應用戶要求)
+    if (loadData) await loadData(false);
     
     if (dbErrorStatus) notify("盤點現量已校準，但因資料庫結構不相容，歷史紀錄未能存檔。", "info");
     else {

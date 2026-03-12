@@ -106,25 +106,29 @@ const Sales: React.FC<SalesProps> = ({ stocks, setStocks, branch, user, notify, 
     Object.entries(basketTotals).forEach(([itemId, totalDeduct]) => {
       const normalizedItemId = robustNormalizeId(itemId);
       const idx = localNextStocks.findIndex(s => isIdMatch(s.branchId, branch.id) && isIdMatch(s.itemId, normalizedItemId));
+      
+      const targetBranchId = idx !== -1 ? localNextStocks[idx].branchId : robustNormalizeId(branch.id);
+      const targetItemId = idx !== -1 ? localNextStocks[idx].itemId : normalizedItemId;
+      
       let finalQty = 0;
       if (idx !== -1) {
         localNextStocks[idx].quantity -= totalDeduct;
         finalQty = localNextStocks[idx].quantity;
       } else {
         finalQty = -totalDeduct;
-        localNextStocks.push({ branchId: robustNormalizeId(branch.id), itemId: normalizedItemId, quantity: finalQty, minThreshold: 10, isThresholdEnabled: true });
+        localNextStocks.push({ branchId: targetBranchId, itemId: targetItemId, quantity: finalQty, minThreshold: 10, isThresholdEnabled: true });
       }
       
       stockUpdates.push({
-        branch_id: robustNormalizeId(branch.id),
-        item_id: normalizedItemId,
+        branch_id: targetBranchId,
+        item_id: targetItemId,
         quantity: finalQty
       });
 
       // 紀錄流水帳
       recordMovement({ 
-        branchId: branch.id, 
-        itemId: itemId, 
+        branchId: targetBranchId, 
+        itemId: targetItemId, 
         type: 'Sale', 
         change: -totalDeduct, 
         resultQty: finalQty, 

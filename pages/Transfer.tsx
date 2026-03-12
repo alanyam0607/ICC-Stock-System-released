@@ -25,16 +25,14 @@ const robustNormalizeId = (id: any): string => {
   return String(id).toLowerCase().trim();
 };
 
+// 輔助函數：獲取規範化 ID（去除 item- 或 branch- 前綴）用於聚合比對
+const getCanonicalId = (id: any): string => {
+  return robustNormalizeId(id).replace(/^item-/, '').replace(/^branch-/, '');
+};
+
 // 輔助函數：彈性比對 ID，處理可能的前綴不一致
 const isIdMatch = (id1: any, id2: any): boolean => {
-  const n1 = robustNormalizeId(id1);
-  const n2 = robustNormalizeId(id2);
-  if (n1 === n2) return true;
-  if (!n1 || !n2) return false;
-  
-  const s1 = n1.replace(/^item-/, '').replace(/^branch-/, '');
-  const s2 = n2.replace(/^item-/, '').replace(/^branch-/, '');
-  return s1 === s2 && s1 !== '';
+  return getCanonicalId(id1) === getCanonicalId(id2) && getCanonicalId(id1) !== '';
 };
 
 interface TransferProps {
@@ -111,14 +109,17 @@ const Transfer: React.FC<TransferProps> = ({ stocks, setStocks, branch, notify, 
     const calculateAndUpdate = (bId: string, iId: string, change: number) => {
       const normalizedBId = robustNormalizeId(bId);
       const normalizedIId = robustNormalizeId(iId);
-      const key = `${normalizedBId}_${normalizedIId}`;
       
-      // 先從原始數據尋找現量
       const original = stocks.find(s => isIdMatch(s.branchId, normalizedBId) && isIdMatch(s.itemId, normalizedIId));
-      // 如果本次 batch 已經改過，則以 Map 裡的為準
+      
+      const finalBId = original ? original.branchId : normalizedBId;
+      const finalIId = original ? original.itemId : normalizedIId;
+      
+      const key = `${getCanonicalId(finalBId)}_${getCanonicalId(finalIId)}`;
+      
       const current = changedStocksMap.get(key) || {
-        branchId: normalizedBId,
-        itemId: normalizedIId,
+        branchId: finalBId,
+        itemId: finalIId,
         quantity: original?.quantity || 0,
         minThreshold: original?.minThreshold || 10,
         isThresholdEnabled: original?.isThresholdEnabled ?? true
@@ -127,11 +128,10 @@ const Transfer: React.FC<TransferProps> = ({ stocks, setStocks, branch, notify, 
       current.quantity += change;
       changedStocksMap.set(key, { ...current });
 
-      // 準備 DB 載荷
-      const existingIdx = dbUpsertPayloads.findIndex(p => isIdMatch(p.branch_id, normalizedBId) && isIdMatch(p.item_id, normalizedIId));
+      const existingIdx = dbUpsertPayloads.findIndex(p => isIdMatch(p.branch_id, finalBId) && isIdMatch(p.item_id, finalIId));
       const payload = {
-        branch_id: normalizedBId,
-        item_id: normalizedIId,
+        branch_id: finalBId,
+        item_id: finalIId,
         quantity: current.quantity,
         min_threshold: current.minThreshold,
         is_threshold_enabled: current.isThresholdEnabled
@@ -180,11 +180,14 @@ const Transfer: React.FC<TransferProps> = ({ stocks, setStocks, branch, notify, 
       // 2. 紀錄流水
       await recordMovements(logs);
 
-      // 3. 重要修復：合併更新 React 狀態，而非替換
+      // 3. 重要修復：合併更新 React 狀態，使用規範化 ID 比對
       setStocks(prev => {
         const next = [...prev];
-        changedStocksMap.forEach((updatedStock, key) => {
-          const idx = next.findIndex(s => `${s.branchId}_${s.itemId}` === key);
+        changedStocksMap.forEach((updatedStock) => {
+          const canonKey = `${getCanonicalId(updatedStock.branchId)}_${getCanonicalId(updatedStock.itemId)}`;
+          const idx = next.findIndex(s => 
+            `${getCanonicalId(s.branchId)}_${getCanonicalId(s.itemId)}` === canonKey
+          );
           if (idx > -1) {
             next[idx] = updatedStock;
           } else {

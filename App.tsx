@@ -383,18 +383,19 @@ const App: React.FC = () => {
     else setIsLoading(true);
 
     try {
+      // 1. 先讀取基礎資料
       const results = await Promise.all([
         supabase.from('branches').select('*'),
         supabase.from('users').select('*'),
         supabase.from('inventory_items').select('*'),
-        supabase.from('stocks').select('*'),
         supabase.from('applications').select('*'),
         supabase.from('distribution_records').select('*'),
         supabase.from('stock_movements').select('*').order('date', { ascending: false }),
         supabase.from('competitions').select('*'),
         supabase.from('competition_registrations').select('*'),
         supabase.from('attendance_logs').select('*').order('timestamp', { ascending: false }).limit(500),
-        supabase.from('announcements').select('content').eq('id', 'latest').single()
+        supabase.from('announcements').select('content').eq('id', 'latest').single(),
+        supabase.from('stocks').select('*')
       ]);
 
       for (const res of results) {
@@ -406,21 +407,23 @@ const App: React.FC = () => {
         }
       }
 
-      const [bRes, uRes, iRes, sRes, appsRes, distRes, movRes, compRes, regRes, attRes, annRes] = results;
+      const [bRes, uRes, iRes, appsRes, distRes, movRes, compRes, regRes, attRes, annRes, sRes] = results;
 
       if (bRes.data) setBranches(bRes.data);
       if (uRes.data) setUsers(uRes.data);
       if (annRes.data) setAnnouncement(annRes.data.content);
+      
+      const inventoryItems = iRes.data || [];
       if (iRes.data) {
-        setItems(iRes.data.map(i => ({ 
+        setItems(inventoryItems.map((i: any) => ({ 
           ...i, 
           sortOrder: i.sort_order ?? 999, 
           unitPrice: Number(i.unit_price || 0), 
           series: i.series || '通用',
           pictureUrl: i.picture_url
-        })).sort((a,b) => (a.sortOrder ?? 999) - (b.sortOrder ?? 999)));
+        })).sort((a: any, b: any) => (a.sortOrder ?? 999) - (b.sortOrder ?? 999)));
       }
-      
+
       if (sRes.data) {
         const aggregatedMap = new Map<string, Stock>();
         sRes.data.forEach(s => {
@@ -457,35 +460,61 @@ const App: React.FC = () => {
 
       if (isManual) addNotification("數據已同步至最新狀態", "success");
 
-      // 強制讀取特定項目庫存 (item-1766604962532)
+      // 實施「讀取措施」於所有庫存 (忠實擴展穩定版本的措施)
       try {
-        const { data: specialItemStock } = await supabase
-          .from('stocks')
-          .select('*')
-          .eq('item_id', 'item-1766604962532');
+        const itemIds = inventoryItems.map((i: any) => i.id);
+        if (!itemIds.includes('item-1766604962532')) itemIds.push('item-1766604962532');
+
+        const batchSize = 20;
+        for (let i = 0; i < itemIds.length; i += batchSize) {
+          const chunk = itemIds.slice(i, i + batchSize);
           
-        if (specialItemStock && specialItemStock.length > 0) {
-          setStocks(prev => {
-            const next = [...prev];
-            (specialItemStock as any[]).forEach((s: any) => {
-              const mapped: Stock = {
-                branchId: s.branch_id,
-                itemId: s.item_id,
-                quantity: Number(s.quantity),
-                minThreshold: Number(s.min_threshold ?? 10),
-                isThresholdEnabled: s.is_threshold_enabled ?? true
-              };
-              const idx = next.findIndex(ps => String(ps.branchId).trim() === String(mapped.branchId).trim() && String(ps.itemId).trim() === String(mapped.itemId).trim());
-              if (idx !== -1) next[idx] = mapped;
-              else next.push(mapped);
-            });
-            return next;
+          // 措施核心：擴展查詢條件，同時查詢「有前綴」與「無前綴」的 ID 格式
+          // 確保不論 stocks 表存的是哪種格式都能抓到數據
+          const expandedChunk: string[] = [];
+          chunk.forEach(id => {
+            const rawId = String(id).trim();
+            expandedChunk.push(rawId);
+            if (rawId.startsWith('item-')) {
+              expandedChunk.push(rawId.replace('item-', ''));
+            } else {
+              expandedChunk.push(`item-${rawId}`);
+            }
           });
+
+          const { data: reinforcedData } = await supabase
+            .from('stocks')
+            .select('*')
+            .in('item_id', expandedChunk);
+            
+          if (reinforcedData && reinforcedData.length > 0) {
+            setStocks(prev => {
+              const next = [...prev];
+              (reinforcedData as any[]).forEach((s: any) => {
+                const mapped: Stock = {
+                  branchId: s.branch_id,
+                  itemId: s.item_id,
+                  quantity: Number(s.quantity),
+                  minThreshold: Number(s.min_threshold ?? 10),
+                  isThresholdEnabled: s.is_threshold_enabled ?? true
+                };
+                // 完全沿用穩定版本的匹配與覆蓋邏輯
+                const idx = next.findIndex(ps => 
+                  String(ps.branchId).trim() === String(mapped.branchId).trim() && 
+                  String(ps.itemId).trim() === String(mapped.itemId).trim()
+                );
+                if (idx !== -1) next[idx] = mapped;
+                else next.push(mapped);
+              });
+              return next;
+            });
+          }
         }
       } catch (e) {
-        console.warn("Failed to force read special item stock", e);
+        console.warn("Failed to force read all inventory stocks", e);
       }
     } catch (err) {
+      console.error('Error loading data:', err);
       addNotification("雲端數據連接失敗", "error");
     } finally {
       setIsLoading(false);
