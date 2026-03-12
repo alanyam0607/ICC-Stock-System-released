@@ -27,7 +27,10 @@ import {
   BarChartBig,
   ChevronUp,
   RotateCcw,
-  Save
+  Save,
+  FileDown,
+  Printer,
+  Check
 } from 'lucide-react';
 import { 
   BarChart, 
@@ -39,8 +42,11 @@ import {
   ResponsiveContainer, 
   Cell 
 } from 'recharts';
+import jsPDF from 'jspdf';
+import autoTable from 'jspdf-autotable';
+import html2canvas from 'html2canvas';
 import { Stock, Branch, User, ApplicationRequest, InventoryItem, ApplicationItem, UserRole, StockMovement } from '../types';
-import { BRANCHES } from '../constants';
+import { BRANCHES, APP_LOGO } from '../constants';
 import { CustomSelect } from '../components/UI';
 import { supabase, handleSupabaseError } from '../supabase';
 
@@ -128,6 +134,7 @@ const Applications: React.FC<ApplicationsProps> = ({
   
   const [activeHistoryStatus, setActiveHistoryStatus] = useState<'ongoing' | 'pending_shipment' | 'completed'>('ongoing');
   const [selectedBranchFilter, setSelectedBranchFilter] = useState('All');
+  const [selectedAppIds, setSelectedAppIds] = useState<string[]>([]);
 
   const isMaster = user.role === UserRole.MASTER;
   const isMain = branch.id === 'main';
@@ -577,7 +584,6 @@ const Applications: React.FC<ApplicationsProps> = ({
       }
     });
   };
-
   const getStatusLabel = (status: string) => {
     switch (status) {
       case 'Pending': return '待核准';
@@ -588,6 +594,149 @@ const Applications: React.FC<ApplicationsProps> = ({
       case 'Completed': return '已結案';
       default: return status;
     }
+  };
+
+  const generatePacklistPDF = async () => {
+    if (selectedAppIds.length === 0) return;
+    
+    const selectedApps = applications.filter(a => selectedAppIds.includes(a.id));
+    if (selectedApps.length === 0) return;
+
+    // Group by branch
+    const branchIds = Array.from(new Set(selectedApps.map(a => a.fromBranchId)));
+    
+    notify("正在準備 PDF...", "info");
+
+    for (const branchId of branchIds) {
+      const branchApps = selectedApps.filter(a => a.fromBranchId === branchId);
+      const branchName = branches.find(b => b.id === branchId)?.name || branchId;
+      
+      // Create a temporary container for rendering
+      const container = document.createElement('div');
+      container.style.width = '800px';
+      container.style.padding = '40px';
+      container.style.background = 'white';
+      container.style.position = 'absolute';
+      container.style.left = '-9999px';
+      container.style.top = '0';
+      // Use a set of common Chinese fonts
+      container.style.fontFamily = '"PingFang TC", "Heiti TC", "Microsoft JhengHei", sans-serif';
+      
+      const aggregatedItems: Record<string, { name: string, qty: number }> = {};
+      branchApps.forEach(app => {
+        app.items.forEach(item => {
+          const cQty = confirmQty[app.id]?.[item.itemId] ?? item.confirmedQty;
+          if (cQty <= 0) return;
+          
+          const itemName = item.isNonStock ? item.customName : (items.find(i => i.id === item.itemId)?.name || item.itemId);
+          if (aggregatedItems[item.itemId]) {
+            aggregatedItems[item.itemId].qty += cQty;
+          } else {
+            aggregatedItems[item.itemId] = { name: itemName || 'Unknown', qty: cQty };
+          }
+        });
+      });
+
+      const itemsHtml = Object.values(aggregatedItems).map((item, index) => `
+        <tr style="border-bottom: 1px solid #e2e8f0; color: #1e293b;">
+          <td style="padding: 12px; text-align: center; border: 1px solid #e2e8f0;">${index + 1}</td>
+          <td style="padding: 12px; border: 1px solid #e2e8f0;">${item.name}</td>
+          <td style="padding: 12px; text-align: center; font-weight: bold; border: 1px solid #e2e8f0;">${item.qty}</td>
+          <td style="padding: 12px; border: 1px solid #e2e8f0;"></td>
+        </tr>
+      `).join('');
+
+      container.innerHTML = `
+        <div style="padding: 20px; border: 1px solid #e2e8f0; border-radius: 8px; color: #1e293b;">
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 30px; border-bottom: 2px solid #01abd5; padding-bottom: 20px;">
+            <div>
+              <h1 style="color: #01abd5; margin: 0; font-size: 32px; font-weight: 900;">ICanCode</h1>
+              <p style="margin: 5px 0 0 0; color: #64748b; font-size: 12px; font-weight: bold; letter-spacing: 1px;">EDUCATION PORTAL</p>
+            </div>
+            <div style="text-align: right;">
+              <h2 style="margin: 0; font-size: 24px; font-weight: 900; color: #1e293b;">PACKLIST / 發貨單</h2>
+              <p style="margin: 5px 0 0 0; color: #94a3b8; font-size: 14px; font-weight: bold;">${new Date().toLocaleDateString('zh-HK')}</p>
+            </div>
+          </div>
+
+          <div style="display: flex; justify-content: space-between; margin-bottom: 40px; background: #f8fafc; padding: 20px; border-radius: 16px; border: 1px solid #e2e8f0;">
+            <div>
+              <p style="margin: 0 0 5px 0; color: #64748b; font-size: 10px; font-weight: 900; text-transform: uppercase; letter-spacing: 1px;">收貨分校 / Recipient Branch</p>
+              <p style="margin: 0; font-size: 18px; font-weight: 900; color: #0f172a;">${branchName}</p>
+            </div>
+            <div style="text-align: right;">
+              <p style="margin: 0 0 5px 0; color: #64748b; font-size: 10px; font-weight: 900; text-transform: uppercase; letter-spacing: 1px;">單號 / Reference</p>
+              <p style="margin: 0; font-size: 14px; font-weight: bold; color: #0f172a;">#PL-${new Date().getTime().toString().slice(-6)}</p>
+            </div>
+          </div>
+
+          <table style="width: 100%; border-collapse: collapse; margin-bottom: 60px; border: 1px solid #e2e8f0;">
+            <thead>
+              <tr style="background: #01abd5; color: white;">
+                <th style="padding: 12px; text-align: center; border: 1px solid #01abd5;">#</th>
+                <th style="padding: 12px; text-align: left; border: 1px solid #01abd5;">項目名稱 / Item Name</th>
+                <th style="padding: 12px; text-align: center; border: 1px solid #01abd5;">數量 / Qty</th>
+                <th style="padding: 12px; text-align: left; border: 1px solid #01abd5;">備註 / Remarks</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${itemsHtml}
+            </tbody>
+          </table>
+
+          <div style="display: flex; justify-content: space-between; margin-top: 100px;">
+            <div style="width: 250px;">
+              <div style="border-bottom: 1px solid #1e293b; height: 60px;"></div>
+              <p style="margin: 10px 0 0 0; color: #64748b; font-size: 12px; font-weight: 900; text-align: center;">總校簽署 / HQ Signature</p>
+            </div>
+            <div style="width: 250px;">
+              <div style="border-bottom: 1px solid #1e293b; height: 60px;"></div>
+              <p style="margin: 10px 0 0 0; color: #64748b; font-size: 12px; font-weight: 900; text-align: center;">分校簽收 / Branch Signature</p>
+            </div>
+          </div>
+
+          <div style="margin-top: 80px; text-align: center; border-top: 1px solid #f1f5f9; padding-top: 20px;">
+            <p style="margin: 0; color: #94a3b8; font-size: 10px; font-weight: bold;">© 2026 ICanCode Limited. All rights reserved.</p>
+          </div>
+        </div>
+      `;
+
+      document.body.appendChild(container);
+      
+      try {
+        const canvas = await html2canvas(container, {
+          scale: 2,
+          useCORS: true,
+          logging: false,
+          backgroundColor: '#ffffff'
+        });
+        
+        const imgData = canvas.toDataURL('image/png');
+        const pdf = new jsPDF('p', 'mm', 'a4');
+        const pdfWidth = pdf.internal.pageSize.getWidth();
+        
+        const imgProps = pdf.getImageProperties(imgData);
+        const imgWidth = pdfWidth - 20; // 10mm margin on each side
+        const imgHeight = (imgProps.height * imgWidth) / imgProps.width;
+        
+        pdf.addImage(imgData, 'PNG', 10, 10, imgWidth, imgHeight);
+        pdf.save(`Packlist_${branchName}_${new Date().getTime()}.pdf`);
+      } catch (error) {
+        console.error("PDF Generation Error:", error);
+        notify("PDF 生成失敗", "error");
+      } finally {
+        document.body.removeChild(container);
+      }
+    }
+
+    notify("Packlist PDF 已生成", "success");
+    setSelectedAppIds([]);
+  };
+
+  const toggleAppSelection = (appId: string) => {
+    setSelectedAppIds(prev => 
+      prev.includes(appId) ? prev.filter(id => id !== appId) : [...prev, appId]
+    );
   };
 
   const handleExportCSV = () => {
@@ -727,6 +876,16 @@ const Applications: React.FC<ApplicationsProps> = ({
                 <button onClick={() => setActiveHistoryStatus('completed')} className={`px-5 py-2.5 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all ${activeHistoryStatus === 'completed' ? 'bg-white dark:bg-dark-card text-brand-teal shadow-md' : 'text-gray-400'}`}>已完成</button>
              </div>
              {isMain && (<button onClick={handleExportCSV} className="h-[48px] px-6 bg-gray-900 dark:bg-gray-100 dark:text-gray-900 text-white rounded-xl text-xs font-black hover:bg-brand-teal hover:text-white transition-all flex items-center justify-center shadow-lg active:scale-95"><Download className="w-4 h-4 mr-2" /><span>匯出</span></button>)}
+             {isMain && activeHistoryStatus === 'pending_shipment' && (
+               <button 
+                 onClick={generatePacklistPDF} 
+                 disabled={selectedAppIds.length === 0}
+                 className="h-[48px] px-6 bg-brand-blue text-white rounded-xl text-xs font-black hover:opacity-90 transition-all flex items-center justify-center shadow-lg active:scale-95 disabled:opacity-30"
+               >
+                 <Printer className="w-4 h-4 mr-2" />
+                 <span>生成 Packlist ({selectedAppIds.length})</span>
+               </button>
+             )}
           </div>
         </div>
 
@@ -765,9 +924,29 @@ const Applications: React.FC<ApplicationsProps> = ({
                   )}
                   <div className="space-y-5">
                     {branchApps.map(app => (
-                      <div key={app.id} className="border-2 border-gray-100 dark:border-dark-border rounded-[2rem] p-5 hover:bg-gray-50/50 dark:hover:bg-dark-bg/20 transition-all animate-in slide-in-from-bottom-2">
+                      <div key={app.id} className={`border-2 rounded-[2rem] p-5 hover:bg-gray-50/50 dark:hover:bg-dark-bg/20 transition-all animate-in slide-in-from-bottom-2 ${selectedAppIds.includes(app.id) ? 'border-brand-blue bg-brand-blue/5' : 'border-gray-100 dark:border-dark-border'}`}>
                         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-5 pb-5 border-b-2 dark:border-dark-border">
-                          <div className="flex flex-wrap items-center gap-2.5"><span className={`px-3 py-1 rounded-full text-[9px] font-black uppercase tracking-[0.15em] ${getStatusStyle(app.status)}`}>{getStatusLabel(app.status)}</span><span className="text-xs font-black text-gray-400 dark:text-gray-500 tracking-widest uppercase">#{app.id}</span>{app.referenceId && (<span className="flex items-center gap-1.5 px-2.5 py-1 bg-gray-50 dark:bg-dark-bg border dark:border-dark-border rounded-lg text-[9px] font-black text-brand-blue uppercase tracking-wider animate-in zoom-in"><Hash className="w-2.5 h-2.5" />參考單號: {app.referenceId}</span>)}<span className="text-sm font-black text-gray-600 dark:text-gray-400 ml-1">{branches.find(b => b.id === app.fromBranchId)?.name}</span></div>
+                          <div className="flex flex-wrap items-center gap-2.5">
+                            {isMain && activeHistoryStatus === 'pending_shipment' && (
+                              <button 
+                                onClick={() => toggleAppSelection(app.id)}
+                                className={`w-6 h-6 rounded-lg border-2 flex items-center justify-center transition-all ${selectedAppIds.includes(app.id) ? 'bg-brand-blue border-brand-blue text-white' : 'border-gray-300 dark:border-dark-border'}`}
+                              >
+                                {selectedAppIds.includes(app.id) && <Check className="w-4 h-4" />}
+                              </button>
+                            )}
+                            <span className={`px-3 py-1 rounded-full text-[9px] font-black uppercase tracking-[0.15em] ${getStatusStyle(app.status)}`}>{getStatusLabel(app.status)}</span>
+                            <span className="text-xs font-black text-gray-400 dark:text-gray-500 tracking-widest uppercase">#{app.id}</span>
+                            {app.referenceId && (
+                              <span className="flex items-center gap-1.5 px-2.5 py-1 bg-gray-50 dark:bg-dark-bg border dark:border-dark-border rounded-lg text-[9px] font-black text-brand-blue uppercase tracking-wider animate-in zoom-in">
+                                <Hash className="w-2.5 h-2.5" />
+                                參考單號: {app.referenceId}
+                              </span>
+                            )}
+                            <span className="text-sm font-black text-gray-600 dark:text-gray-400 ml-1">
+                              {branches.find(b => b.id === app.fromBranchId)?.name}
+                            </span>
+                          </div>
                           <div className="flex items-center space-x-2">
                             {isMaster && app.status !== 'Pending' && (
                               <button onClick={() => handleRollbackStatus(app)} className="p-2 text-gray-300 hover:text-brand-yellow transition-all hover:rotate-[-45deg]" title="退回到上一個階段">
@@ -785,16 +964,46 @@ const Applications: React.FC<ApplicationsProps> = ({
                               </button>
                             )}
                             {isMain && app.status === 'Pending' && (
-                              <div className="flex items-center gap-2"><input type="text" placeholder="參考單號" className={`px-3 py-2 bg-white dark:bg-dark-bg border-2 rounded-lg text-xs font-black outline-none w-28 shadow-inner transition-colors ${!refInput[app.id]?.trim() ? 'border-brand-pink/30 focus:border-brand-pink' : 'border-gray-100 dark:border-dark-border focus:border-brand-blue'}`} value={refInput[app.id] || ''} onChange={(e) => setRefInput({...refInput, [app.id]: e.target.value})} /><button onClick={() => handleProcessConfirmation(app.id)} className="px-4 py-2 bg-gray-900 dark:bg-gray-100 dark:text-gray-900 text-white rounded-lg text-xs font-black hover:bg-brand-blue hover:text-white transition-all shadow-md active:scale-95">核准</button></div>
+                              <div className="flex items-center gap-2">
+                                <input 
+                                  type="text" 
+                                  placeholder="參考單號" 
+                                  className={`px-3 py-2 bg-white dark:bg-dark-bg border-2 rounded-lg text-xs font-black outline-none w-28 shadow-inner transition-colors ${!refInput[app.id]?.trim() ? 'border-brand-pink/30 focus:border-brand-pink' : 'border-gray-100 dark:border-dark-border focus:border-brand-blue'}`} 
+                                  value={refInput[app.id] || ''} 
+                                  onChange={(e) => setRefInput({...refInput, [app.id]: e.target.value})} 
+                                />
+                                <button onClick={() => handleProcessConfirmation(app.id)} className="px-4 py-2 bg-gray-900 dark:bg-gray-100 dark:text-gray-900 text-white rounded-lg text-xs font-black hover:bg-brand-blue hover:text-white transition-all shadow-md active:scale-95">
+                                  核准
+                                </button>
+                              </div>
                             )}
-                            {isMain && app.status === 'Pending Payment' && (<button onClick={() => handleMarkAsPaid(app.id)} className="px-5 py-2 bg-brand-pink text-white rounded-lg text-xs font-black focus:ring-4 focus:ring-brand-pink/10 outline-none shadow-md active:scale-95 transition-all flex items-center space-x-2"><CreditCard className="w-3.5 h-3.5" /><span>確認已付款</span></button>)}
-                            {isMain && app.status === 'Partially Confirmed' && (<button onClick={() => handleShip(app.id)} className="px-5 py-2 bg-brand-teal text-white rounded-lg text-xs font-black hover:opacity-90 shadow-md active:scale-95 transition-all flex items-center space-x-2"><Send className="w-3.5 h-3.5" /><span>確認發貨</span></button>)}
+                            {isMain && app.status === 'Pending Payment' && (
+                              <button onClick={() => handleMarkAsPaid(app.id)} className="px-5 py-2 bg-brand-pink text-white rounded-lg text-xs font-black focus:ring-4 focus:ring-brand-pink/10 outline-none shadow-md active:scale-95 transition-all flex items-center space-x-2">
+                                <CreditCard className="w-3.5 h-3.5" />
+                                <span>確認已付款</span>
+                              </button>
+                            )}
+                            {isMain && app.status === 'Partially Confirmed' && (
+                              <button onClick={() => handleShip(app.id)} className="px-5 py-2 bg-brand-teal text-white rounded-lg text-xs font-black hover:opacity-90 shadow-md active:scale-95 transition-all flex items-center space-x-2">
+                                <Send className="w-3.5 h-3.5" />
+                                <span>確認發貨</span>
+                              </button>
+                            )}
                           </div>
                         </div>
                         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
                           {app.items.map((item, idx) => (
                             <div key={idx} className={`p-4 rounded-xl border-2 flex items-center justify-between shadow-sm group transition-all ${item.isNonStock ? 'bg-brand-teal/5 border-brand-teal/10' : 'bg-white dark:bg-dark-bg border-gray-50 dark:border-dark-border hover:border-brand-blue/30'}`}>
-                              <div className="flex flex-col min-w-0"><span className="text-xs font-bold text-gray-700 dark:text-gray-300 truncate">{item.isNonStock ? item.customName : (items.find(i => i.id === item.itemId)?.name)}</span><p className="text-[8px] font-black uppercase mt-0.5 tracking-tighter"><span className={item.isNonStock ? "text-brand-teal" : "text-gray-400"}>{item.isNonStock ? "非庫存 • " : ""}申請數量: {item.requestedQty}</span></p></div>
+                              <div className="flex flex-col min-w-0">
+                                <span className="text-xs font-bold text-gray-700 dark:text-gray-300 truncate">
+                                  {item.isNonStock ? item.customName : (items.find(i => i.id === item.itemId)?.name)}
+                                </span>
+                                <p className="text-[8px] font-black uppercase mt-0.5 tracking-tighter">
+                                  <span className={item.isNonStock ? "text-brand-teal" : "text-gray-400"}>
+                                    {item.isNonStock ? "非庫存 • " : ""}申請數量: {item.requestedQty}
+                                  </span>
+                                </p>
+                              </div>
                               <span className="text-lg font-black text-brand-blue shrink-0 tabular-nums ml-2">
                                 {isMain && (app.status === 'Pending' || app.status === 'Partially Confirmed') ? (
                                   <input 
