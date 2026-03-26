@@ -48,7 +48,7 @@ const Sales: React.FC<SalesProps> = ({ stocks, setStocks, branch, user, notify, 
   
   const stockableItems = useMemo(() => 
     items
-      .filter(i => !['Account', 'Certificate', 'Exam', 'Textbook', 'Non-Stock', 'Part'].includes(i.category))
+      .filter(i => !['Account', 'Certificate', 'Exam', 'Non-Stock', 'Part'].includes(i.category))
       .sort((a, b) => (a.sortOrder ?? 999) - (b.sortOrder ?? 999)),
     [items]
   );
