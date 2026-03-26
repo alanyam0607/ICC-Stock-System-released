@@ -280,7 +280,14 @@ const App: React.FC = () => {
 
   const [notifications, setNotifications] = useState<Notification[]>([]);
   const [modalConfig, setModalConfig] = useState<ModalConfig | null>(null);
-  
+  const [tqukPreFill, setTqukPreFill] = useState<{ 
+    studentName: string; 
+    courseName: string;
+    enLastName?: string;
+    enFirstName?: string;
+    dob?: string;
+  } | null>(null);
+
   const competitionsRef = useRef<Competition[]>([]);
   const registrationsRef = useRef<CompetitionRegistration[]>([]);
   const currentUserRef = useRef<User | null>(null);
@@ -420,7 +427,8 @@ const App: React.FC = () => {
           sortOrder: i.sort_order ?? 999, 
           unitPrice: Number(i.unit_price || 0), 
           series: i.series || '通用',
-          pictureUrl: i.picture_url
+          pictureUrl: i.picture_url,
+          linkedTqukCourse: i.linked_tquk_course
         })).sort((a: any, b: any) => (a.sortOrder ?? 999) - (b.sortOrder ?? 999)));
       }
 
@@ -907,8 +915,8 @@ const App: React.FC = () => {
       case 'distribution': return <Distribution {...props} applications={[...applications, ...certAccountApps, ...tqukApps, ...partsApps]} />;
       case 'applications': return <Applications {...props} applications={applications} setApplications={setApplications} />;
       case 'competitions': return <CompetitionApps {...props} isRealtimeActive={isRealtimeActive} />;
-      case 'accountApps': return <AccountApps {...props} applications={certAccountApps} setApplications={setCertAccountApps} />;
-      case 'tqukApps': return <TQUKApps {...props} applications={tqukApps} setApplications={setTqukApps} />;
+      case 'accountApps': return <AccountApps {...props} applications={certAccountApps} setApplications={setCertAccountApps} onTqukPreFill={(data) => { setTqukPreFill(data); setActiveTab('tqukApps'); }} />;
+      case 'tqukApps': return <TQUKApps {...props} applications={tqukApps} setApplications={setTqukApps} preFillData={tqukPreFill} onClearPreFill={() => setTqukPreFill(null)} />;
       case 'partsApp': return <PartsApps {...props} applications={partsApps} setApplications={setPartsApps} />;
       case 'stocktake': return <Stocktake {...props} />;
       case 'movements': return <Movements {...props} />;

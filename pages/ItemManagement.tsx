@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { InventoryItem, User, UserRole, Branch } from '../types';
 import { supabase, handleSupabaseError } from '../supabase';
+import { TQUK_COURSES } from '../constants';
 
 // 輔助函數：格式化顯示 SKU
 const formatSku = (sku: string) => sku ? sku.split(':::')[0] : '';
@@ -150,13 +151,26 @@ const ItemManagement: React.FC<ItemManagementProps> = ({ items, setItems, branch
       fields.push({ id: 'newCategory', label: '或 創建新分類', type: 'text', placeholder: '若上方未選，在此輸入新分類' });
     }
 
+    if (activeTab === 'Certificate') {
+      fields.push({
+        id: 'linkedTqukCourse',
+        label: '關聯 TQUK 課程 (可選)',
+        type: 'select',
+        options: [
+          { value: '', label: '無關聯' },
+          ...TQUK_COURSES.map(c => ({ value: c, label: c }))
+        ],
+        placeholder: '選擇關聯課程...'
+      });
+    }
+
     showModal({
       title: `新增項目模板 - ${mainCategories.find(c => c.id === activeTab)?.label}`,
       message: "請輸入新項目的基本資訊。系統將自動生成唯一 SKU 並同步至全港校區庫存。",
       fields: fields,
       confirmLabel: "發佈至總庫",
       onConfirm: async (vals: any) => {
-        const { name, category, newCategory } = vals;
+        const { name, category, newCategory, linkedTqukCourse } = vals;
         if (!name?.trim()) { notify("請輸入名稱", "error"); return false; }
 
         setIsSyncing(true);
@@ -176,7 +190,8 @@ const ItemManagement: React.FC<ItemManagementProps> = ({ items, setItems, branch
             name: name.trim(),
             sku: sku,
             category: finalCategory,
-            sort_order: maxOrder + 1
+            sort_order: maxOrder + 1,
+            linked_tquk_course: linkedTqukCourse || null
           };
 
           const { data: insertedData, error: itemError } = await supabase
@@ -205,7 +220,8 @@ const ItemManagement: React.FC<ItemManagementProps> = ({ items, setItems, branch
             name: finalItem.name,
             sku: finalItem.sku,
             category: finalItem.category,
-            sortOrder: finalItem.sort_order
+            sortOrder: finalItem.sort_order,
+            linkedTqukCourse: finalItem.linked_tquk_course
           }].sort((a,b) => (a.sortOrder ?? 999) - (b.sortOrder ?? 999)));
           
           notify(`「${name}」已成功發佈至 ICanCode 雲端總庫`, "success");
@@ -221,23 +237,47 @@ const ItemManagement: React.FC<ItemManagementProps> = ({ items, setItems, branch
   };
 
   const handleOpenEditModal = (item: InventoryItem) => {
+    const fields: any[] = [
+      { id: 'newName', label: '顯示名稱', type: 'text', placeholder: item.name }
+    ];
+
+    if (item.category === 'Certificate') {
+      fields.push({
+        id: 'linkedTqukCourse',
+        label: '關聯 TQUK 課程 (可選)',
+        type: 'select',
+        options: [
+          { value: '', label: '無關聯' },
+          ...TQUK_COURSES.map(c => ({ value: c, label: c }))
+        ],
+        defaultValue: item.linkedTqukCourse || ''
+      });
+    }
+
     showModal({
-      title: "編輯項目名稱",
-      message: `正在修改「${formatSku(item.sku)}」的顯示名稱。SKU 與分類屬性將保持不變。`,
-      fields: [
-        { id: 'newName', label: '顯示名稱', type: 'text', placeholder: item.name }
-      ],
+      title: "編輯項目詳情",
+      message: `正在修改「${formatSku(item.sku)}」的資訊。SKU 與分類屬性將保持不變。`,
+      fields: fields,
       confirmLabel: "更新儲存",
       onConfirm: async (vals: any) => {
-        const { newName } = vals;
-        if (!newName?.trim()) return false;
+        const { newName, linkedTqukCourse } = vals;
+        
+        const updates: any = {};
+        if (newName?.trim()) updates.name = newName.trim();
+        if (item.category === 'Certificate') updates.linked_tquk_course = linkedTqukCourse || null;
+
+        if (Object.keys(updates).length === 0) return false;
 
         setIsSyncing(true);
         try {
-          const { error } = await supabase.from('inventory_items').update({ name: newName.trim() }).eq('id', item.id);
+          const { error } = await supabase.from('inventory_items').update(updates).eq('id', item.id);
           if (error) throw error;
           
-          setItems(prev => prev.map(i => i.id === item.id ? { ...i, name: newName.trim() } : i));
+          setItems(prev => prev.map(i => i.id === item.id ? { 
+            ...i, 
+            name: updates.name || i.name,
+            linkedTqukCourse: updates.linked_tquk_course !== undefined ? updates.linked_tquk_course : i.linkedTqukCourse
+          } : i));
           notify("項目資訊已更新", "success");
           return true;
         } catch (err: any) {

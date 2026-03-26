@@ -53,6 +53,13 @@ interface AccountAppsProps {
   distributionRecords: DistributionRecord[];
   setDistributionRecords: React.Dispatch<React.SetStateAction<DistributionRecord[]>>;
   branches: Branch[];
+  onTqukPreFill?: (data: { 
+    studentName: string; 
+    courseName: string;
+    enLastName?: string;
+    enFirstName?: string;
+    dob?: string;
+  }) => void;
 }
 
 const MONTHS_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -70,7 +77,7 @@ const parseDateString = (str: string) => {
 };
 
 const AccountApps: React.FC<AccountAppsProps> = ({ 
-  stocks, setStocks, branch, user, applications, setApplications, notify, showModal, items, distributionRecords, setDistributionRecords, branches
+  stocks, setStocks, branch, user, applications, setApplications, notify, showModal, items, distributionRecords, setDistributionRecords, branches, onTqukPreFill
 }) => {
   const [activeSubTab, setActiveSubTab] = useState<'Certificate' | 'Account' | 'Exam'>('Certificate');
   const [selectedBranchFilter, setSelectedBranchFilter] = useState('All');
@@ -247,6 +254,36 @@ const AccountApps: React.FC<AccountAppsProps> = ({
           setApplications(prev => [newApp, ...prev]);
           setRequestBasket([]);
           notify(`${typeLabel}申請已成功提交`, "success");
+
+          // TQUK 聯動邏輯 (申請時觸發)
+          if (activeSubTab === 'Certificate' && onTqukPreFill) {
+            const linkedItem = newApp.items.find(si => {
+              const info = items.find(i => i.id === si.itemId);
+              return info?.linkedTqukCourse;
+            });
+
+            if (linkedItem) {
+              const info = items.find(i => i.id === linkedItem.itemId);
+              // 使用 setTimeout 避免被父 Modal 的 setModalConfig(null) 覆蓋
+              setTimeout(() => {
+                showModal({
+                  title: "TQUK 課程聯動提示",
+                  message: `學生「${linkedItem.studentName}」已達至可以登記 TQUK 課程「${info?.linkedTqukCourse}」，需要同時進行登記嗎？`,
+                  confirmLabel: "立即前往登記",
+                  cancelLabel: "稍後處理",
+                  onConfirm: () => {
+                    onTqukPreFill({
+                      studentName: linkedItem.studentName || '',
+                      enLastName: linkedItem.enLastName || '',
+                      enFirstName: linkedItem.enFirstName || '',
+                      dob: linkedItem.dob || '',
+                      courseName: info?.linkedTqukCourse || ''
+                    });
+                  }
+                });
+              }, 300);
+            }
+          }
         }
       }
     });
@@ -292,6 +329,36 @@ const AccountApps: React.FC<AccountAppsProps> = ({
     if (!handleSupabaseError(appError, notify)) {
       setApplications(prev => prev.map(a => a.id === appId ? { ...a, status: 'Shipped', shippedAt: timestamp, items: sanitizedItems } : a));
       notify(app.type === 'Exam' ? "已完成考試登記並發送至派發中心" : "已成功發送到派發中心", "success");
+
+      // TQUK 聯動邏輯
+      if (app.type === 'Certificate' && onTqukPreFill) {
+        const linkedItem = sanitizedItems.find(si => {
+          const info = items.find(i => i.id === si.itemId);
+          return info?.linkedTqukCourse;
+        });
+
+        if (linkedItem) {
+          const info = items.find(i => i.id === linkedItem.itemId);
+          // 使用 setTimeout 避免被父 Modal 的 setModalConfig(null) 覆蓋
+          setTimeout(() => {
+            showModal({
+              title: "TQUK 課程聯動提示",
+              message: `學生「${linkedItem.studentName}」已達至可以登記 TQUK 課程「${info?.linkedTqukCourse}」，需要同時進行登記嗎？`,
+              confirmLabel: "立即前往登記",
+              cancelLabel: "稍後處理",
+              onConfirm: () => {
+                onTqukPreFill({
+                  studentName: linkedItem.studentName || '',
+                  enLastName: linkedItem.enLastName || '',
+                  enFirstName: linkedItem.enFirstName || '',
+                  dob: linkedItem.dob || '',
+                  courseName: info?.linkedTqukCourse || ''
+                });
+              }
+            });
+          }, 300);
+        }
+      }
     }
   };
 

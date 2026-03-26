@@ -27,6 +27,7 @@ export interface InventoryItem {
   series?: string;
   pictureUrl?: string;
   unitPrice?: number;
+  linkedTqukCourse?: string;
 }
 
 export interface Stock {

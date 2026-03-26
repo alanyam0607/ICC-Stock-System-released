@@ -24,3 +24,10 @@ export const ITEMS: InventoryItem[] = [
 ];
 
 export const APP_LOGO = 'https://irp-cdn.multiscreensite.com/cdddcfe3/dms3rep/multi/logo.svg';
+
+export const TQUK_COURSES = [
+  "Certificate in Robotics Engineering (Intermediate)",
+  "Certificate in Robotics Engineering (Advanced)",
+  "Certificate in Robotics Engineering (Level 1)",
+  "Certificate in Introductory of Artificial Intelligence for Young Learners (Advanced)"
+];

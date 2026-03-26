@@ -33,6 +33,7 @@ import {
 import { Branch, User, ApplicationRequest, ApplicationItem, UserRole } from '../types';
 import { CustomSelect, CustomDatePicker } from '../components/UI';
 import { supabase, handleSupabaseError } from '../supabase';
+import { TQUK_COURSES } from '../constants';
 
 interface TQUKAppsProps {
   branch: Branch;
@@ -42,14 +43,15 @@ interface TQUKAppsProps {
   notify: (msg: string, type?: 'success' | 'error' | 'info') => void;
   showModal: (config: any) => void;
   branches: Branch[];
+  preFillData?: { 
+    studentName: string; 
+    courseName: string;
+    enLastName?: string;
+    enFirstName?: string;
+    dob?: string;
+  } | null;
+  onClearPreFill?: () => void;
 }
-
-const TQUK_COURSES = [
-  "Certificate in Robotics Engineering (Intermediate)",
-  "Certificate in Robotics Engineering (Advanced)",
-  "Certificate in Robotics Engineering (Level 1)",
-  "Certificate in Introductory of Artificial Intelligence for Young Learners (Advanced)"
-];
 
 const parseDateString = (str: string) => {
   if (!str) return new Date(0);
@@ -78,7 +80,7 @@ interface ExamDate {
 }
 
 const TQUKApps: React.FC<TQUKAppsProps> = ({ 
-  branch, user, applications, setApplications, notify, showModal, branches 
+  branch, user, applications, setApplications, notify, showModal, branches, preFillData, onClearPreFill
 }) => {
   const [activeHistoryStatus, setActiveHistoryStatus] = useState<'ongoing' | 'completed' | 'exam_process' | 'examined'>('ongoing');
   const [completedViewMode, setCompletedViewMode] = useState<'batch' | 'list' | 'course' | 'student' | 'branch'>('batch');
@@ -102,6 +104,33 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
   const [selectedCourse, setSelectedCourse] = useState(TQUK_COURSES[0]);
   const [requestBasket, setRequestBasket] = useState<ApplicationItem[]>([]);
   const [selectedStudents, setSelectedStudents] = useState<Record<string, number[]>>({});
+
+  // 處理預填資料 (TQUK 聯動)
+  useEffect(() => {
+    if (preFillData) {
+      // 拆分姓名 (假設傳入的是中文名或全名)
+      // 根據需求，AccountApps 傳入的是 studentName 和 courseName
+      setCnName(preFillData.studentName);
+      
+      // 預填英文姓名與生日 (如果有)
+      if (preFillData.enLastName) setEnLastName(preFillData.enLastName);
+      if (preFillData.enFirstName) setEnFirstName(preFillData.enFirstName);
+      if (preFillData.dob) setDob(preFillData.dob);
+      
+      // 如果有對應的課程，則選取
+      if (preFillData.courseName && TQUK_COURSES.includes(preFillData.courseName)) {
+        setSelectedCourse(preFillData.courseName);
+      }
+      
+      notify(`已預填學員「${preFillData.studentName}」的資料`, "info");
+      
+      // 滾動到頂部以方便填寫
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+
+      // 清除預填資料，避免重複觸發
+      if (onClearPreFill) onClearPreFill();
+    }
+  }, [preFillData, notify, onClearPreFill]);
 
   // Master 處理用的暫存輸入
   const [mainInputs, setMainInputs] = useState<Record<string, Record<number, { date: string, cn: string }>>>({});
