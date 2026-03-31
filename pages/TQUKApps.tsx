@@ -137,6 +137,7 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
   
   const isMain = branch.id === 'main';
   const isMaster = user.role === UserRole.MASTER;
+  const isHeadOffice = isMain || isMaster;
 
   // 初始化獲取考試日期
   useEffect(() => {
@@ -687,7 +688,7 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
 
   const handleMarkAsExamined = (appId: string) => {
     const app = applications.find(a => a.id === appId);
-    if (!app || (!isMain && !isMaster)) return;
+    if (!app || !isHeadOffice) return;
 
     showModal({
       title: "記錄考試完成",
@@ -724,7 +725,7 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
     if (!app) return;
 
     // 更新權限：Master 或 該分校自己且狀態為 Pending
-    const canDelete = isMaster || (!isMain && app.fromBranchId === branch.id && app.status === 'Pending');
+    const canDelete = isMaster || (!isHeadOffice && app.fromBranchId === branch.id && app.status === 'Pending');
     if (!canDelete) return;
 
     showModal({
@@ -840,7 +841,7 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
   const filteredApps = useMemo(() => {
     const base = applications.filter(a => {
       if (a.type !== 'TQUK') return false;
-      const branchMatch = isMain ? (selectedBranchFilter === 'All' || a.fromBranchId === selectedBranchFilter) : (a.fromBranchId === branch.id);
+      const branchMatch = isHeadOffice ? (selectedBranchFilter === 'All' || a.fromBranchId === selectedBranchFilter) : (a.fromBranchId === branch.id);
       if (!branchMatch) return false;
 
       if (searchQuery.trim()) {
@@ -873,7 +874,7 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
         return completionDateObj.getTime() <= selectedExamDateObj.getTime();
       });
     }).sort((a, b) => parseDateString(b.createdAt).getTime() - parseDateString(a.createdAt).getTime());
-  }, [applications, isMain, branch.id, selectedBranchFilter, selectedExamDateFilter, searchQuery]);
+  }, [applications, isHeadOffice, branch.id, selectedBranchFilter, selectedExamDateFilter, searchQuery]);
 
   const displayApps = useMemo(() => {
     return filteredApps.filter(app => {
@@ -941,8 +942,7 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
       )}
 
       {/* 新增登記區塊 */}
-      {!isMain && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
           <div className={`lg:col-span-5 bg-white dark:bg-dark-card p-8 rounded-[2.5rem] border-2 shadow-xl space-y-5 transition-all dark:border-dark-border`}>
             <div className="flex items-center space-x-4 mb-2"><div className={`p-3 rounded-2xl bg-brand-pink/10 text-brand-pink`}><GraduationCap className="w-6 h-6" /></div><h2 className="text-lg font-black text-gray-900 dark:text-gray-100 leading-none">學員課程登記表</h2></div>
             <div className="grid grid-cols-2 gap-4">
@@ -976,7 +976,6 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
             <button onClick={handleSubmit} disabled={requestBasket.length === 0} className="w-full py-4 bg-gray-900 dark:bg-gray-100 dark:text-gray-900 text-white rounded-2xl font-black text-base shadow-xl disabled:opacity-30 hover:bg-brand-blue dark:hover:bg-brand-blue dark:hover:text-white transition-all flex items-center justify-center space-x-2 active:scale-95 mt-2"><Send className="w-5 h-5" /><span>提交至總校執行登記</span></button>
           </div>
         </div>
-      )}
 
       {/* 進度追蹤 */}
       <div className="bg-white dark:bg-dark-card p-8 rounded-[3rem] border-2 dark:border-dark-border shadow-2xl">
@@ -993,7 +992,7 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
                   onChange={(e) => setSearchQuery(e.target.value)}
                 />
              </div>
-             {isMain && <div className="min-w-[200px]"><CustomSelect placeholder="篩選分校" options={[{ value: 'All', label: '所有分校' }, ...branches.map(b => ({ value: b.id, label: b.name }))]} value={selectedBranchFilter} onChange={setSelectedBranchFilter} /></div>}
+             {isHeadOffice && <div className="min-w-[200px]"><CustomSelect placeholder="篩選分校" options={[{ value: 'All', label: '所有分校' }, ...branches.map(b => ({ value: b.id, label: b.name }))]} value={selectedBranchFilter} onChange={setSelectedBranchFilter} /></div>}
              <div className="flex items-center bg-gray-100 dark:bg-dark-bg p-1.5 rounded-2xl">
                 <button onClick={() => setActiveHistoryStatus('ongoing')} className={`px-5 py-2 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all ${activeHistoryStatus === 'ongoing' ? 'bg-white dark:bg-dark-card text-brand-blue shadow-md' : 'text-gray-400'}`}>正在處理</button>
                 <button onClick={() => setActiveHistoryStatus('completed')} className={`px-5 py-2 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all ${activeHistoryStatus === 'completed' ? 'bg-white dark:bg-dark-card text-brand-teal shadow-md' : 'text-gray-400'}`}>已登記</button>
@@ -1189,13 +1188,13 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
                   <span className="text-sm font-black text-gray-600 dark:text-gray-400">{branches.find(b => b.id === app.fromBranchId)?.name}</span>
                 </div>
                 <div className="flex items-center space-x-3">
-                  {(isMaster || (!isMain && app.fromBranchId === branch.id && app.status === 'Pending')) && (
+                  {(isMaster || (!isHeadOffice && app.fromBranchId === branch.id && app.status === 'Pending')) && (
                     <button onClick={() => handleDeleteApp(app.id)} className="p-2 text-gray-300 hover:text-red-500 transition-colors" title="刪除紀錄"><Trash2 className="w-5 h-5" /></button>
                   )}
-                  {isMain && app.status === 'Pending' && (
+                  {isHeadOffice && app.status === 'Pending' && (
                     <button onClick={() => handleConfirmApp(app.id)} className="px-6 py-2 bg-brand-blue text-white rounded-xl text-xs font-black shadow-lg hover:bg-brand-teal transition-all active:scale-95">確認登記完成</button>
                   )}
-                  {!isMain && app.status === 'Completed' && (
+                  {!isHeadOffice && app.status === 'Completed' && (
                     <button 
                       onClick={() => handleApplyForExam(app.id)} 
                       disabled={!(selectedStudents[app.id]?.length > 0)}
@@ -1211,13 +1210,13 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
                       <span>直接標記為已考試</span>
                     </button>
                   )}
-                  {isMain && app.status === 'Partially Confirmed' && (
+                  {isHeadOffice && app.status === 'Partially Confirmed' && (
                     <button onClick={() => handleConfirmExamOrder(app.id)} className="px-6 py-2 bg-orange-500 text-white rounded-xl text-xs font-black shadow-lg hover:brightness-110 transition-all active:scale-95">確認考試訂單</button>
                   )}
-                  {isMain && app.status === 'Pending Payment' && (
+                  {isHeadOffice && app.status === 'Pending Payment' && (
                     <button onClick={() => handleConfirmExamPayment(app.id)} className="px-6 py-2 bg-brand-blue text-white rounded-xl text-xs font-black shadow-lg hover:brightness-110 transition-all active:scale-95">確認已付款</button>
                   )}
-                  {isMain && app.status === 'Confirmed' && (
+                  {isHeadOffice && app.status === 'Confirmed' && (
                     <button onClick={() => handleMarkAsExamined(app.id)} className="px-6 py-2 bg-brand-pink text-white rounded-xl text-xs font-black shadow-lg hover:brightness-110 transition-all active:scale-95 flex items-center gap-2">
                       <ClipboardCheck className="w-4 h-4" />
                       <span>標記為已考試</span>
@@ -1234,7 +1233,7 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
                     <div 
                       key={idx} 
                       onClick={() => {
-                        if (app.status === 'Completed' && !isMain) {
+                        if (app.status === 'Completed' && !isHeadOffice) {
                           setSelectedStudents(prev => {
                             const current = prev[app.id] || [];
                             const next = current.includes(idx) 
@@ -1244,11 +1243,11 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
                           });
                         }
                       }}
-                      className={`bg-white dark:bg-dark-card p-5 rounded-3xl border-2 shadow-sm flex flex-col transition-all relative group ${isFilteredMatch ? 'border-brand-teal ring-4 ring-brand-teal/10 scale-[1.02]' : isSelected ? 'border-brand-pink ring-4 ring-brand-pink/10 scale-[1.02]' : 'dark:border-dark-border hover:shadow-md'} ${app.status === 'Completed' && !isMain ? 'cursor-pointer' : ''}`}
+                      className={`bg-white dark:bg-dark-card p-5 rounded-3xl border-2 shadow-sm flex flex-col transition-all relative group ${isFilteredMatch ? 'border-brand-teal ring-4 ring-brand-teal/10 scale-[1.02]' : isSelected ? 'border-brand-pink ring-4 ring-brand-pink/10 scale-[1.02]' : 'dark:border-dark-border hover:shadow-md'} ${app.status === 'Completed' && !isHeadOffice ? 'cursor-pointer' : ''}`}
                     >
                       <div className="flex items-center justify-between mb-2">
                         <div className="flex items-center gap-2">
-                          {!isMain && app.status === 'Completed' && (
+                          {!isHeadOffice && app.status === 'Completed' && (
                             <div className={`w-4 h-4 rounded border-2 flex items-center justify-center transition-all ${isSelected ? 'bg-brand-pink border-brand-pink text-white' : 'border-gray-300'}`}>
                               {isSelected && <Check className="w-3 h-3 stroke-[4px]" />}
                             </div>
@@ -1280,7 +1279,7 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
                          <div className="flex items-start text-[10px] text-gray-900 dark:text-gray-100 font-black mt-2"><GraduationCap className="w-4 h-4 mr-2 text-brand-blue shrink-0 mt-0.5" /><span className="leading-snug">{item.courseName}</span></div>
                       </div>
 
-                      {isMain && app.status === 'Pending' && (
+                      {isHeadOffice && app.status === 'Pending' && (
                         <div className="mt-4 pt-4 border-t-2 border-dashed dark:border-dark-border space-y-4">
                           <div className="space-y-1">
                              <label className="text-[10px] font-black text-brand-teal uppercase flex items-center mb-1.5 ml-1"><CalendarCheck className="w-3.5 h-3.5 mr-1.5" /> 預計完成日期</label>
