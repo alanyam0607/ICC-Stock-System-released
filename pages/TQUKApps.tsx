@@ -33,7 +33,7 @@ import {
 import { Branch, User, ApplicationRequest, ApplicationItem, UserRole } from '../types';
 import { CustomSelect, CustomDatePicker } from '../components/UI';
 import { supabase, handleSupabaseError } from '../supabase';
-import { TQUK_COURSES } from '../constants';
+import { TQUK_COURSES, BRANCHES } from '../constants';
 
 interface TQUKAppsProps {
   branch: Branch;
@@ -483,13 +483,13 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
         if (remainingItems.length === 0) {
           // 整批報名
           const { error } = await supabase.from('applications').update({ 
-            status: 'Partially Confirmed',
+            status: isHeadOffice ? 'Confirmed' : 'Partially Confirmed',
             items: selectedItems 
           }).eq('id', appId);
 
           if (!handleSupabaseError(error, notify)) {
-            setApplications(prev => prev.map(a => a.id === appId ? { ...a, status: 'Partially Confirmed', items: selectedItems } : a));
-            notify(`已提交報名申請，等待總校確認。`, "success");
+            setApplications(prev => prev.map(a => a.id === appId ? { ...a, status: isHeadOffice ? 'Confirmed' : 'Partially Confirmed', items: selectedItems } : a));
+            notify(isHeadOffice ? "已成功登記考試，狀態轉為「待考試」。" : "已提交報名申請，等待總校確認。", "success");
             setActiveHistoryStatus('exam_process');
             setSelectedStudents(prev => { const next = {...prev}; delete next[appId]; return next; });
           }
@@ -499,7 +499,7 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
           const newApp: ApplicationRequest = {
             ...app,
             id: newAppId,
-            status: 'Partially Confirmed',
+            status: isHeadOffice ? 'Confirmed' : 'Partially Confirmed',
             items: selectedItems,
             createdAt: `${new Date().toLocaleDateString('en-GB')} ${new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}`
           };
@@ -519,7 +519,7 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
               const next = prev.map(a => a.id === appId ? { ...a, items: remainingItems } : a);
               return [newApp, ...next];
             });
-            notify(`已為選中學生建立新報名單 #${newAppId}`, "success");
+            notify(isHeadOffice ? `已成功登記考試，新單號為 #${newAppId}，狀態轉為「待考試」。` : `已為選中學生建立新報名單 #${newAppId}，等待總校確認。`, "success");
             setActiveHistoryStatus('exam_process');
             setSelectedStudents(prev => { const next = {...prev}; delete next[appId]; return next; });
           }
@@ -768,13 +768,46 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
       const rows = lines.slice(1);
       
       const importedApps: ApplicationRequest[] = [];
+      const validationErrors: string[] = [];
       const timestamp = `${new Date().toLocaleDateString('en-GB')} ${new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}`;
+      const branchMap = new Map(BRANCHES.map(b => [b.name.toLowerCase(), b.id]));
+      const validBranchIds = new Set(BRANCHES.map(b => b.id));
 
       rows.forEach((row, index) => {
+        const lineNum = index + 2;
         const cols = row.split(',').map(c => c.trim().replace(/^"|"$/g, ''));
-        if (cols.length < 6) return;
-        const [bId, cnName, enLast, enFirst, dob, course, expDate, cNo] = cols;
         
+        if (cols.length < 6) {
+          validationErrors.push(`第 ${lineNum} 行：欄位不足（至少需要 6 欄）`);
+          return;
+        }
+
+        let [bId, cnName, enLast, enFirst, dob, course, expDate, cNo] = cols;
+        
+        // 驗證分校
+        let finalBranchId = bId;
+        if (bId && !validBranchIds.has(bId)) {
+          const mappedId = branchMap.get(bId.toLowerCase());
+          if (mappedId) {
+            finalBranchId = mappedId;
+          } else {
+            validationErrors.push(`第 ${lineNum} 行：找不到分校「${bId}」`);
+            return;
+          }
+        } else if (!bId) {
+          finalBranchId = 'main'; // 預設總校
+        }
+
+        // 驗證必要欄位
+        if (!enLast || !enFirst) {
+          validationErrors.push(`第 ${lineNum} 行：缺少英文姓名`);
+          return;
+        }
+        if (!course) {
+          validationErrors.push(`第 ${lineNum} 行：缺少課程名稱`);
+          return;
+        }
+
         const finalCnName = (!cnName || cnName.toLowerCase() === 'null') ? '未知' : cnName;
         const finalDob = (!dob || dob.toLowerCase() === 'null') ? '未知' : dob;
 
@@ -784,11 +817,32 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
           expectedCompletionDate: expDate || '', courseNumber: cNo || ''
         };
         const newApp: ApplicationRequest = {
-          id: `TQUK-IMP-${Date.now().toString().slice(-4)}-${index}`, fromBranchId: bId || 'main',
+          id: `TQUK-IMP-${Date.now().toString().slice(-4)}-${index}`, fromBranchId: finalBranchId,
           toBranchId: 'main', status: 'Completed', type: 'TQUK', items: [newItem], createdAt: timestamp
         };
         importedApps.push(newApp);
       });
+
+      if (validationErrors.length > 0) {
+        setIsImporting(false);
+        showModal({
+          title: "匯入失敗：資料格式錯誤",
+          message: (
+            <div className="space-y-3">
+              <p className="text-red-500 font-bold">偵測到以下錯誤，請修正後再重新匯入：</p>
+              <div className="max-h-[300px] overflow-y-auto bg-red-50 dark:bg-red-900/10 p-4 rounded-xl border border-red-100 dark:border-red-900/30">
+                <ul className="list-disc list-inside space-y-1 text-xs font-bold text-red-700 dark:text-red-400">
+                  {validationErrors.slice(0, 50).map((err, i) => <li key={i}>{err}</li>)}
+                  {validationErrors.length > 50 && <li>...以及其他 {validationErrors.length - 50} 個錯誤</li>}
+                </ul>
+              </div>
+            </div>
+          ),
+          confirmLabel: "返回修正",
+          onConfirm: () => {}
+        });
+        return;
+      }
 
       if (importedApps.length === 0) {
         notify("未偵測到有效的數據行", "error");
@@ -1204,10 +1258,14 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
                       <span>報名考試 ({selectedStudents[app.id]?.length || 0})</span>
                     </button>
                   )}
-                  {isMaster && app.status === 'Completed' && (
-                    <button onClick={() => handleMarkAsExamined(app.id)} className="px-6 py-2 bg-brand-pink text-white rounded-xl text-xs font-black shadow-lg hover:brightness-110 transition-all active:scale-95 flex items-center gap-2">
-                      <ClipboardCheck className="w-4 h-4" />
-                      <span>直接標記為已考試</span>
+                  {isHeadOffice && app.status === 'Completed' && (
+                    <button 
+                      onClick={() => handleApplyForExam(app.id)} 
+                      disabled={!(selectedStudents[app.id]?.length > 0)}
+                      className={`px-6 py-2 text-white rounded-xl text-xs font-black shadow-lg transition-all active:scale-95 flex items-center gap-2 ${selectedStudents[app.id]?.length > 0 ? 'bg-brand-pink hover:brightness-110' : 'bg-gray-300 cursor-not-allowed'}`}
+                    >
+                      <CalendarCheck className="w-4 h-4" />
+                      <span>登記考試 ({selectedStudents[app.id]?.length || 0})</span>
                     </button>
                   )}
                   {isHeadOffice && app.status === 'Partially Confirmed' && (
@@ -1233,7 +1291,7 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
                     <div 
                       key={idx} 
                       onClick={() => {
-                        if (app.status === 'Completed' && !isHeadOffice) {
+                        if (app.status === 'Completed') {
                           setSelectedStudents(prev => {
                             const current = prev[app.id] || [];
                             const next = current.includes(idx) 
@@ -1243,11 +1301,11 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
                           });
                         }
                       }}
-                      className={`bg-white dark:bg-dark-card p-5 rounded-3xl border-2 shadow-sm flex flex-col transition-all relative group ${isFilteredMatch ? 'border-brand-teal ring-4 ring-brand-teal/10 scale-[1.02]' : isSelected ? 'border-brand-pink ring-4 ring-brand-pink/10 scale-[1.02]' : 'dark:border-dark-border hover:shadow-md'} ${app.status === 'Completed' && !isHeadOffice ? 'cursor-pointer' : ''}`}
+                      className={`bg-white dark:bg-dark-card p-5 rounded-3xl border-2 shadow-sm flex flex-col transition-all relative group ${isFilteredMatch ? 'border-brand-teal ring-4 ring-brand-teal/10 scale-[1.02]' : isSelected ? 'border-brand-pink ring-4 ring-brand-pink/10 scale-[1.02]' : 'dark:border-dark-border hover:shadow-md'} ${app.status === 'Completed' ? 'cursor-pointer' : ''}`}
                     >
                       <div className="flex items-center justify-between mb-2">
                         <div className="flex items-center gap-2">
-                          {!isHeadOffice && app.status === 'Completed' && (
+                          {app.status === 'Completed' && (
                             <div className={`w-4 h-4 rounded border-2 flex items-center justify-center transition-all ${isSelected ? 'bg-brand-pink border-brand-pink text-white' : 'border-gray-300'}`}>
                               {isSelected && <Check className="w-3 h-3 stroke-[4px]" />}
                             </div>

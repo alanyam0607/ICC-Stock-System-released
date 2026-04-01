@@ -21,6 +21,7 @@ export const ITEMS: InventoryItem[] = [
   { id: 'acc-001', name: 'Minecraft Education 帳號', sku: 'ACC-MCE-01', category: 'Account' },
   { id: 'acc-002', name: 'Roblox Studio 專業版帳號', sku: 'ACC-RBX-02', category: 'Account' },
   { id: 'kit-001', name: 'Robotics 實驗套裝', sku: 'KIT-ROB-01', category: 'Equipment' },
+  { id: 'TQUK-REG', name: 'TQUK 課程登記', sku: 'TQUK-REG', category: 'TQUK' },
 ];
 
 export const APP_LOGO = 'https://irp-cdn.multiscreensite.com/cdddcfe3/dms3rep/multi/logo.svg';
