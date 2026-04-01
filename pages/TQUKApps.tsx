@@ -383,6 +383,7 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
           label: '官方考試日期', 
           type: 'select', 
           placeholder: '選擇官方日期...',
+          required: false,
           options: examDates.map(d => ({ 
             value: d.date_str, 
             label: `${d.date_str} (${d.start_time || '09:00'} - ${d.end_time || '18:00'})${d.restricted_slots?.length ? ' [含禁選時段]' : ''}` 
@@ -393,6 +394,7 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
           label: '具體考試時間',
           type: 'time',
           placeholder: '例如: 14:30',
+          required: false,
         }
       ],
       customContent: (vals: Record<string, string>) => {
@@ -421,8 +423,14 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
       confirmLabel: "提交報名",
       onConfirm: async (vals: any) => {
         const { examDate, examTime } = vals;
-        if (!examDate) return notify("請選擇官方考試日期", "error");
-        if (!examTime) return notify("請輸入具體考試時間", "error");
+        if (!examDate || !examDate.trim()) {
+          notify("請選擇官方考試日期", "error");
+          return false;
+        }
+        if (!examTime || !examTime.trim()) {
+          notify("請輸入具體考試時間", "error");
+          return false;
+        }
 
         const selectedExamDateObj = examDates.find(d => d.date_str === examDate);
         if (selectedExamDateObj && examTime) {
@@ -436,7 +444,8 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
           const endTime = eh * 60 + em;
 
           if (pickTime < startTime || pickTime > endTime) {
-            return notify(`選擇的時間 ${examTime} 不在官方範圍 (${selectedExamDateObj.start_time} - ${selectedExamDateObj.end_time}) 內`, "error");
+            notify(`選擇的時間 ${examTime} 不在官方範圍 (${selectedExamDateObj.start_time} - ${selectedExamDateObj.end_time}) 內`, "error");
+            return false;
           }
 
           // 檢查禁選時段
@@ -448,7 +457,8 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
             const slotEnd = seh * 60 + sem;
 
             if (pickTime >= slotStart && pickTime <= slotEnd) {
-              return notify(`選擇的時間 ${examTime} 正值禁選時段「${slot.label}」(${slot.start} - ${slot.end})，請選擇其他時間。`, "error");
+              notify(`選擇的時間 ${examTime} 正值禁選時段「${slot.label}」(${slot.start} - ${slot.end})，請選擇其他時間。`, "error");
+              return false;
             }
           }
         }
@@ -483,13 +493,13 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
         if (remainingItems.length === 0) {
           // 整批報名
           const { error } = await supabase.from('applications').update({ 
-            status: isHeadOffice ? 'Confirmed' : 'Partially Confirmed',
+            status: 'Partially Confirmed',
             items: selectedItems 
           }).eq('id', appId);
 
           if (!handleSupabaseError(error, notify)) {
-            setApplications(prev => prev.map(a => a.id === appId ? { ...a, status: isHeadOffice ? 'Confirmed' : 'Partially Confirmed', items: selectedItems } : a));
-            notify(isHeadOffice ? "已成功登記考試，狀態轉為「待考試」。" : "已提交報名申請，等待總校確認。", "success");
+            setApplications(prev => prev.map(a => a.id === appId ? { ...a, status: 'Partially Confirmed', items: selectedItems } : a));
+            notify("已提交報名申請，等待總校確認訂單。", "success");
             setActiveHistoryStatus('exam_process');
             setSelectedStudents(prev => { const next = {...prev}; delete next[appId]; return next; });
           }
@@ -499,7 +509,7 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
           const newApp: ApplicationRequest = {
             ...app,
             id: newAppId,
-            status: isHeadOffice ? 'Confirmed' : 'Partially Confirmed',
+            status: 'Partially Confirmed',
             items: selectedItems,
             createdAt: `${new Date().toLocaleDateString('en-GB')} ${new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}`
           };
@@ -519,7 +529,7 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
               const next = prev.map(a => a.id === appId ? { ...a, items: remainingItems } : a);
               return [newApp, ...next];
             });
-            notify(isHeadOffice ? `已成功登記考試，新單號為 #${newAppId}，狀態轉為「待考試」。` : `已為選中學生建立新報名單 #${newAppId}，等待總校確認。`, "success");
+            notify(`已為選中學生建立新報名單 #${newAppId}，等待總校確認訂單。`, "success");
             setActiveHistoryStatus('exam_process');
             setSelectedStudents(prev => { const next = {...prev}; delete next[appId]; return next; });
           }
