@@ -90,6 +90,8 @@ export interface User {
   password?: string;
   role: UserRole;
   branchId: string;
+  tutorId?: string;
+  fullName?: string;
 }
 
 export interface DistributionRecord {

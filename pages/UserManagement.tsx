@@ -75,8 +75,10 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
     }
 
     const fields: any[] = [
-      { id: 'username', label: '用戶名稱', type: 'text', placeholder: '輸入名稱' },
-      { id: 'role', label: '身份組權限', type: 'select', placeholder: '選擇身份', options: roleOptions }
+      { id: 'username', label: '用戶名稱 (Login ID)', type: 'text', placeholder: '輸入登入名稱' },
+      { id: 'fullName', label: '成員全名', type: 'text', placeholder: '輸入真實全名' },
+      { id: 'role', label: '身份組權限', type: 'select', placeholder: '選擇身份', options: roleOptions },
+      { id: 'tutorId', label: '導師編號 (僅導師需填)', type: 'text', placeholder: '例如: T001' }
     ];
 
     if (isMaster) {
@@ -97,7 +99,7 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
       fields: fields,
       confirmLabel: '確認創建',
       onConfirm: async (vals: Record<string, string>) => {
-        const { username, role, targetBranchId } = vals;
+        const { username, role, targetBranchId, tutorId, fullName } = vals;
         if (!username?.trim() || !role) { notify("資料不完整", "error"); return; }
         
         const finalBranchId = isMaster ? (targetBranchId || branch.id) : branch.id;
@@ -108,7 +110,9 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
           username: username.trim(), 
           password: 'icancode', 
           role: role as UserRole, 
-          branchId: finalBranchId 
+          branchId: finalBranchId,
+          tutorId: role === UserRole.TUTOR ? tutorId : undefined,
+          fullName: fullName?.trim() || undefined
         };
 
         const { error } = await supabase.from('users').insert([newUser]);
@@ -158,30 +162,60 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
     });
   };
 
-  const handleEditUsername = (targetUser: User) => {
+  const handleEditUser = (targetUser: User) => {
     if (user.role === UserRole.ADMIN && targetUser.role === UserRole.MASTER) {
-      notify("權限不足：無法修改 Master 帳號名稱", "error");
+      notify("權限不足：無法修改 Master 帳號資料", "error");
       return;
     }
 
+    const roleOptions = [
+      { value: UserRole.TERMINAL, label: '中心終端 (Terminal)' },
+      { value: UserRole.TUTOR, label: '導師 (Tutor)' },
+      { value: UserRole.ADMIN, label: '管理員 (Admin)' }
+    ];
+
+    if (isMaster) {
+      roleOptions.push({ value: UserRole.MASTER, label: '校長 (Master)' });
+    }
+
+    const fields: any[] = [
+      { id: 'username', label: '用戶名稱 (Login ID)', type: 'text', defaultValue: targetUser.username },
+      { id: 'fullName', label: '成員全名', type: 'text', defaultValue: targetUser.fullName || '' },
+      { id: 'role', label: '身份組權限', type: 'select', defaultValue: targetUser.role, options: roleOptions },
+      { id: 'tutorId', label: '導師編號 (僅導師需填)', type: 'text', defaultValue: targetUser.tutorId || '' }
+    ];
+
+    if (isMaster) {
+      fields.push({
+        id: 'branchId',
+        label: '指派所屬分校',
+        type: 'select',
+        defaultValue: targetUser.branchId,
+        options: branches.map(b => ({ value: b.id, label: b.name }))
+      });
+    }
+
     showModal({
-      title: `修改用戶名稱 - ${targetUser.username}`,
-      message: `請輸入成員「${targetUser.username}」的新名稱：`,
-      fields: [
-        { id: 'newUsername', label: '新用戶名稱', type: 'text', placeholder: '輸入新名稱', defaultValue: targetUser.username },
-      ],
+      title: `修改用戶資料 - ${targetUser.username}`,
+      message: `請更新成員「${targetUser.username}」的資訊：`,
+      fields: fields,
       confirmLabel: '確認修改',
       onConfirm: async (vals: Record<string, string>) => {
-        const { newUsername } = vals;
-        if (!newUsername || !newUsername.trim()) { notify("請輸入新名稱", "error"); return; }
+        const { username, role, branchId, tutorId, fullName } = vals;
+        if (!username?.trim() || !role) { notify("資料不完整", "error"); return; }
         
-        const trimmedName = newUsername.trim();
-        if (trimmedName === targetUser.username) return;
+        const updatedUser: Partial<User> = {
+          username: username.trim(),
+          role: role as UserRole,
+          fullName: fullName?.trim() || undefined,
+          tutorId: role === UserRole.TUTOR ? tutorId : null as any,
+          branchId: branchId || targetUser.branchId
+        };
 
-        const { error } = await supabase.from('users').update({ username: trimmedName }).eq('id', targetUser.id);
+        const { error } = await supabase.from('users').update(updatedUser).eq('id', targetUser.id);
         if (!handleSupabaseError(error, notify)) {
-          setUsers(prev => prev.map(u => u.id === targetUser.id ? { ...u, username: trimmedName } : u));
-          notify(`成員「${targetUser.username}」已更名為「${trimmedName}」`, "success");
+          setUsers(prev => prev.map(u => u.id === targetUser.id ? { ...u, ...updatedUser } : u));
+          notify(`成員「${targetUser.username}」資料已更新`, "success");
         }
       }
     });
@@ -342,16 +376,21 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
                           </div>
                           
                           <div className="space-y-1">
-                            <p className="font-black text-lg text-gray-900 dark:text-gray-100 tracking-tight">{u.username}</p>
-                            <p className="text-[9px] font-bold text-gray-400 dark:text-gray-500 uppercase tracking-widest">{groupBranch.name} • 管理組員</p>
+                            <p className="font-black text-lg text-gray-900 dark:text-gray-100 tracking-tight">
+                              {u.username}
+                              {u.fullName && <span className="ml-2 text-xs font-bold text-gray-400">({u.fullName})</span>}
+                            </p>
+                            <p className="text-[9px] font-bold text-gray-400 dark:text-gray-500 uppercase tracking-widest">
+                              {groupBranch.name} • {u.role === UserRole.TUTOR && u.tutorId ? `導師編號: ${u.tutorId}` : '管理組員'}
+                            </p>
                           </div>
 
                           <div className="pt-5 mt-5 border-t dark:border-dark-border flex justify-end space-x-3">
                             {(isMaster || (user.role === UserRole.ADMIN && u.branchId === user.branchId)) && (
                               <button 
-                                onClick={() => handleEditUsername(u)}
+                                onClick={() => handleEditUser(u)}
                                 className="p-2.5 bg-gray-50 dark:bg-dark-bg text-gray-400 dark:text-gray-500 hover:text-brand-blue hover:bg-brand-blue/10 rounded-xl transition-all"
-                                title="修改用戶名稱"
+                                title="修改用戶資料"
                               >
                                 <Edit3 className="w-4 h-4" />
                               </button>

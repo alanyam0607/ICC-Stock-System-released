@@ -62,7 +62,10 @@ interface AttendanceLog {
   type: 'IN' | 'OUT';
   purpose: string;
   timestamp: string;
+  original_timestamp?: string;
   lunch_minutes?: number;
+  verified_by?: string;
+  verified_at?: string;
 }
 
 interface WorkSession {
@@ -315,6 +318,33 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
     finally { setIsProcessing(false); }
   };
 
+  const handleVerifySession = async (session: WorkSession, isVerified: boolean) => {
+    if (!isManagement) return;
+    
+    const idsToUpdate = [session.in.id];
+    if (session.out) idsToUpdate.push(session.out.id);
+
+    const updateData = isVerified ? {
+      verified_by: user.username,
+      verified_at: new Date().toISOString()
+    } : {
+      verified_by: null,
+      verified_at: null
+    };
+
+    const { error } = await supabase
+      .from('attendance_logs')
+      .update(updateData)
+      .in('id', idsToUpdate);
+
+    if (!handleSupabaseError(error, notify)) {
+      setLogs(prev => prev.map(log => 
+        idsToUpdate.includes(log.id) ? { ...log, ...updateData } : log
+      ));
+      notify(isVerified ? "紀錄已確認" : "已取消確認", "success");
+    }
+  };
+
   const handleManualInsertRecord = () => {
     if (!isManagement) return;
 
@@ -477,7 +507,7 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
 
     showModal({
       title: isMaster ? "修改考勤紀錄 (MASTER)" : "修改考勤紀錄 (ADMIN)",
-      message: `正在編輯「${log.username}」的考勤細節。`,
+      message: `正在編輯「${log.username}」的考勤細節。${log.original_timestamp ? `(原始時間: ${new Date(log.original_timestamp).toLocaleString('zh-HK')})` : ''}`,
       fields: [
         { id: 'timestamp', label: '簽到/簽退日期時間', type: 'datetime-local', defaultValue: formattedDate },
         { id: 'purpose', label: '備註內容', type: 'text', defaultValue: log.purpose },
@@ -485,11 +515,17 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
       ],
       confirmLabel: "保存修訂",
       onConfirm: async (vals: any) => {
-        const updatedData = {
-          timestamp: new Date(vals.timestamp).toISOString(),
+        const newTimestamp = new Date(vals.timestamp).toISOString();
+        const updatedData: any = {
+          timestamp: newTimestamp,
           purpose: vals.purpose || log.purpose,
           lunch_minutes: parseInt(vals.lunch_minutes) || 0
         };
+
+        // If this is the first edit, preserve the original timestamp
+        if (!log.original_timestamp && newTimestamp !== log.timestamp) {
+          updatedData.original_timestamp = log.timestamp;
+        }
 
         const { error } = await supabase
           .from('attendance_logs')
@@ -577,10 +613,23 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
     const map: Record<string, any> = {};
     allSessions.forEach(s => {
       if (!map[s.user_id]) {
-        map[s.user_id] = { id: s.user_id, username: s.username, totalMinutes: 0, sessionCount: 0, incompleteCount: 0 };
+        const u = users.find(user => user.id === s.user_id);
+        map[s.user_id] = { 
+          id: s.user_id, 
+          username: s.username, 
+          tutorId: u?.tutorId,
+          fullName: u?.fullName,
+          totalMinutes: 0, 
+          sessionCount: 0, 
+          incompleteCount: 0,
+          verifiedCount: 0
+        };
       }
       const tutor = map[s.user_id];
       tutor.sessionCount++;
+      if (s.in.verified_by) {
+        tutor.verifiedCount++;
+      }
       if (s.isComplete) {
         tutor.totalMinutes += (s.durationMinutes || 0);
       } else {
@@ -588,7 +637,7 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
       }
     });
     return Object.values(map).sort((a, b) => b.totalMinutes - a.totalMinutes);
-  }, [allSessions]);
+  }, [allSessions, users]);
 
   const dynamicQrValue = useMemo(() => JSON.stringify({ userId: user.id, username: user.username, timestamp: currentTime.getTime() }), [currentTime, user.id, user.username]);
 
@@ -608,20 +657,38 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
     let headers: string[] = []; let rows: string[][] = []; let filename = `Attendance_${new Date().getTime()}.csv`;
     if (viewMode === 'daily') {
       filename = `Daily_Attendance_${selectedDate}.csv`;
-      headers = ["導師姓名", "工作目的", "簽到時間", "簽退時間", "狀態", "工作時長", "分校"];
-      rows = allSessions.map(s => [
-        s.username,
-        s.in.purpose || "",
-        new Date(s.in.timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' }),
-        s.out ? new Date(s.out.timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' }) : "未簽退",
-        s.isComplete ? "已完成" : "工作中",
-        s.isComplete ? formatDuration(s.durationMinutes || 0) : formatDuration(calculateLiveDuration(s.in.timestamp)),
-        branches.find(b => b.id === s.in.branch_id)?.name || ""
-      ]);
+      headers = ["導師編號", "導師全名", "帳號", "工作目的", "簽到時間", "原始簽到時間", "簽退時間", "原始簽退時間", "狀態", "工作時長", "分校", "確認狀態", "確認者", "確認時間"];
+      rows = allSessions.map(s => {
+        const u = users.find(user => user.id === s.user_id);
+        return [
+          u?.tutorId || "",
+          u?.fullName || s.username,
+          s.username,
+          s.in.purpose || "",
+          new Date(s.in.timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' }),
+          s.in.original_timestamp ? new Date(s.in.original_timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' }) : "",
+          s.out ? new Date(s.out.timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' }) : "未簽退",
+          s.out?.original_timestamp ? new Date(s.out.original_timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' }) : "",
+          s.isComplete ? "已完成" : "工作中",
+          s.isComplete ? formatDuration(s.durationMinutes || 0) : formatDuration(calculateLiveDuration(s.in.timestamp)),
+          branches.find(b => b.id === s.in.branch_id)?.name || "",
+          s.in.verified_by ? "已確認" : "未確認",
+          s.in.verified_by || "",
+          s.in.verified_at ? new Date(s.in.verified_at).toLocaleString('zh-HK') : ""
+        ];
+      });
     } else if (selectedTutorId === 'all' && canSeeSummary) {
       filename = `Monthly_Summary_${selectedMonth}.csv`;
-      headers = ["導師姓名", "總對數", "異常次數", "本月淨工時"];
-      rows = tutorList.map(t => [t.username, t.sessionCount.toString(), t.incompleteCount.toString(), formatDuration(t.totalMinutes)]);
+      headers = ["導師編號", "導師全名", "帳號", "總對數", "已確認對數", "異常次數", "本月淨工時"];
+      rows = tutorList.map(t => [
+        t.tutorId || "",
+        t.fullName || t.username,
+        t.username,
+        t.sessionCount.toString(), 
+        t.verifiedCount.toString(),
+        t.incompleteCount.toString(), 
+        formatDuration(t.totalMinutes)
+      ]);
     } else {
       const targetId = isTutor ? user.id : selectedTutorId;
       const tutorSessions = allSessions.filter(s => s.user_id === targetId);
@@ -629,17 +696,27 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
       if (!targetUser) return notify("無可匯出數據", "error");
       
       filename = `Attendance_Detail_${targetUser.username}_${selectedMonth}.csv`;
-      headers = ["導師姓名", "日期", "目的", "簽到時間", "簽退時間", "午餐扣除", "淨工時", "分校"];
-      rows = tutorSessions.map(s => [
-        s.username,
-        new Date(s.in.timestamp).toLocaleDateString('zh-HK'), 
-        s.in.purpose, 
-        new Date(s.in.timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' }), 
-        s.out ? new Date(s.out.timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' }) : "未離開", 
-        s.lunchMinutes > 0 ? `${s.lunchMinutes}m` : "無", 
-        s.isComplete ? formatDuration(s.durationMinutes || 0) : "異常", 
-        branches.find(b => b.id === s.in.branch_id)?.name || ""
-      ]);
+      headers = ["導師編號", "導師全名", "帳號", "日期", "目的", "簽到時間", "原始簽到時間", "簽退時間", "原始簽退時間", "午餐扣除", "淨工時", "分校", "確認狀態", "確認者", "確認時間"];
+      rows = tutorSessions.map(s => {
+        const u = users.find(user => user.id === s.user_id);
+        return [
+          u?.tutorId || "",
+          u?.fullName || s.username,
+          s.username,
+          new Date(s.in.timestamp).toLocaleDateString('zh-HK'), 
+          s.in.purpose, 
+          new Date(s.in.timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' }), 
+          s.in.original_timestamp ? new Date(s.in.original_timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' }) : "",
+          s.out ? new Date(s.out.timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' }) : "未離開", 
+          s.out?.original_timestamp ? new Date(s.out.original_timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' }) : "",
+          s.lunchMinutes > 0 ? `${s.lunchMinutes}m` : "無", 
+          s.isComplete ? formatDuration(s.durationMinutes || 0) : "異常", 
+          branches.find(b => b.id === s.in.branch_id)?.name || "",
+          s.in.verified_by ? "已確認" : "未確認",
+          s.in.verified_by || "",
+          s.in.verified_at ? new Date(s.in.verified_at).toLocaleString('zh-HK') : ""
+        ];
+      });
     }
     const csvContent = "\uFEFF" + [headers.join(","), ...rows.map(r => r.map(v => `"${v}"`).join(","))].join("\n");
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
@@ -1017,8 +1094,10 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
                 <table className="w-full text-left">
                   <thead className="bg-gray-50/50 dark:bg-dark-bg/40 text-[10px] font-black text-gray-400 uppercase tracking-widest border-b-2 dark:border-dark-border">
                     <tr>
-                      <th className="px-10 py-5">導師姓名</th>
+                      <th className="px-10 py-5">導師編號</th>
+                      <th className="px-10 py-5">導師全名 (帳號)</th>
                       <th className="px-10 py-5 text-center">總簽到對數</th>
+                      <th className="px-10 py-5 text-center">確認進度</th>
                       <th className="px-10 py-5 text-center">異常狀態</th>
                       <th className="px-10 py-5 text-center">本月淨工時</th>
                       <th className="px-10 py-5 text-right">管理操作</th>
@@ -1027,8 +1106,27 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
                   <tbody className="divide-y-2 divide-gray-100 dark:divide-dark-border">
                     {tutorList.map(t => (
                       <tr key={t.id} className="group hover:bg-gray-50/50 transition-colors">
-                        <td className="px-10 py-6"><span className="font-black text-gray-900 dark:text-gray-100">{t.username}</span></td>
+                        <td className="px-10 py-6"><span className="font-mono text-xs font-black text-brand-blue">{t.tutorId || '---'}</span></td>
+                        <td className="px-10 py-6">
+                          <div className="flex flex-col">
+                            <span className="font-black text-gray-900 dark:text-gray-100">{t.fullName || t.username}</span>
+                            {t.fullName && <span className="text-[9px] text-gray-400 font-bold">@{t.username}</span>}
+                          </div>
+                        </td>
                         <td className="px-10 py-6 text-center text-sm font-black text-gray-500">{t.sessionCount} 次</td>
+                        <td className="px-10 py-6 text-center">
+                          <div className="flex flex-col items-center space-y-1">
+                            <div className="w-24 h-1.5 bg-gray-100 dark:bg-dark-bg rounded-full overflow-hidden">
+                              <div 
+                                className={`h-full transition-all duration-500 ${t.verifiedCount === t.sessionCount ? 'bg-brand-teal' : 'bg-brand-blue'}`} 
+                                style={{ width: `${(t.verifiedCount / t.sessionCount) * 100}%` }}
+                              />
+                            </div>
+                            <span className={`text-[9px] font-black uppercase ${t.verifiedCount === t.sessionCount ? 'text-brand-teal' : 'text-gray-400'}`}>
+                              {t.verifiedCount} / {t.sessionCount} 已確認
+                            </span>
+                          </div>
+                        </td>
                         <td className="px-10 py-6 text-center">
                           {t.incompleteCount > 0 ? (
                             <span className="px-3 py-1 bg-brand-pink/10 text-brand-pink rounded-lg text-[10px] font-black uppercase flex items-center justify-center w-fit mx-auto"><AlertCircle className="w-3 h-3 mr-1.5" /> {t.incompleteCount} 次異常</span>
@@ -1057,7 +1155,13 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
                    <div className="flex items-center space-x-4">
                       {canSeeSummary && <button onClick={() => setSelectedTutorId('all')} className="p-2 hover:bg-gray-100 dark:hover:bg-dark-bg rounded-full transition-colors text-gray-400"><ChevronLeft className="w-6 h-6" /></button>}
                       <div>
-                        <h3 className="text-xl font-black text-gray-900 dark:text-white">時段明細：{isTutor ? user.username : tutorList.find(t => t.id === selectedTutorId)?.username}</h3>
+                        <h3 className="text-xl font-black text-gray-900 dark:text-white">
+                          時段明細：{(() => {
+                            const targetId = isTutor ? user.id : selectedTutorId;
+                            const u = users.find(usr => usr.id === targetId);
+                            return u ? `${u.fullName || u.username}${u.tutorId ? ` (${u.tutorId})` : ''}` : '未知導師';
+                          })()}
+                        </h3>
                         <p className="text-[10px] font-black text-gray-400 uppercase mt-1">{selectedMonth} 考勤統計</p>
                       </div>
                    </div>
@@ -1071,26 +1175,63 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
                         <th className="px-10 py-4 text-center">簽到 (IN)</th>
                         <th className="px-10 py-4 text-center">簽退 (OUT)</th>
                         <th className="px-10 py-4 text-center">淨工時</th>
+                        <th className="px-10 py-4 text-center">確認狀態</th>
                         {isManagement && <th className="px-10 py-4 text-right">管理操作</th>}
                       </tr>
                     </thead>
                     <tbody className="divide-y-2 divide-gray-100 dark:divide-dark-border">
-                      {allSessions.filter(s => s.user_id === (isTutor ? user.id : selectedTutorId)).map((session, idx) => (
-                        <tr key={idx} className="hover:bg-gray-50/30 transition-colors animate-in fade-in duration-500">
-                          <td className="px-10 py-5 font-black text-gray-900 dark:text-white">{new Date(session.in.timestamp).toLocaleDateString('zh-HK')}</td>
-                          <td className="px-10 py-5"><span className="px-3 py-1 bg-gray-100 dark:bg-dark-bg border rounded-lg text-[10px] font-black uppercase text-gray-400">{session.in.purpose}</span></td>
-                          <td className="px-10 py-5 text-center font-black text-brand-blue">{new Date(session.in.timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' })}</td>
-                          <td className="px-10 py-5 text-center font-black text-brand-pink">
-                            {session.out ? new Date(session.out.timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' }) : (
+                      {allSessions.filter(s => s.user_id === (isTutor ? user.id : selectedTutorId)).map((session, idx) => {
+                        const isVerified = !!session.in.verified_by;
+                        return (
+                          <tr key={idx} className={`hover:bg-gray-50/30 transition-colors animate-in fade-in duration-500 ${isVerified ? 'bg-brand-teal/5' : ''}`}>
+                            <td className="px-10 py-5 font-black text-gray-900 dark:text-white">{new Date(session.in.timestamp).toLocaleDateString('zh-HK')}</td>
+                            <td className="px-10 py-5"><span className="px-3 py-1 bg-gray-100 dark:bg-dark-bg border rounded-lg text-[10px] font-black uppercase text-gray-400">{session.in.purpose}</span></td>
+                            <td className="px-10 py-5 text-center font-black text-brand-blue">
                               <div className="flex flex-col items-center">
-                                <span className="text-gray-300 italic text-[10px]">未結算</span>
-                                {isManagement && (
-                                  <button onClick={() => handleManualSignOut(session)} className="mt-1 px-2 py-1 bg-brand-pink/10 text-brand-pink rounded-md text-[9px] font-black uppercase hover:bg-brand-pink hover:text-white transition-all">手動簽退</button>
+                                <span>{new Date(session.in.timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' })}</span>
+                                {session.in.original_timestamp && (
+                                  <span className="text-[9px] text-gray-300 line-through font-normal">
+                                    {new Date(session.in.original_timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' })}
+                                  </span>
                                 )}
                               </div>
-                            )}
-                          </td>
-                          <td className="px-10 py-5 text-center font-black">{session.isComplete ? formatDuration(session.durationMinutes || 0) : <AlertTriangle className="w-5 h-5 text-brand-yellow mx-auto animate-pulse" />}</td>
+                            </td>
+                            <td className="px-10 py-5 text-center font-black text-brand-pink">
+                              {session.out ? (
+                                <div className="flex flex-col items-center">
+                                  <span>{new Date(session.out.timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' })}</span>
+                                  {session.out.original_timestamp && (
+                                    <span className="text-[9px] text-gray-300 line-through font-normal">
+                                      {new Date(session.out.original_timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' })}
+                                    </span>
+                                  )}
+                                </div>
+                              ) : (
+                                <div className="flex flex-col items-center">
+                                  <span className="text-gray-300 italic text-[10px]">未結算</span>
+                                  {isManagement && (
+                                    <button onClick={() => handleManualSignOut(session)} className="mt-1 px-2 py-1 bg-brand-pink/10 text-brand-pink rounded-md text-[9px] font-black uppercase hover:bg-brand-pink hover:text-white transition-all">手動簽退</button>
+                                  )}
+                                </div>
+                              )}
+                            </td>
+                            <td className="px-10 py-5 text-center font-black">{session.isComplete ? formatDuration(session.durationMinutes || 0) : <AlertTriangle className="w-5 h-5 text-brand-yellow mx-auto animate-pulse" />}</td>
+                            <td className="px-10 py-5 text-center">
+                              {isManagement ? (
+                                <button 
+                                  onClick={() => handleVerifySession(session, !isVerified)}
+                                  className={`p-2 rounded-xl border-2 transition-all ${isVerified ? 'bg-brand-teal border-brand-teal text-white shadow-md' : 'bg-white dark:bg-dark-card border-gray-100 text-gray-300 hover:border-brand-teal/30'}`}
+                                  title={isVerified ? `已由 ${session.in.verified_by} 於 ${new Date(session.in.verified_at!).toLocaleString('zh-HK')} 確認` : '點擊確認紀錄'}
+                                >
+                                  <ShieldCheck className="w-5 h-5" />
+                                </button>
+                              ) : (
+                                <div className={`flex flex-col items-center ${isVerified ? 'text-brand-teal' : 'text-gray-200'}`}>
+                                  <ShieldCheck className="w-5 h-5" />
+                                  {isVerified && <span className="text-[8px] font-black mt-1 uppercase">Verified</span>}
+                                </div>
+                              )}
+                            </td>
                           {isManagement && (
                             <td className="px-10 py-5 text-right min-w-[150px]">
                               <div className="flex items-center justify-end space-x-2">
@@ -1101,7 +1242,8 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
                             </td>
                           )}
                         </tr>
-                      ))}
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
@@ -1111,25 +1253,53 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
                 <table className="w-full text-left">
                   <thead className="bg-gray-50/50 dark:bg-dark-bg/40 text-[10px] font-black text-gray-400 uppercase tracking-widest border-b-2 dark:border-dark-border">
                     <tr>
-                      <th className="px-10 py-5">導師</th>
+                      <th className="px-10 py-5">導師編號</th>
+                      <th className="px-10 py-5">導師全名 (帳號)</th>
                       <th className="px-10 py-5">工作目的</th>
                       <th className="px-10 py-5 text-center">簽到</th>
                       <th className="px-10 py-5 text-center">簽退</th>
                       <th className="px-10 py-5 text-center">當前工時</th>
                       <th className="px-10 py-5 text-center">狀態</th>
+                      <th className="px-10 py-5 text-center">確認</th>
                       {isManagement && <th className="px-10 py-5 text-right">操作</th>}
                     </tr>
                   </thead>
                   <tbody className="divide-y-2 divide-gray-100 dark:divide-dark-border">
                     {allSessions.length > 0 ? allSessions.map((session, idx) => {
                       const liveDur = session.isComplete ? (session.durationMinutes || 0) : calculateLiveDuration(session.in.timestamp);
+                      const u = users.find(user => user.id === session.user_id);
+                      const isVerified = !!session.in.verified_by;
                       return (
-                        <tr key={idx} className="hover:bg-gray-50/50 transition-colors group animate-in slide-in-from-left-2 duration-300">
-                          <td className="px-10 py-5"><span className="font-black text-gray-900 dark:text-white leading-tight">{session.username}</span></td>
+                        <tr key={idx} className={`hover:bg-gray-50/50 transition-colors group animate-in slide-in-from-left-2 duration-300 ${isVerified ? 'bg-brand-teal/5' : ''}`}>
+                          <td className="px-10 py-5"><span className="font-mono text-[10px] font-black text-brand-blue">{u?.tutorId || '---'}</span></td>
+                          <td className="px-10 py-5">
+                            <div className="flex flex-col">
+                              <span className="font-black text-gray-900 dark:text-white leading-tight">{u?.fullName || session.username}</span>
+                              {u?.fullName && <span className="text-[9px] text-gray-400 font-bold">@{session.username}</span>}
+                            </div>
+                          </td>
                           <td className="px-10 py-5"><span className="px-2 py-0.5 rounded-lg text-[10px] font-black uppercase bg-gray-100 dark:bg-dark-bg text-gray-400 border dark:border-dark-border">{session.in.purpose}</span></td>
-                          <td className="px-10 py-5 text-center font-black text-brand-blue tabular-nums">{new Date(session.in.timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' })}</td>
+                          <td className="px-10 py-5 text-center font-black text-brand-blue tabular-nums">
+                            <div className="flex flex-col items-center">
+                              <span>{new Date(session.in.timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' })}</span>
+                              {session.in.original_timestamp && (
+                                <span className="text-[9px] text-gray-300 line-through font-normal">
+                                  {new Date(session.in.original_timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' })}
+                                </span>
+                              )}
+                            </div>
+                          </td>
                           <td className="px-10 py-5 text-center font-black text-brand-pink tabular-nums">
-                            {session.out ? new Date(session.out.timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' }) : (
+                            {session.out ? (
+                              <div className="flex flex-col items-center">
+                                <span>{new Date(session.out.timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' })}</span>
+                                {session.out.original_timestamp && (
+                                  <span className="text-[9px] text-gray-300 line-through font-normal">
+                                    {new Date(session.out.original_timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' })}
+                                  </span>
+                                )}
+                              </div>
+                            ) : (
                               <div className="flex flex-col items-center">
                                 <span className="flex items-center justify-center space-x-1 text-gray-300 animate-pulse italic">
                                   <LogOut className="w-3 h-3" />
@@ -1150,6 +1320,21 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
                             <div className={`px-2 py-0.5 rounded-lg text-[8px] font-black uppercase border inline-block ${session.isComplete ? 'bg-gray-100 text-gray-400' : 'bg-brand-teal/10 text-brand-teal border-brand-teal/20 animate-pulse'}`}>
                               {session.isComplete ? '已結算' : '工作中'}
                             </div>
+                          </td>
+                          <td className="px-10 py-5 text-center">
+                            {isManagement ? (
+                              <button 
+                                onClick={() => handleVerifySession(session, !isVerified)}
+                                className={`p-2 rounded-xl border-2 transition-all ${isVerified ? 'bg-brand-teal border-brand-teal text-white shadow-md' : 'bg-white dark:bg-dark-card border-gray-100 text-gray-300 hover:border-brand-teal/30'}`}
+                                title={isVerified ? `已由 ${session.in.verified_by} 於 ${new Date(session.in.verified_at!).toLocaleString('zh-HK')} 確認` : '點擊確認紀錄'}
+                              >
+                                <ShieldCheck className="w-5 h-5" />
+                              </button>
+                            ) : (
+                              <div className={`p-2 rounded-xl ${isVerified ? 'text-brand-teal' : 'text-gray-200'}`}>
+                                <ShieldCheck className="w-5 h-5" />
+                              </div>
+                            )}
                           </td>
                           {isManagement && (
                             <td className="px-10 py-5 text-right">
