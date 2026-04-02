@@ -418,11 +418,25 @@ const App: React.FC = () => {
 
       if (bRes.data) setBranches(bRes.data);
       if (uRes.data) {
-        setUsers(uRes.data.map((u: any) => ({
+        const mappedUsers = uRes.data.map((u: any) => ({
           ...u,
           fullName: u.full_name,
           tutorId: u.tutor_id
-        })));
+        }));
+        setUsers(mappedUsers);
+        
+        // Update currentUser if it exists to reflect latest fullName/tutorId
+        setCurrentUser(prev => {
+          if (!prev) return null;
+          const latest = mappedUsers.find(u => u.id === prev.id);
+          if (latest) {
+            // Only update if data actually changed to avoid infinite loops
+            if (JSON.stringify(latest) === JSON.stringify(prev)) return prev;
+            localStorage.setItem('user_session', JSON.stringify(latest));
+            return latest;
+          }
+          return prev;
+        });
       }
       if (annRes.data) setAnnouncement(annRes.data.content);
       
@@ -538,9 +552,10 @@ const App: React.FC = () => {
 
   const setupRealtime = useCallback(() => {
     if (realtimeChannelRef.current) {
-      supabase.removeChannel(realtimeChannelRef.current);
+      return;
     }
     
+    console.log('Initializing Realtime connection...');
     const channel = supabase.channel('icc-core-sync')
       .on('broadcast', { event: 'FORCE_RELOAD' }, () => {
         setIsSystemUpdating(true);
@@ -677,11 +692,12 @@ const App: React.FC = () => {
         }
       })
       .subscribe((status) => {
+        console.log('Realtime status update:', status);
         setIsRealtimeActive(status === 'SUBSCRIBED');
       });
     
     realtimeChannelRef.current = channel;
-  }, []);
+  }, [addNotification]);
 
   const broadcastForceReload = () => {
     if (!realtimeChannelRef.current) return;
@@ -701,15 +717,23 @@ const App: React.FC = () => {
 
   useEffect(() => {
     loadData();
-    if (currentUser) {
+  }, [loadData]);
+
+  useEffect(() => {
+    if (currentUser && !realtimeChannelRef.current) {
       setupRealtime();
     }
+  }, [currentUser, setupRealtime]);
+
+  useEffect(() => {
     return () => {
       if (realtimeChannelRef.current) {
+        console.log('Cleaning up Realtime connection...');
         supabase.removeChannel(realtimeChannelRef.current);
+        realtimeChannelRef.current = null;
       }
     };
-  }, [loadData, currentUser, setupRealtime]);
+  }, []);
 
   useEffect(() => {
     if (isDarkMode) {
@@ -858,6 +882,11 @@ const App: React.FC = () => {
   };
 
   const handleLogout = () => {
+    if (realtimeChannelRef.current) {
+      supabase.removeChannel(realtimeChannelRef.current);
+      realtimeChannelRef.current = null;
+    }
+    setIsRealtimeActive(false);
     setCurrentUser(null);
     setViewingBranchId(null);
     localStorage.removeItem('user_session');
@@ -1001,10 +1030,10 @@ const App: React.FC = () => {
               )}
               <div className="flex items-center space-x-3 p-4 bg-gray-50 dark:bg-dark-bg/30 rounded-2xl mb-3 shadow-sm border dark:border-dark-border">
                 <div className="w-10 h-10 rounded-xl bg-brand-blue text-white flex items-center justify-center font-black shadow-inner">
-                  {isTerminalMode ? <Monitor className="w-5 h-5" /> : currentUser.username[0].toUpperCase()}
+                  {isTerminalMode ? <Monitor className="w-5 h-5" /> : (currentUser.fullName || currentUser.username)[0].toUpperCase()}
                 </div>
                 <div className="flex-1 min-w-0">
-                  <p className="text-sm font-black truncate">{currentUser.username}</p>
+                  <p className="text-sm font-black truncate">{currentUser.fullName || currentUser.username}</p>
                   <p className="text-[10px] font-bold text-gray-400 uppercase tracking-tight">{branches.find(b => b.id === currentUser.branchId)?.name}</p>
                 </div>
               </div>
