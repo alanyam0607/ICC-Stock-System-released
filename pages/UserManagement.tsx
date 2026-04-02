@@ -105,19 +105,24 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
         const finalBranchId = isMaster ? (targetBranchId || branch.id) : branch.id;
         const targetBranchName = branches.find(b => b.id === finalBranchId)?.name || "未知校區";
 
-        const newUser: User = { 
+        const newUser: any = { 
           id: `u-${Date.now()}`, 
           username: username.trim(), 
           password: 'icancode', 
           role: role as UserRole, 
           branchId: finalBranchId,
-          tutorId: role === UserRole.TUTOR ? tutorId : undefined,
-          fullName: fullName?.trim() || undefined
+          tutor_id: role === UserRole.TUTOR ? tutorId : undefined,
+          full_name: fullName?.trim() || undefined
         };
 
         const { error } = await supabase.from('users').insert([newUser]);
         if (!handleSupabaseError(error, notify)) {
-          setUsers(prev => [...prev, newUser]);
+          const userToState: User = {
+            ...newUser,
+            fullName: newUser.full_name,
+            tutorId: newUser.tutor_id
+          };
+          setUsers(prev => [...prev, userToState]);
           notify(`成員「${username}」已成功加入 ${targetBranchName}。`, "success");
         }
       }
@@ -204,17 +209,22 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
         const { username, role, branchId, tutorId, fullName } = vals;
         if (!username?.trim() || !role) { notify("資料不完整", "error"); return; }
         
-        const updatedUser: Partial<User> = {
+        const updatedUser: any = {
           username: username.trim(),
           role: role as UserRole,
-          fullName: fullName?.trim() || undefined,
-          tutorId: role === UserRole.TUTOR ? tutorId : null as any,
+          full_name: fullName?.trim() || undefined,
+          tutor_id: role === UserRole.TUTOR ? tutorId : null as any,
           branchId: branchId || targetUser.branchId
         };
 
         const { error } = await supabase.from('users').update(updatedUser).eq('id', targetUser.id);
         if (!handleSupabaseError(error, notify)) {
-          setUsers(prev => prev.map(u => u.id === targetUser.id ? { ...u, ...updatedUser } : u));
+          const userToState: Partial<User> = {
+            ...updatedUser,
+            fullName: updatedUser.full_name,
+            tutorId: updatedUser.tutor_id
+          };
+          setUsers(prev => prev.map(u => u.id === targetUser.id ? { ...u, ...userToState } : u));
           notify(`成員「${targetUser.username}」資料已更新`, "success");
         }
       }

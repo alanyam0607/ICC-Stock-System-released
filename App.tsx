@@ -417,7 +417,13 @@ const App: React.FC = () => {
       const [bRes, uRes, iRes, appsRes, distRes, movRes, compRes, regRes, attRes, annRes, sRes] = results;
 
       if (bRes.data) setBranches(bRes.data);
-      if (uRes.data) setUsers(uRes.data);
+      if (uRes.data) {
+        setUsers(uRes.data.map((u: any) => ({
+          ...u,
+          fullName: u.full_name,
+          tutorId: u.tutor_id
+        })));
+      }
       if (annRes.data) setAnnouncement(annRes.data.content);
       
       const inventoryItems = iRes.data || [];
