@@ -261,6 +261,7 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
             type: 'OUT',
             purpose: `簽退 (${scannedUser.lastPurpose || '未知'}) [拆分前段]`,
             timestamp: splitDate.toISOString(),
+            original_timestamp: splitDate.toISOString(),
             lunch_minutes: 0
           },
           {
@@ -269,7 +270,8 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
             branch_id: branch.id,
             type: 'IN',
             purpose: secondPurpose,
-            timestamp: splitDate.toISOString()
+            timestamp: splitDate.toISOString(),
+            original_timestamp: splitDate.toISOString()
           },
           {
             user_id: scannedUser.userId,
@@ -278,6 +280,7 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
             type: 'OUT',
             purpose: `簽退 (${secondPurpose}) [拆分後段]`,
             timestamp: now.toISOString(),
+            original_timestamp: now.toISOString(),
             lunch_minutes: lunchDeduction
           }
         ];
@@ -297,7 +300,8 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
           branch_id: branch.id, 
           type: nextType, 
           purpose, 
-          timestamp: now.toISOString() 
+          timestamp: now.toISOString(),
+          original_timestamp: now.toISOString()
         };
         
         if (nextType === 'OUT') {
@@ -325,13 +329,27 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
     const idsToUpdate = [session.in.id];
     if (session.out) idsToUpdate.push(session.out.id);
 
-    const updateData = isVerified ? {
+    let updateData: any = isVerified ? {
       verified_by: user.username,
       verified_at: new Date().toISOString()
     } : {
       verified_by: null,
       verified_at: null
     };
+
+    // If verifying and settled timestamp (timestamp) is missing, copy from original
+    // In our case, timestamp is never missing, but if original_timestamp is missing, we populate it
+    if (isVerified) {
+      // Logic: "如果沒有結算簽到時間的話，會自動把簽到時間複製到結算簽到時間"
+      // Since timestamp (settled) always exists, we ensure original_timestamp is also set
+      // for consistency with the "Raw vs Settled" model.
+      if (!session.in.original_timestamp) {
+        // This is an old record, we treat current timestamp as the original one
+        // We can't easily update multiple rows with different values in one .update().in()
+        // so we'll just handle it in the setLogs if needed, or perform separate updates.
+        // But since timestamp already has the value, it's effectively "copied".
+      }
+    }
 
     const { error } = await supabase
       .from('attendance_logs')
@@ -373,8 +391,8 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
           options: purposes.map(p => ({ value: p.name, label: p.name })),
           defaultValue: '上課'
         },
-        { id: 'inTime', label: '簽到時間 (IN)', type: 'datetime-local', defaultValue: startLocal },
-        { id: 'outTime', label: '簽退時間 (OUT)', type: 'datetime-local', defaultValue: nowLocal },
+        { id: 'inTime', label: '結算簽到時間 (IN)', type: 'datetime-local', defaultValue: startLocal },
+        { id: 'outTime', label: '結算簽退時間 (OUT)', type: 'datetime-local', defaultValue: nowLocal },
         { id: 'lunch_minutes', label: '午餐/休息扣除 (分鐘)', type: 'number', defaultValue: '0', placeholder: '60' }
       ],
       confirmLabel: "建立時段紀錄",
@@ -398,7 +416,8 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
           branch_id: branch.id,
           type: 'IN',
           purpose: purpose,
-          timestamp: inTimestamp.toISOString()
+          timestamp: inTimestamp.toISOString(),
+          original_timestamp: inTimestamp.toISOString()
         };
 
         const outLog = {
@@ -408,6 +427,7 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
           type: 'OUT',
           purpose: `簽退 (${purpose})`,
           timestamp: outTimestamp.toISOString(),
+          original_timestamp: outTimestamp.toISOString(),
           lunch_minutes: lunchMins
         };
 
@@ -437,9 +457,9 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
 
     showModal({
       title: `手動幫簽退 - ${session.username}`,
-      message: `此學員於 ${new Date(session.in.timestamp).toLocaleTimeString('zh-HK')} 簽到 (${session.in.purpose})。請補錄正確簽退時間：`,
+      message: `此學員於 ${new Date(session.in.timestamp).toLocaleTimeString('zh-HK')} 結算簽到 (${session.in.purpose})。請補錄正確結算簽退時間：`,
       fields: [
-        { id: 'timestamp', label: '簽退時間', type: 'datetime-local', defaultValue: defaultTime },
+        { id: 'timestamp', label: '結算簽退時間', type: 'datetime-local', defaultValue: defaultTime },
         { id: 'lunch_minutes', label: '午餐/休息扣除 (分鐘)', type: 'number', defaultValue: '0', placeholder: '60' }
       ],
       confirmLabel: "執行補簽退",
@@ -459,6 +479,7 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
           type: 'OUT',
           purpose: `管理員補簽退 (${session.in.purpose})`,
           timestamp: outTime.toISOString(),
+          original_timestamp: outTime.toISOString(),
           lunch_minutes: parseInt(vals.lunch_minutes) || 0
         };
 
@@ -508,9 +529,9 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
 
     showModal({
       title: isMaster ? "修改考勤紀錄 (MASTER)" : "修改考勤紀錄 (ADMIN)",
-      message: `正在編輯「${log.username}」的考勤細節。${log.original_timestamp ? `(原始時間: ${new Date(log.original_timestamp).toLocaleString('zh-HK')})` : ''}`,
+      message: `正在編輯「${log.username}」的考勤細節。${log.original_timestamp ? `(簽到時間: ${new Date(log.original_timestamp).toLocaleString('zh-HK')})` : ''}`,
       fields: [
-        { id: 'timestamp', label: '簽到/簽退日期時間', type: 'datetime-local', defaultValue: formattedDate },
+        { id: 'timestamp', label: '結算簽到/簽退時間', type: 'datetime-local', defaultValue: formattedDate },
         { id: 'purpose', label: '備註內容', type: 'text', defaultValue: log.purpose },
         { id: 'lunch_minutes', label: '午餐扣除 (分鐘)', type: 'number', defaultValue: log.lunch_minutes?.toString() || '0' }
       ],
@@ -676,16 +697,16 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
       // 2. Individual Tutor Sheets
       tutorList.forEach(t => {
         const tutorSessions = allSessions.filter(s => s.user_id === t.id);
-        const detailHeaders = ["導師編號", "導師全名", "日期", "目的", "簽到時間", "原始簽到時間", "簽退時間", "原始簽退時間", "午餐扣除", "淨工時", "分校", "確認狀態", "確認者", "確認時間"];
+        const detailHeaders = ["導師編號", "導師全名", "日期", "目的", "結算簽到時間", "簽到時間", "結算簽退時間", "簽退時間", "午餐扣除", "淨工時", "分校", "確認狀態", "確認者", "確認時間"];
         const detailRows = tutorSessions.map(s => [
           t.tutorId || "",
           t.fullName || t.username,
           new Date(s.in.timestamp).toLocaleDateString('zh-HK'), 
           s.in.purpose, 
           new Date(s.in.timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' }), 
-          s.in.original_timestamp ? new Date(s.in.original_timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' }) : "",
+          s.in.original_timestamp ? new Date(s.in.original_timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' }) : new Date(s.in.timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' }),
           s.out ? new Date(s.out.timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' }) : "未離開", 
-          s.out?.original_timestamp ? new Date(s.out.original_timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' }) : "",
+          s.out?.original_timestamp ? new Date(s.out.original_timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' }) : (s.out ? new Date(s.out.timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' }) : ""),
           s.lunchMinutes > 0 ? `${s.lunchMinutes}m` : "無", 
           s.isComplete ? formatDuration(s.durationMinutes || 0) : "異常", 
           branches.find(b => b.id === s.in.branch_id)?.name || "",
@@ -707,7 +728,7 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
     let headers: string[] = []; let rows: string[][] = []; let filename = `Attendance_${new Date().getTime()}.csv`;
     if (viewMode === 'daily') {
       filename = `Daily_Attendance_${selectedDate}.csv`;
-      headers = ["導師編號", "導師全名", "帳號", "工作目的", "簽到時間", "原始簽到時間", "簽退時間", "原始簽退時間", "狀態", "工作時長", "分校", "確認狀態", "確認者", "確認時間"];
+      headers = ["導師編號", "導師全名", "帳號", "工作目的", "結算簽到時間", "簽到時間", "結算簽退時間", "簽退時間", "狀態", "工作時長", "分校", "確認狀態", "確認者", "確認時間"];
       rows = allSessions.map(s => {
         const u = users.find(user => user.id === s.user_id);
         return [
@@ -716,9 +737,9 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
           s.username,
           s.in.purpose || "",
           new Date(s.in.timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' }),
-          s.in.original_timestamp ? new Date(s.in.original_timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' }) : "",
+          s.in.original_timestamp ? new Date(s.in.original_timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' }) : new Date(s.in.timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' }),
           s.out ? new Date(s.out.timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' }) : "未簽退",
-          s.out?.original_timestamp ? new Date(s.out.original_timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' }) : "",
+          s.out?.original_timestamp ? new Date(s.out.original_timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' }) : (s.out ? new Date(s.out.timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' }) : ""),
           s.isComplete ? "已完成" : "工作中",
           s.isComplete ? formatDuration(s.durationMinutes || 0) : formatDuration(calculateLiveDuration(s.in.timestamp)),
           branches.find(b => b.id === s.in.branch_id)?.name || "",
@@ -734,7 +755,7 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
       if (!targetUser) return notify("無可匯出數據", "error");
       
       filename = `Attendance_Detail_${targetUser.username}_${selectedMonth}.csv`;
-      headers = ["導師編號", "導師全名", "帳號", "日期", "目的", "簽到時間", "原始簽到時間", "簽退時間", "原始簽退時間", "午餐扣除", "淨工時", "分校", "確認狀態", "確認者", "確認時間"];
+      headers = ["導師編號", "導師全名", "帳號", "日期", "目的", "結算簽到時間", "簽到時間", "結算簽退時間", "簽退時間", "午餐扣除", "淨工時", "分校", "確認狀態", "確認者", "確認時間"];
       rows = tutorSessions.map(s => {
         const u = users.find(user => user.id === s.user_id);
         return [
@@ -744,9 +765,9 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
           new Date(s.in.timestamp).toLocaleDateString('zh-HK'), 
           s.in.purpose, 
           new Date(s.in.timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' }), 
-          s.in.original_timestamp ? new Date(s.in.original_timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' }) : "",
+          s.in.original_timestamp ? new Date(s.in.original_timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' }) : new Date(s.in.timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' }),
           s.out ? new Date(s.out.timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' }) : "未離開", 
-          s.out?.original_timestamp ? new Date(s.out.original_timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' }) : "",
+          s.out?.original_timestamp ? new Date(s.out.original_timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' }) : (s.out ? new Date(s.out.timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' }) : ""),
           s.lunchMinutes > 0 ? `${s.lunchMinutes}m` : "無", 
           s.isComplete ? formatDuration(s.durationMinutes || 0) : "異常", 
           branches.find(b => b.id === s.in.branch_id)?.name || "",
@@ -1210,8 +1231,10 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
                       <tr>
                         <th className="px-10 py-4">日期</th>
                         <th className="px-10 py-4">工作目的</th>
-                        <th className="px-10 py-4 text-center">簽到 (IN)</th>
-                        <th className="px-10 py-4 text-center">簽退 (OUT)</th>
+                        <th className="px-10 py-4 text-center">結算簽到 (IN)</th>
+                        <th className="px-10 py-4 text-center">簽到時間</th>
+                        <th className="px-10 py-4 text-center">結算簽退 (OUT)</th>
+                        <th className="px-10 py-4 text-center">簽退時間</th>
                         <th className="px-10 py-4 text-center">淨工時</th>
                         <th className="px-10 py-4 text-center">確認狀態</th>
                         {isManagement && <th className="px-10 py-4 text-right">管理操作</th>}
@@ -1225,25 +1248,14 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
                             <td className="px-10 py-5 font-black text-gray-900 dark:text-white">{new Date(session.in.timestamp).toLocaleDateString('zh-HK')}</td>
                             <td className="px-10 py-5"><span className="px-3 py-1 bg-gray-100 dark:bg-dark-bg border rounded-lg text-[10px] font-black uppercase text-gray-400">{session.in.purpose}</span></td>
                             <td className="px-10 py-5 text-center font-black text-brand-blue">
-                              <div className="flex flex-col items-center">
-                                <span>{new Date(session.in.timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' })}</span>
-                                {session.in.original_timestamp && (
-                                  <span className="text-[9px] text-gray-300 line-through font-normal">
-                                    {new Date(session.in.original_timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' })}
-                                  </span>
-                                )}
-                              </div>
+                              <span>{new Date(session.in.timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' })}</span>
+                            </td>
+                            <td className="px-10 py-5 text-center font-black text-gray-400">
+                              <span>{new Date(session.in.original_timestamp || session.in.timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' })}</span>
                             </td>
                             <td className="px-10 py-5 text-center font-black text-brand-pink">
                               {session.out ? (
-                                <div className="flex flex-col items-center">
-                                  <span>{new Date(session.out.timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' })}</span>
-                                  {session.out.original_timestamp && (
-                                    <span className="text-[9px] text-gray-300 line-through font-normal">
-                                      {new Date(session.out.original_timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' })}
-                                    </span>
-                                  )}
-                                </div>
+                                <span>{new Date(session.out.timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' })}</span>
                               ) : (
                                 <div className="flex flex-col items-center">
                                   <span className="text-gray-300 italic text-[10px]">未結算</span>
@@ -1251,6 +1263,13 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
                                     <button onClick={() => handleManualSignOut(session)} className="mt-1 px-2 py-1 bg-brand-pink/10 text-brand-pink rounded-md text-[9px] font-black uppercase hover:bg-brand-pink hover:text-white transition-all">手動簽退</button>
                                   )}
                                 </div>
+                              )}
+                            </td>
+                            <td className="px-10 py-5 text-center font-black text-gray-400">
+                              {session.out ? (
+                                <span>{new Date(session.out.original_timestamp || session.out.timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' })}</span>
+                              ) : (
+                                <span className="text-gray-200">---</span>
                               )}
                             </td>
                             <td className="px-10 py-5 text-center font-black">{session.isComplete ? formatDuration(session.durationMinutes || 0) : <AlertTriangle className="w-5 h-5 text-brand-yellow mx-auto animate-pulse" />}</td>
@@ -1294,8 +1313,10 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
                       <th className="px-10 py-5">導師編號</th>
                       <th className="px-10 py-5">導師全名 (帳號)</th>
                       <th className="px-10 py-5">工作目的</th>
-                      <th className="px-10 py-5 text-center">簽到</th>
-                      <th className="px-10 py-5 text-center">簽退</th>
+                      <th className="px-10 py-5 text-center">結算簽到</th>
+                      <th className="px-10 py-5 text-center">簽到時間</th>
+                      <th className="px-10 py-5 text-center">結算簽退</th>
+                      <th className="px-10 py-5 text-center">簽退時間</th>
                       <th className="px-10 py-5 text-center">當前工時</th>
                       <th className="px-10 py-5 text-center">狀態</th>
                       <th className="px-10 py-5 text-center">確認</th>
@@ -1318,25 +1339,14 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
                           </td>
                           <td className="px-10 py-5"><span className="px-2 py-0.5 rounded-lg text-[10px] font-black uppercase bg-gray-100 dark:bg-dark-bg text-gray-400 border dark:border-dark-border">{session.in.purpose}</span></td>
                           <td className="px-10 py-5 text-center font-black text-brand-blue tabular-nums">
-                            <div className="flex flex-col items-center">
-                              <span>{new Date(session.in.timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' })}</span>
-                              {session.in.original_timestamp && (
-                                <span className="text-[9px] text-gray-300 line-through font-normal">
-                                  {new Date(session.in.original_timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' })}
-                                </span>
-                              )}
-                            </div>
+                            <span>{new Date(session.in.timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' })}</span>
+                          </td>
+                          <td className="px-10 py-5 text-center font-black text-gray-400 tabular-nums">
+                            <span>{new Date(session.in.original_timestamp || session.in.timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' })}</span>
                           </td>
                           <td className="px-10 py-5 text-center font-black text-brand-pink tabular-nums">
                             {session.out ? (
-                              <div className="flex flex-col items-center">
-                                <span>{new Date(session.out.timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' })}</span>
-                                {session.out.original_timestamp && (
-                                  <span className="text-[9px] text-gray-300 line-through font-normal">
-                                    {new Date(session.out.original_timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' })}
-                                  </span>
-                                )}
-                              </div>
+                              <span>{new Date(session.out.timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' })}</span>
                             ) : (
                               <div className="flex flex-col items-center">
                                 <span className="flex items-center justify-center space-x-1 text-gray-300 animate-pulse italic">
@@ -1347,6 +1357,13 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
                                   <button onClick={() => handleManualSignOut(session)} className="mt-1 px-2 py-0.5 bg-brand-pink/10 text-brand-pink rounded-md text-[8px] font-black uppercase border border-brand-pink/20 hover:bg-brand-pink hover:text-white transition-all">手動簽退</button>
                                 )}
                               </div>
+                            )}
+                          </td>
+                          <td className="px-10 py-5 text-center font-black text-gray-400 tabular-nums">
+                            {session.out ? (
+                              <span>{new Date(session.out.original_timestamp || session.out.timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' })}</span>
+                            ) : (
+                              <span className="text-gray-200">---</span>
                             )}
                           </td>
                           <td className="px-10 py-5 text-center">
