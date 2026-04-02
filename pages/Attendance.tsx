@@ -1,5 +1,6 @@
 
 import React, { useState, useEffect, useRef, useMemo } from 'react';
+import * as XLSX from 'xlsx';
 import { 
   Camera, 
   UserCheck, 
@@ -654,6 +655,55 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
   };
 
   const handleExportCSV = () => {
+    if (viewMode === 'monthly' && selectedTutorId === 'all' && canSeeSummary) {
+      // Excel Export with multiple sheets
+      const wb = XLSX.utils.book_new();
+      
+      // 1. Summary Sheet
+      const summaryHeaders = ["導師編號", "導師全名", "帳號", "總對數", "已確認對數", "異常次數", "本月淨工時"];
+      const summaryRows = tutorList.map(t => [
+        t.tutorId || "",
+        t.fullName || t.username,
+        t.username,
+        t.sessionCount.toString(), 
+        t.verifiedCount.toString(),
+        t.incompleteCount.toString(), 
+        formatDuration(t.totalMinutes)
+      ]);
+      const summaryWS = XLSX.utils.aoa_to_sheet([summaryHeaders, ...summaryRows]);
+      XLSX.utils.book_append_sheet(wb, summaryWS, "總覽");
+
+      // 2. Individual Tutor Sheets
+      tutorList.forEach(t => {
+        const tutorSessions = allSessions.filter(s => s.user_id === t.id);
+        const detailHeaders = ["導師編號", "導師全名", "日期", "目的", "簽到時間", "原始簽到時間", "簽退時間", "原始簽退時間", "午餐扣除", "淨工時", "分校", "確認狀態", "確認者", "確認時間"];
+        const detailRows = tutorSessions.map(s => [
+          t.tutorId || "",
+          t.fullName || t.username,
+          new Date(s.in.timestamp).toLocaleDateString('zh-HK'), 
+          s.in.purpose, 
+          new Date(s.in.timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' }), 
+          s.in.original_timestamp ? new Date(s.in.original_timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' }) : "",
+          s.out ? new Date(s.out.timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' }) : "未離開", 
+          s.out?.original_timestamp ? new Date(s.out.original_timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' }) : "",
+          s.lunchMinutes > 0 ? `${s.lunchMinutes}m` : "無", 
+          s.isComplete ? formatDuration(s.durationMinutes || 0) : "異常", 
+          branches.find(b => b.id === s.in.branch_id)?.name || "",
+          s.in.verified_by ? "已確認" : "未確認",
+          s.in.verified_by || "",
+          s.in.verified_at ? new Date(s.in.verified_at).toLocaleString('zh-HK') : ""
+        ]);
+        const detailWS = XLSX.utils.aoa_to_sheet([detailHeaders, ...detailRows]);
+        // Sheet name limit is 31 chars, and must be unique.
+        const sheetName = (t.fullName || t.username).slice(0, 31).replace(/[\\/?*[\]]/g, '_');
+        XLSX.utils.book_append_sheet(wb, detailWS, sheetName);
+      });
+
+      XLSX.writeFile(wb, `Monthly_Report_${selectedMonth}.xlsx`);
+      notify("對帳表導出成功 (Excel)", "success");
+      return;
+    }
+
     let headers: string[] = []; let rows: string[][] = []; let filename = `Attendance_${new Date().getTime()}.csv`;
     if (viewMode === 'daily') {
       filename = `Daily_Attendance_${selectedDate}.csv`;
@@ -677,18 +727,6 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
           s.in.verified_at ? new Date(s.in.verified_at).toLocaleString('zh-HK') : ""
         ];
       });
-    } else if (selectedTutorId === 'all' && canSeeSummary) {
-      filename = `Monthly_Summary_${selectedMonth}.csv`;
-      headers = ["導師編號", "導師全名", "帳號", "總對數", "已確認對數", "異常次數", "本月淨工時"];
-      rows = tutorList.map(t => [
-        t.tutorId || "",
-        t.fullName || t.username,
-        t.username,
-        t.sessionCount.toString(), 
-        t.verifiedCount.toString(),
-        t.incompleteCount.toString(), 
-        formatDuration(t.totalMinutes)
-      ]);
     } else {
       const targetId = isTutor ? user.id : selectedTutorId;
       const tutorSessions = allSessions.filter(s => s.user_id === targetId);
