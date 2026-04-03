@@ -601,10 +601,14 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
     const tzOffset = localTime.getTimezoneOffset() * 60000; 
     const formattedDate = new Date(localTime.getTime() - tzOffset).toISOString().slice(0, 16);
 
+    const originalLocalTime = log.original_timestamp ? new Date(log.original_timestamp) : localTime;
+    const formattedOriginalDate = new Date(originalLocalTime.getTime() - tzOffset).toISOString().slice(0, 16);
+
     showModal({
       title: isMaster ? "修改考勤紀錄 (MASTER)" : "修改考勤紀錄 (ADMIN)",
-      message: `正在編輯「${log.username}」的考勤細節。${log.original_timestamp ? `(簽到時間: ${new Date(log.original_timestamp).toLocaleString('zh-HK')})` : ''}`,
+      message: `正在編輯「${log.username}」的考勤細節。`,
       fields: [
+        { id: 'original_timestamp', label: '實際打卡時間', type: 'datetime-local', defaultValue: formattedOriginalDate },
         { id: 'timestamp', label: '結算簽到/簽退時間', type: 'datetime-local', defaultValue: formattedDate },
         { id: 'purpose', label: '備註內容', type: 'text', defaultValue: log.purpose },
         { id: 'lunch_minutes', label: '午餐扣除 (分鐘)', type: 'number', defaultValue: log.lunch_minutes?.toString() || '0' }
@@ -612,16 +616,14 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
       confirmLabel: "保存修訂",
       onConfirm: async (vals: any) => {
         const newTimestamp = new Date(vals.timestamp).toISOString();
+        const newOriginalTimestamp = new Date(vals.original_timestamp).toISOString();
+        
         const updatedData: any = {
           timestamp: newTimestamp,
+          original_timestamp: newOriginalTimestamp,
           purpose: vals.purpose || log.purpose,
           lunch_minutes: parseInt(vals.lunch_minutes) || 0
         };
-
-        // If this is the first edit, preserve the original timestamp
-        if (!log.original_timestamp && newTimestamp !== log.timestamp) {
-          updatedData.original_timestamp = log.timestamp;
-        }
 
         const { error } = await supabase
           .from('attendance_logs')
