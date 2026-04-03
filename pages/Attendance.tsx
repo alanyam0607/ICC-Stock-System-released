@@ -326,41 +326,115 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
   const handleVerifySession = async (session: WorkSession, isVerified: boolean) => {
     if (!isManagement) return;
     
-    const idsToUpdate = [session.in.id];
-    if (session.out) idsToUpdate.push(session.out.id);
+    if (!isVerified) {
+      const idsToUpdate = [session.in.id];
+      if (session.out) idsToUpdate.push(session.out.id);
+      const updateData = {
+        verified_by: null,
+        verified_at: null
+      };
+      const { error } = await supabase
+        .from('attendance_logs')
+        .update(updateData)
+        .in('id', idsToUpdate);
 
-    let updateData: any = isVerified ? {
-      verified_by: user.username,
-      verified_at: new Date().toISOString()
-    } : {
-      verified_by: null,
-      verified_at: null
-    };
-
-    // If verifying and settled timestamp (timestamp) is missing, copy from original
-    // In our case, timestamp is never missing, but if original_timestamp is missing, we populate it
-    if (isVerified) {
-      // Logic: "如果沒有結算簽到時間的話，會自動把簽到時間複製到結算簽到時間"
-      // Since timestamp (settled) always exists, we ensure original_timestamp is also set
-      // for consistency with the "Raw vs Settled" model.
-      if (!session.in.original_timestamp) {
-        // This is an old record, we treat current timestamp as the original one
-        // We can't easily update multiple rows with different values in one .update().in()
-        // so we'll just handle it in the setLogs if needed, or perform separate updates.
-        // But since timestamp already has the value, it's effectively "copied".
+      if (!handleSupabaseError(error, notify)) {
+        setLogs(prev => prev.map(log => 
+          idsToUpdate.includes(log.id) ? { ...log, ...updateData } : log
+        ));
+        notify("已取消確認", "success");
       }
+      return;
     }
 
-    const { error } = await supabase
-      .from('attendance_logs')
-      .update(updateData)
-      .in('id', idsToUpdate);
+    const verifiedBy = user.username;
+    const verifiedAt = new Date().toISOString();
 
-    if (!handleSupabaseError(error, notify)) {
-      setLogs(prev => prev.map(log => 
-        idsToUpdate.includes(log.id) ? { ...log, ...updateData } : log
-      ));
-      notify(isVerified ? "紀錄已確認" : "已取消確認", "success");
+    const roundCheckInTime = (dateStr: string) => {
+      const d = new Date(dateStr);
+      const minutes = d.getMinutes();
+      const hours = d.getHours();
+      let newMinutes = 0;
+      let addHour = 0;
+      if (minutes >= 46 || minutes <= 5) {
+        newMinutes = 0;
+        if (minutes >= 46) addHour = 1;
+      } else if (minutes >= 6 && minutes <= 20) {
+        newMinutes = 15;
+      } else if (minutes >= 21 && minutes <= 35) {
+        newMinutes = 30;
+      } else if (minutes >= 36 && minutes <= 50) {
+        newMinutes = 45;
+      }
+      const newDate = new Date(d);
+      newDate.setHours(hours + addHour);
+      newDate.setMinutes(newMinutes);
+      newDate.setSeconds(0);
+      newDate.setMilliseconds(0);
+      return newDate.toISOString();
+    };
+
+    const roundCheckOutTime = (dateStr: string) => {
+      const d = new Date(dateStr);
+      const minutes = d.getMinutes();
+      const newMinutes = Math.floor(minutes / 15) * 15;
+      const newDate = new Date(d);
+      newDate.setMinutes(newMinutes);
+      newDate.setSeconds(0);
+      newDate.setMilliseconds(0);
+      return newDate.toISOString();
+    };
+
+    const updates: any[] = [];
+    
+    const inOriginal = session.in.original_timestamp || session.in.timestamp;
+    const inRounded = roundCheckInTime(inOriginal);
+    updates.push({
+      id: session.in.id,
+      verified_by: verifiedBy,
+      verified_at: verifiedAt,
+      original_timestamp: inOriginal,
+      timestamp: inRounded
+    });
+
+    if (session.out) {
+      const outOriginal = session.out.original_timestamp || session.out.timestamp;
+      const outRounded = roundCheckOutTime(outOriginal);
+      updates.push({
+        id: session.out.id,
+        verified_by: verifiedBy,
+        verified_at: verifiedAt,
+        original_timestamp: outOriginal,
+        timestamp: outRounded
+      });
+    }
+
+    setIsProcessing(true);
+    try {
+      const promises = updates.map(u => 
+        supabase.from('attendance_logs').update({
+          verified_by: u.verified_by,
+          verified_at: u.verified_at,
+          original_timestamp: u.original_timestamp,
+          timestamp: u.timestamp
+        }).eq('id', u.id)
+      );
+      
+      const results = await Promise.all(promises);
+      const hasError = results.some(r => r.error);
+      
+      if (hasError) {
+        const firstError = results.find(r => r.error)?.error;
+        handleSupabaseError(firstError, notify);
+      } else {
+        setLogs(prev => prev.map(log => {
+          const update = updates.find(u => u.id === log.id);
+          return update ? { ...log, ...update } : log;
+        }));
+        notify("紀錄已確認並自動結算時間", "success");
+      }
+    } finally {
+      setIsProcessing(false);
     }
   };
 

@@ -667,7 +667,7 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
 
         const { error } = await supabase.from('applications').update({ 
           status: 'Pending Payment',
-          reference_id: orderId
+          referenceId: orderId
         }).eq('id', appId);
 
         if (!handleSupabaseError(error, notify)) {
