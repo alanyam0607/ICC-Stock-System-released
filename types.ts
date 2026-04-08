@@ -82,6 +82,10 @@ export interface ApplicationRequest {
   createdAt: string;
   shippedAt?: string;
   referenceId?: string;
+  deliveryDate?: string;
+  deliveryTime?: string;
+  deliveryContact?: string;
+  deliveryPhone?: string;
 }
 
 export interface User {

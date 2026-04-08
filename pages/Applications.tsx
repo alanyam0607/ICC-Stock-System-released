@@ -30,7 +30,10 @@ import {
   Save,
   FileDown,
   Printer,
-  Check
+  Check,
+  Phone,
+  User as UserIcon,
+  Calculator
 } from 'lucide-react';
 import { 
   BarChart, 
@@ -322,9 +325,15 @@ const Applications: React.FC<ApplicationsProps> = ({
       }
     });
     if (confirmedItems.length === 0) { notify("請選擇至少一項物資的核准數量", "error"); return; }
-    const updatedApp = { ...app, items: confirmedItems, status: 'Pending Payment' as const, referenceId: currentRefId };
-    const { error } = await supabase.from('applications').update(updatedApp).eq('id', appId);
+    
+    const { error } = await supabase.from('applications').update({ 
+      items: confirmedItems, 
+      status: 'Pending Payment', 
+      reference_id: currentRefId 
+    }).eq('id', appId);
+
     if (!handleSupabaseError(error, notify)) {
+      const updatedApp = { ...app, items: confirmedItems, status: 'Pending Payment' as const, referenceId: currentRefId };
       setApplications(prev => {
         const updatedList = prev.map(a => a.id === appId ? updatedApp : a);
         if (remainingItems.length > 0) {
@@ -366,7 +375,7 @@ const Applications: React.FC<ApplicationsProps> = ({
     // 更新當前申請單為已發貨，並只保留本次發貨的項目
     const { error } = await supabase.from('applications').update({ 
       status: 'Shipped', 
-      shippedAt,
+      shipped_at: shippedAt,
       items: shipItems 
     }).eq('id', app.id);
 
@@ -519,17 +528,21 @@ const Applications: React.FC<ApplicationsProps> = ({
       message: `您確定要將申請單 #${app.id} 執行回溯嗎？\n\n${message}`,
       confirmLabel: "確認執行回溯",
       onConfirm: async () => {
-        const updateData: any = { status: prevStatus };
+        const dbUpdate: any = { status: prevStatus };
         if (prevStatus === 'Pending') {
-          updateData.referenceId = null; 
+          dbUpdate.reference_id = null; 
         }
         if (app.status === 'Shipped') {
-          updateData.shippedAt = null;
+          dbUpdate.shipped_at = null;
         }
 
-        const { error } = await supabase.from('applications').update(updateData).eq('id', app.id);
+        const { error } = await supabase.from('applications').update(dbUpdate).eq('id', app.id);
         
         if (!handleSupabaseError(error, notify)) {
+          const localUpdate: any = { status: prevStatus };
+          if (prevStatus === 'Pending') localUpdate.referenceId = null;
+          if (app.status === 'Shipped') localUpdate.shippedAt = null;
+
           if (requiresStockReversal) {
             const stockUpdates: any[] = [];
             const next = [...stocks];
@@ -577,13 +590,52 @@ const Applications: React.FC<ApplicationsProps> = ({
 
             setStocks(next);
           }
-
-          setApplications(prev => prev.map(a => a.id === app.id ? { ...a, ...updateData } : a));
+          
+          setApplications(prev => prev.map(a => a.id === app.id ? { ...a, ...localUpdate } : a));
           notify(`申請單 #${app.id} 已回溯完成`, "info");
         }
       }
     });
   };
+  const handleEditDeliveryInfo = (app: ApplicationRequest) => {
+    if (!isMaster) return;
+    
+    showModal({
+      title: "📦 設定發貨資訊",
+      message: `請輸入申請單 #${app.id} 的預計發貨詳情，分校將能即時查看。`,
+      fields: [
+        { id: 'deliveryDate', label: '預計發貨日期', type: 'date', defaultValue: app.deliveryDate || new Date().toISOString().split('T')[0] },
+        { id: 'deliveryTime', label: '預計發貨時間', type: 'time', defaultValue: app.deliveryTime || '14:00' },
+        { id: 'deliveryContact', label: '聯絡人', type: 'text', placeholder: '例如：司機陳先生', defaultValue: app.deliveryContact || '' },
+        { id: 'deliveryPhone', label: '聯絡電話', type: 'text', placeholder: '例如：98765432', defaultValue: app.deliveryPhone || '' }
+      ],
+      confirmLabel: "保存發貨資訊",
+      onConfirm: async (vals: any) => {
+        const updateData = {
+          delivery_date: vals.deliveryDate,
+          delivery_time: vals.deliveryTime,
+          delivery_contact: vals.deliveryContact,
+          delivery_phone: vals.deliveryPhone
+        };
+
+        const { error } = await supabase.from('applications').update(updateData).eq('id', app.id);
+        
+        if (!handleSupabaseError(error, notify)) {
+          const mappedUpdate = {
+            deliveryDate: vals.deliveryDate,
+            deliveryTime: vals.deliveryTime,
+            deliveryContact: vals.deliveryContact,
+            deliveryPhone: vals.deliveryPhone
+          };
+          setApplications(prev => prev.map(a => a.id === app.id ? { ...a, ...mappedUpdate } : a));
+          notify("發貨資訊已更新", "success");
+          return true;
+        }
+        return false;
+      }
+    });
+  };
+
   const getStatusLabel = (status: string) => {
     switch (status) {
       case 'Pending': return '待核准';
@@ -787,6 +839,80 @@ const Applications: React.FC<ApplicationsProps> = ({
     setSelectedAppIds([]);
   };
 
+  const handleProjectedStock = () => {
+    if (selectedAppIds.length === 0) return;
+
+    const selectedApps = applications.filter(a => selectedAppIds.includes(a.id));
+    const hqBranchId = 'main';
+    
+    // Aggregate required quantities
+    const requiredQtys: Record<string, number> = {};
+    selectedApps.forEach(app => {
+      app.items.forEach(item => {
+        if (item.isNonStock) return;
+        requiredQtys[item.itemId] = (requiredQtys[item.itemId] || 0) + (item.confirmedQty || 0);
+      });
+    });
+
+    const results = Object.entries(requiredQtys).map(([itemId, reqQty]) => {
+      const item = items.find(i => i.id === itemId);
+      const hqStock = stocks.find(s => s.branchId === hqBranchId && s.itemId === itemId)?.quantity || 0;
+      const projected = hqStock - reqQty;
+      return {
+        name: item?.name || itemId,
+        current: hqStock,
+        required: reqQty,
+        projected: projected,
+        isWarning: projected < 0
+      };
+    }).sort((a, b) => a.projected - b.projected);
+
+    const message = (
+      <div className="space-y-4 max-h-[60vh] overflow-y-auto pr-2 custom-scrollbar">
+        <p className="text-xs font-bold text-gray-500 uppercase tracking-widest">
+          預計扣除 {selectedAppIds.length} 張申請單後的總校庫存變動：
+        </p>
+        <div className="space-y-2">
+          {results.map((res, idx) => (
+            <div key={idx} className={`p-4 rounded-2xl border-2 transition-all ${res.isWarning ? 'bg-red-50 border-red-100 dark:bg-red-900/10 dark:border-red-900/20' : 'bg-gray-50 border-gray-100 dark:bg-dark-bg/50 dark:border-dark-border'}`}>
+              <div className="flex justify-between items-start mb-2">
+                <span className="text-sm font-black text-gray-900 dark:text-gray-100">{res.name}</span>
+                {res.isWarning && <AlertTriangle className="w-4 h-4 text-red-500 animate-pulse" />}
+              </div>
+              <div className="grid grid-cols-3 gap-4 text-center">
+                <div>
+                  <p className="text-[10px] font-black text-gray-400 uppercase tracking-tighter">現有</p>
+                  <p className="text-sm font-black text-gray-700 dark:text-gray-300">{res.current}</p>
+                </div>
+                <div>
+                  <p className="text-[10px] font-black text-brand-pink uppercase tracking-tighter">需扣除</p>
+                  <p className="text-sm font-black text-brand-pink">-{res.required}</p>
+                </div>
+                <div>
+                  <p className="text-[10px] font-black text-gray-400 uppercase tracking-tighter">預計剩餘</p>
+                  <p className={`text-sm font-black ${res.isWarning ? 'text-red-500' : 'text-brand-teal'}`}>{res.projected}</p>
+                </div>
+              </div>
+            </div>
+          ))}
+          {results.length === 0 && (
+            <div className="py-10 text-center text-gray-400 italic font-bold">
+              所選申請單中沒有庫存項目
+            </div>
+          )}
+        </div>
+      </div>
+    );
+
+    showModal({
+      title: "📊 總校庫存預算分析",
+      message: message as any,
+      confirmLabel: "關閉分析",
+      hideCancel: true,
+      onConfirm: () => true
+    });
+  };
+
   const toggleAppSelection = (appId: string) => {
     setSelectedAppIds(prev => 
       prev.includes(appId) ? prev.filter(id => id !== appId) : [...prev, appId]
@@ -931,14 +1057,24 @@ const Applications: React.FC<ApplicationsProps> = ({
              </div>
              {isMain && (<button onClick={handleExportCSV} className="h-[48px] px-6 bg-gray-900 dark:bg-gray-100 dark:text-gray-900 text-white rounded-xl text-xs font-black hover:bg-brand-teal hover:text-white transition-all flex items-center justify-center shadow-lg active:scale-95"><Download className="w-4 h-4 mr-2" /><span>匯出</span></button>)}
              {isMain && activeHistoryStatus === 'pending_shipment' && (
-               <button 
-                 onClick={generatePacklistPDF} 
-                 disabled={selectedAppIds.length === 0}
-                 className="h-[48px] px-6 bg-brand-blue text-white rounded-xl text-xs font-black hover:opacity-90 transition-all flex items-center justify-center shadow-lg active:scale-95 disabled:opacity-30"
-               >
-                 <Printer className="w-4 h-4 mr-2" />
-                 <span>生成 Packlist ({selectedAppIds.length})</span>
-               </button>
+               <div className="flex items-center gap-2">
+                 <button 
+                   onClick={handleProjectedStock} 
+                   disabled={selectedAppIds.length === 0}
+                   className="h-[48px] px-6 bg-gray-900 dark:bg-gray-100 dark:text-gray-900 text-white rounded-xl text-xs font-black hover:bg-brand-blue hover:text-white transition-all flex items-center justify-center shadow-lg active:scale-95 disabled:opacity-30"
+                 >
+                   <Calculator className="w-4 h-4 mr-2" />
+                   <span>庫存預算</span>
+                 </button>
+                 <button 
+                   onClick={generatePacklistPDF} 
+                   disabled={selectedAppIds.length === 0}
+                   className="h-[48px] px-6 bg-brand-blue text-white rounded-xl text-xs font-black hover:opacity-90 transition-all flex items-center justify-center shadow-lg active:scale-95 disabled:opacity-30"
+                 >
+                   <Printer className="w-4 h-4 mr-2" />
+                   <span>生成 Packlist ({selectedAppIds.length})</span>
+                 </button>
+               </div>
              )}
           </div>
         </div>
@@ -1038,13 +1174,58 @@ const Applications: React.FC<ApplicationsProps> = ({
                               </button>
                             )}
                             {isMain && app.status === 'Partially Confirmed' && (
-                              <button onClick={() => handleShip(app.id)} className="px-5 py-2 bg-brand-teal text-white rounded-lg text-xs font-black hover:opacity-90 shadow-md active:scale-95 transition-all flex items-center space-x-2">
-                                <Send className="w-3.5 h-3.5" />
-                                <span>確認發貨</span>
-                              </button>
+                              <div className="flex items-center gap-2">
+                                {isMaster && (
+                                  <button 
+                                    onClick={() => handleEditDeliveryInfo(app)} 
+                                    className="px-4 py-2 bg-brand-blue/10 text-brand-blue rounded-lg text-xs font-black hover:bg-brand-blue hover:text-white transition-all flex items-center space-x-2"
+                                    title="設定發貨資訊"
+                                  >
+                                    <Edit3 className="w-3.5 h-3.5" />
+                                    <span>{app.deliveryDate ? '修改發貨資訊' : '設定發貨資訊'}</span>
+                                  </button>
+                                )}
+                                <button onClick={() => handleShip(app.id)} className="px-5 py-2 bg-brand-teal text-white rounded-lg text-xs font-black hover:opacity-90 shadow-md active:scale-95 transition-all flex items-center space-x-2">
+                                  <Send className="w-3.5 h-3.5" />
+                                  <span>確認發貨</span>
+                                </button>
+                              </div>
                             )}
                           </div>
                         </div>
+
+                        {/* 發貨資訊顯示區 */}
+                        {(app.deliveryDate || app.deliveryContact) && (
+                          <div className="mb-5 p-4 bg-brand-blue/5 border-2 border-brand-blue/10 rounded-2xl flex flex-wrap items-center gap-6 animate-in fade-in slide-in-from-left-2">
+                            <div className="flex items-center space-x-2">
+                              <div className="p-1.5 bg-brand-blue/10 text-brand-blue rounded-lg">
+                                <Truck className="w-3.5 h-3.5" />
+                              </div>
+                              <span className="text-[10px] font-black text-gray-400 uppercase tracking-widest">發貨資訊</span>
+                            </div>
+                            {app.deliveryDate && (
+                              <div className="flex items-center space-x-2">
+                                <Calendar className="w-3.5 h-3.5 text-brand-blue" />
+                                <span className="text-xs font-black text-gray-700 dark:text-gray-300">
+                                  {app.deliveryDate} {app.deliveryTime && `@ ${app.deliveryTime}`}
+                                </span>
+                              </div>
+                            )}
+                            {app.deliveryContact && (
+                              <div className="flex items-center space-x-2">
+                                <UserIcon className="w-3.5 h-3.5 text-brand-blue" />
+                                <span className="text-xs font-black text-gray-700 dark:text-gray-300">{app.deliveryContact}</span>
+                              </div>
+                            )}
+                            {app.deliveryPhone && (
+                              <div className="flex items-center space-x-2">
+                                <Phone className="w-3.5 h-3.5 text-brand-blue" />
+                                <a href={`tel:${app.deliveryPhone}`} className="text-xs font-black text-brand-blue hover:underline">{app.deliveryPhone}</a>
+                              </div>
+                            )}
+                          </div>
+                        )}
+
                         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
                           {app.items.map((item, idx) => (
                             <div key={idx} className={`p-4 rounded-xl border-2 flex items-center justify-between shadow-sm group transition-all ${item.isNonStock ? 'bg-brand-teal/5 border-brand-teal/10' : 'bg-white dark:bg-dark-bg border-gray-50 dark:border-dark-border hover:border-brand-blue/30'}`}>

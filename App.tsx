@@ -105,6 +105,10 @@ const mapApplication = (a: any): ApplicationRequest => {
     createdAt: a.created_at || a.createdat || a.createdAt,
     shippedAt: a.shipped_at || a.shippedat || a.shippedAt,
     referenceId: a.reference_id || a.referenceid || a.referenceId,
+    deliveryDate: a.delivery_date || a.deliverydate || a.deliveryDate,
+    deliveryTime: a.delivery_time || a.deliverytime || a.deliveryTime,
+    deliveryContact: a.delivery_contact || a.deliverycontact || a.deliveryContact,
+    deliveryPhone: a.delivery_phone || a.deliveryphone || a.deliveryPhone,
     type: type,
     status: a.status || a.application_status || a.applicationstatus,
     items: a.items || a.application_items || []
