@@ -263,6 +263,43 @@ const App: React.FC = () => {
   const [activeTab, setActiveTab] = useState('dashboard');
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   const [isBranchMenuOpen, setIsBranchMenuOpen] = useState(false);
+  const [deferredPrompt, setDeferredPrompt] = useState<any>(null);
+  const [showInstallBtn, setShowInstallBtn] = useState(false);
+
+  useEffect(() => {
+    const handleBeforeInstallPrompt = (e: any) => {
+      e.preventDefault();
+      setDeferredPrompt(e);
+      setShowInstallBtn(true);
+    };
+
+    window.addEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
+
+    return () => {
+      window.removeEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
+    };
+  }, []);
+
+  const handleInstallClick = async () => {
+    if (!deferredPrompt) return;
+    deferredPrompt.prompt();
+    const { outcome } = await deferredPrompt.userChoice;
+    setDeferredPrompt(null);
+    setShowInstallBtn(false);
+  };
+
+  const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) && !(window as any).MSStream;
+  const isStandalone = window.matchMedia('(display-mode: standalone)').matches || (window.navigator as any).standalone;
+
+  const showIOSInstallInstructions = () => {
+    showModal({
+      title: "📲 安裝至主畫面 (iOS)",
+      message: "請按照以下步驟將此系統安裝至您的 iPhone/iPad：\n\n1. 點擊瀏覽器底部的「分享」圖示 (方框加箭頭)\n2. 向下滑動並選擇「加入主畫面」\n3. 點擊右上角的「新增」即可完成！",
+      confirmLabel: "我明白了",
+      hideCancel: true,
+      onConfirm: () => true
+    });
+  };
 
   const branchMenuRef = useRef<HTMLDivElement>(null);
   const [items, setItems] = useState<InventoryItem[]>([]);
@@ -1039,6 +1076,15 @@ const App: React.FC = () => {
               </div>
               
               <div className="grid grid-cols-2 gap-2">
+                {!isStandalone && (showInstallBtn || isIOS) && (
+                  <button 
+                    onClick={isIOS ? showIOSInstallInstructions : handleInstallClick} 
+                    className="col-span-2 flex items-center justify-center space-x-2 py-3 bg-brand-blue/10 text-brand-blue font-black text-[10px] uppercase tracking-widest hover:bg-brand-blue hover:text-white rounded-xl transition-all border border-brand-blue/20 mb-2"
+                  >
+                    <Smartphone className="w-4 h-4" />
+                    <span>安裝至主畫面</span>
+                  </button>
+                )}
                 {!isTerminalMode && (
                   <button onClick={handleManualPasswordChange} className="flex items-center justify-center space-x-1.5 py-3 bg-gray-100 dark:bg-dark-bg text-gray-500 hover:text-brand-blue rounded-xl transition-all border dark:border-dark-border group">
                     <KeyRound className="w-3.5 h-3.5 group-hover:rotate-12 transition-transform" />
