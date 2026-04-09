@@ -597,17 +597,20 @@ const Applications: React.FC<ApplicationsProps> = ({
       }
     });
   };
-  const handleEditDeliveryInfo = (app: ApplicationRequest) => {
-    if (!isMaster) return;
+  const handleEditDeliveryInfoForApps = (apps: ApplicationRequest[]) => {
+    if (!isMaster || apps.length === 0) return;
     
+    const firstApp = apps[0];
+    const branchName = branches.find(b => b.id === firstApp.fromBranchId)?.name || "該分校";
+
     showModal({
       title: "📦 設定發貨資訊",
-      message: `請輸入申請單 #${app.id} 的預計發貨詳情，分校將能即時查看。`,
+      message: `請輸入發送至「${branchName}」的預計發貨詳情 (${apps.length} 個批次)，分校將能即時查看。`,
       fields: [
-        { id: 'deliveryDate', label: '預計發貨日期', type: 'date', defaultValue: app.deliveryDate || new Date().toISOString().split('T')[0] },
-        { id: 'deliveryTime', label: '預計發貨時間', type: 'time', defaultValue: app.deliveryTime || '14:00' },
-        { id: 'deliveryContact', label: '聯絡人', type: 'text', placeholder: '例如：司機陳先生', defaultValue: app.deliveryContact || '' },
-        { id: 'deliveryPhone', label: '聯絡電話', type: 'text', placeholder: '例如：98765432', defaultValue: app.deliveryPhone || '' }
+        { id: 'deliveryDate', label: '預計發貨日期', type: 'date', defaultValue: firstApp.deliveryDate || new Date().toISOString().split('T')[0] },
+        { id: 'deliveryTime', label: '預計發貨時間', type: 'time', defaultValue: firstApp.deliveryTime || '14:00' },
+        { id: 'deliveryContact', label: '聯絡人', type: 'text', placeholder: '例如：司機陳先生', defaultValue: firstApp.deliveryContact || '' },
+        { id: 'deliveryPhone', label: '聯絡電話', type: 'text', placeholder: '例如：98765432', defaultValue: firstApp.deliveryPhone || '' }
       ],
       confirmLabel: "保存發貨資訊",
       onConfirm: async (vals: any) => {
@@ -618,7 +621,8 @@ const Applications: React.FC<ApplicationsProps> = ({
           delivery_phone: vals.deliveryPhone
         };
 
-        const { error } = await supabase.from('applications').update(updateData).eq('id', app.id);
+        const appIds = apps.map(a => a.id);
+        const { error } = await supabase.from('applications').update(updateData).in('id', appIds);
         
         if (!handleSupabaseError(error, notify)) {
           const mappedUpdate = {
@@ -627,8 +631,8 @@ const Applications: React.FC<ApplicationsProps> = ({
             deliveryContact: vals.deliveryContact,
             deliveryPhone: vals.deliveryPhone
           };
-          setApplications(prev => prev.map(a => a.id === app.id ? { ...a, ...mappedUpdate } : a));
-          notify("發貨資訊已更新", "success");
+          setApplications(prev => prev.map(a => appIds.includes(a.id) ? { ...a, ...mappedUpdate } : a));
+          notify(`已更新 ${apps.length} 個批次的發貨資訊`, "success");
           return true;
         }
         return false;
@@ -651,6 +655,16 @@ const Applications: React.FC<ApplicationsProps> = ({
   const generatePacklistPDF = async () => {
     if (selectedAppIds.length === 0) return;
     
+    const formatPDFDate = (date: Date | string) => {
+      const d = typeof date === 'string' ? new Date(date) : date;
+      if (isNaN(d.getTime())) return String(date);
+      const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+      const day = String(d.getDate()).padStart(2, '0');
+      const month = months[d.getMonth()];
+      const year = d.getFullYear();
+      return `${day} ${month}, ${year}`;
+    };
+
     const selectedApps = applications.filter(a => selectedAppIds.includes(a.id));
     if (selectedApps.length === 0) return;
 
@@ -663,6 +677,19 @@ const Applications: React.FC<ApplicationsProps> = ({
       const branchApps = selectedApps.filter(a => a.fromBranchId === branchId);
       const branchName = branches.find(b => b.id === branchId)?.name || branchId;
       const refIds = Array.from(new Set(branchApps.map(a => a.referenceId).filter(Boolean))).join(', ') || branchApps.map(a => a.id).join(', ');
+      
+        // Get delivery info from the first app in the group that has it
+        const deliveryApp = branchApps.find(a => a.deliveryDate) || branchApps[0];
+        const deliveryInfoHtml = deliveryApp.deliveryDate ? `
+          <div style="margin-top: 20px; padding-top: 15px; border-top: 1px dashed #cbd5e1;">
+            <p style="margin: 0 0 5px 0; color: #64748b; font-size: 10px; font-weight: 900; text-transform: uppercase;">預計發貨資訊 / Delivery Info</p>
+            <div style="display: flex; gap: 20px;">
+              <p style="margin: 0; font-size: 13px; color: #1e293b;"><b>日期:</b> ${formatPDFDate(deliveryApp.deliveryDate)} ${deliveryApp.deliveryTime || ''}</p>
+              ${deliveryApp.deliveryContact ? `<p style="margin: 0; font-size: 13px; color: #1e293b;"><b>聯絡人:</b> ${deliveryApp.deliveryContact}</p>` : ''}
+              ${deliveryApp.deliveryPhone ? `<p style="margin: 0; font-size: 13px; color: #1e293b;"><b>電話:</b> ${deliveryApp.deliveryPhone}</p>` : ''}
+            </div>
+          </div>
+        ` : '';
       
       const aggregatedItemsList: { name: string, qty: number }[] = [];
       const aggregatedItemsMap: Record<string, { name: string, qty: number }> = {};
@@ -729,7 +756,7 @@ const Applications: React.FC<ApplicationsProps> = ({
               </div>
               <div style="text-align: right;">
                 <h2 style="margin: 0; font-size: 26px; font-weight: 900; color: #1e293b;">PACKLIST / 發貨單</h2>
-                <p style="margin: 5px 0 0 0; color: #94a3b8; font-size: 16px; font-weight: bold;">${new Date().toLocaleDateString('zh-HK')}</p>
+                <p style="margin: 5px 0 0 0; color: #94a3b8; font-size: 16px; font-weight: bold;">${formatPDFDate(new Date())}</p>
                 <p style="margin: 2px 0 0 0; color: #94a3b8; font-size: 13px;">Page ${pageNum + 1} of ${totalPages}</p>
               </div>
             </div>
@@ -741,6 +768,7 @@ const Applications: React.FC<ApplicationsProps> = ({
                 <p style="margin: 0; font-size: 20px; font-weight: 900; color: #0f172a;">${branchName}</p>
                 <p style="margin: 20px 0 8px 0; color: #64748b; font-size: 11px; font-weight: 900; text-transform: uppercase; letter-spacing: 1px;">參考單號 / Ref IDs</p>
                 <p style="margin: 0; font-size: 13px; color: #475569; line-height: 1.5; word-break: break-all;">${refIds}</p>
+                ${deliveryInfoHtml}
               </div>
               <div style="text-align: right;">
                 <p style="margin: 0 0 8px 0; color: #64748b; font-size: 11px; font-weight: 900; text-transform: uppercase; letter-spacing: 1px;">單號 / Reference</p>
@@ -767,25 +795,25 @@ const Applications: React.FC<ApplicationsProps> = ({
             </div>
 
             <!-- Footer / Signatures -->
-            <div style="margin-top: auto; padding-top: 40px;">
+            <div style="margin-top: auto; padding-top: 20px;">
               ${isLastPage ? `
-              <div style="display: flex; justify-content: space-between; margin-bottom: 50px;">
+              <div style="display: flex; justify-content: space-between; margin-bottom: 30px;">
                 <div style="width: 280px;">
-                  <div style="border-bottom: 2px solid #1e293b; height: 70px;"></div>
+                  <div style="border-bottom: 2px solid #1e293b; height: 60px;"></div>
                   <p style="margin: 12px 0 0 0; color: #1e293b; font-size: 13px; font-weight: 900; text-align: center;">總校簽署 / HQ Signature</p>
                 </div>
                 <div style="width: 280px;">
-                  <div style="border-bottom: 2px solid #1e293b; height: 70px;"></div>
+                  <div style="border-bottom: 2px solid #1e293b; height: 60px;"></div>
                   <p style="margin: 12px 0 0 0; color: #1e293b; font-size: 13px; font-weight: 900; text-align: center;">分校簽收 / Branch Signature</p>
                 </div>
               </div>
               ` : `
-              <div style="text-align: center; padding: 20px; color: #94a3b8; font-style: italic; font-size: 14px;">
+              <div style="text-align: center; padding: 15px; color: #94a3b8; font-style: italic; font-size: 14px;">
                 (續下頁 / Continued on next page)
               </div>
               `}
 
-              <div style="text-align: center; border-top: 2px solid #f1f5f9; padding-top: 20px;">
+              <div style="text-align: center; border-top: 2px solid #f1f5f9; padding-top: 15px; padding-bottom: 5px;">
                 <p style="margin: 0; color: #94a3b8; font-size: 12px; font-weight: bold;">© 2026 ICanCode Limited. All rights reserved.</p>
               </div>
             </div>
@@ -1106,9 +1134,20 @@ const Applications: React.FC<ApplicationsProps> = ({
                   {isMain && selectedBranchFilter === 'All' && (
                     <div className="flex items-center gap-4 mb-6">
                       <div className="h-px flex-1 bg-brand-teal/20"></div>
-                      <h3 className="px-6 py-2 bg-brand-teal/5 border-2 border-brand-teal/20 rounded-2xl text-xs font-black text-brand-teal uppercase tracking-[0.3em] shadow-sm">
-                        {branchName} ({branchApps.length} 批次)
-                      </h3>
+                      <div className="flex items-center gap-2">
+                        <h3 className="px-6 py-2 bg-brand-teal/5 border-2 border-brand-teal/20 rounded-2xl text-xs font-black text-brand-teal uppercase tracking-[0.3em] shadow-sm">
+                          {branchName} ({branchApps.length} 批次)
+                        </h3>
+                        {activeHistoryStatus === 'pending_shipment' && isMaster && (
+                          <button 
+                            onClick={() => handleEditDeliveryInfoForApps(branchApps.filter(a => selectedAppIds.includes(a.id)).length > 0 ? branchApps.filter(a => selectedAppIds.includes(a.id)) : branchApps)} 
+                            className="p-2 bg-brand-blue/10 text-brand-blue rounded-xl hover:bg-brand-blue hover:text-white transition-all shadow-sm border border-brand-blue/20"
+                            title="批次設定發貨資訊"
+                          >
+                            <Edit3 className="w-4 h-4" />
+                          </button>
+                        )}
+                      </div>
                       <div className="h-px flex-1 bg-brand-teal/20"></div>
                     </div>
                   )}
@@ -1177,7 +1216,7 @@ const Applications: React.FC<ApplicationsProps> = ({
                               <div className="flex items-center gap-2">
                                 {isMaster && (
                                   <button 
-                                    onClick={() => handleEditDeliveryInfo(app)} 
+                                    onClick={() => handleEditDeliveryInfoForApps([app])} 
                                     className="px-4 py-2 bg-brand-blue/10 text-brand-blue rounded-lg text-xs font-black hover:bg-brand-blue hover:text-white transition-all flex items-center space-x-2"
                                     title="設定發貨資訊"
                                   >
