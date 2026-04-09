@@ -106,6 +106,17 @@ const parseDateString = (str: string) => {
   return new Date(0);
 };
 
+const formatDisplayDate = (date: Date | string) => {
+  if (!date) return '';
+  const d = typeof date === 'string' ? new Date(date) : date;
+  if (isNaN(d.getTime())) return String(date);
+  const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  const day = String(d.getDate()).padStart(2, '0');
+  const month = months[d.getMonth()];
+  const year = d.getFullYear();
+  return `${day} ${month}, ${year}`;
+};
+
 const Applications: React.FC<ApplicationsProps> = ({ 
   stocks, setStocks, branch, applications, setApplications, notify, showModal, items, user, branches, recordMovement
 }) => {
@@ -655,16 +666,6 @@ const Applications: React.FC<ApplicationsProps> = ({
   const generatePacklistPDF = async () => {
     if (selectedAppIds.length === 0) return;
     
-    const formatPDFDate = (date: Date | string) => {
-      const d = typeof date === 'string' ? new Date(date) : date;
-      if (isNaN(d.getTime())) return String(date);
-      const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-      const day = String(d.getDate()).padStart(2, '0');
-      const month = months[d.getMonth()];
-      const year = d.getFullYear();
-      return `${day} ${month}, ${year}`;
-    };
-
     const selectedApps = applications.filter(a => selectedAppIds.includes(a.id));
     if (selectedApps.length === 0) return;
 
@@ -678,13 +679,12 @@ const Applications: React.FC<ApplicationsProps> = ({
       const branchName = branches.find(b => b.id === branchId)?.name || branchId;
       const refIds = Array.from(new Set(branchApps.map(a => a.referenceId).filter(Boolean))).join(', ') || branchApps.map(a => a.id).join(', ');
       
-        // Get delivery info from the first app in the group that has it
         const deliveryApp = branchApps.find(a => a.deliveryDate) || branchApps[0];
         const deliveryInfoHtml = deliveryApp.deliveryDate ? `
           <div style="margin-top: 20px; padding-top: 15px; border-top: 1px dashed #cbd5e1;">
             <p style="margin: 0 0 5px 0; color: #64748b; font-size: 10px; font-weight: 900; text-transform: uppercase;">預計發貨資訊 / Delivery Info</p>
             <div style="display: flex; gap: 20px;">
-              <p style="margin: 0; font-size: 13px; color: #1e293b;"><b>日期:</b> ${formatPDFDate(deliveryApp.deliveryDate)} ${deliveryApp.deliveryTime || ''}</p>
+              <p style="margin: 0; font-size: 13px; color: #1e293b;"><b>日期:</b> ${formatDisplayDate(deliveryApp.deliveryDate)} ${deliveryApp.deliveryTime || ''}</p>
               ${deliveryApp.deliveryContact ? `<p style="margin: 0; font-size: 13px; color: #1e293b;"><b>聯絡人:</b> ${deliveryApp.deliveryContact}</p>` : ''}
               ${deliveryApp.deliveryPhone ? `<p style="margin: 0; font-size: 13px; color: #1e293b;"><b>電話:</b> ${deliveryApp.deliveryPhone}</p>` : ''}
             </div>
@@ -756,7 +756,7 @@ const Applications: React.FC<ApplicationsProps> = ({
               </div>
               <div style="text-align: right;">
                 <h2 style="margin: 0; font-size: 26px; font-weight: 900; color: #1e293b;">PACKLIST / 發貨單</h2>
-                <p style="margin: 5px 0 0 0; color: #94a3b8; font-size: 16px; font-weight: bold;">${formatPDFDate(new Date())}</p>
+                <p style="margin: 5px 0 0 0; color: #94a3b8; font-size: 16px; font-weight: bold;">${formatDisplayDate(new Date())}</p>
                 <p style="margin: 2px 0 0 0; color: #94a3b8; font-size: 13px;">Page ${pageNum + 1} of ${totalPages}</p>
               </div>
             </div>
@@ -1246,7 +1246,7 @@ const Applications: React.FC<ApplicationsProps> = ({
                               <div className="flex items-center space-x-2">
                                 <Calendar className="w-3.5 h-3.5 text-brand-blue" />
                                 <span className="text-xs font-black text-gray-700 dark:text-gray-300">
-                                  {app.deliveryDate} {app.deliveryTime && `@ ${app.deliveryTime}`}
+                                  {formatDisplayDate(app.deliveryDate)} {app.deliveryTime && `@ ${app.deliveryTime}`}
                                 </span>
                               </div>
                             )}
