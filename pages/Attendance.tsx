@@ -866,15 +866,77 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
     { name: '雜務', icon: Wrench, color: 'bg-brand-yellow' }
   ];
 
+  const [weekOffset, setWeekOffset] = useState(0);
+
   const renderDateSelector = () => {
-    const dates = []; for (let i = -6; i <= 0; i++) { const d = new Date(); d.setDate(d.getDate() + i); dates.push(d.toISOString().split('T')[0]); }
+    const dates = [];
+    for (let i = -6; i <= 0; i++) {
+      const d = new Date();
+      d.setDate(d.getDate() + (weekOffset * 7) + i);
+      dates.push(d.toISOString().split('T')[0]);
+    }
+
     return (
-      <div className="flex items-center space-x-2 overflow-x-auto pb-2 custom-scrollbar no-scrollbar">
-        {dates.map(d => (
-          <button key={d} onClick={() => setSelectedDate(d)} className={`px-4 py-2 rounded-xl text-[10px] font-black uppercase tracking-widest whitespace-nowrap transition-all border-2 ${selectedDate === d ? 'bg-brand-blue border-brand-blue text-white shadow-lg' : 'bg-white dark:bg-dark-card border-transparent text-gray-400 hover:text-gray-600'}`}>
-            {d === new Date().toISOString().split('T')[0] ? '今天' : d.slice(5)}
+      <div className="flex items-center space-x-3 bg-gray-50 dark:bg-dark-bg/50 px-4 py-2 rounded-2xl border dark:border-dark-border">
+        <button 
+          onClick={() => setWeekOffset(prev => prev - 1)}
+          className="p-1.5 hover:bg-gray-200 dark:hover:bg-dark-bg rounded-lg transition-colors text-gray-400 hover:text-brand-blue"
+          title="上週"
+        >
+          <ChevronLeft className="w-5 h-5" />
+        </button>
+        
+        <div className="flex items-center space-x-2 overflow-x-auto no-scrollbar max-w-[300px] md:max-w-md">
+          {dates.map(d => (
+            <button 
+              key={d} 
+              onClick={() => setSelectedDate(d)} 
+              className={`px-4 py-2 rounded-xl text-[10px] font-black uppercase tracking-widest whitespace-nowrap transition-all border-2 ${selectedDate === d ? 'bg-brand-blue border-brand-blue text-white shadow-lg' : 'bg-white dark:bg-dark-card border-transparent text-gray-400 hover:text-gray-600'}`}
+            >
+              {d === new Date().toISOString().split('T')[0] ? '今天' : d.slice(5)}
+            </button>
+          ))}
+        </div>
+
+        <button 
+          onClick={() => setWeekOffset(prev => Math.min(0, prev + 1))}
+          disabled={weekOffset === 0}
+          className={`p-1.5 rounded-lg transition-colors ${weekOffset === 0 ? 'text-gray-200 cursor-not-allowed' : 'text-gray-400 hover:bg-gray-200 dark:hover:bg-dark-bg hover:text-brand-blue'}`}
+          title="下週"
+        >
+          <ChevronRight className="w-5 h-5" />
+        </button>
+
+        <div className="h-6 w-px bg-gray-200 dark:bg-dark-border mx-1"></div>
+
+        <div className="relative group">
+          <input 
+            type="date" 
+            value={selectedDate}
+            onChange={(e) => {
+              const newDate = e.target.value;
+              setSelectedDate(newDate);
+              // Calculate week offset for the selected date
+              const today = new Date();
+              today.setHours(0, 0, 0, 0);
+              const target = new Date(newDate);
+              target.setHours(0, 0, 0, 0);
+              const diffDays = Math.floor((target.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
+              // If the date is not in the current week view, we might want to adjust weekOffset
+              // but for simplicity, just letting the user jump is fine.
+              // If we want to align the week view:
+              if (diffDays <= 0) {
+                setWeekOffset(Math.ceil(diffDays / 7));
+              } else {
+                setWeekOffset(0);
+              }
+            }}
+            className="absolute inset-0 opacity-0 cursor-pointer z-10"
+          />
+          <button className="p-2 bg-white dark:bg-dark-card border-2 border-gray-100 dark:border-dark-border rounded-xl text-gray-400 hover:text-brand-blue hover:border-brand-blue transition-all shadow-sm">
+            <CalendarDays className="w-4 h-4" />
           </button>
-        ))}
+        </div>
       </div>
     );
   };
