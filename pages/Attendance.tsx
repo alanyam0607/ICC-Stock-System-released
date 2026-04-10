@@ -877,16 +877,16 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
     }
 
     return (
-      <div className="flex items-center space-x-3 bg-gray-50 dark:bg-dark-bg/50 px-4 py-2 rounded-2xl border dark:border-dark-border">
+      <div className="flex items-center space-x-3 bg-gray-50 dark:bg-dark-bg/50 px-4 py-2 rounded-2xl border dark:border-dark-border w-full sm:w-auto overflow-hidden">
         <button 
           onClick={() => setWeekOffset(prev => prev - 1)}
-          className="p-1.5 hover:bg-gray-200 dark:hover:bg-dark-bg rounded-lg transition-colors text-gray-400 hover:text-brand-blue"
+          className="p-1.5 hover:bg-gray-200 dark:hover:bg-dark-bg rounded-lg transition-colors text-gray-400 hover:text-brand-blue shrink-0"
           title="上週"
         >
           <ChevronLeft className="w-5 h-5" />
         </button>
         
-        <div className="flex items-center space-x-2 overflow-x-auto no-scrollbar max-w-[300px] md:max-w-md">
+        <div className="flex items-center space-x-2 overflow-x-auto no-scrollbar flex-1 min-w-0 px-1">
           {dates.map(d => (
             <button 
               key={d} 
@@ -901,7 +901,7 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
         <button 
           onClick={() => setWeekOffset(prev => Math.min(0, prev + 1))}
           disabled={weekOffset === 0}
-          className={`p-1.5 rounded-lg transition-colors ${weekOffset === 0 ? 'text-gray-200 cursor-not-allowed' : 'text-gray-400 hover:bg-gray-200 dark:hover:bg-dark-bg hover:text-brand-blue'}`}
+          className={`p-1.5 rounded-lg transition-colors shrink-0 ${weekOffset === 0 ? 'text-gray-200 cursor-not-allowed' : 'text-gray-400 hover:bg-gray-200 dark:hover:bg-dark-bg hover:text-brand-blue'}`}
           title="下週"
         >
           <ChevronRight className="w-5 h-5" />
