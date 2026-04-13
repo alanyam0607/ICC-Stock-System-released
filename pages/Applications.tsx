@@ -340,7 +340,7 @@ const Applications: React.FC<ApplicationsProps> = ({
     const { error } = await supabase.from('applications').update({ 
       items: confirmedItems, 
       status: 'Pending Payment', 
-      reference_id: currentRefId 
+      referenceId: currentRefId 
     }).eq('id', appId);
 
     if (!handleSupabaseError(error, notify)) {
@@ -386,7 +386,7 @@ const Applications: React.FC<ApplicationsProps> = ({
     // 更新當前申請單為已發貨，並只保留本次發貨的項目
     const { error } = await supabase.from('applications').update({ 
       status: 'Shipped', 
-      shipped_at: shippedAt,
+      shippedAt: shippedAt,
       items: shipItems 
     }).eq('id', app.id);
 
@@ -541,10 +541,10 @@ const Applications: React.FC<ApplicationsProps> = ({
       onConfirm: async () => {
         const dbUpdate: any = { status: prevStatus };
         if (prevStatus === 'Pending') {
-          dbUpdate.reference_id = null; 
+          dbUpdate.referenceId = null; 
         }
         if (app.status === 'Shipped') {
-          dbUpdate.shipped_at = null;
+          dbUpdate.shippedAt = null;
         }
 
         const { error } = await supabase.from('applications').update(dbUpdate).eq('id', app.id);
@@ -626,10 +626,10 @@ const Applications: React.FC<ApplicationsProps> = ({
       confirmLabel: "保存發貨資訊",
       onConfirm: async (vals: any) => {
         const updateData = {
-          delivery_date: vals.deliveryDate,
-          delivery_time: vals.deliveryTime,
-          delivery_contact: vals.deliveryContact,
-          delivery_phone: vals.deliveryPhone
+          deliveryDate: vals.deliveryDate,
+          deliveryTime: vals.deliveryTime,
+          deliveryContact: vals.deliveryContact,
+          deliveryPhone: vals.deliveryPhone
         };
 
         const appIds = apps.map(a => a.id);
