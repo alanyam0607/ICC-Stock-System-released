@@ -142,13 +142,14 @@ const ItemManagement: React.FC<ItemManagementProps> = ({ items, setItems, branch
         id: 'category',
         label: '選擇教材子分類',
         type: 'select',
+        required: false,
         options: [
           ...materialSubCategories.map(c => ({ value: c, label: c })),
           { value: 'General', label: 'General (預設)' }
         ],
         placeholder: '選擇現有分類...'
       });
-      fields.push({ id: 'newCategory', label: '或 創建新分類', type: 'text', placeholder: '若上方未選，在此輸入新分類' });
+      fields.push({ id: 'newCategory', label: '或 創建新分類', type: 'text', placeholder: '若上方未選，在此輸入新分類', required: false });
     }
 
     if (activeTab === 'Certificate') {
@@ -156,6 +157,7 @@ const ItemManagement: React.FC<ItemManagementProps> = ({ items, setItems, branch
         id: 'linkedTqukCourse',
         label: '關聯 TQUK 課程 (可選)',
         type: 'select',
+        required: false,
         options: [
           { value: '', label: '無關聯' },
           ...TQUK_COURSES.map(c => ({ value: c, label: c }))
@@ -238,7 +240,7 @@ const ItemManagement: React.FC<ItemManagementProps> = ({ items, setItems, branch
 
   const handleOpenEditModal = (item: InventoryItem) => {
     const fields: any[] = [
-      { id: 'newName', label: '顯示名稱', type: 'text', placeholder: item.name }
+      { id: 'newName', label: '顯示名稱', type: 'text', placeholder: item.name, required: false }
     ];
 
     if (item.category === 'Certificate') {
@@ -246,6 +248,7 @@ const ItemManagement: React.FC<ItemManagementProps> = ({ items, setItems, branch
         id: 'linkedTqukCourse',
         label: '關聯 TQUK 課程 (可選)',
         type: 'select',
+        required: false,
         options: [
           { value: '', label: '無關聯' },
           ...TQUK_COURSES.map(c => ({ value: c, label: c }))
