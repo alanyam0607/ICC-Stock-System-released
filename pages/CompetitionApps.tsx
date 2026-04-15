@@ -33,7 +33,7 @@ import {
 } from 'lucide-react';
 import { Branch, User, Competition, CompetitionRegistration, UserRole, CompetitionField, CompetitionFieldType } from '../types';
 import { CustomSelect, CustomDatePicker, CustomDateTimePicker } from '../components/UI';
-import { supabase, handleSupabaseError } from '../supabase';
+import { supabase, handleSupabaseError, getNowTimestamp, toDBRecord } from '../supabase';
 
 interface CompetitionAppsProps {
   branch: Branch;
@@ -149,7 +149,7 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
     } else {
       // 插入新比賽
       competitionData.id = `COMP-${Date.now().toString().slice(-6)}`;
-      const { error } = await supabase.from('competitions').insert([competitionData]);
+      const { error } = await supabase.from('competitions').insert([toDBRecord(competitionData)]);
       if (!handleSupabaseError(error, notify)) {
         notify("比賽項目已成功發佈至雲端", "success");
         setIsCreating(false);
@@ -321,7 +321,7 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
           status: 'Pending'
         };
 
-        const { error } = await supabase.from('competition_registrations').insert([regData]);
+        const { error } = await supabase.from('competition_registrations').insert([toDBRecord(regData)]);
         if (!handleSupabaseError(error, notify)) {
           notify(`報名已提交，分配編號: ${competitionNumber}`, "success");
           setActiveTab('history');

@@ -31,7 +31,7 @@ import {
 } from 'lucide-react';
 import { Branch, User, ApplicationRequest, InventoryItem, ApplicationItem, UserRole, StockMovement, Stock } from '../types';
 import { CustomSelect } from '../components/UI';
-import { supabase, handleSupabaseError } from '../supabase';
+import { supabase, handleSupabaseError, toDBApplication, getNowTimestamp } from '../supabase';
 
 // 輔助函數：格式化顯示 SKU (隱藏唯一性後綴)
 const formatSku = (sku: string) => sku ? sku.split(':::')[0] : '';
@@ -60,6 +60,12 @@ const parseCSVRow = (text: string) => {
 
 const parseDateString = (str: string) => {
   if (!str) return new Date(0);
+  // 處理 ISO 格式 (YYYY-MM-DD)
+  if (str.includes('-')) {
+    const d = new Date(str);
+    return isNaN(d.getTime()) ? new Date(0) : d;
+  }
+  // 處理舊格式 (DD/MM/YYYY)
   const parts = str.split(' ')[0].split('/');
   if (parts.length === 3) {
     const d = parseInt(parts[0]);
@@ -170,7 +176,7 @@ const PartsApps: React.FC<PartsAppsProps> = ({
       message: `您即將遞交 ${requestBasket.length} 項零件需求。確認後將發送至總校進行審核。`,
       confirmLabel: "正式提交",
       onConfirm: async () => {
-        const createdAt = `${new Date().toLocaleDateString('en-GB')} ${new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}`;
+        const createdAt = getNowTimestamp();
         
         const newApp: any = {
           id: `PART-${Date.now().toString().slice(-6)}`,
@@ -186,7 +192,7 @@ const PartsApps: React.FC<PartsAppsProps> = ({
           createdAt: createdAt
         };
 
-        const { error } = await supabase.from('applications').insert([newApp]);
+        const { error } = await supabase.from('applications').insert([toDBApplication(newApp)]);
         if (!handleSupabaseError(error, notify)) {
           setApplications(prev => [mapApplication(newApp), ...prev]);
           setRequestBasket([]);
@@ -322,11 +328,11 @@ const PartsApps: React.FC<PartsAppsProps> = ({
       if (cQty > 0) confirmedItems.push({ ...item, confirmedQty: cQty });
     });
 
-    const { error } = await supabase.from('applications').update({ 
+    const { error } = await supabase.from('applications').update(toDBApplication({ 
       items: confirmedItems, 
       status: 'Pending Payment', 
       referenceId: currentRefId 
-    }).eq('id', appId);
+    })).eq('id', appId);
 
     if (!handleSupabaseError(error, notify)) {
       setApplications(prev => prev.map(a => a.id === appId ? { ...a, items: confirmedItems, status: 'Pending Payment', referenceId: currentRefId } : a));
@@ -335,7 +341,7 @@ const PartsApps: React.FC<PartsAppsProps> = ({
   };
 
   const handleMarkAsPaid = async (appId: string) => {
-    const { error } = await supabase.from('applications').update({ status: 'Partially Confirmed' }).eq('id', appId);
+    const { error } = await supabase.from('applications').update(toDBApplication({ status: 'Partially Confirmed' })).eq('id', appId);
     if (!handleSupabaseError(error, notify)) {
       setApplications(prev => prev.map(a => a.id === appId ? { ...a, status: 'Partially Confirmed' } : a));
       notify("付款已確認", "success");
@@ -343,12 +349,12 @@ const PartsApps: React.FC<PartsAppsProps> = ({
   };
 
   const handleShip = async (appId: string) => {
-    const shippedAt = `${new Date().toLocaleDateString('en-GB')} ${new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}`;
+    const shippedAt = getNowTimestamp();
     
-    const { error } = await supabase.from('applications').update({ 
+    const { error } = await supabase.from('applications').update(toDBApplication({ 
       status: 'Shipped', 
       shippedAt: shippedAt 
-    }).eq('id', appId);
+    })).eq('id', appId);
 
     if (!handleSupabaseError(error, notify)) {
       setApplications(prev => prev.map(a => a.id === appId ? { ...a, status: 'Shipped', shippedAt } : a));

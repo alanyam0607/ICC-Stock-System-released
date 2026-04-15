@@ -4,7 +4,7 @@ import { ShoppingBag, Undo2, Plus, Trash2, ShoppingCart as CartIcon, UserCheck, 
 import { Stock, Branch, User, BranchType, InventoryItem, StockMovement, DistributionRecord } from '../types';
 import { BRANCHES } from '../constants';
 import { CustomSelect, CustomDatePicker } from '../components/UI';
-import { supabase, handleSupabaseError } from '../supabase';
+import { supabase, handleSupabaseError, toDBRecord, getNowTimestamp } from '../supabase';
 
 // 輔助函數：標準化 ID 以處理空格或大小寫不一致
 const robustNormalizeId = (id: any): string => {
@@ -80,10 +80,10 @@ const Sales: React.FC<SalesProps> = ({ stocks, setStocks, branch, user, notify, 
   const removeFromBasket = (index: number) => setBasket(prev => prev.filter((_, i) => i !== index));
 
   const processCheckout = async () => {
-    const timestamp = `${new Date().toLocaleDateString('en-GB')} ${new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}`;
+    const timestamp = getNowTimestamp();
     
     // 建立派發紀錄
-    const newDistDataForDB = basket.map(bi => ({
+    const newDistDataForDB = basket.map(bi => toDBRecord({
       id: `DIST-${Date.now()}-${Math.random().toString(36).substr(2, 5)}`,
       studentName: studentName.trim(), 
       orderId: orderId.trim(), 

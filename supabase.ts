@@ -50,3 +50,71 @@ export const handleSupabaseError = (error: any, notify: (msg: string, type: any)
   }
   return false;
 };
+
+/**
+ * 輔助函數：獲取當前時間的 ISO 字串 (用於資料庫)
+ */
+export const getNowTimestamp = () => {
+  return new Date().toISOString();
+};
+
+/**
+ * 輔助函數：將前端物件轉換為資料庫 snake_case 格式並正規化日期
+ */
+export const toDBRecord = (record: any) => {
+  if (!record) return record;
+  const dbRecord = { ...record };
+
+  const normalizeDate = (dateStr: any) => {
+    if (typeof dateStr !== 'string') return dateStr;
+    if (dateStr.includes('/')) {
+      const parts = dateStr.split(' ')[0].split('/');
+      if (parts.length === 3) {
+        const [d, m, y] = parts;
+        const timePart = dateStr.split(' ')[1] || '';
+        // 轉換為 YYYY-MM-DD
+        const normalized = `${y}-${m.padStart(2, '0')}-${d.padStart(2, '0')}`;
+        return timePart ? `${normalized} ${timePart}` : normalized;
+      }
+    }
+    return dateStr;
+  };
+
+  // 常見的日期欄位
+  const dateFields = ['created_at', 'shipped_at', 'distributed_at', 'expected_date', 'delivery_date', 'exam_date', 'date'];
+  dateFields.forEach(field => {
+    if (dbRecord[field] !== undefined && dbRecord[field] !== null) {
+      dbRecord[field] = normalizeDate(dbRecord[field]);
+    }
+  });
+
+  return dbRecord;
+};
+
+/**
+ * 輔助函數：將前端 ApplicationRequest 物件轉換為資料庫 snake_case 格式
+ */
+export const toDBApplication = (app: any) => {
+  if (!app) return app;
+  let dbApp = { ...app };
+  
+  // 映射 camelCase 到 snake_case
+  if (app.fromBranchId !== undefined) { dbApp.from_branch_id = app.fromBranchId; delete dbApp.fromBranchId; }
+  if (app.toBranchId !== undefined) { dbApp.to_branch_id = app.toBranchId; delete dbApp.toBranchId; }
+  if (app.createdAt !== undefined) { dbApp.created_at = app.createdAt; delete dbApp.createdAt; }
+  if (app.shippedAt !== undefined) { dbApp.shipped_at = app.shippedAt; delete dbApp.shippedAt; }
+  if (app.referenceId !== undefined) { dbApp.reference_id = app.referenceId; delete dbApp.referenceId; }
+  if (app.deliveryDate !== undefined) { dbApp.delivery_date = app.deliveryDate; delete dbApp.deliveryDate; }
+  if (app.deliveryTime !== undefined) { dbApp.delivery_time = app.deliveryTime; delete dbApp.deliveryTime; }
+  if (app.deliveryContact !== undefined) { dbApp.delivery_contact = app.deliveryContact; delete dbApp.deliveryContact; }
+  if (app.deliveryPhone !== undefined) { dbApp.delivery_phone = app.deliveryPhone; delete dbApp.deliveryPhone; }
+  
+  // 使用通用正規化工具
+  dbApp = toDBRecord(dbApp);
+
+  // 處理可能存在的 null 值 (回溯時使用)
+  if (app.shippedAt === null) dbApp.shipped_at = null;
+  if (app.referenceId === null) dbApp.reference_id = null;
+
+  return dbApp;
+};

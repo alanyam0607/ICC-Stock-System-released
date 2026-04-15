@@ -38,7 +38,7 @@ import {
 } from 'lucide-react';
 import { Stock, Branch, User, ApplicationRequest, InventoryItem, ApplicationItem, UserRole, DistributionRecord } from '../types';
 import { CustomSelect, CustomDatePicker } from '../components/UI';
-import { supabase, handleSupabaseError } from '../supabase';
+import { supabase, handleSupabaseError, toDBApplication, getNowTimestamp, toDBRecord } from '../supabase';
 
 interface AccountAppsProps {
   stocks: Stock[];
@@ -66,6 +66,12 @@ const MONTHS_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'S
 
 const parseDateString = (str: string) => {
   if (!str) return new Date(0);
+  // 處理 ISO 格式 (YYYY-MM-DD)
+  if (str.includes('-')) {
+    const d = new Date(str);
+    return isNaN(d.getTime()) ? new Date(0) : d;
+  }
+  // 處理舊格式 (DD/MM/YYYY)
   const parts = str.split(' ')[0].split('/');
   if (parts.length === 3) {
     const d = parseInt(parts[0]);
@@ -238,7 +244,7 @@ const AccountApps: React.FC<AccountAppsProps> = ({
       message: `您即將遞交 ${requestBasket.length} 筆紀錄。請確認資料無誤。`,
       confirmLabel: "確認遞交",
       onConfirm: async () => {
-        const createdAt = `${new Date().toLocaleDateString('en-GB')} ${new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}`;
+        const createdAt = getNowTimestamp();
         const typeMap = { Certificate: 'Certificate', Account: 'Account', Exam: 'Exam' };
         const newApp: ApplicationRequest = {
           id: `${activeSubTab === 'Certificate' ? 'CERT' : activeSubTab === 'Account' ? 'ACC' : 'EXAM'}-${Date.now().toString().slice(-6)}`,
@@ -249,7 +255,7 @@ const AccountApps: React.FC<AccountAppsProps> = ({
           items: requestBasket,
           createdAt
         };
-        const { error } = await supabase.from('applications').insert([newApp]);
+        const { error } = await supabase.from('applications').insert([toDBApplication(newApp)]);
         if (!handleSupabaseError(error, notify)) {
           setApplications(prev => [newApp, ...prev]);
           setRequestBasket([]);
@@ -293,7 +299,7 @@ const AccountApps: React.FC<AccountAppsProps> = ({
     const app = applications.find(a => a.id === appId);
     if (!app) return;
 
-    const timestamp = `${new Date().toLocaleDateString('en-GB')} ${new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}`;
+    const timestamp = getNowTimestamp();
     
     const sanitizedItems = itemsToProcess.map(item => ({
       ...item,
@@ -316,15 +322,15 @@ const AccountApps: React.FC<AccountAppsProps> = ({
       account_pass: item.accountPass
     }));
 
-    const { error: distError } = await supabase.from('distribution_records').insert(distRecordsForDB);
+    const { error: distError } = await supabase.from('distribution_records').insert(distRecordsForDB.map(toDBRecord));
     if (handleSupabaseError(distError, notify)) return;
 
     // 修復：將 shipped_at 改為 shippedAt
-    const { error: appError } = await supabase.from('applications').update({ 
+    const { error: appError } = await supabase.from('applications').update(toDBApplication({ 
       status: 'Shipped',
       shippedAt: timestamp, 
       items: sanitizedItems 
-    }).eq('id', appId);
+    })).eq('id', appId);
 
     if (!handleSupabaseError(appError, notify)) {
       setApplications(prev => prev.map(a => a.id === appId ? { ...a, status: 'Shipped', shippedAt: timestamp, items: sanitizedItems } : a));
@@ -391,14 +397,14 @@ const AccountApps: React.FC<AccountAppsProps> = ({
     });
     if (confirmedItems.length === 0) { notify("請至少選取一個項目進行核准", "error"); return; }
     const updatedApp = { ...app, items: confirmedItems, status: 'Pending Payment' as const, referenceId: currentRefId };
-    const { error } = await supabase.from('applications').update(updatedApp).eq('id', appId);
+    const { error } = await supabase.from('applications').update(toDBApplication(updatedApp)).eq('id', appId);
     if (!handleSupabaseError(error, notify)) {
       setApplications(prev => {
         const updatedList = prev.map(a => a.id === appId ? updatedApp : a);
         if (remainingItems.length > 0) {
           const newId = `${app.id}-SPLIT-${Date.now().toString().slice(-4)}`;
           const splitApp: ApplicationRequest = { ...app, id: newId, status: 'Pending', items: remainingItems, referenceId: undefined };
-          supabase.from('applications').insert([splitApp]).then(({ error: insertError }) => {
+          supabase.from('applications').insert([toDBApplication(splitApp)]).then(({ error: insertError }) => {
             if (insertError) handleSupabaseError(insertError, notify);
           });
           return [splitApp, ...updatedList];
@@ -417,7 +423,7 @@ const AccountApps: React.FC<AccountAppsProps> = ({
       message: `確認申請單 #${appId} 已完成付款？確認後即可進入處理階段。`,
       confirmLabel: "已確認入帳",
       onConfirm: async () => {
-        const { error } = await supabase.from('applications').update({ status: 'Partially Confirmed' }).eq('id', appId);
+        const { error } = await supabase.from('applications').update(toDBApplication({ status: 'Partially Confirmed' })).eq('id', appId);
         if (!handleSupabaseError(error, notify)) {
           setApplications(prev => prev.map(a => a.id === appId ? { ...a, status: 'Partially Confirmed' } : a));
           notify("已標記為已付款", "success");
@@ -495,7 +501,7 @@ const AccountApps: React.FC<AccountAppsProps> = ({
           updateData.shippedAt = null;
         }
 
-        const { error } = await supabase.from('applications').update(updateData).eq('id', app.id);
+        const { error } = await supabase.from('applications').update(toDBApplication(updateData)).eq('id', app.id);
         
         if (!handleSupabaseError(error, notify)) {
           setApplications(prev => prev.map(a => a.id === app.id ? { ...a, ...updateData } : a));

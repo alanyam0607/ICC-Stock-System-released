@@ -39,7 +39,7 @@ import {
 } from 'lucide-react';
 import { User, UserRole, Branch, BranchType, Stock, ApplicationRequest, InventoryItem, StockMovement, DistributionRecord, Competition, CompetitionRegistration } from './types';
 import { APP_LOGO } from './constants';
-import { supabase, handleSupabaseError } from './supabase';
+import { supabase, handleSupabaseError, getNowTimestamp, toDBRecord } from './supabase';
 import Dashboard from './pages/Dashboard';
 import Inventory from './pages/Inventory';
 import Transfer from './pages/Transfer';
@@ -788,9 +788,9 @@ const App: React.FC = () => {
 
   const recordMovement = useCallback(async (movement: Omit<StockMovement, 'id' | 'date' | 'operator'>) => {
     if (!currentUser) return;
-    const newMovementPayload = {
+    const newMovementPayload = toDBRecord({
       id: `MOV-${Date.now()}-${Math.random().toString(36).substr(2, 5)}`,
-      date: formatDateTime(new Date()),
+      date: getNowTimestamp(),
       operator: currentUser.username,
       branch_id: movement.branchId,
       item_id: movement.itemId,
@@ -798,15 +798,15 @@ const App: React.FC = () => {
       change: movement.change,
       result_qty: movement.resultQty,
       note: movement.note
-    };
+    });
     const { error } = await supabase.from('stock_movements').insert([newMovementPayload]);
     if (error) handleSupabaseError(error, addNotification);
   }, [currentUser, addNotification]);
 
   const recordMovements = useCallback(async (movementsToRecord: Omit<StockMovement, 'id' | 'date' | 'operator'>[]) => {
     if (!currentUser || movementsToRecord.length === 0) return;
-    const timestamp = formatDateTime(new Date());
-    const payloads = movementsToRecord.map(m => ({
+    const timestamp = getNowTimestamp();
+    const payloads = movementsToRecord.map(m => toDBRecord({
       id: `MOV-${Date.now()}-${Math.random().toString(36).substr(2, 8)}`,
       date: timestamp,
       operator: currentUser.username,

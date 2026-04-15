@@ -20,7 +20,7 @@ import {
   CheckCircle2
 } from 'lucide-react';
 import { Stock, Branch, StocktakeRecord, InventoryItem, UserRole, User, DistributionRecord } from '../types';
-import { supabase, handleSupabaseError } from '../supabase';
+import { supabase, handleSupabaseError, getNowTimestamp, toDBRecord } from '../supabase';
 
 // 輔助函數：標準化 ID 以處理空格或大小寫不一致
 const robustNormalizeId = (id: any): string => {
@@ -54,6 +54,12 @@ interface StocktakeProps {
 
 const parseDateString = (str: string) => {
   if (!str) return new Date(0);
+  // 處理 ISO 格式 (YYYY-MM-DD)
+  if (str.includes('-')) {
+    const d = new Date(str);
+    return isNaN(d.getTime()) ? new Date(0) : d;
+  }
+  // 處理舊格式 (DD/MM/YYYY)
   const parts = str.split(' ')[0].split('/');
   if (parts.length === 3) {
     const d = parseInt(parts[0]);
@@ -141,7 +147,7 @@ const Stocktake: React.FC<StocktakeProps> = ({ stocks, setStocks, branch, user, 
   const handleStocktake = async () => {
     const sessionId = `SES-${Date.now().toString().slice(-6)}`;
     const now = new Date();
-    const date = `${now.toLocaleDateString('en-GB')} ${now.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}`;
+    const date = getNowTimestamp();
     
     const newRecords: StocktakeRecord[] = currentBranchStocks.map(stock => {
       const actualQty = counts[stock.itemId] ?? stock.quantity;
@@ -175,7 +181,7 @@ const Stocktake: React.FC<StocktakeProps> = ({ stocks, setStocks, branch, user, 
     });
 
     if (!dbErrorStatus) {
-      const { error } = await supabase.from('stocktake_records').insert(newRecords);
+      const { error } = await supabase.from('stocktake_records').insert(newRecords.map(toDBRecord));
       if (error) handleSupabaseError(error, notify);
       else {
         setRecords(prev => [...newRecords, ...prev]);
@@ -226,7 +232,7 @@ const Stocktake: React.FC<StocktakeProps> = ({ stocks, setStocks, branch, user, 
           return notify("資料不完整", "error");
         }
         const now = new Date();
-        const timestamp = `${now.toLocaleDateString('en-GB')} ${new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}`;
+        const timestamp = getNowTimestamp();
         const distRecordPayload = {
           id: `DIST-REC-${Date.now()}`,
           studentName: studentName.trim(),
@@ -240,7 +246,7 @@ const Stocktake: React.FC<StocktakeProps> = ({ stocks, setStocks, branch, user, 
           operator: user.username,
           expected_date: '未定'
         };
-        const { error: distError } = await supabase.from('distribution_records').insert([distRecordPayload]);
+        const { error: distError } = await supabase.from('distribution_records').insert([toDBRecord(distRecordPayload)]);
         if (handleSupabaseError(distError, notify)) return;
         
         const updatedRecord = { 

@@ -30,7 +30,7 @@ import {
   GraduationCap
 } from 'lucide-react';
 import { DistributionRecord, Branch, User as UserType, InventoryItem, ApplicationRequest, UserRole, StockMovement, Stock } from '../types';
-import { supabase, handleSupabaseError } from '../supabase';
+import { supabase, handleSupabaseError, getNowTimestamp, toDBRecord } from '../supabase';
 
 // 滑動確認組件
 interface SlideToConfirmProps {
@@ -147,6 +147,12 @@ interface DistributionProps {
 
 const parseDateString = (str: string) => {
   if (!str || str === '未指定派發日期' || str === '未定') return new Date(0);
+  // 處理 ISO 格式 (YYYY-MM-DD)
+  if (str.includes('-')) {
+    const d = new Date(str);
+    return isNaN(d.getTime()) ? new Date(0) : d;
+  }
+  // 處理舊格式 (DD/MM/YYYY)
   const [datePart] = str.split(' ');
   const parts = datePart.split('/');
   if (parts.length === 3) {
@@ -254,17 +260,17 @@ const Distribution: React.FC<DistributionProps> = ({
         setSliderResets(prev => ({ ...prev, [id]: (prev[id] || 0) + 1 }));
       },
       onConfirm: async () => {
-        const distributedAt = `${new Date().toLocaleDateString('en-GB')} ${new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}`;
+        const distributedAt = getNowTimestamp();
         const operator = user.username;
 
         const { error: updateError } = await supabase
           .from('distribution_records')
-          .update({ 
+          .update(toDBRecord({ 
             status: 'Distributed', 
             distributed_at: distributedAt, 
             operator,
             remarks: userRemark 
-          })
+          }))
           .eq('id', id);
         
         if (!handleSupabaseError(updateError, notify)) {

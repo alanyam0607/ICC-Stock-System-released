@@ -32,7 +32,7 @@ import {
 } from 'lucide-react';
 import { Branch, User, ApplicationRequest, ApplicationItem, UserRole } from '../types';
 import { CustomSelect, CustomDatePicker } from '../components/UI';
-import { supabase, handleSupabaseError } from '../supabase';
+import { supabase, handleSupabaseError, toDBApplication, getNowTimestamp } from '../supabase';
 import { TQUK_COURSES, BRANCHES } from '../constants';
 
 interface TQUKAppsProps {
@@ -55,6 +55,12 @@ interface TQUKAppsProps {
 
 const parseDateString = (str: string) => {
   if (!str) return new Date(0);
+  // 處理 ISO 格式 (YYYY-MM-DD)
+  if (str.includes('-')) {
+    const d = new Date(str);
+    return isNaN(d.getTime()) ? new Date(0) : d;
+  }
+  // 處理舊格式 (DD/MM/YYYY)
   const datePart = str.split(' ')[0];
   const parts = datePart.split('/');
   if (parts.length === 3) {
@@ -304,7 +310,7 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
       message: `您即將遞交 ${requestBasket.length} 筆學員課程登記資料至總校。請確認姓名與生日正確。`,
       confirmLabel: "確認遞交",
       onConfirm: async () => {
-        const createdAt = `${new Date().toLocaleDateString('en-GB')} ${new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}`;
+        const createdAt = getNowTimestamp();
         const newApp: ApplicationRequest = {
           id: `TQUK-${Date.now().toString().slice(-6)}`,
           fromBranchId: branch.id,
@@ -315,7 +321,7 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
           createdAt
         };
 
-        const { error } = await supabase.from('applications').insert([newApp]);
+        const { error } = await supabase.from('applications').insert([toDBApplication(newApp)]);
         if (!handleSupabaseError(error, notify)) {
           setApplications(prev => [newApp, ...prev]);
           setRequestBasket([]);
@@ -341,10 +347,10 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
       message: "點擊確認後，將儲存「預計完成日期」與「課程編號」，並將此批次狀態標記為「登記完成」。",
       confirmLabel: "儲存並完成登記",
       onConfirm: async () => {
-        const { error } = await supabase.from('applications').update({ 
+        const { error } = await supabase.from('applications').update(toDBApplication({ 
           status: 'Completed',
           items: updatedItems 
-        }).eq('id', appId);
+        })).eq('id', appId);
 
         if (!handleSupabaseError(error, notify)) {
           setApplications(prev => prev.map(a => a.id === appId ? { ...a, status: 'Completed', items: updatedItems } : a));
@@ -492,10 +498,10 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
 
         if (remainingItems.length === 0) {
           // 整批報名
-          const { error } = await supabase.from('applications').update({ 
+          const { error } = await supabase.from('applications').update(toDBApplication({ 
             status: 'Partially Confirmed',
             items: selectedItems 
-          }).eq('id', appId);
+          })).eq('id', appId);
 
           if (!handleSupabaseError(error, notify)) {
             setApplications(prev => prev.map(a => a.id === appId ? { ...a, status: 'Partially Confirmed', items: selectedItems } : a));
@@ -511,18 +517,18 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
             id: newAppId,
             status: 'Partially Confirmed',
             items: selectedItems,
-            createdAt: `${new Date().toLocaleDateString('en-GB')} ${new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}`
+            createdAt: getNowTimestamp()
           };
 
           // 1. 更新原單號（移除已報名學生）
-          const { error: updateError } = await supabase.from('applications').update({ 
+          const { error: updateError } = await supabase.from('applications').update(toDBApplication({ 
             items: remainingItems 
-          }).eq('id', appId);
+          })).eq('id', appId);
 
           if (handleSupabaseError(updateError, notify)) return;
 
           // 2. 插入新單號
-          const { error: insertError } = await supabase.from('applications').insert([newApp]);
+          const { error: insertError } = await supabase.from('applications').insert([toDBApplication(newApp)]);
 
           if (!handleSupabaseError(insertError, notify)) {
             setApplications(prev => {
@@ -665,10 +671,10 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
         const { orderId } = vals;
         if (!orderId) return notify("請輸入單號", "error");
 
-        const { error } = await supabase.from('applications').update({ 
+        const { error } = await supabase.from('applications').update(toDBApplication({ 
           status: 'Pending Payment',
           referenceId: orderId
-        }).eq('id', appId);
+        })).eq('id', appId);
 
         if (!handleSupabaseError(error, notify)) {
           setApplications(prev => prev.map(a => a.id === appId ? { ...a, status: 'Pending Payment', referenceId: orderId } : a));
@@ -684,9 +690,9 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
       message: "請確認是否已收到該批次的考試費用？確認後狀態將轉為「待考試」。",
       confirmLabel: "確認已付款",
       onConfirm: async () => {
-        const { error } = await supabase.from('applications').update({ 
+        const { error } = await supabase.from('applications').update(toDBApplication({ 
           status: 'Confirmed'
-        }).eq('id', appId);
+        })).eq('id', appId);
 
         if (!handleSupabaseError(error, notify)) {
           setApplications(prev => prev.map(a => a.id === appId ? { ...a, status: 'Confirmed' } : a));
@@ -716,10 +722,10 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
           examDate: examDate
         }));
 
-        const { error = null } = await supabase.from('applications').update({ 
+        const { error = null } = await supabase.from('applications').update(toDBApplication({ 
           status: 'Shipped',
           items: updatedItems 
-        }).eq('id', appId);
+        })).eq('id', appId);
 
         if (!handleSupabaseError(error, notify)) {
           setApplications(prev => prev.map(a => a.id === appId ? { ...a, status: 'Shipped', items: updatedItems } : a));
@@ -779,7 +785,7 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
       
       const importedApps: ApplicationRequest[] = [];
       const validationErrors: string[] = [];
-      const timestamp = `${new Date().toLocaleDateString('en-GB')} ${new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}`;
+      const timestamp = getNowTimestamp();
       const branchMap = new Map(BRANCHES.map(b => [b.name.toLowerCase(), b.id]));
       const validBranchIds = new Set(BRANCHES.map(b => b.id));
 
@@ -865,7 +871,7 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
         message: `偵測到 ${importedApps.length} 筆學員數據，確定要匯入系統嗎？（狀態將自動標記為：已完成）`,
         confirmLabel: "執行匯入",
         onConfirm: async () => {
-          const { error } = await supabase.from('applications').insert(importedApps);
+          const { error } = await supabase.from('applications').insert(importedApps.map(toDBApplication));
           if (!handleSupabaseError(error, notify)) {
             setApplications(prev => [...importedApps, ...prev]);
             notify(`成功匯入 ${importedApps.length} 筆歷史數據`, "success");
