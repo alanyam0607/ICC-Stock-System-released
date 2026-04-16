@@ -29,7 +29,9 @@ import {
   Download,
   Edit3,
   Timer,
-  Radio
+  Radio,
+  Archive,
+  ArchiveRestore
 } from 'lucide-react';
 import { Branch, User, Competition, CompetitionRegistration, UserRole, CompetitionField, CompetitionFieldType } from '../types';
 import { CustomSelect, CustomDatePicker, CustomDateTimePicker } from '../components/UI';
@@ -58,6 +60,8 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
   const [selectedCompId, setSelectedCompId] = useState<string | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedBranchFilter, setSelectedBranchFilter] = useState('All');
+  const [showArchived, setShowArchived] = useState(false);
+  const [historyFilter, setHistoryFilter] = useState<'active' | 'archived'>('active');
   const [now, setNow] = useState(new Date());
 
   // 每秒更新現在時間，用於倒數計時
@@ -130,7 +134,8 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
         fields: processedFields,
         prefix: newComp.prefix || '',
         is_shared: newComp.isShared,
-        open_date: newComp.openDate || newComp.deadline
+        open_date: newComp.openDate || newComp.deadline,
+        is_archived: editingCompId ? (competitions.find(c => c.id === editingCompId)?.isArchived || false) : false
       }
     };
 
@@ -447,18 +452,70 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
     });
   };
 
+  const handleArchiveCompetition = (comp: Competition) => {
+    const isArchiving = !comp.isArchived;
+    showModal({
+      title: isArchiving ? "封存比賽項目" : "取消封存比賽項目",
+      message: isArchiving 
+        ? `確定要封存「${comp.title}」嗎？封存後該項目將不再出現在「可報名比賽」列表中，但報名紀錄仍可查詢。`
+        : `確定要取消封存「${comp.title}」嗎？該項目將重新出現在「可報名比賽」列表中。`,
+      confirmLabel: isArchiving ? "確認封存" : "確認取消封存",
+      onConfirm: async () => {
+        // 獲取目前的 custom_fields 以進行更新
+        const { data: currentComp, error: fetchError } = await supabase
+          .from('competitions')
+          .select('custom_fields')
+          .eq('id', comp.id)
+          .single();
+        
+        if (handleSupabaseError(fetchError, notify)) return;
+
+        const updatedCustomFields = {
+          ...(currentComp?.custom_fields || {}),
+          is_archived: isArchiving
+        };
+
+        const { error } = await supabase.from('competitions')
+          .update({ custom_fields: updatedCustomFields })
+          .eq('id', comp.id);
+        
+        if (!handleSupabaseError(error, notify)) {
+          notify(isArchiving ? "項目已封存" : "項目已取消封存", "success");
+          setCompetitions(prev => prev.map(c => c.id === comp.id ? { ...c, isArchived: isArchiving } : c));
+        }
+      }
+    });
+  };
+
   const displayComps = useMemo(() => 
-    competitions.filter(c => c.title.toLowerCase().includes(searchTerm.toLowerCase())),
-    [competitions, searchTerm]
+    competitions.filter(c => {
+      const searchMatch = c.title.toLowerCase().includes(searchTerm.toLowerCase());
+      const archiveMatch = showArchived ? true : !c.isArchived;
+      return searchMatch && archiveMatch;
+    }),
+    [competitions, searchTerm, showArchived]
   );
 
   const displayRegs = useMemo(() => {
     return registrations.filter(r => {
       const branchMatch = isMaster ? (selectedBranchFilter === 'All' || r.branchId === selectedBranchFilter) : (r.branchId === branch.id);
-      const compMatch = selectedCompId ? r.competitionId === selectedCompId : true;
+      const comp = competitions.find(c => c.id === r.competitionId);
+      
+      let compMatch = true;
+      if (selectedCompId) {
+        compMatch = r.competitionId === selectedCompId;
+      } else {
+        // 當未選擇特定比賽時，根據 historyFilter 過濾
+        if (historyFilter === 'active') {
+          compMatch = !comp?.isArchived;
+        } else {
+          compMatch = !!comp?.isArchived;
+        }
+      }
+      
       return branchMatch && compMatch;
     });
-  }, [registrations, selectedCompId, selectedBranchFilter, isMaster, branch.id]);
+  }, [registrations, selectedCompId, selectedBranchFilter, isMaster, branch.id, historyFilter, competitions]);
 
   const getStatusStyle = (status: string) => {
     switch (status) {
@@ -499,6 +556,15 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
                 </div>
              </div>
              <div className="flex items-center space-x-3 w-full md:w-auto">
+                {isMaster && (
+                  <button 
+                    onClick={() => setShowArchived(!showArchived)}
+                    className={`p-3 rounded-xl transition-all border-2 shadow-sm active:scale-95 ${showArchived ? 'bg-gray-900 dark:bg-gray-100 text-white dark:text-gray-900 border-gray-900' : 'bg-white dark:bg-dark-card text-gray-400 border-gray-100 dark:border-dark-border hover:bg-gray-50 dark:hover:bg-dark-bg'}`}
+                    title={showArchived ? '隱藏已封存項目' : '顯示已封存項目'}
+                  >
+                    {showArchived ? <ArchiveRestore className="w-4 h-4" /> : <Archive className="w-4 h-4" />}
+                  </button>
+                )}
                 <div className="relative flex-1 md:w-64">
                    <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
                    <input type="text" placeholder="搜尋比賽名稱..." className="w-full pl-10 pr-4 py-3 bg-gray-50 dark:bg-dark-bg border dark:border-dark-border rounded-xl text-xs font-bold outline-none" value={searchTerm} onChange={(e)=>setSearchTerm(e.target.value)} />
@@ -659,6 +725,9 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
                   <div key={comp.id} className="bg-white dark:bg-dark-card rounded-[2.5rem] border-2 dark:border-dark-border shadow-xl p-6 flex flex-col hover-lift relative group overflow-hidden">
                     {isMaster && (
                       <div className="absolute top-4 right-4 flex items-center space-x-2 z-10">
+                        <button onClick={() => handleArchiveCompetition(comp)} className={`p-2 transition-colors ${comp.isArchived ? 'text-brand-teal hover:text-brand-teal/80' : 'text-gray-300 hover:text-brand-teal'}`} title={comp.isArchived ? "取消封存" : "封存項目"}>
+                          {comp.isArchived ? <ArchiveRestore className="w-4 h-4" /> : <Archive className="w-4 h-4" />}
+                        </button>
                         <button onClick={() => handleEditCompetition(comp)} className="p-2 text-gray-300 hover:text-brand-blue transition-colors"><Edit3 className="w-4 h-4" /></button>
                         <button onClick={() => handleDeleteCompetition(comp)} className="p-2 text-gray-300 hover:text-red-500 transition-colors"><Trash2 className="w-4 h-4" /></button>
                       </div>
@@ -711,10 +780,48 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
 
       {activeTab === 'history' && (
         <div className="space-y-6">
+          {isMaster && (
+            <div className="flex bg-white dark:bg-dark-card p-1.5 rounded-2xl border-2 dark:border-dark-border shadow-sm w-fit mx-auto transition-all">
+              <button 
+                onClick={() => { setHistoryFilter('active'); setSelectedCompId(null); }} 
+                className={`px-8 py-2.5 rounded-xl text-xs font-black uppercase tracking-widest transition-all flex items-center gap-2 ${historyFilter === 'active' ? 'bg-brand-teal text-white shadow-lg' : 'text-gray-400 hover:bg-gray-50 dark:hover:bg-dark-bg'}`}
+              >
+                <Clock className="w-4 h-4" />
+                <span>進行中項目</span>
+              </button>
+              <button 
+                onClick={() => { setHistoryFilter('archived'); setSelectedCompId(null); }} 
+                className={`px-8 py-2.5 rounded-xl text-xs font-black uppercase tracking-widest transition-all flex items-center gap-2 ${historyFilter === 'archived' ? 'bg-gray-900 text-white shadow-lg' : 'text-gray-400 hover:bg-gray-50 dark:hover:bg-dark-bg'}`}
+              >
+                <Archive className="w-4 h-4" />
+                <span>已封存紀錄</span>
+              </button>
+            </div>
+          )}
+
           <div className="bg-white dark:bg-dark-card p-4 rounded-3xl border-2 dark:border-dark-border shadow-xl">
              <div className="flex items-center gap-2 overflow-x-auto pb-2 custom-scrollbar">
-                <button onClick={() => setSelectedCompId(null)} className={`px-5 py-2.5 rounded-xl text-[10px] font-black uppercase whitespace-nowrap transition-all border-2 ${!selectedCompId ? 'bg-gray-900 dark:bg-gray-100 text-white dark:text-gray-900 border-gray-900' : 'bg-white dark:bg-dark-card text-gray-400 border-transparent hover:bg-gray-100'}`}>全部比賽</button>
-                {competitions.map(comp => (<button key={comp.id} onClick={() => setSelectedCompId(comp.id)} className={`px-5 py-2.5 rounded-xl text-[10px] font-black uppercase whitespace-nowrap transition-all border-2 flex items-center gap-2 ${selectedCompId === comp.id ? 'bg-brand-teal text-white border-brand-teal shadow-lg' : 'bg-white dark:bg-dark-card text-gray-400 border-transparent hover:bg-gray-100'}`}><Trophy className="w-3.5 h-3.5" />{comp.title}</button>))}
+                <button 
+                  onClick={() => setSelectedCompId(null)} 
+                  className={`px-5 py-2.5 rounded-xl text-[10px] font-black uppercase whitespace-nowrap transition-all border-2 ${!selectedCompId ? 'bg-gray-900 dark:bg-gray-100 text-white dark:text-gray-900 border-gray-900' : 'bg-white dark:bg-dark-card text-gray-400 border-transparent hover:bg-gray-100'}`}
+                >
+                  {historyFilter === 'active' ? '全部進行中' : '全部已封存'}
+                </button>
+                {competitions
+                  .filter(c => {
+                    if (!isMaster) return !c.isArchived;
+                    return historyFilter === 'active' ? !c.isArchived : c.isArchived;
+                  })
+                  .map(comp => (
+                    <button 
+                      key={comp.id} 
+                      onClick={() => setSelectedCompId(comp.id)} 
+                      className={`px-5 py-2.5 rounded-xl text-[10px] font-black uppercase whitespace-nowrap transition-all border-2 flex items-center gap-2 ${selectedCompId === comp.id ? 'bg-brand-teal text-white border-brand-teal shadow-lg' : 'bg-white dark:bg-dark-card text-gray-400 border-transparent hover:bg-gray-100'}`}
+                    >
+                      <Trophy className="w-3.5 h-3.5" />
+                      {comp.title}
+                    </button>
+                  ))}
              </div>
           </div>
 
@@ -723,6 +830,25 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
                <ClipboardList className="w-6 h-6 text-brand-teal" />
                <div className="flex items-center gap-2">
                  <h2 className="text-lg font-black text-gray-900 dark:text-gray-100">{selectedCompId ? competitions.find(c => c.id === selectedCompId)?.title : '全項目報名清單'}</h2>
+                 {selectedCompId && (
+                   <div className="flex items-center gap-2">
+                     {competitions.find(c => c.id === selectedCompId)?.isArchived && (
+                       <span className="px-2 py-0.5 bg-gray-100 text-gray-500 rounded-full text-[8px] font-black uppercase tracking-widest border border-gray-200 flex items-center gap-1">
+                         <Archive className="w-2.5 h-2.5" />
+                         <span>已封存</span>
+                       </span>
+                     )}
+                     {isMaster && (
+                       <button 
+                         onClick={() => handleArchiveCompetition(competitions.find(c => c.id === selectedCompId)!)}
+                         className="p-1.5 text-gray-400 hover:text-brand-teal transition-colors"
+                         title={competitions.find(c => c.id === selectedCompId)?.isArchived ? "取消封存" : "封存此比賽"}
+                       >
+                         {competitions.find(c => c.id === selectedCompId)?.isArchived ? <ArchiveRestore className="w-4 h-4" /> : <Archive className="w-4 h-4" />}
+                       </button>
+                     )}
+                   </div>
+                 )}
                  {isRealtimeActive && (
                    <div className="flex items-center space-x-1 px-2 py-0.5 bg-brand-teal/10 text-brand-teal rounded-full text-[8px] font-black uppercase tracking-widest border border-brand-teal/20 animate-pulse">
                      <Radio className="w-2.5 h-2.5" />

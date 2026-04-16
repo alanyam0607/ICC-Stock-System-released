@@ -154,6 +154,7 @@ export interface Competition {
   createdAt: string;
   prefix?: string;
   isShared?: boolean;
+  isArchived?: boolean;
 }
 
 export interface CompetitionRegistration {
