@@ -81,7 +81,7 @@ export const toDBRecord = (record: any) => {
   };
 
   // 常見的日期欄位
-  const dateFields = ['created_at', 'shipped_at', 'distributed_at', 'expected_date', 'delivery_date', 'exam_date', 'date'];
+  const dateFields = ['created_at', 'createdat', 'shipped_at', 'shippedat', 'distributed_at', 'expected_date', 'delivery_date', 'exam_date', 'date'];
   dateFields.forEach(field => {
     if (dbRecord[field] !== undefined && dbRecord[field] !== null) {
       dbRecord[field] = normalizeDate(dbRecord[field]);
@@ -98,11 +98,11 @@ export const toDBApplication = (app: any) => {
   if (!app) return app;
   let dbApp = { ...app };
   
-  // 映射 camelCase 到 snake_case
+  // 映射 camelCase 到 snake_case (注意：部分欄位在資料庫中可能沒有底線)
   if (app.fromBranchId !== undefined) { dbApp.from_branch_id = app.fromBranchId; delete dbApp.fromBranchId; }
   if (app.toBranchId !== undefined) { dbApp.to_branch_id = app.toBranchId; delete dbApp.toBranchId; }
-  if (app.createdAt !== undefined) { dbApp.created_at = app.createdAt; delete dbApp.createdAt; }
-  if (app.shippedAt !== undefined) { dbApp.shipped_at = app.shippedAt; delete dbApp.shippedAt; }
+  if (app.createdAt !== undefined) { dbApp.createdat = app.createdAt; delete dbApp.createdAt; }
+  if (app.shippedAt !== undefined) { dbApp.shippedat = app.shippedAt; delete dbApp.shippedAt; }
   if (app.referenceId !== undefined) { dbApp.reference_id = app.referenceId; delete dbApp.referenceId; }
   if (app.deliveryDate !== undefined) { dbApp.delivery_date = app.deliveryDate; delete dbApp.deliveryDate; }
   if (app.deliveryTime !== undefined) { dbApp.delivery_time = app.deliveryTime; delete dbApp.deliveryTime; }
@@ -113,7 +113,7 @@ export const toDBApplication = (app: any) => {
   dbApp = toDBRecord(dbApp);
 
   // 處理可能存在的 null 值 (回溯時使用)
-  if (app.shippedAt === null) dbApp.shipped_at = null;
+  if (app.shippedAt === null) dbApp.shippedat = null;
   if (app.referenceId === null) dbApp.reference_id = null;
 
   return dbApp;
