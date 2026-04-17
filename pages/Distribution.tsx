@@ -162,6 +162,16 @@ const parseDateString = (str: string) => {
   return new Date(0);
 };
 
+const formatDateDMY = (str: string) => {
+  if (!str) return '---';
+  const d = parseDateString(str);
+  if (d.getTime() === 0) return str.split(' ')[0] || str;
+  const day = d.getDate().toString().padStart(2, '0');
+  const month = (d.getMonth() + 1).toString().padStart(2, '0');
+  const year = d.getFullYear();
+  return `${day}/${month}/${year}`;
+};
+
 const Distribution: React.FC<DistributionProps> = ({ 
   distributionRecords, setDistributionRecords, branch, items, notify, user, applications, setApplications, setCertAccountApps, setTqukApps, showModal, recordMovement, stocks, setStocks
 }) => {
@@ -521,7 +531,7 @@ const Distribution: React.FC<DistributionProps> = ({
                            <div className="flex flex-col">
                              <div className="flex items-center text-[9px] font-black text-gray-400">
                                <Clock className="w-3.5 h-3.5 mr-1.5" />
-                               建立：{r.createdAt.split(' ')[0]}
+                               建立：{formatDateDMY(r.createdAt)}
                              </div>
                              {activeTab === 'pending' && isManagement && (
                                <button 
@@ -577,7 +587,7 @@ const Distribution: React.FC<DistributionProps> = ({
                           <div className="flex flex-col space-y-2">
                             <div className={`flex items-center justify-between p-3 rounded-2xl border ${info.category === 'Exam' ? 'bg-brand-teal/5 border-brand-teal/20 text-brand-teal' : 'bg-brand-blue/5 border-brand-blue/20 text-brand-blue'}`}>
                                <span className="text-[10px] font-black uppercase flex items-center">
-                                 <CheckCircle2 className="w-4 h-4 mr-2" /> 已於 {r.distributedAt?.split(' ')[0]} {info.category === 'Exam' ? '完成報名' : '完成領取'}
+                                 <CheckCircle2 className="w-4 h-4 mr-2" /> 已於 {formatDateDMY(r.distributedAt || '')} {info.category === 'Exam' ? '完成報名' : '完成領取'}
                                </span>
                                <span className="text-[9px] text-gray-400 font-bold">{r.operator}</span>
                             </div>

@@ -50,6 +50,33 @@ interface CompetitionAppsProps {
   isRealtimeActive?: boolean;
 }
 
+const parseDateString = (str: string) => {
+  if (!str) return new Date(0);
+  if (str.includes('-')) {
+    const d = new Date(str);
+    return isNaN(d.getTime()) ? new Date(0) : d;
+  }
+  const datePart = str.split(' ')[0];
+  const parts = datePart.split('/');
+  if (parts.length === 3) {
+    const d = parseInt(parts[0]);
+    const m = parseInt(parts[1]);
+    const y = parseInt(parts[2]);
+    return new Date(y, m - 1, d);
+  }
+  return new Date(0);
+};
+
+const formatDateDMY = (str: string) => {
+  if (!str) return '---';
+  const d = parseDateString(str);
+  if (d.getTime() === 0) return str.split(' ')[0] || str;
+  const day = d.getDate().toString().padStart(2, '0');
+  const month = (d.getMonth() + 1).toString().padStart(2, '0');
+  const year = d.getFullYear();
+  return `${day}/${month}/${year}`;
+};
+
 const CompetitionApps: React.FC<CompetitionAppsProps> = ({ 
   branch, user, notify, showModal, branches,
   competitions, setCompetitions,
@@ -213,7 +240,7 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
         branchName,
         statusMap[reg.status as keyof typeof statusMap] || reg.status,
         reg.referenceId || "N/A",
-        new Date(reg.createdAt).toLocaleString('en-GB')
+        formatDateDMY(reg.createdAt)
       ];
 
       if (targetComp) {

@@ -82,6 +82,16 @@ const parseDateString = (str: string) => {
   return new Date(0);
 };
 
+const formatDateDMY = (str: string) => {
+  if (!str) return '---';
+  const d = parseDateString(str);
+  if (d.getTime() === 0) return str.split(' ')[0] || str;
+  const day = d.getDate().toString().padStart(2, '0');
+  const month = (d.getMonth() + 1).toString().padStart(2, '0');
+  const year = d.getFullYear();
+  return `${day}/${month}/${year}`;
+};
+
 const AccountApps: React.FC<AccountAppsProps> = ({ 
   stocks, setStocks, branch, user, applications, setApplications, notify, showModal, items, distributionRecords, setDistributionRecords, branches, onTqukPreFill
 }) => {
@@ -523,7 +533,7 @@ const AccountApps: React.FC<AccountAppsProps> = ({
       const branchName = branches.find(b => b.id === app.fromBranchId)?.name || "未知";
       return app.items.map(item => {
         const itemName = item.courseName || items.find(i => i.id === item.itemId)?.name || "未知";
-        let rowData: any[] = [app.createdAt, app.id, branchName, itemName, item.studentName];
+        let rowData: any[] = [formatDateDMY(app.createdAt), app.id, branchName, itemName, item.studentName];
         if (isCert) {
           const compDate = parseDateString(item.metaDate || "");
           const expDate = parseDateString(item.expectedDate || "");
@@ -734,7 +744,7 @@ const AccountApps: React.FC<AccountAppsProps> = ({
                         <div className="space-y-0.5 pt-2 border-t dark:border-dark-border/50">
                           <div className="flex items-center text-[8px] font-black text-brand-teal uppercase"><CheckCircle className="w-2.5 h-2.5 mr-1.5" /><span>{app.type === 'Certificate' ? '完成' : app.type === 'Account' ? '生效' : '考試'}: {item.metaDate}</span></div>
                           {app.type !== 'Exam' && (<div className="flex items-center text-[8px] font-black text-gray-400 uppercase"><Calendar className="w-2.5 h-2.5 mr-1.5" /><span>領取: {item.expectedDate || '未定'}</span></div>)}
-                          <div className="flex items-center text-[8px] font-black text-gray-400 uppercase"><Clock className="w-2.5 h-2.5 mr-1.5" /><span>提交: {app.createdAt.split(' ')[0]}</span></div>
+                          <div className="flex items-center text-[8px] font-black text-gray-400 uppercase"><Clock className="w-2.5 h-2.5 mr-1.5" /><span>提交: {formatDateDMY(app.createdAt)}</span></div>
                         </div>
                       </div>
                     </div>

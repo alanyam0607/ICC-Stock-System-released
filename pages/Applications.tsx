@@ -112,6 +112,16 @@ const parseDateString = (str: string) => {
   return new Date(0);
 };
 
+const formatDateDMY = (str: string) => {
+  if (!str) return '---';
+  const d = parseDateString(str);
+  if (d.getTime() === 0) return str.split(' ')[0] || str;
+  const day = d.getDate().toString().padStart(2, '0');
+  const month = (d.getMonth() + 1).toString().padStart(2, '0');
+  const year = d.getFullYear();
+  return `${day}/${month}/${year}`;
+};
+
 const formatDisplayDate = (date: Date | string) => {
   if (!date) return '';
   const d = typeof date === 'string' ? new Date(date) : date;
@@ -961,7 +971,7 @@ const Applications: React.FC<ApplicationsProps> = ({
       return app.items.map(item => {
         const itemName = item.isNonStock ? item.customName : (items.find(i => i.id === item.itemId)?.name || "未知");
         return [
-          app.createdAt, app.id, branchName, itemName, 
+          formatDateDMY(app.createdAt), app.id, branchName, itemName, 
           item.isNonStock ? "非庫存" : "標準教材",
           item.requestedQty, item.confirmedQty || 0, getStatusLabel(app.status), app.referenceId || ""
         ].map(val => `"${val}"`).join(",");

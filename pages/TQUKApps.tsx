@@ -72,6 +72,16 @@ const parseDateString = (str: string) => {
   return new Date(0);
 };
 
+const formatDateDMY = (str: string) => {
+  if (!str) return '---';
+  const d = parseDateString(str);
+  if (d.getTime() === 0) return str.split(' ')[0] || str;
+  const day = d.getDate().toString().padStart(2, '0');
+  const month = (d.getMonth() + 1).toString().padStart(2, '0');
+  const year = d.getFullYear();
+  return `${day}/${month}/${year}`;
+};
+
 interface RestrictedSlot {
   start: string;
   end: string;
@@ -895,7 +905,7 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
       if (app.status === 'Shipped') statusLabel = "已考試";
 
       return app.items.map(item => [
-        app.createdAt, app.id, branchName, item.studentName, item.enLastName, item.enFirstName,
+        formatDateDMY(app.createdAt), app.id, branchName, item.studentName, item.enLastName, item.enFirstName,
         item.dob, item.courseName, item.expectedCompletionDate || "", item.courseNumber || "",
         item.examDate || "", statusLabel
       ].map(val => `"${val}"`).join(","));
