@@ -81,7 +81,7 @@ export const toDBRecord = (record: any) => {
   };
 
   // 常見的日期欄位
-  const dateFields = ['created_at', 'createdat', 'shipped_at', 'shippedat', 'distributed_at', 'expected_date', 'delivery_date', 'exam_date', 'date'];
+  const dateFields = ['createdAt', 'created_at', 'createdat', 'shippedAt', 'shipped_at', 'shippedat', 'distributed_at', 'expected_date', 'delivery_date', 'exam_date', 'date'];
   dateFields.forEach(field => {
     if (dbRecord[field] !== undefined && dbRecord[field] !== null) {
       dbRecord[field] = normalizeDate(dbRecord[field]);
@@ -92,29 +92,56 @@ export const toDBRecord = (record: any) => {
 };
 
 /**
- * 輔助函數：將前端 ApplicationRequest 物件轉換為資料庫 snake_case 格式
+ * 輔助函數：將前端 ApplicationRequest 物件轉換為資料庫格式 (根據 SQL Schema)
  */
 export const toDBApplication = (app: any) => {
   if (!app) return app;
   let dbApp = { ...app };
   
-  // 映射 camelCase 到 snake_case (注意：部分欄位在資料庫中可能沒有底線)
-  if (app.fromBranchId !== undefined) { dbApp.from_branch_id = app.fromBranchId; delete dbApp.fromBranchId; }
-  if (app.toBranchId !== undefined) { dbApp.to_branch_id = app.toBranchId; delete dbApp.toBranchId; }
-  if (app.createdAt !== undefined) { dbApp.createdat = app.createdAt; delete dbApp.createdAt; }
-  if (app.shippedAt !== undefined) { dbApp.shippedat = app.shippedAt; delete dbApp.shippedAt; }
-  if (app.referenceId !== undefined) { dbApp.reference_id = app.referenceId; delete dbApp.referenceId; }
-  if (app.deliveryDate !== undefined) { dbApp.delivery_date = app.deliveryDate; delete dbApp.deliveryDate; }
-  if (app.deliveryTime !== undefined) { dbApp.delivery_time = app.deliveryTime; delete dbApp.deliveryTime; }
-  if (app.deliveryContact !== undefined) { dbApp.delivery_contact = app.deliveryContact; delete dbApp.deliveryContact; }
-  if (app.deliveryPhone !== undefined) { dbApp.delivery_phone = app.deliveryPhone; delete dbApp.deliveryPhone; }
+  // 根據提供之 SQL Schema: applications 表使用 camelCase 為主要欄位
+  // createdAt, shippedAt, fromBranchId, toBranchId, referenceId 均為 camelCase
+  if (app.fromBranchId !== undefined) { dbApp.fromBranchId = app.fromBranchId; delete dbApp.from_branch_id; }
+  if (app.toBranchId !== undefined) { dbApp.toBranchId = app.toBranchId; delete dbApp.to_branch_id; }
+  if (app.createdAt !== undefined) { dbApp.createdAt = app.createdAt; delete dbApp.created_at; delete dbApp.createdat; }
+  if (app.shippedAt !== undefined) { dbApp.shippedAt = app.shippedAt; delete dbApp.shipped_at; delete dbApp.shippedat; }
   
-  // 使用通用正規化工具
-  dbApp = toDBRecord(dbApp);
+  // referenceId 在 Schema 中同時存在 referenceId 和 reference_id
+  if (app.referenceId !== undefined) { 
+    dbApp.referenceId = app.referenceId; 
+    dbApp.reference_id = app.referenceId; 
+    delete dbApp.referenceId; // 如果前端本來就是 camelCase 則保留，但 delete 是為了確保乾淨，這裡改寫如下
+  }
+
+  // 重新映射以確保符合 Schema
+  const mapped = {
+    ...dbApp,
+    fromBranchId: app.fromBranchId ?? dbApp.fromBranchId,
+    toBranchId: app.toBranchId ?? dbApp.toBranchId,
+    createdAt: app.createdAt ?? dbApp.createdAt,
+    shippedAt: app.shippedAt ?? dbApp.shippedAt,
+    referenceId: app.referenceId ?? dbApp.referenceId,
+    reference_id: app.referenceId ?? dbApp.reference_id
+  };
+
+  // 移除多餘的底線欄位 (如果存在於 dbApp 中)
+  delete (mapped as any).from_branch_id;
+  delete (mapped as any).to_branch_id;
+  delete (mapped as any).created_at;
+  delete (mapped as any).shipped_at;
+
+  // 以下為 snake_case 欄位
+  if (app.deliveryDate !== undefined) { mapped.delivery_date = app.deliveryDate; delete mapped.deliveryDate; }
+  if (app.deliveryTime !== undefined) { mapped.delivery_time = app.deliveryTime; delete mapped.deliveryTime; }
+  if (app.deliveryContact !== undefined) { mapped.delivery_contact = app.deliveryContact; delete mapped.deliveryContact; }
+  if (app.deliveryPhone !== undefined) { mapped.delivery_phone = app.deliveryPhone; delete mapped.deliveryPhone; }
 
   // 處理可能存在的 null 值 (回溯時使用)
-  if (app.shippedAt === null) dbApp.shippedat = null;
-  if (app.referenceId === null) dbApp.reference_id = null;
-
-  return dbApp;
+  if (app.shippedAt === null) mapped.shippedAt = null;
+  if (app.referenceId === null) {
+    mapped.referenceId = null;
+    mapped.reference_id = null;
+  }
+  
+  // 使用通用正規化工具 (處理日期格式)
+  return toDBRecord(mapped);
 };
