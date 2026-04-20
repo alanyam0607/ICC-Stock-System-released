@@ -31,7 +31,8 @@ import {
   Timer,
   Radio,
   Archive,
-  ArchiveRestore
+  ArchiveRestore,
+  RotateCcw
 } from 'lucide-react';
 import { Branch, User, Competition, CompetitionRegistration, UserRole, CompetitionField, CompetitionFieldType } from '../types';
 import { CustomSelect, CustomDatePicker, CustomDateTimePicker } from '../components/UI';
@@ -443,6 +444,44 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
           
         if (!handleSupabaseError(error, notify)) {
           notify("報名流程已全數完成", "success");
+        }
+      }
+    });
+  };
+
+  const handleEditReferenceId = (reg: CompetitionRegistration) => {
+    showModal({
+      title: "修改參考單號",
+      message: `正在修改 ${reg.studentName} 的參考單號：`,
+      inputType: 'text',
+      inputValue: reg.referenceId || '',
+      confirmLabel: "儲存修改",
+      onConfirm: async (refId: string) => {
+        if (!refId.trim()) return notify("請輸入參考單號", "error");
+        
+        const { error } = await supabase.from('competition_registrations')
+          .update({ reference_id: refId })
+          .eq('id', reg.id);
+          
+        if (!handleSupabaseError(error, notify)) {
+          notify("參考單號已更新", "success");
+        }
+      }
+    });
+  };
+
+  const handleRollbackRegistration = (reg: CompetitionRegistration) => {
+    showModal({
+      title: "回溯報名申請",
+      message: `確認要將 ${reg.studentName} 的報名狀態回溯至「待核准」？參考單號將會被清除。`,
+      confirmLabel: "確認回溯",
+      onConfirm: async () => {
+        const { error } = await supabase.from('competition_registrations')
+          .update({ status: 'Pending', reference_id: null })
+          .eq('id', reg.id);
+          
+        if (!handleSupabaseError(error, notify)) {
+          notify("報名已回溯至待核准狀態", "info");
         }
       }
     });
@@ -977,7 +1016,11 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
                                     <button onClick={() => handleApproveRegistration(reg)} className="px-4 py-2 bg-brand-blue text-white rounded-xl text-[10px] font-black shadow-md active:scale-95 transition-all">核准並給單號</button>
                                   )}
                                   {isMaster && reg.status === 'Pending Payment' && (
-                                    <button onClick={() => handleConfirmPayment(reg)} className="px-4 py-2 bg-brand-teal text-white rounded-xl text-[10px] font-black shadow-md active:scale-95 transition-all">確認收款</button>
+                                    <div className="flex items-center space-x-2">
+                                      <button onClick={() => handleRollbackRegistration(reg)} className="p-2 text-gray-300 hover:text-brand-yellow transition-all hover:rotate-[-45deg]" title="回溯至待核准"><RotateCcw className="w-4 h-4" /></button>
+                                      <button onClick={() => handleEditReferenceId(reg)} className="p-2 text-gray-300 hover:text-brand-blue transition-all" title="修改參考單號"><Edit3 className="w-4 h-4" /></button>
+                                      <button onClick={() => handleConfirmPayment(reg)} className="px-4 py-2 bg-brand-teal text-white rounded-xl text-[10px] font-black shadow-md active:scale-95 transition-all">確認收款</button>
+                                    </div>
                                   )}
                                   {(isMaster || reg.status === 'Pending') && (
                                     <button onClick={() => handleDeleteRegistration(reg)} className="p-2 text-gray-300 hover:text-red-500 transition-colors" title={isMaster ? "永久刪除" : "撤回申請"}><Trash2 className="w-4 h-4" /></button>
