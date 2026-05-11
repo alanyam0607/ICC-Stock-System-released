@@ -121,6 +121,7 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
   }, [lunchMode, customLunchMins]);
 
   const [isProcessing, setIsProcessing] = useState(false);
+  const [isLoadingMore, setIsLoadingMore] = useState(false);
   const [isScannerActive, setIsScannerActive] = useState(false);
   const [isSplitMode, setIsSplitMode] = useState(false);
   const [splitTime, setSplitTime] = useState('');
@@ -128,6 +129,63 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
   const scannerRef = useRef<Html5QrcodeScanner | null>(null);
   const [currentTime, setCurrentTime] = useState(new Date());
   const [showTutorial, setShowTutorial] = useState(false);
+
+  // Fetch logs for the selected month to ensure complete data
+  const fetchLogsByMonth = async (monthStr: string) => {
+    if (isLoadingMore) return;
+    setIsLoadingMore(true);
+    try {
+      const startOfMonth = `${monthStr}-01T00:00:00Z`;
+      const nextMonth = new Date(monthStr);
+      nextMonth.setMonth(nextMonth.getMonth() + 1);
+      const endOfMonth = nextMonth.toISOString();
+
+      let query = supabase
+        .from('attendance_logs')
+        .select('*')
+        .gte('timestamp', startOfMonth)
+        .lt('timestamp', endOfMonth);
+
+      // Apply Same filtering logic as in local filteredLogs
+      if (!isMaster && !isAdmin && !isTerminal) {
+        query = query.eq('user_id', user.id);
+      } else if (!isMaster) {
+        query = query.eq('branch_id', branch.id);
+      }
+      // If isMaster, we might want to filter by branch too if that's the intention
+      if (isMaster) {
+        query = query.eq('branch_id', branch.id);
+      }
+
+      const { data, error } = await query.order('timestamp', { ascending: false });
+
+      if (error) {
+        handleSupabaseError(error, notify);
+      } else if (data) {
+        setLogs(prev => {
+          // Merge and remove duplicates
+          const existingIds = new Set(prev.map(l => l.id));
+          const newLogs = data.filter(l => !existingIds.has(l.id));
+          return [...prev, ...newLogs];
+        });
+      }
+    } catch (err) {
+      console.error('Error fetching logs:', err);
+    } finally {
+      setIsLoadingMore(false);
+    }
+  };
+
+  useEffect(() => {
+    if (activeTab === 'history') {
+      if (viewMode === 'monthly') {
+        fetchLogsByMonth(selectedMonth);
+      } else {
+        const monthOfSelectedDate = selectedDate.slice(0, 7);
+        fetchLogsByMonth(monthOfSelectedDate);
+      }
+    }
+  }, [selectedMonth, selectedDate, viewMode, activeTab]);
 
   useEffect(() => {
     const timer = setInterval(() => setCurrentTime(new Date()), 1000);
@@ -1285,7 +1343,15 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
             </div>
           </div>
 
-          <div className="bg-white dark:bg-dark-card rounded-[3rem] border-2 dark:border-dark-border shadow-2xl overflow-hidden animate-in slide-in-from-bottom-6">
+          <div className="bg-white dark:bg-dark-card rounded-[3rem] border-2 dark:border-dark-border shadow-2xl overflow-hidden animate-in slide-in-from-bottom-6 relative">
+            {isLoadingMore && (
+              <div className="absolute inset-0 bg-white/50 dark:bg-dark-card/50 backdrop-blur-sm z-50 flex items-center justify-center">
+                <div className="flex flex-col items-center space-y-3">
+                  <RefreshCw className="w-10 h-10 text-brand-teal animate-spin" />
+                  <p className="text-[10px] font-black uppercase tracking-widest text-brand-teal">正在獲取雲端數據...</p>
+                </div>
+              </div>
+            )}
             {viewMode === 'monthly' && canSeeSummary && selectedTutorId === 'all' ? (
               <div className="overflow-x-auto">
                 <table className="w-full text-left">
