@@ -20,14 +20,74 @@ interface MovementsProps {
 
 const parseDateString = (str: string) => {
   if (!str) return new Date(0);
-  const parts = str.split(' ')[0].split('/');
-  if (parts.length === 3) {
-    const d = parseInt(parts[0]);
-    const m = parseInt(parts[1]);
-    const y = parseInt(parts[2]);
-    return new Date(y, m - 1, d);
+  
+  // 處理 ISO 格式 (YYYY-MM-DDTHH:mm:ss.sssZ)
+  if (str.includes('-') && (str.includes('T') || str.includes(':'))) {
+    const d = new Date(str);
+    return isNaN(d.getTime()) ? new Date(0) : d;
+  }
+  
+  // 處理純日期 ISO 格式 (YYYY-MM-DD)
+  if (str.includes('-')) {
+    const parts = str.split('-');
+    if (parts.length === 3) {
+      if (parts[0].length === 4) { // YYYY-MM-DD
+        return new Date(parseInt(parts[0]), parseInt(parts[1]) - 1, parseInt(parts[2]));
+      }
+    }
+  }
+
+  // 處理舊格式 (DD/MM/YYYY HH:mm:ss)
+  const parts = str.split(' ');
+  const datePart = parts[0];
+  const timePart = parts[1];
+  
+  const dParts = datePart.split('/');
+  if (dParts.length === 3) {
+    const d = parseInt(dParts[0]);
+    const m = parseInt(dParts[1]);
+    const y = parseInt(dParts[2]);
+    const date = new Date(y, m - 1, d);
+    
+    if (timePart) {
+      const tParts = timePart.split(':');
+      if (tParts.length >= 2) {
+        date.setHours(parseInt(tParts[0]));
+        date.setMinutes(parseInt(tParts[1]));
+        if (tParts[2]) date.setSeconds(parseInt(tParts[2]));
+      }
+    }
+    return date;
   }
   return new Date(0);
+};
+
+const formatDateDisplay = (dateStr: string) => {
+  if (!dateStr) return { date: '-', time: '' };
+  
+  // 預先檢查是否已經是正確格式且不含 T/Z
+  if (dateStr.includes('/') && dateStr.includes(':') && !dateStr.includes('T')) {
+    const parts = dateStr.split(' ');
+    return { date: parts[0], time: parts[1] || '' };
+  }
+
+  const d = parseDateString(dateStr);
+  if (d.getTime() === 0) {
+    const parts = dateStr.split(' ');
+    return { date: parts[0] || '-', time: parts[1] || '' };
+  }
+
+  const day = String(d.getDate()).padStart(2, '0');
+  const month = String(d.getMonth() + 1).padStart(2, '0');
+  const year = d.getFullYear();
+  const hours = String(d.getHours()).padStart(2, '0');
+  const minutes = String(d.getMinutes()).padStart(2, '0');
+  const seconds = String(d.getSeconds()).padStart(2, '0');
+
+  return {
+    date: `${day}/${month}/${year}`,
+    time: `${hours}:${minutes}:${seconds}`
+  };
 };
 
 // 輔助函數：從備註中提取單號並返回乾淨的備註
@@ -128,8 +188,9 @@ const Movements: React.FC<MovementsProps> = ({ movements, setMovements, items, u
     const headers = ["日期", "項目", "分校", "關聯單號", "類型", "變動量", "操作人", "備註"];
     const rows = filteredMovements.map(m => {
       const { refId } = extractReferenceId(m.note);
+      const { date, time } = formatDateDisplay(m.date);
       return [
-        m.date, items.find(i => i.id === m.itemId)?.name || "未知", 
+        `${date} ${time}`, items.find(i => i.id === m.itemId)?.name || "未知", 
         branches.find(b => b.id === m.branchId)?.name || "未知", 
         refId || "N/A",
         m.type, m.change, m.operator, `"${m.note || ''}"`
@@ -218,8 +279,8 @@ const Movements: React.FC<MovementsProps> = ({ movements, setMovements, items, u
                 return (
                   <tr key={m.id} className="hover:bg-gray-50/30 dark:hover:bg-dark-bg/30 transition-colors group">
                     <td className="px-8 py-4 text-[10px] text-gray-500 dark:text-gray-400 font-bold tabular-nums leading-snug">
-                      {m.date.split(' ')[0]} <br/> 
-                      <span className="opacity-50">{m.date.split(' ')[1]}</span>
+                      {formatDateDisplay(m.date).date} <br/> 
+                      <span className="opacity-50">{formatDateDisplay(m.date).time}</span>
                     </td>
                     <td className="px-8 py-4">
                       <p className="font-black text-gray-900 dark:text-gray-100 text-sm leading-tight">{items.find(i => i.id === m.itemId)?.name || "已刪除品項"}</p>
@@ -282,7 +343,9 @@ const Movements: React.FC<MovementsProps> = ({ movements, setMovements, items, u
                 </span>
                 <div className="flex items-center space-x-1.5 text-gray-400">
                   <Clock className="w-3.5 h-3.5" />
-                  <span className="text-[10px] font-black tabular-nums">{m.date}</span>
+                  <span className="text-[10px] font-black tabular-nums">
+                    {formatDateDisplay(m.date).date} {formatDateDisplay(m.date).time}
+                  </span>
                 </div>
               </div>
 

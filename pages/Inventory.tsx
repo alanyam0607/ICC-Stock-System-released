@@ -500,6 +500,11 @@ const Inventory: React.FC<InventoryProps> = ({
 
   const parseDateString = (str: string) => {
     if (!str) return new Date(0);
+    // 處理 ISO 格式 (YYYY-MM-DD)
+    if (str.includes('-')) {
+      const d = new Date(str);
+      return isNaN(d.getTime()) ? new Date(0) : d;
+    }
     const [datePart] = str.split(' ');
     const parts = datePart.split('/');
     if (parts.length === 3) {
