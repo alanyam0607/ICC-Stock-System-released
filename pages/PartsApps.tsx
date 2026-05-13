@@ -362,6 +362,36 @@ const PartsApps: React.FC<PartsAppsProps> = ({
     }
   };
 
+  const handleRollback = async (appId: string) => {
+    if (!isMaster) return;
+    const app = applications.find(a => a.id === appId);
+    if (!app) return;
+
+    let targetStatus: string = 'Pending';
+    let updatePayload: any = { status: 'Pending', referenceId: null };
+    let message = "確定要將此申請單退回到「待處理」狀態嗎？單號紀錄將被清除。";
+
+    // 如果是從 Partially Confirmed 退回，可以退到 Pending Payment
+    if (app.status === 'Partially Confirmed') {
+      targetStatus = 'Pending Payment';
+      updatePayload = { status: 'Pending Payment' };
+      message = "確定要將此申請單退回到「待付款」狀態嗎？";
+    }
+
+    showModal({
+      title: "狀態回退確認",
+      message: message,
+      confirmLabel: "確認回退",
+      onConfirm: async () => {
+        const { error } = await supabase.from('applications').update(toDBApplication(updatePayload)).eq('id', appId);
+        if (!handleSupabaseError(error, notify)) {
+          setApplications(prev => prev.map(a => a.id === appId ? { ...a, ...updatePayload } : a));
+          notify("狀態已成功回退", "success");
+        }
+      }
+    });
+  };
+
   const handleDeleteApplication = (appId: string) => {
     if (!isMaster) return;
     showModal({
@@ -574,16 +604,29 @@ const PartsApps: React.FC<PartsAppsProps> = ({
                     )}
                   </div>
                   <div className="flex items-center space-x-3">
-                    {/* Master 刪除按鈕 */}
-                    {isMaster && (
-                      <button 
-                        onClick={() => handleDeleteApplication(app.id)}
-                        className="p-2 text-gray-300 hover:text-red-500 transition-all hover:scale-110"
-                        title="永久刪除紀錄"
-                      >
-                        <Trash2 className="w-5 h-5" />
-                      </button>
-                    )}
+                    <div className="flex items-center space-x-1">
+                      {/* Master 回退與刪除按鈕 */}
+                      {isMaster && (
+                        <>
+                          {(app.status === 'Pending Payment' || app.status === 'Partially Confirmed') && (
+                            <button 
+                              onClick={() => handleRollback(app.id)}
+                              className="p-2 text-gray-300 hover:text-brand-blue transition-all hover:scale-110"
+                              title="回退狀態"
+                            >
+                              <RefreshCw className="w-5 h-5" />
+                            </button>
+                          )}
+                          <button 
+                            onClick={() => handleDeleteApplication(app.id)}
+                            className="p-2 text-gray-300 hover:text-red-500 transition-all hover:scale-110"
+                            title="永久刪除紀錄"
+                          >
+                            <Trash2 className="w-5 h-5" />
+                          </button>
+                        </>
+                      )}
+                    </div>
 
                     {isMain && app.status === 'Pending' && (
                       <div className="flex items-center gap-2">
