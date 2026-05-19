@@ -1095,8 +1095,22 @@ const Applications: React.FC<ApplicationsProps> = ({
           <div className="flex flex-wrap items-center gap-4">
              {isMain && (<div className="min-w-[200px]"><CustomSelect placeholder="篩選分校" options={[{ value: 'All', label: '所有分校紀錄' }, ...branches.map(b => ({ value: b.id, label: b.name }))]} value={selectedBranchFilter} onChange={setSelectedBranchFilter} /></div>)}
              <div className="flex items-center bg-gray-100 dark:bg-dark-bg p-1.5 rounded-2xl">
-                <button onClick={() => setActiveHistoryStatus('ongoing')} className={`px-5 py-2.5 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all ${activeHistoryStatus === 'ongoing' ? 'bg-white dark:bg-dark-card text-brand-blue shadow-md' : 'text-gray-400'}`}>正在處理</button>
-                <button onClick={() => setActiveHistoryStatus('pending_shipment')} className={`px-5 py-2.5 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all ${activeHistoryStatus === 'pending_shipment' ? 'bg-white dark:bg-dark-card text-brand-yellow shadow-md' : 'text-gray-400'}`}>待發貨</button>
+                <button onClick={() => setActiveHistoryStatus('ongoing')} className={`px-5 py-2.5 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all flex items-center gap-2 ${activeHistoryStatus === 'ongoing' ? 'bg-white dark:bg-dark-card text-brand-blue shadow-md' : 'text-gray-400'}`}>
+                  <span>正在處理</span>
+                  {filteredApps.filter(a => ['Pending', 'Pending Payment'].includes(a.status)).length > 0 && (
+                    <span className={`w-4 h-4 rounded-full flex items-center justify-center text-[8px] ${activeHistoryStatus === 'ongoing' ? 'bg-brand-blue text-white' : 'bg-gray-200 text-gray-400'}`}>
+                      {filteredApps.filter(a => ['Pending', 'Pending Payment'].includes(a.status)).length}
+                    </span>
+                  )}
+                </button>
+                <button onClick={() => setActiveHistoryStatus('pending_shipment')} className={`px-5 py-2.5 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all flex items-center gap-2 ${activeHistoryStatus === 'pending_shipment' ? 'bg-white dark:bg-dark-card text-brand-yellow shadow-md' : 'text-gray-400'}`}>
+                  <span>待發貨</span>
+                  {filteredApps.filter(a => a.status === 'Partially Confirmed').length > 0 && (
+                    <span className={`w-4 h-4 rounded-full flex items-center justify-center text-[8px] ${activeHistoryStatus === 'pending_shipment' ? 'bg-brand-yellow text-gray-900 font-black' : 'bg-gray-200 text-gray-400'}`}>
+                      {filteredApps.filter(a => a.status === 'Partially Confirmed').length}
+                    </span>
+                  )}
+                </button>
                 <button onClick={() => setActiveHistoryStatus('completed')} className={`px-5 py-2.5 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all ${activeHistoryStatus === 'completed' ? 'bg-white dark:bg-dark-card text-brand-teal shadow-md' : 'text-gray-400'}`}>已完成</button>
              </div>
              {isMain && (<button onClick={handleExportCSV} className="h-[48px] px-6 bg-gray-900 dark:bg-gray-100 dark:text-gray-900 text-white rounded-xl text-xs font-black hover:bg-brand-teal hover:text-white transition-all flex items-center justify-center shadow-lg active:scale-95"><Download className="w-4 h-4 mr-2" /><span>匯出</span></button>)}

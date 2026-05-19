@@ -130,10 +130,16 @@ export const toDBApplication = (app: any) => {
   delete (mapped as any).shipped_at;
 
   // 以下為 snake_case 欄位
-  if (app.deliveryDate !== undefined) { mapped.delivery_date = app.deliveryDate; delete mapped.deliveryDate; }
-  if (app.deliveryTime !== undefined) { mapped.delivery_time = app.deliveryTime; delete mapped.deliveryTime; }
-  if (app.deliveryContact !== undefined) { mapped.delivery_contact = app.deliveryContact; delete mapped.deliveryContact; }
-  if (app.deliveryPhone !== undefined) { mapped.delivery_phone = app.deliveryPhone; delete mapped.deliveryPhone; }
+  if (app.deliveryDate !== undefined) mapped.delivery_date = app.deliveryDate;
+  if (app.deliveryTime !== undefined) mapped.delivery_time = app.deliveryTime;
+  if (app.deliveryContact !== undefined) mapped.delivery_contact = app.deliveryContact;
+  if (app.deliveryPhone !== undefined) mapped.delivery_phone = app.deliveryPhone;
+
+  // 強制移除前端専用欄位，防止 PostgREST 因找不到欄位而報錯 (例如 deliveryContact)
+  delete (mapped as any).deliveryDate;
+  delete (mapped as any).deliveryTime;
+  delete (mapped as any).deliveryContact;
+  delete (mapped as any).deliveryPhone;
 
   // 處理可能存在的 null 值 (回溯時使用)
   if (app.shippedAt === null) mapped.shippedAt = null;

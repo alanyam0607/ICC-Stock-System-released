@@ -437,12 +437,12 @@ const App: React.FC = () => {
         supabase.from('branches').select('*'),
         supabase.from('users').select('*'),
         supabase.from('inventory_items').select('*'),
-        supabase.from('applications').select('*'),
-        supabase.from('distribution_records').select('*'),
-        supabase.from('stock_movements').select('*').order('date', { ascending: false }),
-        supabase.from('competitions').select('*'),
-        supabase.from('competition_registrations').select('*'),
-        supabase.from('attendance_logs').select('*').order('timestamp', { ascending: false }).limit(500),
+        supabase.from('applications').select('*').order('createdAt', { ascending: false }).limit(2000),
+        supabase.from('distribution_records').select('*').order('created_at', { ascending: false }).limit(1000),
+        supabase.from('stock_movements').select('*').order('date', { ascending: false }).limit(2000),
+        supabase.from('competitions').select('*').order('created_at', { ascending: false }),
+        supabase.from('competition_registrations').select('*').order('created_at', { ascending: false }).limit(2000),
+        supabase.from('attendance_logs').select('*').order('timestamp', { ascending: false }).limit(1000),
         supabase.from('announcements').select('content').eq('id', 'latest').single(),
         supabase.from('stocks').select('*')
       ]);
