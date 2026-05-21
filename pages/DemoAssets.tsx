@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import * as XLSX from 'xlsx';
-import { Html5Qrcode } from 'html5-qrcode';
+import { Html5Qrcode, Html5QrcodeSupportedFormats } from 'html5-qrcode';
 import { 
   Laptop, 
   Search, 
@@ -710,21 +710,43 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
 
       // 延時等待DOM節點完成渲染後掛載 Html5Qrcode
       setTimeout(() => {
-        const scanner = new Html5Qrcode('scanner-view-element');
+        const scanner = new Html5Qrcode('scanner-view-element', {
+          formatsToSupport: [
+            Html5QrcodeSupportedFormats.QR_CODE,
+            Html5QrcodeSupportedFormats.CODE_128,
+            Html5QrcodeSupportedFormats.CODE_39,
+            Html5QrcodeSupportedFormats.CODE_93,
+            Html5QrcodeSupportedFormats.EAN_13,
+            Html5QrcodeSupportedFormats.EAN_8,
+            Html5QrcodeSupportedFormats.UPC_A,
+            Html5QrcodeSupportedFormats.UPC_E,
+            Html5QrcodeSupportedFormats.CODABAR,
+            Html5QrcodeSupportedFormats.ITF,
+            Html5QrcodeSupportedFormats.DATA_MATRIX
+          ],
+          verbose: false
+        });
         html5QrcodeRef.current = scanner;
         
         scanner.start(
           activeId,
           {
-            fps: 15,
+            fps: 24, // 提高幀率使動態偵測更加迅速
             qrbox: (width, height) => {
-              // 針對一維條碼/條形碼優化: 寬度大，高度窄的掃描框
-              const scanWidth = Math.min(width * 0.8, 300);
-              const scanHeight = Math.min(height * 0.3, 140);
+              // 顯著拓寬並加高掃描主框框，能輕鬆相容細長的一碼條碼與二維碼，不用刻意貼太近對齊
+              const scanWidth = Math.min(width * 0.9, 450);
+              const scanHeight = Math.min(height * 0.45, 200);
               return { width: scanWidth, height: scanHeight };
             },
-            aspectRatio: 1.777778
-          },
+            experimentalFeatures: {
+              useBarCodeDetectorIfSupported: true // 啟用瀏覽器原生快速硬體解碼支援（Shape Detection API）
+            },
+            videoConstraints: {
+              deviceId: activeId,
+              width: { min: 640, ideal: 1280, max: 1920 },
+              height: { min: 480, ideal: 720, max: 1080 }
+            }
+          } as any,
           (decodedText) => {
             handleOnScanned(decodedText);
           },
@@ -780,14 +802,21 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
       html5QrcodeRef.current.start(
         deviceId,
         {
-          fps: 15,
+          fps: 24,
           qrbox: (w, h) => {
-            const scanWidth = Math.min(w * 0.8, 300);
-            const scanHeight = Math.min(h * 0.3, 140);
+            const scanWidth = Math.min(w * 0.9, 450);
+            const scanHeight = Math.min(h * 0.45, 200);
             return { width: scanWidth, height: scanHeight };
           },
-          aspectRatio: 1.777778
-        },
+          experimentalFeatures: {
+            useBarCodeDetectorIfSupported: true
+          },
+          videoConstraints: {
+            deviceId: deviceId,
+            width: { min: 640, ideal: 1280, max: 1920 },
+            height: { min: 480, ideal: 720, max: 1080 }
+          }
+        } as any,
         (decodedText) => handleOnScanned(decodedText),
         () => {}
       );
