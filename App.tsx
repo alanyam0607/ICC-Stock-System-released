@@ -35,7 +35,8 @@ import {
   UserCheck,
   Monitor,
   Megaphone,
-  KeyRound
+  KeyRound,
+  Laptop
 } from 'lucide-react';
 import { User, UserRole, Branch, BranchType, Stock, ApplicationRequest, InventoryItem, StockMovement, DistributionRecord, Competition, CompetitionRegistration } from './types';
 import { APP_LOGO } from './constants';
@@ -56,6 +57,7 @@ import PartsApps from './pages/PartsApps';
 import CompetitionApps from './pages/CompetitionApps';
 import Attendance from './pages/Attendance';
 import Login from './pages/Login';
+import DemoAssets from './pages/DemoAssets';
 import { Notification, NotificationToast, CustomModal, ModalConfig } from './components/UI';
 
 interface NavigationItem {
@@ -322,6 +324,57 @@ const App: React.FC = () => {
 
   const [notifications, setNotifications] = useState<Notification[]>([]);
   const [modalConfig, setModalConfig] = useState<ModalConfig | null>(null);
+  const [demoAssetsOverdueCount, setDemoAssetsOverdueCount] = useState(0);
+
+  const calculateDemoAssetsOverdue = useCallback(() => {
+    try {
+      const stored = localStorage.getItem('ic_demo_assets_v1');
+      if (stored) {
+        const parsedAssets = JSON.parse(stored);
+        if (Array.isArray(parsedAssets)) {
+          // Filter to match currently viewed branch if relevant (or all overdue if user wants branch filtering)
+          // To match the user request "在中心教具與電腦管理會如其他一樣，有紅色數字氣泡作提醒", 
+          // let's count overdue items belonging to the current branch.
+          const branchIdToFilter = (currentUser?.role === UserRole.MASTER && viewingBranchId) 
+            ? viewingBranchId 
+            : currentUser?.branchId;
+
+          const count = parsedAssets.filter((a: any) => {
+            // Check branch filter logic if needed
+            if (branchIdToFilter && a.branchId !== branchIdToFilter) return false;
+
+            const dateStr = a.expectedReturnDate || a.expected_return_date;
+            if (!dateStr) return false;
+            
+            const parts = dateStr.split('/');
+            if (parts.length === 3) {
+              const d = parseInt(parts[0], 10);
+              const m = parseInt(parts[1], 10);
+              const y = parseInt(parts[2], 10);
+              const expectedDate = new Date(y, m - 1, d, 23, 59, 59);
+              return expectedDate < new Date();
+            }
+            return false;
+          }).length;
+          setDemoAssetsOverdueCount(count);
+          return;
+        }
+      }
+      setDemoAssetsOverdueCount(0);
+    } catch (e) {
+      console.error('Failed to parse assets for overdue count:', e);
+      setDemoAssetsOverdueCount(0);
+    }
+  }, [currentUser, viewingBranchId]);
+
+  useEffect(() => {
+    calculateDemoAssetsOverdue();
+    window.addEventListener('demo-assets-updated', calculateDemoAssetsOverdue);
+    return () => {
+      window.removeEventListener('demo-assets-updated', calculateDemoAssetsOverdue);
+    };
+  }, [calculateDemoAssetsOverdue]);
+
   const [tqukPreFill, setTqukPreFill] = useState<{ 
     studentName: string; 
     courseName: string;
@@ -964,6 +1017,7 @@ const App: React.FC = () => {
         { name: '零件與配件', id: 'partsApp', icon: Wrench, roles: [UserRole.MASTER, UserRole.ADMIN], excludeBranchTypes: [BranchType.WAREHOUSE] },
         { name: 'TQUK 課程登記', id: 'tqukApps', icon: GraduationCap, roles: [UserRole.MASTER, UserRole.ADMIN], excludeBranchTypes: [BranchType.WAREHOUSE] },
         { name: '比賽報名', id: 'competitions', icon: Trophy, roles: [UserRole.MASTER, UserRole.ADMIN], excludeBranchTypes: [BranchType.WAREHOUSE] },
+        { name: '中心教具與電腦管理', id: 'demoAssets', icon: Laptop, roles: [UserRole.MASTER, UserRole.ADMIN, UserRole.TUTOR, UserRole.TERMINAL], excludeBranchTypes: [BranchType.WAREHOUSE] },
       ]
     },
     {
@@ -995,6 +1049,7 @@ const App: React.FC = () => {
       case 'accountApps': return <AccountApps {...props} applications={certAccountApps} setApplications={setCertAccountApps} onTqukPreFill={(data) => { setTqukPreFill(data); setActiveTab('tqukApps'); }} />;
       case 'tqukApps': return <TQUKApps {...props} applications={tqukApps} setApplications={setTqukApps} preFillData={tqukPreFill} onClearPreFill={() => setTqukPreFill(null)} />;
       case 'partsApp': return <PartsApps {...props} applications={partsApps} setApplications={setPartsApps} />;
+      case 'demoAssets': return <DemoAssets {...props} />;
       case 'stocktake': return <Stocktake {...props} />;
       case 'movements': return <Movements {...props} />;
       case 'itemManagement': return <ItemManagement {...props} />;
@@ -1051,7 +1106,8 @@ const App: React.FC = () => {
                                        item.id === 'tqukApps' ? pendingCounts.tqukApps : 
                                        item.id === 'partsApp' ? pendingCounts.partsApps : 
                                        item.id === 'distribution' ? pendingCounts.distributions : 
-                                       item.id === 'competitions' ? pendingCounts.competitions : 0);
+                                       item.id === 'competitions' ? pendingCounts.competitions : 
+                                       item.id === 'demoAssets' ? demoAssetsOverdueCount : 0);
                         return (
                           <button key={item.id} onClick={() => { setActiveTab(item.id); setIsSidebarOpen(false); }} className={`w-full flex items-center justify-between px-4 py-3 rounded-2xl transition-all font-bold text-sm ${isActive ? 'bg-brand-blue text-white shadow-lg shadow-brand-blue/20 translate-x-2' : 'text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-dark-bg/50 hover:translate-x-1'}`}>
                             <div className="flex items-center space-x-3"><Icon className="w-5 h-5" /><span>{item.name}</span></div>
