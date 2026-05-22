@@ -1417,6 +1417,69 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
               display: inline-block;
               letter-spacing: 0.5px;
             }
+            .sticker-header {
+              font-size: 15px;
+              font-weight: 900;
+              color: black;
+              letter-spacing: 0.5px;
+              text-align: center;
+              margin-top: 2px;
+              text-transform: uppercase;
+            }
+            .sticker-sub-header {
+              font-size: 9px;
+              font-weight: bold;
+              color: #444;
+              letter-spacing: 0.5px;
+              text-align: center;
+              margin-top: 1px;
+            }
+            .divider {
+              border-top: 2.5px solid black;
+              margin: 5px 0 8px 0;
+            }
+            .middle-box {
+              display: flex;
+              flex-direction: row;
+              align-items: center;
+              gap: 5mm;
+              flex: 1;
+            }
+            .qr-svg-holder {
+              flex-shrink: 0;
+              display: flex;
+              align-items: center;
+              justify-content: center;
+              border: 1.5px solid #000;
+              padding: 5px;
+              border-radius: 8px;
+              background: #fff;
+            }
+            .qr-svg-holder svg {
+              width: 38mm !important;
+              height: 38mm !important;
+              display: block;
+            }
+            .info-details {
+              flex: 1;
+              display: flex;
+              flex-direction: column;
+              gap: 4px;
+              text-align: left;
+            }
+            .asset-code-badge {
+              background-color: black;
+              color: white;
+              font-size: 15px;
+              font-weight: 900;
+              font-family: monospace;
+              padding: 4px 8px;
+              border-radius: 6px;
+              text-align: center;
+              margin-bottom: 5px;
+              display: inline-block;
+              letter-spacing: 0.5px;
+            }
             .detail-row {
               font-size: 10px;
               color: #222;
@@ -1447,7 +1510,7 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
         <body onload="window.print(); window.close();">
           <div class="sticker">
             <div>
-              <div class="sticker-header">智 研 教 育 資 產 標 籤</div>
+              <div class="sticker-header">ICanCode Limited 資產標籤</div>
               <div class="sticker-sub-header">COMPUTER & MATERIAL ASSET TAG (R0100 0913A)</div>
               <div class="divider"></div>
             </div>
@@ -1521,7 +1584,7 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
       stickersHtml += `
         <div class="sticker">
           <div>
-            <div class="sticker-header">智 研 教 育 資 產 標 籤</div>
+            <div class="sticker-header">ICanCode Limited 資產標籤</div>
             <div class="sticker-sub-header">COMPUTER & MATERIAL ASSET TAG (R0100 0913A)</div>
             <div class="divider"></div>
           </div>
@@ -2148,6 +2211,7 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
                           <th className="px-6 py-4">教具名稱</th>
                           <th className="px-6 py-4">現時行蹤/位置</th>
                           <th className="px-6 py-4 text-center">狀態</th>
+                          <th className="px-6 py-4">備註</th>
                           <th className="px-6 py-4">更新時間與人員</th>
                           <th className="px-6 py-4 text-right">管理操作</th>
                         </tr>
@@ -2155,7 +2219,7 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
                       <tbody className="divide-y dark:divide-dark-border text-xs">
                         {filteredKits.length === 0 ? (
                           <tr>
-                            <td colSpan={6} className="px-6 py-12 text-center text-gray-400">
+                            <td colSpan={7} className="px-6 py-12 text-center text-gray-400">
                               <div className="flex flex-col items-center justify-center space-y-2">
                                 <Package className="w-8 h-8 opacity-40 animate-pulse text-brand-blue" />
                                 <p className="font-bold text-gray-400">在此校找不到任何相符的教材教具紀錄</p>
@@ -2200,18 +2264,15 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
                                     可用
                                   </span>
                                 ) : (
-                                  <div className="space-y-1 inline-block text-left">
-                                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 text-[10px] font-black bg-brand-pink/10 text-brand-pink rounded-full border border-brand-pink/15">
-                                      <span className="w-1.5 h-1.5 rounded-full bg-brand-pink animate-pulse" />
-                                      不可用
-                                    </span>
-                                    {asset.notes && (
-                                      <p className="text-[10px] text-red-400 font-medium max-w-[150px] truncate block" title={asset.notes}>
-                                        {asset.notes}
-                                      </p>
-                                    )}
-                                  </div>
+                                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 text-[10px] font-black bg-brand-pink/10 text-brand-pink rounded-full border border-brand-pink/15">
+                                    <span className="w-1.5 h-1.5 rounded-full bg-brand-pink animate-pulse" />
+                                    不可用
+                                  </span>
                                 )}
+                              </td>
+                              {/* 備註 */}
+                              <td className="px-6 py-5.5 text-gray-600 dark:text-gray-300 font-medium max-w-[180px] truncate" title={asset.notes || ''}>
+                                {asset.notes || <span className="text-gray-300 dark:text-gray-500">--</span>}
                               </td>
                               {/* 更新時間與人員 */}
                               <td className="px-6 py-5.5 text-gray-400 text-[11px] font-medium">
@@ -2293,6 +2354,7 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
                           <th className="px-6 py-4">S/N 序號</th>
                           <th className="px-6 py-4">現時行蹤/位置</th>
                           <th className="px-6 py-4 text-center">狀態</th>
+                          <th className="px-6 py-4">備註</th>
                           <th className="px-6 py-4">更新時間與人員</th>
                           <th className="px-6 py-4 text-right">管理操作</th>
                         </tr>
@@ -2300,7 +2362,7 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
                       <tbody className="divide-y dark:divide-dark-border text-xs">
                         {filteredLaptops.length === 0 ? (
                           <tr>
-                            <td colSpan={8} className="px-6 py-12 text-center text-gray-400">
+                            <td colSpan={9} className="px-6 py-12 text-center text-gray-400">
                               <div className="flex flex-col items-center justify-center space-y-2">
                                 <Laptop className="w-8 h-8 opacity-40 animate-pulse text-brand-teal" />
                                 <p className="font-bold text-gray-400">在此校找不到任何相符的電腦或平板紀錄</p>
@@ -2353,18 +2415,15 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
                                     可用
                                   </span>
                                 ) : (
-                                  <div className="space-y-1 inline-block text-left">
-                                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 text-[10px] font-black bg-brand-pink/10 text-brand-pink rounded-full border border-brand-pink/15">
-                                      <span className="w-1.5 h-1.5 rounded-full bg-brand-pink animate-pulse" />
-                                      不可用
-                                    </span>
-                                    {asset.notes && (
-                                      <p className="text-[10px] text-red-400 font-medium max-w-[150px] truncate block" title={asset.notes}>
-                                        {asset.notes}
-                                      </p>
-                                    )}
-                                  </div>
+                                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 text-[10px] font-black bg-brand-pink/10 text-brand-pink rounded-full border border-brand-pink/15">
+                                    <span className="w-1.5 h-1.5 rounded-full bg-brand-pink animate-pulse" />
+                                    不可用
+                                  </span>
                                 )}
+                              </td>
+                              {/* 備註 */}
+                              <td className="px-6 py-5.5 text-gray-600 dark:text-gray-300 font-medium max-w-[180px] truncate" title={asset.notes || ''}>
+                                {asset.notes || <span className="text-gray-300 dark:text-gray-500">--</span>}
                               </td>
                               {/* 更新時間與人員 */}
                               <td className="px-6 py-5.5 text-gray-400 text-[11px] font-medium">
@@ -3651,8 +3710,8 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
                 id="printable-qr-sticker-area" 
                 className="mx-auto border-4 border-double border-gray-400 dark:border-dark-border p-5 rounded-2xl bg-white text-black max-w-[280px] shadow-sm flex flex-col items-center"
               >
-                <div className="text-[12px] font-extrabold tracking-widest text-center border-b-2 border-black pb-1.5 w-full text-black">
-                  智 研 教 育 資 產 標 籤
+                <div className="text-[12px] font-extrabold tracking-widest text-center border-b-2 border-black pb-1.5 w-full text-black uppercase">
+                  ICanCode Limited 資產標籤
                 </div>
                 
                 <div className="my-4 bg-white p-2 border rounded-xl shadow-inner flex items-center justify-center">
