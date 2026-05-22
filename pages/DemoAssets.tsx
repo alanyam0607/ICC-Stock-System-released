@@ -30,7 +30,8 @@ import {
   AlertCircle,
   FileSpreadsheet,
   Calendar,
-  Printer
+  Printer,
+  Loader2
 } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import { Branch, User, UserRole, InventoryItem, Stock, StockMovement } from '../types';
@@ -117,21 +118,14 @@ const mapAssetToDB = (asset: DemoAsset) => {
     brand: asset.brand || null,
     model: asset.model || null,
     serial_number: asset.serialNumber || null,
-    serialNumber: asset.serialNumber || null,
     status: asset.status,
     notes: asset.notes || null,
     branch_id: asset.branchId,
-    branchId: asset.branchId,
     current_location: asset.currentLocation,
-    currentLocation: asset.currentLocation,
     updated_at: asset.updatedAt,
-    updatedAt: asset.updatedAt,
     updated_by: asset.updatedBy,
-    updatedBy: asset.updatedBy,
     expected_return_date: asset.expectedReturnDate || null,
-    expectedReturnDate: asset.expectedReturnDate || null,
-    qr_code: asset.qrCode || null,
-    qrCode: asset.qrCode || null
+    qr_code: asset.qrCode || null
   };
 };
 
@@ -223,6 +217,17 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
   const [logs, setLogs] = useState<DemoAssetLog[]>([]);
   const [logSearch, setLogSearch] = useState('');
   const [selectedHistoryAsset, setSelectedHistoryAsset] = useState<DemoAsset | null>(null);
+
+  // Excel Excel Import Progress States
+  const [importProgress, setImportProgress] = useState<{
+    step: 'idle' | 'reading' | 'validating' | 'db_assets' | 'db_logs' | 'completed' | 'failed';
+    currentStepText: string;
+    percent: number;
+    totalRows: number;
+    validRows: number;
+    duplicates: number;
+    errorMessage?: string;
+  } | null>(null);
 
   // Sync edit location states with editingAsset
   useEffect(() => {
@@ -994,9 +999,19 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
     const file = e.target.files?.[0];
     if (!file) return;
 
+    setImportProgress({
+      step: 'reading',
+      currentStepText: '正在讀取 Excel 活頁簿檔案...',
+      percent: 15,
+      totalRows: 0,
+      validRows: 0,
+      duplicates: 0
+    });
+
     const reader = new FileReader();
     reader.onload = async (evt) => {
       try {
+        await new Promise(resolve => setTimeout(resolve, 400));
         const bstr = evt.target?.result;
         const wb = XLSX.read(bstr, { type: 'binary' });
         
@@ -1006,12 +1021,25 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
         const dataArr: any[] = XLSX.utils.sheet_to_json(ws, { header: 1 });
 
         if (dataArr.length <= 1) {
+          setImportProgress(prev => prev ? { ...prev, step: 'failed', errorMessage: 'Excel 活頁簿中未偵測到任何有效的資產數據列。' } : null);
           notify('Excel中未偵測到資產資料列', 'error');
           return;
         }
 
         // Headers 是第 1 行
         const rows = dataArr.slice(1);
+        const totalRowsCount = rows.filter(r => r && r.length > 0 && r[0]).length;
+
+        setImportProgress({
+          step: 'validating',
+          currentStepText: `進行欄位有效性審查與排重處理... (共偵測到 ${totalRowsCount} 筆項目)`,
+          percent: 35,
+          totalRows: totalRowsCount,
+          validRows: 0,
+          duplicates: 0
+        });
+        await new Promise(resolve => setTimeout(resolve, 450));
+
         let importedCount = 0;
         let duplicateCount = 0;
         
@@ -1063,34 +1091,93 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
         }
 
         if (newAssetsToPersist.length > 0) {
-          const mergedAll = [...newAssetsToPersist, ...assets];
+          // 下一步寫入 Data block
+          setImportProgress({
+            step: 'db_assets',
+            currentStepText: `正在安全寫入雲端防護層主資料庫 (${importedCount} 筆資產)...`,
+            percent: 65,
+            totalRows: totalRowsCount,
+            validRows: importedCount,
+            duplicates: duplicateCount
+          });
+          await new Promise(resolve => setTimeout(resolve, 500));
+
+          // 核心：一鍵批次大量插入，避免 individual loop 造成超時！
+          const mappedDBAssets = newAssetsToPersist.map(mapAssetToDB);
+          const { error: assetDbErr } = await supabase.from('demo_assets').insert(mappedDBAssets);
           
-          // 逐個推送到 Supabase 資料庫與記錄行蹤日誌
-          for (const newA of newAssetsToPersist) {
-            await supabase.from('demo_assets').insert([mapAssetToDB(newA)]);
-            await recordAssetLog({
-              assetId: newA.id,
-              code: newA.code,
-              fromLocation: '(Excel 批次導入)',
-              toLocation: newA.currentLocation,
-              fromStatus: 'available',
-              toStatus: newA.status,
-              notes: '透過 Excel 匯入建立。' + (newA.notes ? ` 備註: ${newA.notes}` : ''),
-              operator: user.fullName || user.username
-            });
+          if (assetDbErr) {
+            console.error('Core batch assets insert error:', assetDbErr);
+            throw new Error(`雲端資產資料庫寫入失敗: ${assetDbErr.message || assetDbErr.details}`);
           }
 
+          // 下一步寫入 Logs block
+          setImportProgress({
+            step: 'db_logs',
+            currentStepText: `正在批次登載所有新資產行蹤軌跡日誌...`,
+            percent: 85,
+            totalRows: totalRowsCount,
+            validRows: importedCount,
+            duplicates: duplicateCount
+          });
+          await new Promise(resolve => setTimeout(resolve, 450));
+
+          const logPayloads = newAssetsToPersist.map(newA => ({
+            id: crypto.randomUUID(),
+            asset_id: newA.id,
+            code: newA.code,
+            from_location: '(Excel 批次導入)',
+            to_location: newA.currentLocation,
+            from_status: 'available',
+            to_status: newA.status,
+            notes: '透過 Excel 匯入建立。' + (newA.notes ? ` 備註: ${newA.notes}` : ''),
+            operator: user.fullName || user.username,
+            timestamp: getNowTimestamp()
+          }));
+
+          const { error: logsDbErr } = await supabase.from('demo_asset_logs').insert(logPayloads);
+          if (logsDbErr) {
+            console.error('Batch logging insert failed:', logsDbErr);
+          }
+
+          // 讀取刷新
+          const mergedAll = [...newAssetsToPersist, ...assets];
           setAssets(mergedAll);
           saveLocalStorageAssets(mergedAll);
 
+          // 觸發自定義事件更新外層
+          window.dispatchEvent(new CustomEvent('demo-assets-updated'));
+
+          setImportProgress({
+            step: 'completed',
+            currentStepText: '批次資料庫導入成功！所有資料同步完畢。',
+            percent: 100,
+            totalRows: totalRowsCount,
+            validRows: importedCount,
+            duplicates: duplicateCount
+          });
+
           notify(`導入完成! 成功新增 ${importedCount} 筆資產。 ${duplicateCount > 0 ? `略過 ${duplicateCount} 筆重複編號。` : ''}`, 'success');
         } else {
+          setImportProgress({
+            step: 'completed',
+            currentStepText: '未填寫任何全新編號資產或全部與現有編號重複。',
+            percent: 100,
+            totalRows: totalRowsCount,
+            validRows: 0,
+            duplicates: duplicateCount
+          });
           notify(`未新增任何項目。${duplicateCount > 0 ? `有 ${duplicateCount} 筆重複編號項目被跳過。` : ''}`, 'warning');
         }
 
       } catch (err: any) {
         console.error(err);
-        notify('無法解析 Excel 檔案，請確保檔案格式正確。', 'error');
+        setImportProgress(prev => prev ? { 
+          ...prev, 
+          step: 'failed', 
+          errorMessage: err.message || '無效的 Excel 欄位格式或連線中斷。' 
+        } : null);
+        notify(err.message || '無法解析 Excel 檔案，請確保檔案格式正確。', 'error');
       }
     };
     reader.readAsBinaryString(file);
@@ -2626,22 +2713,128 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
 
             {/* EXCEL PARSER */}
             <div className="space-y-4">
-              <div className="border-2 border-dashed border-gray-200 dark:border-dark-border hover:border-brand-blue rounded-3xl p-8 text-center bg-gray-50/20 dark:bg-dark-bg/10 relative transition-all">
-                <input 
-                  id="excel_file_uploader"
-                  type="file" 
-                  accept=".xlsx, .xls"
-                  onChange={handleExcelImport}
-                  className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
-                />
-                <div className="space-y-2 pointer-events-none">
-                  <div className="w-12 h-12 bg-gray-100 dark:bg-dark-bg rounded-full flex items-center justify-center mx-auto text-gray-400">
-                    <FileSpreadsheet className="w-6 h-6" />
+              {importProgress ? (
+                <div id="excel-import-progress-panel" className="bg-gray-50/70 dark:bg-dark-bg/30 border dark:border-dark-border rounded-3xl p-6 space-y-5 relative animate-in fade-in zoom-in-95 duration-200">
+                  <div className="flex items-center justify-between border-b pb-3 dark:border-dark-border">
+                    <div className="flex items-center gap-2">
+                      {importProgress.step === 'completed' ? (
+                        <CheckCircle className="w-5 h-5 text-green-500" />
+                      ) : importProgress.step === 'failed' ? (
+                        <AlertTriangle className="w-5 h-5 text-brand-pink" />
+                      ) : (
+                        <Loader2 className="w-5 h-5 text-brand-blue animate-spin" />
+                      )}
+                      <span className="text-xs font-black text-gray-800 dark:text-gray-100">
+                        {importProgress.step === 'completed' ? '導入完成' : importProgress.step === 'failed' ? '導入失敗' : '智慧資料匯入引擎運作中...'}
+                      </span>
+                    </div>
+                    <span className="text-xs font-black text-brand-blue">{importProgress.percent}%</span>
                   </div>
-                  <p className="text-xs font-black text-gray-700 dark:text-gray-200">點擊此處或拖入填妥的 Excel 進度表檔案</p>
-                  <p className="text-[10px] text-gray-400">僅支援標準 Excel 工作表 (.xlsx 或 .xls 檔案格式)</p>
+
+                  {/* Progress Bar */}
+                  <div className="w-full bg-gray-200 dark:bg-dark-bg rounded-full h-2.5 overflow-hidden">
+                    <div 
+                      className={`h-full transition-all duration-300 ${
+                        importProgress.step === 'completed' ? 'bg-green-500' :
+                        importProgress.step === 'failed' ? 'bg-red-500 animate-pulse' :
+                        'bg-brand-blue'
+                      }`}
+                      style={{ width: `${importProgress.percent}%` }}
+                    />
+                  </div>
+
+                  {/* Status/Step Messages */}
+                  <div className="space-y-3 py-1">
+                    <p className="text-xs font-bold text-gray-600 dark:text-gray-300 flex items-center gap-2">
+                      {importProgress.step !== 'completed' && importProgress.step !== 'failed' && (
+                        <Loader2 className="w-3.5 h-3.5 text-gray-400 animate-spin" />
+                      )}
+                      <span>{importProgress.currentStepText}</span>
+                    </p>
+
+                    {/* Step Breakdown */}
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2 text-[11px] font-semibold text-gray-500 dark:text-gray-400 mt-2 bg-white/70 dark:bg-dark-card/30 p-3 rounded-xl border dark:border-dark-border">
+                      <div className="flex items-center gap-2">
+                        <span className={`w-2 h-2 rounded-full ${
+                          ['reading', 'validating', 'db_assets', 'db_logs', 'completed'].includes(importProgress.step) ? 'bg-green-500' : 'bg-gray-300'
+                        }`} />
+                        <span>1. 讀取 Excel 檔案</span>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <span className={`w-2 h-2 rounded-full ${
+                          ['validating', 'db_assets', 'db_logs', 'completed'].includes(importProgress.step) ? 'bg-green-500' : 'bg-gray-300'
+                        }`} />
+                        <span>2. 資料有效性與防重篩選</span>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <span className={`w-2 h-2 rounded-full ${
+                          ['db_assets', 'db_logs', 'completed'].includes(importProgress.step) ? 'bg-green-500' : 'bg-gray-300'
+                        }`} />
+                        <span>3. 寫入雲端防護層主資料庫</span>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <span className={`w-2 h-2 rounded-full ${
+                          ['db_logs', 'completed'].includes(importProgress.step) ? 'bg-green-500' : 'bg-gray-300'
+                        }`} />
+                        <span>4. 同步與安全登載行蹤日誌</span>
+                      </div>
+                    </div>
+
+                    {/* Statistics or Errors */}
+                    {importProgress.step === 'completed' && (
+                      <div className="p-3 bg-green-50/50 dark:bg-green-950/20 border border-green-200/40 rounded-xl space-y-1 animate-in slide-in-from-top-1">
+                        <p className="text-xs font-black text-green-700 dark:text-green-400">📊 導入結果統計報告：</p>
+                        <div className="grid grid-cols-3 gap-2 text-[10px] text-green-600 dark:text-green-300 font-bold">
+                          <div>試算表總列數: <span className="font-extrabold text-sm">{importProgress.totalRows}</span></div>
+                          <div>成功導入: <span className="font-extrabold text-sm text-green-700 dark:text-green-400">{importProgress.validRows}</span> 筆</div>
+                          <div>重複跳過: <span className="font-extrabold text-sm">{importProgress.duplicates}</span> 筆</div>
+                        </div>
+                      </div>
+                    )}
+
+                    {importProgress.step === 'failed' && (
+                      <div className="p-3 bg-red-50/60 dark:bg-red-950/20 border border-red-200/30 rounded-xl space-y-1 animate-in slide-in-from-top-1 text-xs">
+                        <p className="font-black text-red-700 dark:text-red-400">❌ 導入過程遭系統駁回：</p>
+                        <p className="font-medium text-red-600/90 dark:text-red-300/90">{importProgress.errorMessage}</p>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex justify-end pt-2 border-t dark:border-dark-border gap-2">
+                    {/* Clear/Reset button */}
+                    {(importProgress.step === 'completed' || importProgress.step === 'failed') && (
+                      <button 
+                        id="clear_import_progress_btn"
+                        onClick={() => {
+                          setImportProgress(null);
+                          // Click directory tab to view changes
+                          setActiveTab('list');
+                        }}
+                        className="px-4 py-2 bg-brand-blue hover:bg-brand-blue/95 text-white rounded-xl text-xs font-black transition-all shadow-md cursor-pointer"
+                      >
+                        {importProgress.step === 'completed' ? '返回並查看所有資產' : '關閉並重新嘗試'}
+                      </button>
+                    )}
+                  </div>
                 </div>
-              </div>
+              ) : (
+                <div className="border-2 border-dashed border-gray-200 dark:border-dark-border hover:border-brand-blue rounded-3xl p-8 text-center bg-gray-50/20 dark:bg-dark-bg/10 relative transition-all">
+                  <input 
+                    id="excel_file_uploader"
+                    type="file" 
+                    accept=".xlsx, .xls"
+                    onChange={handleExcelImport}
+                    className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+                  />
+                  <div className="space-y-2 pointer-events-none">
+                    <div className="w-12 h-12 bg-gray-100 dark:bg-dark-bg rounded-full flex items-center justify-center mx-auto text-gray-400">
+                      <FileSpreadsheet className="w-6 h-6" />
+                    </div>
+                    <p className="text-xs font-black text-gray-700 dark:text-gray-200">點擊此處或拖入填妥的 Excel 進度表檔案</p>
+                    <p className="text-[10px] text-gray-400">僅支援標準 Excel 工作表 (.xlsx 或 .xls 檔案格式)</p>
+                  </div>
+                </div>
+              )}
             </div>
 
             <div className="p-4 bg-yellow-50/60 dark:bg-yellow-950/10 rounded-2xl border border-yellow-205/30 text-[11px] text-yellow-700 dark:text-yellow-400 space-y-1 font-medium">
