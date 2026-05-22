@@ -29,8 +29,10 @@ import {
   ClipboardList,
   AlertCircle,
   FileSpreadsheet,
-  Calendar
+  Calendar,
+  Printer
 } from 'lucide-react';
+import { QRCodeSVG } from 'qrcode.react';
 import { Branch, User, UserRole, InventoryItem, Stock, StockMovement } from '../types';
 import { CustomSelect, CustomDatePicker } from '../components/UI';
 import { supabase, handleSupabaseError, getNowTimestamp } from '../supabase';
@@ -54,6 +56,7 @@ export interface DemoAsset {
   updatedAt: string;      // 最後更新時間
   updatedBy: string;      // 最後更新操作人
   expectedReturnDate?: string; // 預計收回日期 (DD/MM/YYYY)
+  qrCode?: string;        // 專屬 QR Code (選填，若未填則預設為獨立指定編號)
 }
 
 export interface DemoAssetLog {
@@ -100,7 +103,8 @@ const mapAssetFromDB = (row: any): DemoAsset => {
     currentLocation: row.current_location || row.currentLocation || '',
     updatedAt: row.updated_at || row.updatedAt || '',
     updatedBy: row.updated_by || row.updatedBy || '',
-    expectedReturnDate: row.expected_return_date || row.expectedReturnDate || ''
+    expectedReturnDate: row.expected_return_date || row.expectedReturnDate || '',
+    qrCode: row.qr_code || row.qrCode || ''
   };
 };
 
@@ -125,7 +129,9 @@ const mapAssetToDB = (asset: DemoAsset) => {
     updated_by: asset.updatedBy,
     updatedBy: asset.updatedBy,
     expected_return_date: asset.expectedReturnDate || null,
-    expectedReturnDate: asset.expectedReturnDate || null
+    expectedReturnDate: asset.expectedReturnDate || null,
+    qr_code: asset.qrCode || null,
+    qrCode: asset.qrCode || null
   };
 };
 
@@ -208,6 +214,11 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
   const [editLocationSelect, setEditLocationSelect] = useState('');
   const [editLocationCustom, setEditLocationCustom] = useState('');
 
+  // QR Code integration states
+  const [formQrCode, setFormQrCode] = useState('');
+  const [editQrCode, setEditQrCode] = useState('');
+  const [viewingQrAsset, setViewingQrAsset] = useState<DemoAsset | null>(null);
+
   // Location history states
   const [logs, setLogs] = useState<DemoAssetLog[]>([]);
   const [logSearch, setLogSearch] = useState('');
@@ -226,10 +237,12 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
         setEditLocationCustom(loc);
       }
       setEditExpectedReturnDate(editingAsset.expectedReturnDate || '');
+      setEditQrCode(editingAsset.qrCode || '');
     } else {
       setEditLocationSelect('');
       setEditLocationCustom('');
       setEditExpectedReturnDate('');
+      setEditQrCode('');
     }
   }, [editingAsset, branches]);
 
@@ -534,7 +547,8 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
       currentLocation: finalLocation,
       updatedAt: getNowTimestamp(),
       updatedBy: user.fullName || user.username,
-      expectedReturnDate: formExpectedReturnDate || undefined
+      expectedReturnDate: formExpectedReturnDate || undefined,
+      qrCode: formQrCode.trim() || cleanCode
     };
 
     const newAllAssets = [newAsset, ...assets];
@@ -549,7 +563,7 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
       toLocation: newAsset.currentLocation,
       fromStatus: 'available',
       toStatus: newAsset.status,
-      notes: '初次登記資產。' + (newAsset.notes ? ` 備註: ${newAsset.notes}` : ''),
+      notes: '初次登記資產（已配置專屬 QR 二維碼）。' + (newAsset.notes ? ` 備註: ${newAsset.notes}` : ''),
       operator: user.fullName || user.username
     });
 
@@ -564,6 +578,7 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
     setFormModel('');
     setFormSerialNumber('');
     setFormNotes('');
+    setFormQrCode('');
     setFormLocationSelect(branch.name);
     setFormLocationCustom('');
     setFormStatus('available');
@@ -712,17 +727,7 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
       setTimeout(() => {
         const scanner = new Html5Qrcode('scanner-view-element', {
           formatsToSupport: [
-            Html5QrcodeSupportedFormats.QR_CODE,
-            Html5QrcodeSupportedFormats.CODE_128,
-            Html5QrcodeSupportedFormats.CODE_39,
-            Html5QrcodeSupportedFormats.CODE_93,
-            Html5QrcodeSupportedFormats.EAN_13,
-            Html5QrcodeSupportedFormats.EAN_8,
-            Html5QrcodeSupportedFormats.UPC_A,
-            Html5QrcodeSupportedFormats.UPC_E,
-            Html5QrcodeSupportedFormats.CODABAR,
-            Html5QrcodeSupportedFormats.ITF,
-            Html5QrcodeSupportedFormats.DATA_MATRIX
+            Html5QrcodeSupportedFormats.QR_CODE
           ],
           verbose: false
         });
@@ -733,10 +738,10 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
           {
             fps: 24, // 提高幀率使動態偵測更加迅速
             qrbox: (width, height) => {
-              // 顯著拓寬並加高掃描主框框，能輕鬆相容細長的一碼條碼與二維碼，不用刻意貼太近對齊
-              const scanWidth = Math.min(width * 0.9, 450);
-              const scanHeight = Math.min(height * 0.45, 200);
-              return { width: scanWidth, height: scanHeight };
+              // 針對 QR Code 二維碼最佳化的正方形掃描框 (約 65% 的螢幕短邊)，最大 250px
+              const scanSize = Math.min(width, height) * 0.65;
+              const boxWidth = Math.min(scanSize, 250);
+              return { width: boxWidth, height: boxWidth };
             },
             experimentalFeatures: {
               useBarCodeDetectorIfSupported: true // 啟用瀏覽器原生快速硬體解碼支援（Shape Detection API）
@@ -804,9 +809,9 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
         {
           fps: 24,
           qrbox: (w, h) => {
-            const scanWidth = Math.min(w * 0.9, 450);
-            const scanHeight = Math.min(h * 0.45, 200);
-            return { width: scanWidth, height: scanHeight };
+            const scanSize = Math.min(w, h) * 0.65;
+            const boxWidth = Math.min(scanSize, 250);
+            return { width: boxWidth, height: boxWidth };
           },
           experimentalFeatures: {
             useBarCodeDetectorIfSupported: true
@@ -857,7 +862,9 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
     // 只更新屬於當前分校的資產
     const targetAssets = assets.filter(a => 
       a.branchId === branch.id && 
-      (mergedCodes.includes(a.code.toUpperCase()) || (a.serialNumber && mergedCodes.includes(a.serialNumber.toUpperCase())))
+      (mergedCodes.includes(a.code.toUpperCase()) || 
+       (a.serialNumber && mergedCodes.includes(a.serialNumber.toUpperCase())) ||
+       (a.qrCode && mergedCodes.includes(a.qrCode.toUpperCase())))
     );
 
     if (targetAssets.length === 0) {
@@ -1207,6 +1214,424 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
     }).length;
   }, [assets, branch.id]);
 
+  const handlePrintQr = () => {
+    const printContent = document.getElementById("printable-qr-sticker-area");
+    if (!printContent || !viewingQrAsset) return;
+    const windowUrl = 'about:blank';
+    const uniqueName = new Date().getTime();
+    const printWindow = window.open(windowUrl, uniqueName.toString(), 'left=100,top=100,width=800,height=800');
+    if (!printWindow) {
+      notify("無法開啟列印視窗，請確認瀏覽器未封鎖彈出視窗", "error");
+      return;
+    }
+    
+    const svgHTML = printContent.querySelector("svg")?.outerHTML || '';
+
+    printWindow.document.write(`
+      <html>
+        <head>
+          <title>列印資產標籤 R0100 0913A - ${viewingQrAsset?.code}</title>
+          <style>
+            @page {
+              size: 100mm 100mm;
+              margin: 0mm;
+            }
+            @media print {
+              body {
+                -webkit-print-color-adjust: exact;
+                print-color-adjust: exact;
+                background-color: white !important;
+                margin: 0 !important;
+                padding: 0 !important;
+              }
+            }
+            body {
+              font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+              margin: 0;
+              padding: 0;
+              background-color: white;
+              display: flex;
+              align-items: center;
+              justify-content: center;
+              height: 100vh;
+            }
+            .sticker {
+              width: 100mm;
+              height: 100mm;
+              padding: 6mm;
+              box-sizing: border-box;
+              display: flex;
+              flex-direction: column;
+              justify-content: space-between;
+              align-items: stretch;
+              background-color: white;
+              position: relative;
+            }
+            .sticker-header {
+              font-size: 16px;
+              font-weight: 900;
+              color: black;
+              letter-spacing: 1.5px;
+              text-align: center;
+              margin-top: 2px;
+              text-transform: uppercase;
+            }
+            .sticker-sub-header {
+              font-size: 9px;
+              font-weight: bold;
+              color: #444;
+              letter-spacing: 0.5px;
+              text-align: center;
+              margin-top: 1px;
+            }
+            .divider {
+              border-top: 2.5px solid black;
+              margin: 5px 0 8px 0;
+            }
+            .middle-box {
+              display: flex;
+              flex-direction: row;
+              align-items: center;
+              gap: 5mm;
+              flex: 1;
+            }
+            .qr-svg-holder {
+              flex-shrink: 0;
+              display: flex;
+              align-items: center;
+              justify-content: center;
+              border: 1.5px solid #000;
+              padding: 5px;
+              border-radius: 8px;
+              background: #fff;
+            }
+            .qr-svg-holder svg {
+              width: 38mm !important;
+              height: 38mm !important;
+              display: block;
+            }
+            .info-details {
+              flex: 1;
+              display: flex;
+              flex-direction: column;
+              gap: 4px;
+              text-align: left;
+            }
+            .asset-code-badge {
+              background-color: black;
+              color: white;
+              font-size: 15px;
+              font-weight: 900;
+              font-family: monospace;
+              padding: 4px 8px;
+              border-radius: 6px;
+              text-align: center;
+              margin-bottom: 5px;
+              display: inline-block;
+              letter-spacing: 0.5px;
+            }
+            .detail-row {
+              font-size: 10px;
+              color: #222;
+              line-height: 1.35;
+              font-weight: bold;
+              white-space: nowrap;
+              overflow: hidden;
+              text-overflow: ellipsis;
+              max-width: 44mm;
+            }
+            .label-heading {
+              font-weight: 900;
+              color: black;
+              margin-right: 3px;
+            }
+            .footer-note {
+              border-top: 1.5px solid black;
+              font-size: 8.5px;
+              font-weight: 800;
+              color: #333;
+              text-align: center;
+              padding-top: 5px;
+              margin-bottom: 2px;
+              letter-spacing: 0.5px;
+            }
+          </style>
+        </head>
+        <body onload="window.print(); window.close();">
+          <div class="sticker">
+            <div>
+              <div class="sticker-header">智 研 教 育 資 產 標 籤</div>
+              <div class="sticker-sub-header">COMPUTER & MATERIAL ASSET TAG (R0100 0913A)</div>
+              <div class="divider"></div>
+            </div>
+            
+            <div class="middle-box">
+              <div class="qr-svg-holder">
+                ${svgHTML}
+              </div>
+              <div class="info-details">
+                <div>
+                  <span class="asset-code-badge">${viewingQrAsset.code}</span>
+                </div>
+                <div class="detail-row">
+                  <span class="label-heading">名稱:</span>
+                  ${viewingQrAsset.name}
+                </div>
+                <div class="detail-row">
+                  <span class="label-heading">類型:</span>
+                  ${viewingQrAsset.type === 'kit' ? '💡 教材 Demo' : '💻 電腦/平板'}
+                </div>
+                ${viewingQrAsset.brand ? `
+                <div class="detail-row">
+                  <span class="label-heading">品牌:</span>
+                  ${viewingQrAsset.brand}
+                </div>` : ''}
+                ${viewingQrAsset.model ? `
+                <div class="detail-row">
+                  <span class="label-heading">型號:</span>
+                  ${viewingQrAsset.model}
+                </div>` : ''}
+                ${viewingQrAsset.serialNumber ? `
+                <div class="detail-row">
+                  <span class="label-heading">S/N 序號:</span>
+                  ${viewingQrAsset.serialNumber}
+                </div>` : ''}
+                <div class="detail-row">
+                  <span class="label-heading">目前地點:</span>
+                  ${viewingQrAsset.currentLocation}
+                </div>
+              </div>
+            </div>
+
+            <div class="footer-note">
+              手機相機掃描 QR Code 可進行即時行蹤盤點
+            </div>
+          </div>
+        </body>
+      </html>
+    `);
+    printWindow.document.close();
+  };
+
+  const handlePrintAllQrR0100 = (assetsToPrint: DemoAsset[]) => {
+    if (assetsToPrint.length === 0) {
+      notify("目前清單中沒有任何資產項目可以列印標籤", "warning");
+      return;
+    }
+    const windowUrl = 'about:blank';
+    const uniqueName = new Date().getTime();
+    const printWindow = window.open(windowUrl, uniqueName.toString(), 'left=100,top=100,width=850,height=850');
+    if (!printWindow) {
+      notify("無法開啟列印視窗，請確認瀏覽器未封鎖彈出視窗", "error");
+      return;
+    }
+
+    let stickersHtml = '';
+    assetsToPrint.forEach(asset => {
+      const hiddenQR = document.getElementById(`hidden-qr-${asset.id}`);
+      const svgHTML = hiddenQR?.querySelector("svg")?.outerHTML || '';
+      
+      stickersHtml += `
+        <div class="sticker">
+          <div>
+            <div class="sticker-header">智 研 教 育 資 產 標 籤</div>
+            <div class="sticker-sub-header">COMPUTER & MATERIAL ASSET TAG (R0100 0913A)</div>
+            <div class="divider"></div>
+          </div>
+          
+          <div class="middle-box">
+            <div class="qr-svg-holder">
+              ${svgHTML || `<div style="font-size:10px;width:38mm;height:38mm;display:flex;align-items:center;justify-content:center;border:1px solid #ccc;">[QR CODE]</div>`}
+            </div>
+            <div class="info-details">
+              <div>
+                <span class="asset-code-badge">${asset.code}</span>
+              </div>
+              <div class="detail-row" title="${asset.name}">
+                <span class="label-heading">名稱:</span>
+                ${asset.name}
+              </div>
+              <div class="detail-row">
+                <span class="label-heading">類型:</span>
+                ${asset.type === 'kit' ? '💡 教材 Demo' : '💻 電腦/平板'}
+              </div>
+              ${asset.brand ? `
+              <div class="detail-row" title="${asset.brand}">
+                <span class="label-heading">品牌:</span>
+                ${asset.brand}
+              </div>` : ''}
+              ${asset.model ? `
+              <div class="detail-row" title="${asset.model}">
+                <span class="label-heading">型號:</span>
+                ${asset.model}
+              </div>` : ''}
+              ${asset.serialNumber ? `
+              <div class="detail-row" title="${asset.serialNumber}">
+                <span class="label-heading">S/N 序號:</span>
+                ${asset.serialNumber}
+              </div>` : ''}
+              <div class="detail-row" title="${asset.currentLocation}">
+                <span class="label-heading">目前地點:</span>
+                ${asset.currentLocation}
+              </div>
+            </div>
+          </div>
+
+          <div class="footer-note">
+            手機相機掃描 QR Code 可進行即時行蹤盤點
+          </div>
+        </div>
+      `;
+    });
+
+    printWindow.document.write(`
+      <html>
+        <head>
+          <title>批次列印資產標籤 - 共 ${assetsToPrint.length} 筆 (R0100 0913A)</title>
+          <style>
+            @page {
+              size: 100mm 100mm;
+              margin: 0mm;
+            }
+            @media print {
+              body {
+                -webkit-print-color-adjust: exact;
+                print-color-adjust: exact;
+                background-color: white !important;
+                margin: 0 !important;
+                padding: 0 !important;
+              }
+              .sticker {
+                page-break-after: always;
+                break-after: page;
+              }
+            }
+            body {
+              font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+              margin: 0;
+              padding: 0;
+              background-color: white;
+              display: flex;
+              flex-direction: column;
+              align-items: center;
+              justify-content: flex-start;
+            }
+            .sticker {
+              width: 100mm;
+              height: 100mm;
+              padding: 6mm;
+              box-sizing: border-box;
+              display: flex;
+              flex-direction: column;
+              justify-content: space-between;
+              align-items: stretch;
+              background-color: white;
+              position: relative;
+              border-bottom: 1px dashed #ddd; /* 預覽用虛線 */
+            }
+            @media print {
+              .sticker {
+                border-bottom: none;
+              }
+            }
+            .sticker-header {
+              font-size: 16px;
+              font-weight: 900;
+              color: black;
+              letter-spacing: 1.5px;
+              text-align: center;
+              margin-top: 2px;
+              text-transform: uppercase;
+            }
+            .sticker-sub-header {
+              font-size: 9px;
+              font-weight: bold;
+              color: #444;
+              letter-spacing: 0.5px;
+              text-align: center;
+              margin-top: 1px;
+            }
+            .divider {
+              border-top: 2.5px solid black;
+              margin: 5px 0 8px 0;
+            }
+            .middle-box {
+              display: flex;
+              flex-direction: row;
+              align-items: center;
+              gap: 5mm;
+              flex: 1;
+            }
+            .qr-svg-holder {
+              flex-shrink: 0;
+              display: flex;
+              align-items: center;
+              justify-content: center;
+              border: 1.5px solid #000;
+              padding: 5px;
+              border-radius: 8px;
+              background: #fff;
+            }
+            .qr-svg-holder svg {
+              width: 38mm !important;
+              height: 38mm !important;
+              display: block;
+            }
+            .info-details {
+              flex: 1;
+              display: flex;
+              flex-direction: column;
+              gap: 4px;
+              text-align: left;
+            }
+            .asset-code-badge {
+              background-color: black;
+              color: white;
+              font-size: 15px;
+              font-weight: 900;
+              font-family: monospace;
+              padding: 4px 8px;
+              border-radius: 6px;
+              text-align: center;
+              margin-bottom: 5px;
+              display: inline-block;
+              letter-spacing: 0.5px;
+            }
+            .detail-row {
+              font-size: 10px;
+              color: #222;
+              line-height: 1.35;
+              font-weight: bold;
+              white-space: nowrap;
+              overflow: hidden;
+              text-overflow: ellipsis;
+              max-width: 44mm;
+            }
+            .label-heading {
+              font-weight: 900;
+              color: black;
+              margin-right: 3px;
+            }
+            .footer-note {
+              border-top: 1.5px solid black;
+              font-size: 8.5px;
+              font-weight: 800;
+              color: #333;
+              text-align: center;
+              padding-top: 5px;
+              margin-bottom: 2px;
+              letter-spacing: 0.5px;
+            }
+          </style>
+        </head>
+        <body onload="window.print(); window.close();">
+          ${stickersHtml}
+        </body>
+      </html>
+    `);
+    printWindow.document.close();
+  };
+
   return (
     <div className="space-y-6" id="demo_assets_root_page">
       {/* ---------------------------------------------------------------------- */}
@@ -1384,6 +1809,16 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
               >
                 <RefreshCw className={`w-5 h-5 ${loading ? 'animate-spin' : ''}`} />
               </button>
+
+              <button 
+                id="print_all_r0100_pdf_btn"
+                onClick={() => handlePrintAllQrR0100(filteredAssets)} 
+                className="flex items-center gap-2 px-5 py-3.5 bg-brand-teal text-white rounded-2xl text-xs font-black shadow-lg shadow-brand-teal/20 hover:scale-105 active:scale-95 transition-all whitespace-nowrap"
+                title="一鍵將目前篩選後的資產電腦列表產生 R0100 0913A 規格貼紙 PDF"
+              >
+                <Printer className="w-4 h-4" />
+                <span>一鍵生成標籤 PDF (R0100 0913A)</span>
+              </button>
               
               <button 
                 id="trigger_add_assets_btn"
@@ -1559,6 +1994,18 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
                   />
                 </div>
 
+                <div>
+                  <label className="block text-xs font-black text-gray-500 mb-2">專屬 QR Code (選填，留空與編號碼相同)</label>
+                  <input
+                    id="form_qr_code_input"
+                    type="text"
+                    placeholder="例如: QR-NB-001 (可不填)"
+                    value={formQrCode}
+                    onChange={(e) => setFormQrCode(e.target.value)}
+                    className="w-full px-4 py-2.5 bg-gray-50 dark:bg-dark-bg border dark:border-dark-border rounded-xl text-xs focus:ring-1 focus:ring-brand-blue"
+                  />
+                </div>
+
                 <div className="md:col-span-3">
                   <label className="block text-xs font-black text-gray-500 mb-2">異常備註 / 損壞故障說明 (選填)</label>
                   <input 
@@ -1637,9 +2084,15 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
                             >
                               {/* 獨立編號 */}
                               <td className="px-6 py-5.5 font-mono font-bold text-gray-900 dark:text-gray-100">
-                                <span className="px-2.5 py-1 bg-gray-100 dark:bg-dark-bg rounded-lg text-[11px] border dark:border-dark-border">
-                                  {asset.code}
-                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => setViewingQrAsset(asset)}
+                                  className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-gray-100 hover:bg-gray-200 dark:bg-dark-bg hover:dark:bg-dark-bg/85 rounded-lg text-[11px] border dark:border-dark-border transition-all"
+                                  title="點擊查看或列印 QR Code 標籤"
+                                >
+                                  <QrCode className="w-3.5 h-3.5 text-gray-400" />
+                                  <span>{asset.code}</span>
+                                </button>
                               </td>
                               {/* 教具名稱 */}
                               <td className="px-6 py-5.5">
@@ -1686,6 +2139,14 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
                               {/* 行動 */}
                               <td className="px-6 py-5.5 text-right">
                                 <div className="flex items-center justify-end space-x-1">
+                                  <button 
+                                    id={`qr_kit_btn_${asset.code}`}
+                                    onClick={() => setViewingQrAsset(asset)}
+                                    className="p-1.5 text-gray-400 hover:text-brand-teal rounded-lg hover:bg-gray-100 dark:hover:bg-dark-bg transition-colors"
+                                    title="查看與列印專屬 QR Code"
+                                  >
+                                    <QrCode className="w-4 h-4 text-brand-teal" />
+                                  </button>
                                   <button 
                                     id={`history_kit_btn_${asset.code}`}
                                     onClick={() => setSelectedHistoryAsset(asset)}
@@ -1768,9 +2229,15 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
                             >
                               {/* 獨立編號 */}
                               <td className="px-6 py-5.5 font-mono font-bold text-gray-900 dark:text-gray-100">
-                                <span className="px-2.5 py-1 bg-gray-100 dark:bg-dark-bg rounded-lg text-[11px] border dark:border-dark-border">
-                                  {asset.code}
-                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => setViewingQrAsset(asset)}
+                                  className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-gray-100 hover:bg-gray-200 dark:bg-dark-bg hover:dark:bg-dark-bg/85 rounded-lg text-[11px] border dark:border-dark-border transition-all"
+                                  title="點擊查看或列印 QR Code 標籤"
+                                >
+                                  <QrCode className="w-3.5 h-3.5 text-gray-400" />
+                                  <span>{asset.code}</span>
+                                </button>
                               </td>
                               {/* 品牌 */}
                               <td className="px-6 py-5.5 font-bold text-gray-800 dark:text-gray-200">
@@ -1825,6 +2292,14 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
                               {/* 行動 */}
                               <td className="px-6 py-5.5 text-right">
                                 <div className="flex items-center justify-end space-x-1">
+                                  <button 
+                                    id={`qr_laptop_btn_${asset.code}`}
+                                    onClick={() => setViewingQrAsset(asset)}
+                                    className="p-1.5 text-gray-400 hover:text-brand-teal rounded-lg hover:bg-gray-100 dark:hover:bg-dark-bg transition-colors"
+                                    title="查看與列印專屬 QR Code"
+                                  >
+                                    <QrCode className="w-4 h-4 text-brand-teal" />
+                                  </button>
                                   <button 
                                     id={`history_laptop_btn_${asset.code}`}
                                     onClick={() => setSelectedHistoryAsset(asset)}
@@ -1898,9 +2373,9 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
               <div className="space-y-0.5">
                 <h3 className="text-sm font-black text-gray-800 dark:text-gray-100 flex items-center gap-2">
                   <Camera className="w-4 h-4 text-brand-teal" />
-                  <span>手機相機條碼掃描</span>
+                  <span>手機相機 QR 二維碼掃描</span>
                 </h3>
-                <p className="text-xs text-gray-400">使用手機鏡頭代替掃描槍。支援電腦 S/N 等條形碼</p>
+                <p className="text-xs text-gray-400">使用手機鏡頭快速掃描資產專屬 QR Code 二維碼。</p>
               </div>
 
               {!scanning ? (
@@ -1970,7 +2445,7 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
               {scannedCodes.length === 0 ? (
                 <div className="p-8 text-center text-gray-300 dark:text-gray-600 border border-dashed rounded-2xl">
                   <QrCode className="w-8 h-8 mx-auto mb-1 opacity-40" />
-                  <p className="text-xs font-bold">目前無掃描條碼</p>
+                  <p className="text-xs font-bold">等待掃描專屬 QR Code...</p>
                 </div>
               ) : (
                 <div className="flex flex-wrap gap-2 max-h-48 overflow-y-auto p-2 border rounded-2xl dark:border-dark-border bg-gray-50/50 dark:bg-dark-bg/25">
@@ -2775,6 +3250,18 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
               </div>
 
               <div>
+                <label className="block text-xs font-black text-gray-400 mb-1">專屬 QR Code (選填，留空與編號碼相同)</label>
+                <input 
+                  id="edit_modal_qr_code_input"
+                  type="text"
+                  value={editQrCode}
+                  onChange={(e) => setEditQrCode(e.target.value)}
+                  placeholder="可在此手動指定專屬 QR 二維碼標籤內容"
+                  className="w-full px-4 py-2.5 bg-gray-50 dark:bg-dark-bg border dark:border-dark-border rounded-xl text-xs"
+                />
+              </div>
+
+              <div>
                 <label className="block text-xs font-black text-gray-400 mb-1">故障及異常備註</label>
                 <textarea 
                   id="edit_modal_notes_textarea"
@@ -2807,6 +3294,7 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
                     ...editingAsset,
                     currentLocation: finalLocation,
                     expectedReturnDate: editExpectedReturnDate || '',
+                    qrCode: editQrCode.trim() || editingAsset.code,
                     updatedAt: getNowTimestamp(),
                     updatedBy: user.fullName || user.username
                   });
@@ -2942,6 +3430,99 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
           </div>
         </div>
       )}
+
+      {/* ---------------------------------------------------------------------- */}
+      {/* DIALOG 6: QR CODE STICKER DETAIL & PRINTER MODAL */}
+      {/* ---------------------------------------------------------------------- */}
+      {viewingQrAsset && (
+        <div id="qr_sticker_viewer_modal" className="fixed inset-0 z-[200] flex items-center justify-center p-4">
+          <div className="fixed inset-0 bg-black/60 backdrop-blur-sm px-4" onClick={() => setViewingQrAsset(null)} />
+          <div className="bg-white dark:bg-dark-card rounded-3xl border dark:border-dark-border shadow-2xl z-10 w-full max-w-sm p-6 relative flex flex-col items-center animate-in fade-in zoom-in-95 duration-200">
+            <button 
+              id="close_qr_modal_btn"
+              onClick={() => setViewingQrAsset(null)} 
+              className="absolute right-6 top-6 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200"
+            >
+              <X className="w-5 h-5" />
+            </button>
+
+            {/* Sticker Preview Label */}
+            <div className="text-center w-full mt-4">
+              <span className="inline-flex items-center gap-1 px-2.5 py-1 bg-brand-teal/10 text-brand-teal text-[10px] font-black rounded-lg border border-brand-teal/20 mb-4">
+                <QrCode className="w-3.5 h-3.5" />
+                <span>專屬 QR Code 資產標籤</span>
+              </span>
+              
+              {/* Outer printable layout wrapper */}
+              <div 
+                id="printable-qr-sticker-area" 
+                className="mx-auto border-4 border-double border-gray-400 dark:border-dark-border p-5 rounded-2xl bg-white text-black max-w-[280px] shadow-sm flex flex-col items-center"
+              >
+                <div className="text-[12px] font-extrabold tracking-widest text-center border-b-2 border-black pb-1.5 w-full text-black">
+                  智 研 教 育 資 產 標 籤
+                </div>
+                
+                <div className="my-4 bg-white p-2 border rounded-xl shadow-inner flex items-center justify-center">
+                  <QRCodeSVG 
+                    value={viewingQrAsset.qrCode || viewingQrAsset.code} 
+                    size={140}
+                    level="H"
+                    includeMargin={false}
+                  />
+                </div>
+
+                <div className="space-y-1 text-center w-full text-black">
+                  <div className="inline-block px-3 py-1 bg-black text-white font-mono font-black text-sm rounded shadow">
+                    {viewingQrAsset.code}
+                  </div>
+                  <p className="text-[11px] font-bold mt-1 text-gray-700 truncate max-w-full" title={viewingQrAsset.name}>
+                    {viewingQrAsset.name}
+                  </p>
+                  <p className="text-[9px] font-medium text-gray-500 font-mono">
+                    二維碼內容: {viewingQrAsset.qrCode || viewingQrAsset.code}
+                  </p>
+                  {viewingQrAsset.currentLocation && (
+                    <p className="text-[9px] font-black text-brand-teal bg-brand-teal/5 border border-brand-teal/10 rounded px-1.5 py-0.5 inline-block">
+                      目前地點: {viewingQrAsset.currentLocation}
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              <p className="text-[10px] text-gray-400 dark:text-gray-500 mt-4 leading-relaxed font-sans px-4">
+                請印製此貼紙並貼在該台電腦、教具或物件機身上。手機相機掃描二維碼時能即時在後台讀取。
+              </p>
+            </div>
+
+            {/* Print and Close controls */}
+            <div className="grid grid-cols-2 gap-3 mt-6 border-t pt-4 dark:border-dark-border w-full">
+              <button 
+                id="print_qr_sticker_btn"
+                onClick={handlePrintQr}
+                className="flex items-center justify-center gap-1.5 px-4 py-2.5 bg-brand-teal hover:bg-brand-teal/90 text-white rounded-xl text-xs font-black shadow-lg shadow-brand-teal/15 transition-all text-center"
+              >
+                <Printer className="w-4 h-4" />
+                <span>立即列印標籤</span>
+              </button>
+              <button 
+                id="close_qr_viewer_btn"
+                onClick={() => setViewingQrAsset(null)} 
+                className="px-4 py-2.5 bg-gray-100 hover:bg-gray-200 dark:bg-dark-bg text-gray-800 dark:text-gray-200 rounded-xl text-xs font-bold text-center"
+              >
+                關閉視窗
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Hidden batch QR label container for R0100 0913A PDF generations */}
+      <div id="hidden-printable-batch-area" style={{ display: 'none' }} className="hidden">
+        {assets.map(asset => (
+          <div key={asset.id} id={`hidden-qr-${asset.id}`}>
+            <QRCodeSVG value={asset.qrCode || asset.code} size={150} level="H" includeMargin={false} />
+          </div>
+        ))}
+      </div>
     </div>
   );
 }

@@ -1,0 +1,136 @@
+-- ====================================================================
+-- SUPABASE / POSTGRESQL DATABASE SETUP SCRIPT
+-- Title: Central Demo Assets & Computer Management Schema (教具與電腦管理完整資料庫結構)
+-- Purpose: Complete Table Schemas, Indexes, RLS Policies, and Automated Backfill Triggers 
+-- Target Platforms: Supabase SQL Editor (https://supabase.com/)
+-- ====================================================================
+
+-- --------------------------------------------------------------------
+-- 1. CLEANUP PRE-EXISTING OBJECTS (OPTIONAL & SAFE)
+--    If you are setting this up for the first time, these commands ensure a clean slate.
+-- --------------------------------------------------------------------
+-- DROP TABLE IF EXISTS demo_asset_logs CASCADE;
+-- DROP TABLE IF EXISTS demo_assets CASCADE;
+
+-- --------------------------------------------------------------------
+-- 2. CREATE TABLE: demo_assets (分校教具與電腦資產表)
+--    Holds laptops, tablets, educational kits, and materials.
+-- --------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS demo_assets (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),  -- 獨特識別識別碼 (UUIDv4)
+    code VARCHAR(100) NOT NULL,                    -- 獨立指定自訂編號 (例如: NB-001, DM-001)
+    name VARCHAR(255) NOT NULL,                    -- 教材物件或電腦之名稱/描述
+    type VARCHAR(50) NOT NULL,                      -- 類別: 'kit' (教材 Demo) 或 'laptop' (電腦/平板)
+    brand VARCHAR(150),                            -- 品牌 (例如: ASUS, Microsoft) - 電腦欄位
+    model VARCHAR(255),                            -- 型號 (例如: ZenBook 14, iPad Air) - 電腦欄位
+    serial_number VARCHAR(255),                    -- 實體電腦 S/N 序號 / 保固條碼碼
+    status VARCHAR(50) NOT NULL DEFAULT 'available', -- 狀態: 'available' (可用/已點收) 或 'unavailable' (故障/不可用)
+    notes TEXT,                                    -- 故障故障與異常備註
+    branch_id VARCHAR(100) NOT NULL,               -- 所屬分校編號/中心 ID (關聯分校)
+    current_location VARCHAR(255) NOT NULL,        -- 現時所在地點/領用行蹤 (例如: '本校-沙田', '借出-張老師')
+    updated_at VARCHAR(100) NOT NULL,               -- 最後更新時間戳 (ISO Timestamp, e.g., YYYY-MM-DD HH:MM:SS)
+    updated_by VARCHAR(255) NOT NULL,               -- 最後更新操作人員 (使用者全名 / 帳號)
+    expected_return_date VARCHAR(100),             -- 預計歸還/收回日期 (DD/MM/YYYY)
+    qr_code VARCHAR(255),                           -- 專屬 QR Code 晶片內容 (無指定時會經 Trigger 自動代入 code 值)
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT timezone('utc'::text, now()) NOT NULL -- 系統自動新增時間
+);
+
+-- --------------------------------------------------------------------
+-- 3. CREATE TABLE: demo_asset_logs (資產行蹤與狀態移動日誌)
+--    Tracks audits, movements, and transfers between branches or staff.
+-- --------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS demo_asset_logs (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),  -- 日誌獨立 ID (UUIDv4)
+    asset_id UUID NOT NULL,                        -- 關聯之資產 ID (demo_assets.id)
+    code VARCHAR(100) NOT NULL,                    -- 關聯資產之外部編號
+    from_location VARCHAR(255) NOT NULL,           -- 出發地點 / 異動前所在地
+    to_location VARCHAR(255) NOT NULL,             -- 抵達地點 / 異動後所在地
+    from_status VARCHAR(50) NOT NULL,              -- 異動前可用狀態
+    to_status VARCHAR(50) NOT NULL,                -- 異動後可用狀態
+    notes TEXT,                                    -- 異動原因 / 異常日誌說明 / 批次經手代號
+    operator VARCHAR(255) NOT NULL,                -- 操作此操作的行政/授課人員
+    timestamp VARCHAR(100) NOT NULL,               -- 事件發生時間戳 (ISO Timestamp)
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT timezone('utc'::text, now()) NOT NULL
+);
+
+-- --------------------------------------------------------------------
+-- 4. DATABASE CONSTRAINTS & HIGH-SPEED SEARCH INDEXES
+--    Enforces data integrity and ensures lightning-fast queries, even with 10k+ rows.
+-- --------------------------------------------------------------------
+
+-- Ensure that within the same school branch, a customized identifier (code) remains unique.
+-- (This prevents front-end duplicates and accidental overlaps)
+CREATE UNIQUE INDEX IF NOT EXISTS demo_assets_branch_code_uniq_idx 
+ON demo_assets (branch_id, UPPER(code));
+
+-- High speed indexes for location tracing and branch filters
+CREATE INDEX IF NOT EXISTS demo_assets_branch_idx ON demo_assets(branch_id);
+CREATE INDEX IF NOT EXISTS demo_assets_type_idx ON demo_assets(type);
+CREATE INDEX IF NOT EXISTS demo_assets_status_idx ON demo_assets(status);
+
+-- QR Code Speed index for secondary keys and camera-lookup scanners
+CREATE INDEX IF NOT EXISTS demo_assets_qr_code_idx ON demo_assets(qr_code);
+
+-- Speed index for log history tracking of a particular asset
+CREATE INDEX IF NOT EXISTS demo_asset_logs_asset_idx ON demo_asset_logs(asset_id);
+CREATE INDEX IF NOT EXISTS demo_asset_logs_code_idx ON demo_asset_logs(code);
+
+-- --------------------------------------------------------------------
+-- 5. AUTOMATED TRIGGER: DEFAULT QR CODE BACKFILL
+--    If an administrative user registers an asset and leaves 'qr_code' blank,
+--    PostgreSQL will automatically set qr_code = code prior to insertion.
+-- --------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION backfill_demo_assets_qr_code()
+RETURNS TRIGGER AS $$
+BEGIN
+    IF NEW.qr_code IS NULL OR NEW.qr_code = '' THEN
+        NEW.qr_code := NEW.code;
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS trg_backfill_demo_assets_qr_code ON demo_assets;
+CREATE TRIGGER trg_backfill_demo_assets_qr_code
+BEFORE INSERT OR UPDATE OF qr_code, code ON demo_assets
+FOR EACH ROW
+EXECUTE FUNCTION backfill_demo_assets_qr_code();
+
+-- --------------------------------------------------------------------
+-- 6. SUPABASE ROW LEVEL SECURITY (RLS) POLICIES
+--    Secures your database tables from unauthorized raw client modifications.
+--    Option A: Enable full public access (Common for early staging environments)
+--    Option B: Restrict to authenticated users (Enterprise production setup)
+-- --------------------------------------------------------------------
+ALTER TABLE demo_assets ENABLE ROW LEVEL SECURITY;
+ALTER TABLE demo_asset_logs ENABLE ROW LEVEL SECURITY;
+
+-- Dynamic Policy: Allow all operations (Insert, Select, Update, Delete) for everyone
+-- Feel free to replace these with authenticated policies (e.g., "auth.role() = 'authenticated'") if needed!
+DROP POLICY IF EXISTS "Enable public access for all operations on demo_assets" ON demo_assets;
+CREATE POLICY "Enable public access for all operations on demo_assets" 
+ON demo_assets FOR ALL 
+USING (true) 
+WITH CHECK (true);
+
+DROP POLICY IF EXISTS "Enable public access for all operations on demo_asset_logs" ON demo_asset_logs;
+CREATE POLICY "Enable public access for all operations on demo_asset_logs" 
+ON demo_asset_logs FOR ALL 
+USING (true) 
+WITH CHECK (true);
+
+-- --------------------------------------------------------------------
+-- 7. VERIFICATION SCRIPT
+--    Prints table status to confirm attributes were successfully provisioned.
+-- --------------------------------------------------------------------
+SELECT 
+    table_name, 
+    column_name, 
+    data_type, 
+    is_nullable
+FROM 
+    information_schema.columns 
+WHERE 
+    table_name IN ('demo_assets', 'demo_asset_logs')
+ORDER BY 
+    table_name, ordinal_position;
