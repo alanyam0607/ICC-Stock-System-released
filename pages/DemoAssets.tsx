@@ -50,7 +50,7 @@ export interface DemoAsset {
   brand?: string;         // 電腦品牌
   model?: string;         // 電腦型號
   serialNumber?: string;  // 電腦序號
-  status: 'available' | 'unavailable'; // 狀態: 可用 / 不可用
+  status: 'available' | 'unavailable' | 'unknown'; // 狀態: 可用 / 不可用 / 未知
   notes?: string;         // 故障備註（如零件不齊全，電腦螢幕損壞等）
   branchId: string;       // 分校編號
   currentLocation: string;// 行蹤/現時位置
@@ -66,8 +66,8 @@ export interface DemoAssetLog {
   code: string;
   fromLocation: string;
   toLocation: string;
-  fromStatus: 'available' | 'unavailable';
-  toStatus: 'available' | 'unavailable';
+  fromStatus: 'available' | 'unavailable' | 'unknown';
+  toStatus: 'available' | 'unavailable' | 'unknown';
   notes: string;
   operator: string;
   timestamp: string;
@@ -185,7 +185,7 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
   // Directory filter states
   const [search, setSearch] = useState('');
   const [typeFilter, setTypeFilter] = useState<'all' | 'kit' | 'laptop'>('all');
-  const [statusFilter, setStatusFilter] = useState<'all' | 'available' | 'unavailable'>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'available' | 'unavailable' | 'unknown'>('all');
   const [sortBy, setSortBy] = useState<string>('code_asc');
 
   // Single dynamic form state
@@ -196,7 +196,7 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
   const [formBrand, setFormBrand] = useState('');
   const [formModel, setFormModel] = useState('');
   const [formSerialNumber, setFormSerialNumber] = useState('');
-  const [formStatus, setFormStatus] = useState<'available' | 'unavailable'>('available');
+  const [formStatus, setFormStatus] = useState<'available' | 'unavailable' | 'unknown'>('available');
   const [formNotes, setFormNotes] = useState('');
   const [formLocationSelect, setFormLocationSelect] = useState(branch.name);
   const [formLocationCustom, setFormLocationCustom] = useState('');
@@ -212,6 +212,10 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
   const [formQrCode, setFormQrCode] = useState('');
   const [editQrCode, setEditQrCode] = useState('');
   const [viewingQrAsset, setViewingQrAsset] = useState<DemoAsset | null>(null);
+
+  // Mail Merge Export States
+  const [showMailMergeHelp, setShowMailMergeHelp] = useState(false);
+  const [exportingAssetsList, setExportingAssetsList] = useState<DemoAsset[]>([]);
 
   // Location history states
   const [logs, setLogs] = useState<DemoAssetLog[]>([]);
@@ -261,7 +265,7 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
   const [batchCodesInput, setBatchCodesInput] = useState('');
   const [batchNewLocation, setBatchNewLocation] = useState(branch.name);
   const [batchLocationPreset, setBatchLocationPreset] = useState('');
-  const [batchStatusUpdate, setBatchStatusUpdate] = useState<'none' | 'available' | 'unavailable'>('none');
+  const [batchStatusUpdate, setBatchStatusUpdate] = useState<'none' | 'available' | 'unavailable' | 'unknown'>('none');
   const [batchNotesUpdate, setBatchNotesUpdate] = useState('');
 
   // Scanner states
@@ -546,7 +550,7 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
       brand: formType === 'laptop' ? formBrand.trim() : undefined,
       model: formType === 'laptop' ? formModel.trim() : undefined,
       serialNumber: formType === 'laptop' ? formSerialNumber.trim() : undefined,
-      status: formStatus,
+      status: (finalLocation === '未知' || finalLocation === 'unknown') ? 'unknown' : formStatus,
       notes: formNotes.trim(),
       branchId: branch.id,
       currentLocation: finalLocation,
@@ -611,23 +615,27 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
     const oldLoc = oldAsset ? oldAsset.currentLocation : '';
     const oldStatus = oldAsset ? oldAsset.status : 'available';
 
+    const isUnknownLoc = updated.currentLocation === '未知' || updated.currentLocation === 'unknown';
+    const resolvedStatus = isUnknownLoc ? 'unknown' : updated.status;
+    const finalAsset = { ...updated, status: resolvedStatus };
+
     // Log update action if there is indeed any change
-    if (oldLoc !== updated.currentLocation || oldStatus !== updated.status || oldAsset?.notes !== updated.notes || oldAsset?.name !== updated.name) {
+    if (oldLoc !== finalAsset.currentLocation || oldStatus !== finalAsset.status || oldAsset?.notes !== finalAsset.notes || oldAsset?.name !== finalAsset.name) {
       await recordAssetLog({
-        assetId: updated.id,
-        code: updated.code,
+        assetId: finalAsset.id,
+        code: finalAsset.code,
         fromLocation: oldLoc || '(新設立/未記錄)',
-        toLocation: updated.currentLocation,
+        toLocation: finalAsset.currentLocation,
         fromStatus: oldStatus,
-        toStatus: updated.status,
-        notes: (updated.notes || '').trim() || '日常資產資訊與行蹤修改',
+        toStatus: finalAsset.status,
+        notes: (finalAsset.notes || '').trim() || '日常資產資訊與行蹤修改',
         operator: user.fullName || user.username
       });
     }
 
-    const updatedList = assets.map(a => a.id === updated.id ? updated : a);
+    const updatedList = assets.map(a => a.id === finalAsset.id ? finalAsset : a);
     await persistAssetAction(updatedList, () => 
-      supabase.from('demo_assets').update(mapAssetToDB(updated)).eq('id', updated.id)
+      supabase.from('demo_assets').update(mapAssetToDB(finalAsset)).eq('id', finalAsset.id)
     );
     notify('資產更新成功', 'success');
     setEditingAsset(null);
@@ -880,6 +888,8 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
     const updatedTime = getNowTimestamp();
     const updatedOperator = user.fullName || user.username;
 
+    const isUnknownLoc = batchNewLocation.trim() === '未知' || batchNewLocation.trim() === 'unknown';
+
     const updatedFullList = assets.map(a => {
       const match = targetAssets.find(t => t.id === a.id);
       if (match) {
@@ -889,7 +899,9 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
           updatedAt: updatedTime,
           updatedBy: updatedOperator
         };
-        if (batchStatusUpdate !== 'none') {
+        if (isUnknownLoc) {
+          updatedObj.status = 'unknown';
+        } else if (batchStatusUpdate !== 'none') {
           updatedObj.status = batchStatusUpdate;
         }
         if (batchNotesUpdate.trim()) {
@@ -910,7 +922,9 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
         updatedAt: updatedTime,
         updatedBy: updatedOperator
       };
-      if (batchStatusUpdate !== 'none') {
+      if (isUnknownLoc) {
+        payload.status = 'unknown';
+      } else if (batchStatusUpdate !== 'none') {
         payload.status = batchStatusUpdate;
       }
       if (batchNotesUpdate.trim()) {
@@ -930,7 +944,7 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
         fromLocation: tgt.currentLocation || '(未記錄)',
         toLocation: batchNewLocation.trim(),
         fromStatus: tgt.status,
-        toStatus: batchStatusUpdate !== 'none' ? batchStatusUpdate : tgt.status,
+        toStatus: isUnknownLoc ? 'unknown' : (batchStatusUpdate !== 'none' ? batchStatusUpdate : tgt.status),
         notes: `批次修改更動。` + (batchNotesUpdate.trim() ? `備註: ${batchNotesUpdate.trim()}` : ''),
         operator: updatedOperator
       });
@@ -1055,9 +1069,9 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
           const nameOrBrand = String(row[2] || '').trim();
           const model = row[3] ? String(row[3]).trim() : '';
           const sn = row[4] ? String(row[4]).trim() : '';
-          const statusRaw = String(row[5] || '可用').trim();
-          const status: 'available' | 'unavailable' = (statusRaw === '不可用' || statusRaw === 'unavailable' || statusRaw === '損壞') ? 'unavailable' : 'available';
           const loc = row[6] ? String(row[6]).trim() : branch.name;
+          const statusRaw = String(row[5] || '可用').trim();
+          const status: 'available' | 'unavailable' | 'unknown' = (loc === '未知' || loc === 'unknown') ? 'unknown' : (statusRaw === '不可用' || statusRaw === 'unavailable' || statusRaw === '損壞') ? 'unavailable' : (statusRaw === '未知' || statusRaw === 'unknown') ? 'unknown' : 'available';
           const notes = row[7] ? String(row[7]).trim() : '';
 
           if (!code) continue; // 必須要有獨立編號
@@ -1290,7 +1304,8 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
       kits: list.filter(a => a.type === 'kit').length,
       laptops: list.filter(a => a.type === 'laptop').length,
       broken: list.filter(a => a.status === 'unavailable').length,
-      available: list.filter(a => a.status === 'available').length
+      available: list.filter(a => a.status === 'available').length,
+      unknown: list.filter(a => a.status === 'unknown').length
     };
   }, [assets, branch.id]);
 
@@ -1320,7 +1335,7 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
           <title>列印資產標籤 R0100 0913A - ${viewingQrAsset?.code}</title>
           <style>
             @page {
-              size: 100mm 100mm;
+              size: 90mm 130mm;
               margin: 0mm;
             }
             @media print {
@@ -1343,8 +1358,8 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
               height: 100vh;
             }
             .sticker {
-              width: 100mm;
-              height: 100mm;
+              width: 90mm;
+              height: 130mm;
               padding: 6mm;
               box-sizing: border-box;
               display: flex;
@@ -1355,69 +1370,6 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
               position: relative;
             }
             .sticker-header {
-              font-size: 16px;
-              font-weight: 900;
-              color: black;
-              letter-spacing: 1.5px;
-              text-align: center;
-              margin-top: 2px;
-              text-transform: uppercase;
-            }
-            .sticker-sub-header {
-              font-size: 9px;
-              font-weight: bold;
-              color: #444;
-              letter-spacing: 0.5px;
-              text-align: center;
-              margin-top: 1px;
-            }
-            .divider {
-              border-top: 2.5px solid black;
-              margin: 5px 0 8px 0;
-            }
-            .middle-box {
-              display: flex;
-              flex-direction: row;
-              align-items: center;
-              gap: 5mm;
-              flex: 1;
-            }
-            .qr-svg-holder {
-              flex-shrink: 0;
-              display: flex;
-              align-items: center;
-              justify-content: center;
-              border: 1.5px solid #000;
-              padding: 5px;
-              border-radius: 8px;
-              background: #fff;
-            }
-            .qr-svg-holder svg {
-              width: 38mm !important;
-              height: 38mm !important;
-              display: block;
-            }
-            .info-details {
-              flex: 1;
-              display: flex;
-              flex-direction: column;
-              gap: 4px;
-              text-align: left;
-            }
-            .asset-code-badge {
-              background-color: black;
-              color: white;
-              font-size: 15px;
-              font-weight: 900;
-              font-family: monospace;
-              padding: 4px 8px;
-              border-radius: 6px;
-              text-align: center;
-              margin-bottom: 5px;
-              display: inline-block;
-              letter-spacing: 0.5px;
-            }
-            .sticker-header {
               font-size: 15px;
               font-weight: 900;
               color: black;
@@ -1442,7 +1394,7 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
               display: flex;
               flex-direction: row;
               align-items: center;
-              gap: 5mm;
+              gap: 4mm;
               flex: 1;
             }
             .qr-svg-holder {
@@ -1451,13 +1403,13 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
               align-items: center;
               justify-content: center;
               border: 1.5px solid #000;
-              padding: 5px;
+              padding: 4px;
               border-radius: 8px;
               background: #fff;
             }
             .qr-svg-holder svg {
-              width: 38mm !important;
-              height: 38mm !important;
+              width: 32mm !important;
+              height: 32mm !important;
               display: block;
             }
             .info-details {
@@ -1470,10 +1422,10 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
             .asset-code-badge {
               background-color: black;
               color: white;
-              font-size: 15px;
+              font-size: 14px;
               font-weight: 900;
               font-family: monospace;
-              padding: 4px 8px;
+              padding: 3px 6px;
               border-radius: 6px;
               text-align: center;
               margin-bottom: 5px;
@@ -1497,7 +1449,7 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
             }
             .footer-note {
               border-top: 1.5px solid black;
-              font-size: 8.5px;
+              font-size: 8px;
               font-weight: 800;
               color: #333;
               text-align: center;
@@ -1547,7 +1499,7 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
                   ${viewingQrAsset.serialNumber}
                 </div>` : ''}
                 <div class="detail-row">
-                  <span class="label-heading">目前地點:</span>
+                  <span class="label-heading">地點:</span>
                   ${viewingQrAsset.currentLocation}
                 </div>
               </div>
@@ -1576,71 +1528,87 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
       return;
     }
 
-    let stickersHtml = '';
-    assetsToPrint.forEach(asset => {
-      const hiddenQR = document.getElementById(`hidden-qr-${asset.id}`);
-      const svgHTML = hiddenQR?.querySelector("svg")?.outerHTML || '';
-      
-      stickersHtml += `
-        <div class="sticker">
-          <div>
-            <div class="sticker-header">ICanCode Limited 資產標籤</div>
-            <div class="sticker-sub-header">COMPUTER & MATERIAL ASSET TAG (R0100 0913A)</div>
-            <div class="divider"></div>
-          </div>
-          
-          <div class="middle-box">
-            <div class="qr-svg-holder">
-              ${svgHTML || `<div style="font-size:10px;width:38mm;height:38mm;display:flex;align-items:center;justify-content:center;border:1px solid #ccc;">[QR CODE]</div>`}
-            </div>
-            <div class="info-details">
-              <div>
-                <span class="asset-code-badge">${asset.code}</span>
-              </div>
-              <div class="detail-row" title="${asset.name}">
-                <span class="label-heading">名稱:</span>
-                ${asset.name}
-              </div>
-              <div class="detail-row">
-                <span class="label-heading">類型:</span>
-                ${asset.type === 'kit' ? '💡 教材 Demo' : '💻 電腦/平板'}
-              </div>
-              ${asset.brand ? `
-              <div class="detail-row" title="${asset.brand}">
-                <span class="label-heading">品牌:</span>
-                ${asset.brand}
-              </div>` : ''}
-              ${asset.model ? `
-              <div class="detail-row" title="${asset.model}">
-                <span class="label-heading">型號:</span>
-                ${asset.model}
-              </div>` : ''}
-              ${asset.serialNumber ? `
-              <div class="detail-row" title="${asset.serialNumber}">
-                <span class="label-heading">S/N 序號:</span>
-                ${asset.serialNumber}
-              </div>` : ''}
-              <div class="detail-row" title="${asset.currentLocation}">
-                <span class="label-heading">目前地點:</span>
-                ${asset.currentLocation}
-              </div>
-            </div>
-          </div>
+    // 將資產每 4 個切分成一頁（2x2 結構，共 4 格）
+    const pages: DemoAsset[][] = [];
+    for (let i = 0; i < assetsToPrint.length; i += 4) {
+      pages.push(assetsToPrint.slice(i, i + 4));
+    }
 
-          <div class="footer-note">
-            手機相機掃描 QR Code 可進行即時行蹤盤點
+    let pagesHtml = '';
+    pages.forEach((pageAssets, pIdx) => {
+      pagesHtml += `<div class="a4-page">`;
+      pageAssets.forEach(asset => {
+        const hiddenQR = document.getElementById(`hidden-qr-${asset.id}`);
+        const svgHTML = hiddenQR?.querySelector("svg")?.outerHTML || '';
+        
+        pagesHtml += `
+          <div class="sticker">
+            <div>
+              <div class="sticker-header">ICanCode Limited 資產標籤</div>
+              <div class="sticker-sub-header">COMPUTER & MATERIAL ASSET TAG (R0100 0913A)</div>
+              <div class="divider"></div>
+            </div>
+            
+            <div class="middle-box">
+              <div class="qr-svg-holder">
+                ${svgHTML || `<div style="font-size:10px;width:32mm;height:32mm;display:flex;align-items:center;justify-content:center;border:1px solid #ccc;">[QR CODE]</div>`}
+              </div>
+              <div class="info-details">
+                <div>
+                  <span class="asset-code-badge">${asset.code}</span>
+                </div>
+                <div class="detail-row" title="${asset.name}">
+                  <span class="label-heading">名稱:</span>
+                  ${asset.name}
+                </div>
+                <div class="detail-row">
+                  <span class="label-heading">類型:</span>
+                  ${asset.type === 'kit' ? '💡 教材 Demo' : '💻 電腦/平板'}
+                </div>
+                ${asset.brand ? `
+                <div class="detail-row" title="${asset.brand}">
+                  <span class="label-heading">品牌:</span>
+                  ${asset.brand}
+                </div>` : ''}
+                ${asset.model ? `
+                <div class="detail-row" title="${asset.model}">
+                  <span class="label-heading">型號:</span>
+                  ${asset.model}
+                </div>` : ''}
+                ${asset.serialNumber ? `
+                <div class="detail-row" title="${asset.serialNumber}">
+                  <span class="label-heading">S/N 序號:</span>
+                  ${asset.serialNumber}
+                </div>` : ''}
+                <div class="detail-row" title="${asset.currentLocation}">
+                  <span class="label-heading">地點:</span>
+                  ${asset.currentLocation}
+                </div>
+              </div>
+            </div>
+
+            <div class="footer-note">
+              手機相機掃描 QR Code 可進行即時行蹤盤點
+            </div>
           </div>
-        </div>
-      `;
+        `;
+      });
+
+      // 補足不滿 4 格的空白格子，以維持 2x2 格局一致
+      for (let fillerIdx = pageAssets.length; fillerIdx < 4; fillerIdx++) {
+        pagesHtml += `<div class="sticker-placeholder"></div>`;
+      }
+      
+      pagesHtml += `</div>`;
     });
 
     printWindow.document.write(`
       <html>
         <head>
-          <title>批次列印資產標籤 - 共 ${assetsToPrint.length} 筆 (R0100 0913A)</title>
+          <title>批次列印資產標籤 - 共 ${assetsToPrint.length} 筆 (R0100 0913A 編排)</title>
           <style>
             @page {
-              size: 100mm 100mm;
+              size: A4 portrait;
               margin: 0mm;
             }
             @media print {
@@ -1651,24 +1619,57 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
                 margin: 0 !important;
                 padding: 0 !important;
               }
-              .sticker {
+              .a4-page {
                 page-break-after: always;
                 break-after: page;
+                box-shadow: none !important;
+              }
+              .sticker {
+                border: none !important;
               }
             }
             body {
               font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
               margin: 0;
               padding: 0;
-              background-color: white;
+              background-color: #f0f0f0;
               display: flex;
               flex-direction: column;
               align-items: center;
               justify-content: flex-start;
+              gap: 10mm;
+              padding-top: 10mm;
+              padding-bottom: 10mm;
+            }
+            @media print {
+              body {
+                background-color: white;
+                gap: 0;
+                padding-top: 0;
+                padding-bottom: 0;
+              }
+            }
+            .a4-page {
+              width: 210mm;
+              height: 297mm;
+              box-sizing: border-box;
+              padding-top: 18.5mm;
+              padding-bottom: 18.5mm;
+              padding-left: 15mm;
+              padding-right: 15mm;
+              display: grid;
+              grid-template-columns: 90mm 90mm;
+              grid-template-rows: 130mm 130mm;
+              column-gap: 0px;
+              row-gap: 0px;
+              background-color: white;
+              box-shadow: 0 4px 10px rgba(0,0,0,0.15);
+              page-break-after: always;
+              break-after: page;
             }
             .sticker {
-              width: 100mm;
-              height: 100mm;
+              width: 90mm;
+              height: 130mm;
               padding: 6mm;
               box-sizing: border-box;
               display: flex;
@@ -1677,18 +1678,19 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
               align-items: stretch;
               background-color: white;
               position: relative;
-              border-bottom: 1px dashed #ddd; /* 預覽用虛線 */
+              border: 1px dashed #ddd; /* 預覽用虛線 */
             }
-            @media print {
-              .sticker {
-                border-bottom: none;
-              }
+            .sticker-placeholder {
+              width: 90mm;
+              height: 130mm;
+              box-sizing: border-box;
+              background-color: transparent;
             }
             .sticker-header {
-              font-size: 16px;
+              font-size: 15px;
               font-weight: 900;
               color: black;
-              letter-spacing: 1.5px;
+              letter-spacing: 0.5px;
               text-align: center;
               margin-top: 2px;
               text-transform: uppercase;
@@ -1709,7 +1711,7 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
               display: flex;
               flex-direction: row;
               align-items: center;
-              gap: 5mm;
+              gap: 4mm;
               flex: 1;
             }
             .qr-svg-holder {
@@ -1718,13 +1720,13 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
               align-items: center;
               justify-content: center;
               border: 1.5px solid #000;
-              padding: 5px;
+              padding: 4px;
               border-radius: 8px;
               background: #fff;
             }
             .qr-svg-holder svg {
-              width: 38mm !important;
-              height: 38mm !important;
+              width: 32mm !important;
+              height: 32mm !important;
               display: block;
             }
             .info-details {
@@ -1737,10 +1739,10 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
             .asset-code-badge {
               background-color: black;
               color: white;
-              font-size: 15px;
+              font-size: 14px;
               font-weight: 900;
               font-family: monospace;
-              padding: 4px 8px;
+              padding: 3px 6px;
               border-radius: 6px;
               text-align: center;
               margin-bottom: 5px;
@@ -1764,7 +1766,7 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
             }
             .footer-note {
               border-top: 1.5px solid black;
-              font-size: 8.5px;
+              font-size: 8px;
               font-weight: 800;
               color: #333;
               text-align: center;
@@ -1775,11 +1777,81 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
           </style>
         </head>
         <body onload="window.print(); window.close();">
-          ${stickersHtml}
+          ${pagesHtml}
         </body>
       </html>
     `);
     printWindow.document.close();
+  };
+
+  const handleExportMailMergeCSV = (assetsToExport: DemoAsset[]) => {
+    if (assetsToExport.length === 0) {
+      notify("目前清單中沒有任何資產項目可以導出", "warning");
+      return;
+    }
+
+    // Prepare CSV data
+    const headers = [
+      "獨立編號_Code_",
+      "名稱_Name_",
+      "類型_Type_",
+      "品牌_Brand_",
+      "型號_Model_",
+      "序號_SerialNumber_",
+      "地點_Location_",
+      "目前狀態_Status_",
+      "故障備註_Notes_",
+      "QR碼資料_QR_Data_",
+      "QR碼圖片網址_QR_Code_Image_Url_"
+    ];
+
+    const rows = assetsToExport.map(asset => {
+      const typeStr = asset.type === 'kit' ? '💡 教材 Demo' : '💻 電腦/平板';
+      let statusStr = '可用';
+      if (asset.status === 'unavailable') statusStr = '不可用';
+      else if (asset.status === 'unknown') statusStr = '未知';
+
+      const qrData = asset.qrCode || asset.code;
+      const qrImageUrl = `https://api.qrserver.com/v1/create-qr-code/?size=200x200&data=${encodeURIComponent(qrData)}`;
+
+      // Escape quotes for CSV values
+      const escapeCSV = (val: string) => {
+        if (val === null || val === undefined) return '';
+        const str = String(val);
+        if (str.includes(',') || str.includes('"') || str.includes('\n') || str.includes('\r')) {
+          return `"${str.replace(/"/g, '""')}"`;
+        }
+        return str;
+      };
+
+      return [
+        escapeCSV(asset.code),
+        escapeCSV(asset.name),
+        escapeCSV(typeStr),
+        escapeCSV(asset.brand || ''),
+        escapeCSV(asset.model || ''),
+        escapeCSV(asset.serialNumber || ''),
+        escapeCSV(asset.currentLocation || ''),
+        escapeCSV(statusStr),
+        escapeCSV(asset.notes || ''),
+        escapeCSV(qrData),
+        escapeCSV(qrImageUrl)
+      ].join(',');
+    });
+
+    const csvContent = "\uFEFF" + [headers.join(','), ...rows].join('\n');
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.setAttribute("href", url);
+    link.setAttribute("download", `ICanCode_Assets_MailMerge_${new Date().toISOString().slice(0, 10)}.csv`);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+
+    setExportingAssetsList(assetsToExport);
+    setShowMailMergeHelp(true);
+    notify(`成功導出 ${assetsToExport.length} 筆資產資料庫！已為您開啟 Word 標籤合併列印教學`, "success");
   };
 
   return (
@@ -1822,8 +1894,13 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
 
         <div id="stat_broken_card" className="bg-white dark:bg-dark-card p-6 rounded-3xl border dark:border-dark-border shadow-sm flex items-center justify-between group hover:scale-[1.02] transition-all">
           <div className="space-y-1">
-            <p className="text-xs font-black text-gray-400 dark:text-gray-500 uppercase tracking-widest">損害/不齊全(不可用)</p>
-            <p className="text-3xl font-black text-brand-pink tracking-tight">{stats.broken} <span className="text-xs font-bold text-gray-400">項</span></p>
+            <p className="text-xs font-black text-gray-400 dark:text-gray-500 uppercase tracking-widest">損害(不可用) / 未知</p>
+            <p className="text-3xl font-black text-brand-pink tracking-tight">
+              {stats.broken} <span className="text-xs font-bold text-gray-400">損害</span>
+              {stats.unknown > 0 && (
+                <span className="text-lg font-black text-amber-500 ml-2">/ {stats.unknown} 未知</span>
+              )}
+            </p>
           </div>
           <div className="w-12 h-12 rounded-2xl bg-brand-pink/10 flex items-center justify-center text-brand-pink group-hover:scale-110 transition-transform">
             <AlertTriangle className="w-6 h-6 animate-pulse" />
@@ -1925,7 +2002,8 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
                   options={[
                     { value: 'all', label: '所有資產狀態' },
                     { value: 'available', label: '狀態: 可用' },
-                    { value: 'unavailable', label: '狀態: 故障損壞' }
+                    { value: 'unavailable', label: '狀態: 故障損壞' },
+                    { value: 'unknown', label: '狀態: 未知' }
                   ]}
                 />
               </div>
@@ -1961,13 +2039,13 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
               </button>
 
               <button 
-                id="print_all_r0100_pdf_btn"
-                onClick={() => handlePrintAllQrR0100(filteredAssets)} 
+                id="export_all_mailmerge_csv_btn"
+                onClick={() => handleExportMailMergeCSV(filteredAssets)} 
                 className="flex items-center gap-2 px-5 py-3.5 bg-brand-teal text-white rounded-2xl text-xs font-black shadow-lg shadow-brand-teal/20 hover:scale-105 active:scale-95 transition-all whitespace-nowrap"
-                title="一鍵將目前篩選後的資產電腦列表產生 R0100 0913A 規格貼紙 PDF"
+                title="導出目前篩選的資產為 Excel/CSV 檔案，供 Word 合併列印標籤與動態二維碼"
               >
-                <Printer className="w-4 h-4" />
-                <span>一鍵生成標籤 PDF (R0100 0913A)</span>
+                <FileSpreadsheet className="w-4 h-4" />
+                <span>導出標籤資料庫</span>
               </button>
               
               <button 
@@ -2131,7 +2209,8 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
                     onChange={(val) => setFormStatus(val as any)}
                     options={[
                       { value: 'available', label: '可用 (狀態良好)' },
-                      { value: 'unavailable', label: '不可用 (故障故障)' }
+                      { value: 'unavailable', label: '不可用 (故障/毀損)' },
+                      { value: 'unknown', label: '未知 (不詳)' }
                     ]}
                   />
                 </div>
@@ -2263,10 +2342,15 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
                                     <span className="w-1.5 h-1.5 rounded-full bg-green-500" />
                                     可用
                                   </span>
-                                ) : (
+                                ) : asset.status === 'unavailable' ? (
                                   <span className="inline-flex items-center gap-1 px-2.5 py-0.5 text-[10px] font-black bg-brand-pink/10 text-brand-pink rounded-full border border-brand-pink/15">
                                     <span className="w-1.5 h-1.5 rounded-full bg-brand-pink animate-pulse" />
                                     不可用
+                                  </span>
+                                ) : (
+                                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 text-[10px] font-black bg-amber-500/10 text-amber-600 rounded-full border border-amber-500/15">
+                                    <span className="w-1.5 h-1.5 rounded-full bg-amber-500" />
+                                    未知
                                   </span>
                                 )}
                               </td>
@@ -2414,10 +2498,15 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
                                     <span className="w-1.5 h-1.5 rounded-full bg-green-500" />
                                     可用
                                   </span>
-                                ) : (
+                                ) : asset.status === 'unavailable' ? (
                                   <span className="inline-flex items-center gap-1 px-2.5 py-0.5 text-[10px] font-black bg-brand-pink/10 text-brand-pink rounded-full border border-brand-pink/15">
                                     <span className="w-1.5 h-1.5 rounded-full bg-brand-pink animate-pulse" />
                                     不可用
+                                  </span>
+                                ) : (
+                                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 text-[10px] font-black bg-amber-500/10 text-amber-600 rounded-full border border-amber-500/15">
+                                    <span className="w-1.5 h-1.5 rounded-full bg-amber-500" />
+                                    未知
                                   </span>
                                 )}
                               </td>
@@ -2687,7 +2776,7 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
                 <AlertTriangle className="w-4 h-4" />
                 <span>批量修改資產狀態 (選填)</span>
               </h4>
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-3 gap-3">
                 <button 
                   id="batch_status_available"
                   type="button"
@@ -2703,6 +2792,14 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
                   className={`py-2 text-xs font-black rounded-lg border text-center transition-all ${batchStatusUpdate === 'unavailable' ? 'bg-brand-pink text-white border-brand-pink shadow-md' : 'bg-white dark:bg-dark-card text-gray-500 hover:text-gray-700 dark:border-dark-border'}`}
                 >
                   設定為「不可用」
+                </button>
+                <button 
+                  id="batch_status_unknown"
+                  type="button"
+                  onClick={() => setBatchStatusUpdate(batchStatusUpdate === 'unknown' ? 'none' : 'unknown')}
+                  className={`py-2 text-xs font-black rounded-lg border text-center transition-all ${batchStatusUpdate === 'unknown' ? 'bg-amber-500 text-white border-amber-500 shadow-md' : 'bg-white dark:bg-dark-card text-gray-500 hover:text-gray-700 dark:border-dark-border'}`}
+                >
+                  設定為「未知」
                 </button>
               </div>
 
@@ -3488,7 +3585,8 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
                   onChange={(val) => setEditingAsset({ ...editingAsset, status: val as any })}
                   options={[
                     { value: 'available', label: '狀態: 可用正常' },
-                    { value: 'unavailable', label: '狀態: 損壞/不可用' }
+                    { value: 'unavailable', label: '狀態: 損壞/不可用' },
+                    { value: 'unknown', label: '狀態: 未知' }
                   ]}
                 />
               </div>
@@ -3762,6 +3860,107 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
                 className="px-4 py-2.5 bg-gray-100 hover:bg-gray-200 dark:bg-dark-bg text-gray-800 dark:text-gray-200 rounded-xl text-xs font-bold text-center"
               >
                 關閉視窗
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ---------------------------------------------------------------------- */}
+      {/* DIALOG 7: WORD MAIL MERGE INSTRUCTIONS MODAL (OPTION A) */}
+      {/* ---------------------------------------------------------------------- */}
+      {showMailMergeHelp && (
+        <div id="mail_merge_help_modal" className="fixed inset-0 z-[200] flex items-center justify-center p-4">
+          <div className="fixed inset-0 bg-black/60 backdrop-blur-sm px-4" onClick={() => setShowMailMergeHelp(false)} />
+          <div className="bg-white dark:bg-dark-card rounded-3xl border dark:border-dark-border shadow-2xl z-10 w-full max-w-2xl p-6 relative flex flex-col animate-in fade-in zoom-in-95 duration-200 max-h-[90vh] overflow-y-auto">
+            <button 
+              id="close_mail_merge_help_btn"
+              onClick={() => setShowMailMergeHelp(false)} 
+              className="absolute right-6 top-6 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200"
+            >
+              <X className="w-5 h-5" />
+            </button>
+
+            <div className="flex items-center gap-2 border-b pb-4 mb-4 dark:border-dark-border">
+              <FileSpreadsheet className="w-5 h-5 text-brand-teal" />
+              <h3 className="text-sm font-black text-gray-800 dark:text-gray-100">
+                Word 合併列印及 QR Code 產生指引 (核心方案 A)
+              </h3>
+            </div>
+
+            <div className="space-y-4 text-xs text-gray-600 dark:text-gray-300">
+              <div className="p-3 bg-brand-teal/5 border border-brand-teal/15 rounded-2xl flex items-start gap-2.5">
+                <CheckCircle className="w-4 h-4 text-brand-teal mt-0.5 flex-shrink-0" />
+                <div>
+                  <p className="font-extrabold text-brand-teal">CSV 設備資料庫已下載完成！</p>
+                  <p className="mt-0.5 text-gray-500">
+                    已將目前篩選的 <strong>{exportingAssetsList.length} 筆</strong> 設備資產匯出至您的電腦。
+                    以下是能讓您在 Microsoft Word 進行 <strong>合併列印 (Mail Merge)</strong> 並印出對應二維碼（QR Code）的兩條最佳通道：
+                  </p>
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <h4 className="font-black text-gray-800 dark:text-gray-200">
+                  ⚡ 通道 A1: Word 原生二維碼欄位 (推薦 Microsoft Office 365 / 2013 或更新版本)
+                </h4>
+                <p className="leading-relaxed">
+                  Microsoft Word 2013 以上內建原生條碼引擎，可免除任何圖片插入的繁縟設定，直接讀取您剛才下載的表格內容：
+                </p>
+                <ol className="list-decimal pl-5 space-y-1.5 leading-relaxed">
+                  <li>在 Word 中點選選單的「<strong>郵件</strong>」&gt;「<strong>啟動合併列印</strong>」&gt;「<strong>標籤</strong>」，並設定好貼紙尺寸（例如 R0100 0913A）。</li>
+                  <li>點選「<strong>選取收件者</strong>」&gt;「<strong>使用現有清單</strong>」，選擇您剛下載的 CSV 文件。</li>
+                  <li>在您要放置 QR Code 的貼紙區域，按下快速鍵 <kbd className="px-1.5 py-0.5 bg-gray-100 dark:bg-dark-bg border dark:border-dark-border rounded text-[10px] font-mono shadow-sm">Ctrl + F9</kbd> 插入一組功能變數大括號（請勿手動打大括號 <code>{`{}`}</code>）：</li>
+                  <div className="mt-1 p-2 bg-gray-50 dark:bg-dark-bg rounded text-[11px] font-mono border dark:border-dark-border overflow-x-auto text-brand-blue font-semibold">
+                    {`{ DISPLAYBARCODE "http://ican.code/verify?code=" & MERGEFIELD 獨立編號_Code_ QR \\q 3 }`}
+                  </div>
+                  <p className="text-[10px] text-gray-400">
+                    （備註：也可以直接讀取 <code>QR碼資料_QR_Data_</code> 欄位：<code>{`{ DISPLAYBARCODE MERGEFIELD QR碼資料_QR_Data_ QR \\q 3 }`}</code>）
+                  </p>
+                  <li>點選 Word 選單的「<strong>預覽結果</strong>」並按下 <kbd className="px-1.5 py-0.5 bg-gray-100 dark:bg-dark-bg border dark:border-dark-border rounded text-[10px] font-mono shadow-sm">Alt + F9</kbd> 切換網頁功能變數視圖，再按 <kbd className="px-1.5 py-0.5 bg-gray-100 dark:bg-dark-bg border dark:border-dark-border rounded text-[10px] font-mono shadow-sm">F9</kbd> 更新，即可看到即時繪製出的實體 QR 碼向量。</li>
+                </ol>
+              </div>
+
+              <div className="border-t dark:border-dark-border pt-4 space-y-2">
+                <h4 className="font-black text-gray-800 dark:text-gray-200">
+                  ⚡ 通道 A2: Word 動態外部圖片載入 (相容性最廣，適合所有作業系統)
+                </h4>
+                <p className="leading-relaxed">
+                  若您是 Mac 使用者或舊版 Office 使用者，此技術利用了我們在 CSV 為您託管的 Web 二維碼 API 圖片 URL 欄位：
+                </p>
+                <ol className="list-decimal pl-5 space-y-1.5 leading-relaxed">
+                  <li>連接好您剛下載的 CSV 檔案後，在要插入 QR Code 的貼紙格中，按 <kbd className="px-1.5 py-0.5 bg-gray-100 dark:bg-dark-bg border dark:border-dark-border rounded text-[10px] font-mono shadow-sm">Ctrl + F9</kbd> 插入大括號。</li>
+                  <li>在括號內設定 <code>INCLUDEPICTURE</code> 連入我們的 API 雲端生成欄位：
+                    <div className="mt-1 p-2 bg-gray-50 dark:bg-dark-bg rounded text-[11px] font-mono border dark:border-dark-border overflow-x-auto text-brand-teal font-semibold">
+                      {`INCLUDEPICTURE "{ MERGEFIELD QR碼圖片網址_QR_Code_Image_Url_ }" \\d`}
+                    </div>
+                  </li>
+                  <li>在 Word 中切換至「<strong>預覽結果</strong>」，按下全選 <kbd className="px-1.5 py-0.5 bg-gray-100 dark:bg-dark-bg border dark:border-dark-border rounded text-[10px] font-mono shadow-sm">Ctrl + A</kbd> 後再按一下 <kbd className="px-1.5 py-0.5 bg-gray-100 dark:bg-dark-bg border dark:border-dark-border rounded text-[10px] font-mono shadow-sm">F9</kbd> 更新。Word 將自動呼叫 web API 載入對應二維碼圖片。</li>
+                </ol>
+              </div>
+
+              <div className="border-t dark:border-dark-border pt-4 flex flex-col gap-1 text-[10px] text-gray-400">
+                <p>💡 匯出的文檔包含 <code>獨立編號_Code_</code>, <code>名稱_Name_</code>, <code>類型_Type_</code>, <code>品牌_Brand_</code>, <code>型號_Model_</code>, <code>序號_SerialNumber_</code>, <code>地點_Location_</code>, <code>目前狀態_Status_</code>, <code>故障備註_Notes_</code>, <code>QR碼資料_QR_Data_</code> 以及 <code>QR碼圖片網址_QR_Code_Image_Url_</code> 等 11 個標準大欄位，與貼紙內容完全一致。</p>
+              </div>
+            </div>
+
+            <div className="flex gap-3 mt-6 border-t pt-4 dark:border-dark-border w-full justify-end">
+              <button 
+                id="re_download_csv_btn"
+                onClick={() => {
+                  setShowMailMergeHelp(false);
+                  handleExportMailMergeCSV(exportingAssetsList);
+                }}
+                className="px-4 py-2.5 bg-gray-100 hover:bg-gray-200 dark:bg-dark-bg text-gray-800 dark:text-gray-200 rounded-xl text-xs font-bold"
+              >
+                重新下載資料
+              </button>
+              <button 
+                id="close_mail_merge_help_ok"
+                onClick={() => setShowMailMergeHelp(false)} 
+                className="px-6 py-2.5 bg-brand-teal hover:bg-brand-teal/90 text-white rounded-xl text-xs font-black shadow-lg shadow-brand-teal/15 transition-all animate-pulse"
+              >
+                好的，我已複製語法！
               </button>
             </div>
           </div>
