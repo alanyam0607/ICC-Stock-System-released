@@ -2740,10 +2740,10 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
               </div>
 
               {/* QUICK PRESETS */}
-              <div className="space-y-1.5">
+              <div className="space-y-2">
                 <p className="text-[10px] font-black text-gray-400 uppercase tracking-widest">快速預設目的地</p>
                 <div className="flex flex-wrap gap-1.5">
-                  {[branch.name, '總校/總部', '修維保養中', '到校課程 - 展示用途', '教師/司機借出', '報廢/退役'].map((p) => (
+                  {[branch.name, '總校/總部', '維修保養中', '到校課程 - 展示用途', '教師/司機借出', '報廢/退役'].map((p) => (
                     <button 
                       key={p}
                       id={`preset_btn_${p}`}
@@ -2758,6 +2758,32 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
                     </button>
                   ))}
                 </div>
+
+                {/* Branch Selection Dropdown */}
+                {branches && branches.length > 0 && (
+                  <div className="flex items-center gap-2 mt-1 w-full pt-1">
+                    <span className="text-[10px] font-black text-gray-400 uppercase tracking-widest whitespace-nowrap">分校快速指派:</span>
+                    <select
+                      id="batch_branch_select"
+                      value={(branches.map(b => b.name).includes(batchNewLocation)) ? batchNewLocation : ""}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        if (val) {
+                          setBatchNewLocation(val);
+                          setBatchLocationPreset(val);
+                        }
+                      }}
+                      className="px-2.5 py-1.5 bg-white dark:bg-dark-card border dark:border-dark-border rounded-lg text-[11px] font-bold text-gray-750 dark:text-gray-300 focus:outline-none focus:ring-1 focus:ring-brand-blue flex-1"
+                    >
+                      <option value="">-- 選擇分校 --</option>
+                      {branches.map((b) => (
+                        <option key={b.id} value={b.name}>
+                          {b.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
               </div>
 
               {/* EXPECTED RETURN DATE FOR BATCH (Optional) */}
