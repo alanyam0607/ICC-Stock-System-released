@@ -62,7 +62,12 @@ export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ user, notify, 
     const cached = localStorage.getItem('icancode_resources_v1');
     if (cached) {
       try {
-        setResources(JSON.parse(cached));
+        const parsed = JSON.parse(cached);
+        const filtered = Array.isArray(parsed) 
+          ? parsed.filter((r: any) => r && r.id && !r.id.startsWith('seed-') && r.createdBy !== 'System Master')
+          : [];
+        setResources(filtered);
+        localStorage.setItem('icancode_resources_v1', JSON.stringify(filtered));
       } catch (err) {
         setResources(TEMPLATE_SEED_RESOURCES);
       }
@@ -105,14 +110,10 @@ export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ user, notify, 
           // Sync to cache
           localStorage.setItem('icancode_resources_v1', JSON.stringify(normalized));
         } else {
-          // Empty state: Seed with default template resources
-          const seedStr = localStorage.getItem('icancode_resources_v1');
-          if (seedStr) {
-            setResources(JSON.parse(seedStr));
-          } else {
-            setResources(TEMPLATE_SEED_RESOURCES);
-            localStorage.setItem('icancode_resources_v1', JSON.stringify(TEMPLATE_SEED_RESOURCES));
-          }
+          // Empty state: The database exists and is empty.
+          // Therefore, the current state of truth is empty. Clear localStorage of seeds as well!
+          setResources([]);
+          localStorage.setItem('icancode_resources_v1', JSON.stringify([]));
         }
       }
     } catch (err) {
