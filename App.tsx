@@ -36,7 +36,8 @@ import {
   Monitor,
   Megaphone,
   KeyRound,
-  Laptop
+  Laptop,
+  Library
 } from 'lucide-react';
 import { User, UserRole, Branch, BranchType, Stock, ApplicationRequest, InventoryItem, StockMovement, DistributionRecord, Competition, CompetitionRegistration } from './types';
 import { APP_LOGO } from './constants';
@@ -58,6 +59,7 @@ import CompetitionApps from './pages/CompetitionApps';
 import Attendance from './pages/Attendance';
 import Login from './pages/Login';
 import DemoAssets from './pages/DemoAssets';
+import { ResourceLibrary } from './pages/ResourceLibrary';
 import { Notification, NotificationToast, CustomModal, ModalConfig } from './components/UI';
 
 interface NavigationItem {
@@ -999,6 +1001,7 @@ const App: React.FC = () => {
         { name: '儀表板', id: 'dashboard', icon: LayoutDashboard, roles: [UserRole.MASTER, UserRole.ADMIN, UserRole.TUTOR, UserRole.TERMINAL] },
         { name: '員工簽到', id: 'attendance', icon: UserCheck, roles: [UserRole.TERMINAL, UserRole.TUTOR, UserRole.ADMIN, UserRole.MASTER] },
         { name: '實時庫存', id: 'inventory', icon: Package, roles: [UserRole.MASTER, UserRole.ADMIN, UserRole.TUTOR, UserRole.TERMINAL] },
+        { name: '教學資源庫', id: 'resourceLibrary', icon: Library, roles: [UserRole.MASTER, UserRole.ADMIN, UserRole.TUTOR, UserRole.TERMINAL] },
       ]
     },
     {
@@ -1050,6 +1053,7 @@ const App: React.FC = () => {
       case 'tqukApps': return <TQUKApps {...props} applications={tqukApps} setApplications={setTqukApps} preFillData={tqukPreFill} onClearPreFill={() => setTqukPreFill(null)} />;
       case 'partsApp': return <PartsApps {...props} applications={partsApps} setApplications={setPartsApps} />;
       case 'demoAssets': return <DemoAssets {...props} />;
+      case 'resourceLibrary': return <ResourceLibrary user={currentUser} notify={addNotification} showModal={showModal} />;
       case 'stocktake': return <Stocktake {...props} />;
       case 'movements': return <Movements {...props} />;
       case 'itemManagement': return <ItemManagement {...props} />;

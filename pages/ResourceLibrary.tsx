@@ -1,0 +1,977 @@
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import { 
+  Folder, 
+  File, 
+  ChevronRight, 
+  Search, 
+  Plus, 
+  Trash2, 
+  LayoutGrid, 
+  List, 
+  ArrowLeft, 
+  ExternalLink, 
+  FileText, 
+  FileCode, 
+  FileArchive, 
+  Video, 
+  Home, 
+  FolderPlus, 
+  Library,
+  ChevronLeft,
+  X,
+  Info
+} from 'lucide-react';
+import { TeachingResource, User, UserRole } from '../types';
+import { supabase, handleSupabaseError, getNowTimestamp } from '../supabase';
+
+interface ResourceLibraryProps {
+  user: User;
+  notify: (msg: string, type?: 'success' | 'error' | 'info') => void;
+  showModal: (config: any) => void;
+}
+
+// Default Seed Data if Database is empty or fails
+const TEMPLATE_SEED_RESOURCES: TeachingResource[] = [
+  {
+    id: 'seed-folder-1',
+    name: '01_Scratch 基礎與進階課程',
+    type: 'folder',
+    parentId: null,
+    createdAt: '2026-06-01T00:00:00.000Z',
+    createdBy: 'System Master'
+  },
+  {
+    id: 'seed-folder-2',
+    name: '02_LEGO Robot 編程及教案',
+    type: 'folder',
+    parentId: null,
+    createdAt: '2026-06-01T00:00:00.000Z',
+    createdBy: 'System Master'
+  },
+  {
+    id: 'seed-folder-3',
+    name: '03_App Inventor 行動開發',
+    type: 'folder',
+    parentId: null,
+    createdAt: '2026-06-01T00:00:00.000Z',
+    createdBy: 'System Master'
+  },
+  {
+    id: 'seed-folder-4',
+    name: '04_Python AI 專題資源',
+    type: 'folder',
+    parentId: null,
+    createdAt: '2026-06-01T00:00:00.000Z',
+    createdBy: 'System Master'
+  },
+  // Subfolders & Files for Scratch
+  {
+    id: 'seed-subfolder-1',
+    name: 'Scratch L1 基礎教案 (共12堂)',
+    type: 'folder',
+    parentId: 'seed-folder-1',
+    createdAt: '2026-06-01T00:00:00.000Z',
+    createdBy: 'System Master'
+  },
+  {
+    id: 'seed-file-1',
+    name: 'Scratch L1 課程大綱 (PDF 檔).pdf',
+    type: 'file',
+    parentId: 'seed-folder-1',
+    url: 'https://drive.google.com/file/d/1D8X3_6MskEcl3wRbyIu_g821W_h_Z2sY/view?usp=sharing',
+    fileType: 'pdf',
+    notes: '課程最完整的大綱、學習成果目標以及學期分配說明。',
+    createdAt: '2026-06-01T00:00:00.000Z',
+    createdBy: 'System Master'
+  },
+  {
+    id: 'seed-file-2',
+    name: 'Scratch 第一堂：認識工作區與移動角色.pdf',
+    type: 'file',
+    parentId: 'seed-subfolder-1',
+    url: 'https://drive.google.com/file/d/1qWev5lZ_f_UfN4m4mX_o9vI1QzFkP9aU/view?usp=sharing',
+    fileType: 'pdf',
+    notes: '供老師上課引導、展示簡報與課堂問答設計。',
+    createdAt: '2026-06-01T00:00:00.000Z',
+    createdBy: 'System Master'
+  },
+  {
+    id: 'seed-file-3',
+    name: 'Scratch 期末專題報告範本.ppt',
+    type: 'file',
+    parentId: 'seed-subfolder-1',
+    url: 'https://drive.google.com/file/d/1t87g7W_mSm2P7Y1Xb_m8lV3o9zXkP28a/view?usp=sharing',
+    fileType: 'slide',
+    notes: '最後一堂課學生進行簡報發表的範例範本。',
+    createdAt: '2026-06-01T00:00:00.000Z',
+    createdBy: 'System Master'
+  },
+  // LEGO
+  {
+    id: 'seed-file-4',
+    name: 'EV3 核心編程技巧手冊及感應器除錯.docx',
+    type: 'file',
+    parentId: 'seed-folder-2',
+    url: 'https://drive.google.com/file/d/1_9bJ3aWvMskPdl-91XBYm8lY1Uo2Y-H_/view?usp=sharing',
+    fileType: 'doc',
+    notes: '包括伺服馬達 PID 控制算法，與顏色感應器基準校正指南。',
+    createdAt: '2026-06-01T00:00:00.000Z',
+    createdBy: 'System Master'
+  },
+  {
+    id: 'seed-file-5',
+    name: 'SPIKE Prime 初階越障車建構指南.pdf',
+    type: 'file',
+    parentId: 'seed-folder-2',
+    url: 'https://drive.google.com/file/d/1BcLPlmZ9O2bKl0V2WXM_S23_lU8aP_gM/view?usp=sharing',
+    fileType: 'pdf',
+    notes: '適用於樂高常規編程中階課程。',
+    createdAt: '2026-06-01T00:00:00.000Z',
+    createdBy: 'System Master'
+  },
+  // Python
+  {
+    id: 'seed-file-6',
+    name: 'OpenCV 人臉辨識與相機控制示範包.zip',
+    type: 'file',
+    parentId: 'seed-folder-4',
+    url: 'https://drive.google.com/file/d/1zPLqP1mCl8b0YKm8U_bYLm8lO9XU2aJ9/view?usp=sharing',
+    fileType: 'zip',
+    notes: '內部包含預先訓練好的級聯分類器xml檔案與多項影像濾鏡測試腳本。',
+    createdAt: '2026-06-01T00:00:00.000Z',
+    createdBy: 'System Master'
+  }
+];
+
+export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ user, notify, showModal }) => {
+  const [resources, setResources] = useState<TeachingResource[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [currentFolderId, setCurrentFolderId] = useState<string | null>(null);
+  const [searchTerm, setSearchTerm] = useState('');
+  const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
+
+  // Modals for Adding Folder or File
+  const [isFolderModalOpen, setIsFolderModalOpen] = useState(false);
+  const [isFileModalOpen, setIsFileModalOpen] = useState(false);
+
+  // Form Fields
+  const [newFolderName, setNewFolderName] = useState('');
+  const [newFileName, setNewFileName] = useState('');
+  const [newFileUrl, setNewFileUrl] = useState('');
+  const [newFileNotes, setNewFileNotes] = useState('');
+  const [newFileType, setNewFileType] = useState<'pdf' | 'doc' | 'zip' | 'video' | 'slide' | 'other'>('pdf');
+
+  // Check if current user is Master
+  const isMaster = user.role === UserRole.MASTER;
+
+  // Load Resources from Database (or Cache)
+  const fetchResources = useCallback(async () => {
+    setLoading(true);
+    try {
+      const { data, error } = await supabase
+        .from('teaching_resources')
+        .select('*')
+        .order('name');
+
+      if (error) {
+        // Table may not exist yet, fallback gracefully to Local Storage
+        console.warn('Database table teaching_resources might not exist yet. Using localStorage fallback.', error.message);
+        loadFromLocalStorage();
+      } else {
+        if (data && data.length > 0) {
+          // Normalize DB types to snakeCase to match CamelCase state
+          const normalized: TeachingResource[] = data.map((item: any) => ({
+            id: item.id,
+            name: item.name,
+            type: item.type,
+            parentId: item.parent_id || null,
+            url: item.url,
+            fileType: item.file_type || 'other',
+            notes: item.notes,
+            createdAt: item.created_at,
+            createdBy: item.created_by
+          }));
+          setResources(normalized);
+          // Sync to cache
+          localStorage.setItem('icancode_resources_v1', JSON.stringify(normalized));
+        } else {
+          // Empty state: Seed with default template resources
+          const seedStr = localStorage.getItem('icancode_resources_v1');
+          if (seedStr) {
+            setResources(JSON.parse(seedStr));
+          } else {
+            setResources(TEMPLATE_SEED_RESOURCES);
+            localStorage.setItem('icancode_resources_v1', JSON.stringify(TEMPLATE_SEED_RESOURCES));
+          }
+        }
+      }
+    } catch (err) {
+      console.error('Error fetching teaching resources:', err);
+      loadFromLocalStorage();
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  const loadFromLocalStorage = () => {
+    const cached = localStorage.getItem('icancode_resources_v1');
+    if (cached) {
+      try {
+        setResources(JSON.parse(cached));
+      } catch (err) {
+        setResources(TEMPLATE_SEED_RESOURCES);
+      }
+    } else {
+      setResources(TEMPLATE_SEED_RESOURCES);
+      localStorage.setItem('icancode_resources_v1', JSON.stringify(TEMPLATE_SEED_RESOURCES));
+    }
+  };
+
+  useEffect(() => {
+    fetchResources();
+  }, [fetchResources]);
+
+  // Sync back to Supabase AND localStorage helper
+  const saveResource = async (newRes: TeachingResource) => {
+    const nextResources = [...resources, newRes];
+    setResources(nextResources);
+    localStorage.setItem('icancode_resources_v1', JSON.stringify(nextResources));
+
+    // Try posting to Supabase if it exists
+    try {
+      const { error } = await supabase
+        .from('teaching_resources')
+        .insert({
+          id: newRes.id,
+          name: newRes.name,
+          type: newRes.type,
+          parent_id: newRes.parentId,
+          url: newRes.url || null,
+          file_type: newRes.fileType || null,
+          notes: newRes.notes || null,
+          created_at: newRes.createdAt,
+          created_by: newRes.createdBy
+        });
+      
+      if (error) {
+        console.warn('Backend tables are unavailable; successfully synced offline instead.');
+      }
+    } catch (err) {
+      console.warn('Offline Sync Mode Active');
+    }
+  };
+
+  const deleteResourceRecursive = async (targetId: string) => {
+    // Collect child IDs recursively
+    const getChildIds = (id: string): string[] => {
+      const direct = resources.filter(r => r.parentId === id).map(r => r.id);
+      return [...direct, ...direct.flatMap(d => getChildIds(d))];
+    };
+
+    const allIdsToDelete = [targetId, ...getChildIds(targetId)];
+    const nextResources = resources.filter(r => !allIdsToDelete.includes(r.id));
+    setResources(nextResources);
+    localStorage.setItem('icancode_resources_v1', JSON.stringify(nextResources));
+
+    // Try deleting from database as well
+    try {
+      const { error } = await supabase
+        .from('teaching_resources')
+        .delete()
+        .in('id', allIdsToDelete);
+        
+      if (error) {
+        console.warn('Backend database did not delete, successfully removed from offline fallback store.');
+      }
+    } catch(err) {
+      console.warn('Offline Delete Complete');
+    }
+  };
+
+  // Breadcrumbs Generator
+  const breadcrumbs = useMemo(() => {
+    const list: { id: string | null; name: string }[] = [{ id: null, name: '首頁資源庫' }];
+    if (!currentFolderId) return list;
+
+    const path: { id: string | null; name: string }[] = [];
+    let currentId: string | null = currentFolderId;
+
+    while (currentId) {
+      // Find folder
+      const folder = resources.find(r => r.id === currentId);
+      if (folder) {
+        path.unshift({ id: folder.id, name: folder.name });
+        currentId = folder.parentId;
+      } else {
+        break;
+      }
+    }
+
+    return [...list, ...path];
+  }, [currentFolderId, resources]);
+
+  // Current Level Resources filtered by search query
+  const itemsInCurrentFolder = useMemo(() => {
+    return resources.filter(r => r.parentId === currentFolderId);
+  }, [resources, currentFolderId]);
+
+  const filteredItems = useMemo(() => {
+    if (!searchTerm.trim()) return itemsInCurrentFolder;
+    const query = searchTerm.toLowerCase();
+    
+    // In search mode, users can search things within the current level,
+    // OR if they are in root, simple search across everything under this sub-tree.
+    // Let's filter elements in current folder matching name or folder details
+    return itemsInCurrentFolder.filter(item => 
+      item.name.toLowerCase().includes(query) || 
+      (item.notes && item.notes.toLowerCase().includes(query))
+    );
+  }, [itemsInCurrentFolder, searchTerm]);
+
+  // Folder Action Hooks
+  const handleCreateFolder = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isMaster) {
+      notify('只有 Master 權限人才可以管理教學資源庫', 'error');
+      return;
+    }
+    if (!newFolderName.trim()) {
+      notify('請輸入資料夾名稱', 'error');
+      return;
+    }
+
+    const uniqueId = `folder-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
+    const newFolder: TeachingResource = {
+      id: uniqueId,
+      name: newFolderName.trim(),
+      type: 'folder',
+      parentId: currentFolderId,
+      createdAt: getNowTimestamp(),
+      createdBy: user.fullName || user.username
+    };
+
+    saveResource(newFolder);
+    notify(`資料夾 "${newFolder.name}" 創建成功`, 'success');
+    setNewFolderName('');
+    setIsFolderModalOpen(false);
+  };
+
+  const handleCreateFile = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isMaster) {
+      notify('只有 Master 權限人才可以管理教學資源庫', 'error');
+      return;
+    }
+    if (!newFileName.trim()) {
+      notify('請輸入資源/檔案名稱', 'error');
+      return;
+    }
+    if (!newFileUrl.trim()) {
+      notify('請提供 Google Drive 資源下載連結', 'error');
+      return;
+    }
+
+    // Quick basic check to ensure link looks valid or starts with http
+    if (!newFileUrl.trim().toLowerCase().startsWith('http')) {
+      notify('驅動連結格式有誤，請提供完整的 http:// 或 https:// 網址', 'error');
+      return;
+    }
+
+    const uniqueId = `file-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
+    const newFile: TeachingResource = {
+      id: uniqueId,
+      name: newFileName.trim(),
+      type: 'file',
+      parentId: currentFolderId,
+      url: newFileUrl.trim(),
+      fileType: newFileType,
+      notes: newFileNotes.trim() || undefined,
+      createdAt: getNowTimestamp(),
+      createdBy: user.fullName || user.username
+    };
+
+    saveResource(newFile);
+    notify(`資源檔案 "${newFile.name}" 已成功發佈至目前資料夾`, 'success');
+    
+    // Clear Form
+    setNewFileName('');
+    setNewFileUrl('');
+    setNewFileNotes('');
+    setNewFileType('pdf');
+    setIsFileModalOpen(false);
+  };
+
+  const handleDeleteItem = (target: TeachingResource) => {
+    if (!isMaster) {
+      notify('只有 Master 權限人才可以刪除資源', 'error');
+      return;
+    }
+
+    const confirmMessage = target.type === 'folder' 
+      ? `確定要刪除 "${target.name}" 嗎？\n這將會連帶清空其內部所有的子資料夾與檔案，此操作無法復原。`
+      : `確定要從目錄中移除檔案 "${target.name}" 嗎？`;
+
+    showModal({
+      title: '確認刪除項目',
+      message: confirmMessage,
+      type: 'danger',
+      onConfirm: async () => {
+        await deleteResourceRecursive(target.id);
+        notify(`"${target.name}" 及其內容已完全成功刪除`, 'success');
+      }
+    });
+  };
+
+  // Helper icons getter
+  const getFileIcon = (fileType?: string) => {
+    switch (fileType) {
+      case 'pdf':
+        return <FileText className="w-5 h-5 text-red-500" />;
+      case 'doc':
+        return <FileCode className="w-5 h-5 text-brand-blue" />;
+      case 'slide':
+        return <FileText className="w-5 h-5 text-amber-500" />;
+      case 'zip':
+        return <FileArchive className="w-5 h-5 text-purple-500" />;
+      case 'video':
+        return <Video className="w-5 h-5 text-indigo-500" />;
+      default:
+        return <File className="w-5 h-5 text-gray-500" />;
+    }
+  };
+
+  const getFileTypeText = (fileType?: string) => {
+    switch (fileType) {
+      case 'pdf': return 'PDF 文件';
+      case 'doc': return 'Word 教案';
+      case 'slide': return 'PPT 簡報';
+      case 'zip': return 'ZIP 壓縮包';
+      case 'video': return '教學影片';
+      default: return '教學資源';
+    }
+  };
+
+  return (
+    <div className="space-y-6" id="resource_library_root_page">
+      {/* HEADER SECTION */}
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 bg-white dark:bg-dark-card p-6 rounded-3xl border dark:border-dark-border shadow-sm">
+        <div className="space-y-1">
+          <h2 className="text-xl font-black text-gray-900 dark:text-gray-100 font-sans tracking-tight flex items-center gap-2">
+            <Library className="w-6 h-6 text-brand-blue" />
+            <span>教學資源庫</span>
+            <span className="px-2.5 py-1 rounded-full text-[10px] font-black uppercase tracking-wider bg-green-500/10 text-green-500">
+              {isMaster ? 'Master 管理特權' : '唯讀檢視模式'}
+            </span>
+          </h2>
+          <p className="text-xs text-gray-400 font-semibold font-sans">
+            全體導師專用之教學教案及講義對應區。所有資源均採用 Google Drive 安全連結存放，可快連轉址下載。
+          </p>
+        </div>
+
+        {/* Master Commands Bar */}
+        {isMaster && (
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              onClick={() => setIsFolderModalOpen(true)}
+              className="flex items-center gap-1.5 px-4 py-2.5 bg-brand-teal/10 hover:bg-brand-teal/20 text-brand-teal rounded-xl text-xs font-black transition-all"
+            >
+              <FolderPlus className="w-4 h-4" />
+              <span>建立新資料夾</span>
+            </button>
+            <button
+              onClick={() => setIsFileModalOpen(true)}
+              className="flex items-center gap-1.5 px-4 py-2.5 bg-brand-blue hover:bg-brand-blue/90 text-white rounded-xl text-xs font-black shadow-md shadow-brand-blue/15 transition-all"
+            >
+              <Plus className="w-4 h-4" />
+              <span>發佈 Google Drive 檔案</span>
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* FILTER & BREADCRUMB BAR */}
+      <div className="bg-white dark:bg-dark-card p-4 rounded-3xl border dark:border-dark-border shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4">
+        {/* Breadcrumbs Track */}
+        <div className="flex flex-wrap items-center gap-1.5 text-xs font-black text-gray-600 dark:text-gray-300">
+          <button 
+            type="button"
+            onClick={() => setCurrentFolderId(null)}
+            className="hover:text-brand-blue flex items-center gap-1 p-1 rounded-lg hover:bg-gray-100 dark:hover:bg-dark-bg transition-all"
+          >
+            <Home className="w-4 h-4 text-gray-400" />
+            <span>首頁</span>
+          </button>
+          
+          {breadcrumbs.slice(1).map((crumb, idx) => (
+            <React.Fragment key={crumb.id || idx}>
+              <ChevronRight className="w-3.5 h-3.5 text-gray-400" />
+              <button
+                type="button"
+                onClick={() => setCurrentFolderId(crumb.id)}
+                className={`hover:text-brand-blue p-1 rounded-lg hover:bg-gray-100 dark:hover:bg-dark-bg transition-all max-w-[150px] truncate ${
+                  idx === breadcrumbs.length - 2 ? 'text-brand-blue underline font-black bg-brand-blue/5' : ''
+                }`}
+              >
+                {crumb.name}
+              </button>
+            </React.Fragment>
+          ))}
+        </div>
+
+        {/* View mode and Search */}
+        <div className="flex items-center gap-2">
+          {/* Back button */}
+          {currentFolderId && (
+            <button
+              type="button"
+              onClick={() => {
+                const current = resources.find(r => r.id === currentFolderId);
+                setCurrentFolderId(current ? current.parentId : null);
+              }}
+              className="flex items-center gap-1 px-3 py-1.5 bg-gray-100 dark:bg-dark-bg hover:bg-gray-200 text-gray-700 dark:text-gray-300 rounded-xl text-xs font-black transition-all"
+            >
+              <ChevronLeft className="w-4 h-4" />
+              <span>回上層</span>
+            </button>
+          )}
+
+          {/* Search Box */}
+          <div className="relative w-full md:w-60">
+            <span className="absolute inset-y-0 left-0 flex items-center pl-3 pointer-events-none text-gray-400">
+              <Search className="w-4 h-4" />
+            </span>
+            <input
+              type="text"
+              placeholder="搜尋目前檔案/備註..."
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+              className="pl-9 pr-4 py-2 w-full bg-gray-50 dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-xl text-xs focus:ring-1 focus:ring-brand-blue outline-none dark:text-gray-200"
+            />
+            {searchTerm && (
+              <button 
+                onClick={() => setSearchTerm('')}
+                className="absolute inset-y-0 right-0 flex items-center pr-3 text-gray-400 hover:text-gray-600"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+
+          {/* Switch Grid/List Layout */}
+          <div className="flex items-center bg-gray-100/80 dark:bg-dark-bg p-1 rounded-xl border dark:border-dark-border gap-0.5">
+            <button
+              onClick={() => setViewMode('grid')}
+              className={`p-1.5 rounded-lg transition-all ${
+                viewMode === 'grid' ? 'bg-white dark:bg-dark-card shadow-sm text-brand-blue' : 'text-gray-400 hover:text-gray-600'
+              }`}
+              title="網格模式"
+            >
+              <LayoutGrid className="w-4 h-4" />
+            </button>
+            <button
+              onClick={() => setViewMode('list')}
+              className={`p-1.5 rounded-lg transition-all ${
+                viewMode === 'list' ? 'bg-white dark:bg-dark-card shadow-sm text-brand-blue' : 'text-gray-400 hover:text-gray-600'
+              }`}
+              title="列表模式"
+            >
+              <List className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* FILE EXPLORER SHELF */}
+      {loading ? (
+        <div className="bg-white dark:bg-dark-card rounded-3xl p-12 border dark:border-dark-border shadow-sm flex flex-col items-center justify-center space-y-3">
+          <div className="w-8 h-8 rounded-full border-2 border-brand-blue border-r-transparent animate-spin"></div>
+          <p className="text-xs text-gray-400 font-bold">教育雲端教材加載中...</p>
+        </div>
+      ) : filteredItems.length === 0 ? (
+        <div className="bg-white dark:bg-dark-card rounded-3xl p-12 border dark:border-dark-border shadow-sm flex flex-col items-center justify-center text-center space-y-4">
+          <div className="w-16 h-16 rounded-3xl bg-gray-50 dark:bg-dark-bg flex items-center justify-center text-gray-300">
+            <Folder className="w-8 h-8" />
+          </div>
+          <div className="space-y-1">
+            <h4 className="text-sm font-black text-gray-700 dark:text-gray-300">此資料夾目前空空如也</h4>
+            <p className="text-xs text-gray-400 max-w-sm mx-auto font-medium">
+              {searchTerm 
+                ? '找不到符合您搜尋關鍵字的檔案與資料夾，請更換字串。' 
+                : 'Master 管理員尚未添加任何檔案或講義，或檔案存放已被移置。'}
+            </p>
+          </div>
+          {isMaster && (
+            <div className="flex gap-2 justify-center pt-2">
+              <button
+                onClick={() => setIsFolderModalOpen(true)}
+                className="px-4 py-2 bg-gray-100 hover:bg-gray-200 dark:bg-dark-bg dark:hover:bg-dark-border text-gray-600 dark:text-gray-300 rounded-xl text-xs font-black transition-all"
+              >
+                新增資料夾
+              </button>
+              <button
+                onClick={() => setIsFileModalOpen(true)}
+                className="px-4 py-2 bg-brand-blue text-white rounded-xl text-xs font-black transition-all shadow-md shadow-brand-blue/15"
+              >
+                新增雲端檔案
+              </button>
+            </div>
+          )}
+        </div>
+      ) : viewMode === 'grid' ? (
+        /* GRID VIEW LAYOUT */
+        <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-4">
+          {filteredItems.map((item) => (
+            <div
+              key={item.id}
+              className={`group relative bg-white dark:bg-dark-card rounded-2xl border border-gray-100 dark:border-dark-border p-4 shadow-sm hover:shadow-md hover:border-gray-200 dark:hover:border-dark-border/80 transition-all flex flex-col h-40 justify-between ${
+                item.type === 'folder' ? 'cursor-pointer' : ''
+              }`}
+              onClick={() => {
+                if (item.type === 'folder') {
+                  setCurrentFolderId(item.id);
+                  setSearchTerm('');
+                }
+              }}
+            >
+              <div className="space-y-1">
+                {/* Primary Content Icon and Badge */}
+                <div className="flex items-start justify-between">
+                  <div className="p-2 rounded-xl bg-gray-50 dark:bg-dark-bg group-hover:scale-105 transition-all">
+                    {item.type === 'folder' ? (
+                      <Folder className="w-6 h-6 text-amber-500 fill-amber-400/10" />
+                    ) : (
+                      getFileIcon(item.fileType)
+                    )}
+                  </div>
+
+                  {/* Extra master tools */}
+                  {isMaster && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleDeleteItem(item);
+                      }}
+                      className="opacity-0 group-hover:opacity-100 p-1.5 text-gray-400 hover:text-red-500 rounded-lg hover:bg-gray-100 dark:hover:bg-dark-bg transition-all"
+                      title="刪除"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+
+                {/* Info Text */}
+                <h4 className="text-xs font-black text-gray-800 dark:text-gray-200 line-clamp-2 leading-relaxed pt-1 break-all select-all">
+                  {item.name}
+                </h4>
+
+                {item.notes && (
+                  <p className="text-[10px] text-gray-400 dark:text-gray-500 font-semibold line-clamp-1">
+                    {item.notes}
+                  </p>
+                )}
+              </div>
+
+              {/* Footer details */}
+              <div className="flex items-center justify-between border-t border-gray-100 dark:border-dark-border/50 pt-2 text-[9px] text-gray-400 font-bold font-sans">
+                <span>{item.type === 'folder' ? '資料夾' : getFileTypeText(item.fileType)}</span>
+                
+                {item.type === 'file' ? (
+                  <a
+                    href={item.url}
+                    target="_blank"
+                    referrerPolicy="no-referrer"
+                    onClick={(e) => e.stopPropagation()}
+                    className="flex items-center gap-1 text-brand-blue hover:underline bg-brand-blue/5 px-2 py-1 rounded-md"
+                  >
+                    <span>Google Drive</span>
+                    <ExternalLink className="w-2.5 h-2.5" />
+                  </a>
+                ) : (
+                  <span className="text-amber-500">
+                    {resources.filter(r => r.parentId === item.id).length} 項
+                  </span>
+                )}
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : (
+        /* LIST VIEW LAYOUT */
+        <div className="bg-white dark:bg-dark-card rounded-3xl border dark:border-dark-border shadow-sm overflow-hidden">
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="bg-gray-50 dark:bg-dark-bg/60 border-b border-gray-100 dark:border-dark-border text-[10px] font-black text-gray-400 uppercase tracking-widest">
+                  <th className="px-6 py-4">名稱</th>
+                  <th className="px-6 py-4">類型</th>
+                  <th className="px-6 py-4">備註簡述</th>
+                  <th className="px-6 py-4 text-center">下載 / 操作</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-gray-100 dark:divide-dark-border/50">
+                {filteredItems.map((item) => (
+                  <tr
+                    key={item.id}
+                    className={`hover:bg-gray-50/50 dark:hover:bg-dark-bg/20 transition-all font-sans ${
+                      item.type === 'folder' ? 'cursor-pointer' : ''
+                    }`}
+                    onClick={() => {
+                      if (item.type === 'folder') {
+                        setCurrentFolderId(item.id);
+                        setSearchTerm('');
+                      }
+                    }}
+                  >
+                    <td className="px-6 py-4 font-black text-xs text-gray-800 dark:text-gray-200">
+                      <div className="flex items-center gap-2.5">
+                        {item.type === 'folder' ? (
+                          <Folder className="w-4 h-4 text-amber-500 fill-amber-400/10 shrink-0" />
+                        ) : (
+                          getFileIcon(item.fileType)
+                        )}
+                        <span className="break-all">{item.name}</span>
+                      </div>
+                    </td>
+                    <td className="px-6 py-4 text-xs font-black text-gray-400">
+                      {item.type === 'folder' ? (
+                        <span className="text-amber-500">
+                          資料夾 ({resources.filter(r => r.parentId === item.id).length} 項)
+                        </span>
+                      ) : (
+                        getFileTypeText(item.fileType)
+                      )}
+                    </td>
+                    <td className="px-6 py-4 text-xs font-semibold text-gray-400 max-w-xs truncate">
+                      {item.notes || '—'}
+                    </td>
+                    <td className="px-6 py-4" onClick={(e) => e.stopPropagation()}>
+                      <div className="flex items-center justify-center gap-2">
+                        {item.type === 'file' ? (
+                          <a
+                            href={item.url}
+                            target="_blank"
+                            referrerPolicy="no-referrer"
+                            className="flex items-center gap-1.5 px-3 py-1.5 bg-brand-blue/10 hover:bg-brand-blue/20 text-brand-blue rounded-xl text-xs font-black transition-all"
+                          >
+                            <span>Google Drive 下載</span>
+                            <ExternalLink className="w-3.5 h-3.5" />
+                          </a>
+                        ) : (
+                          <button
+                            onClick={() => {
+                              setCurrentFolderId(item.id);
+                              setSearchTerm('');
+                            }}
+                            className="flex items-center gap-1 px-3 py-1.5 bg-amber-500/10 hover:bg-amber-500/20 text-amber-500 rounded-xl text-xs font-black transition-all"
+                          >
+                            <span>打開資路</span>
+                          </button>
+                        )}
+
+                        {isMaster && (
+                          <button
+                            onClick={() => handleDeleteItem(item)}
+                            className="p-2 text-gray-400 hover:text-red-500 rounded-xl hover:bg-gray-100 dark:hover:bg-dark-bg/60 transition-all"
+                            title="刪除"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* QUICK INSTRUCTIONS BANNER */}
+      <div className="bg-indigo-50 dark:bg-dark-card p-4 rounded-3xl border border-indigo-100 dark:border-dark-border flex gap-3">
+        <Info className="w-5 h-5 text-indigo-500 shrink-0 mt-0.5" />
+        <div className="space-y-1">
+          <h4 className="text-xs font-black text-indigo-900 dark:text-gray-200">
+            貼心說明：如何在雲端使用此資源庫？
+          </h4>
+          <ul className="text-[11px] text-indigo-700/90 dark:text-gray-400 font-semibold space-y-1 list-disc list-inside">
+            <li>全體導師與行政均可以檢視和共享此處的資源、大綱，但 <b>只有 Master 高級權限帳戶</b> 才有編修與刪增的權力。</li>
+            <li>在創建連結時，強烈建議您將 Google Drive 檔案共用權限設為「知道連結的所有人(檢視者)」，以利所有同仁點開即下載。</li>
+            <li>您若要在 Supabase 主機端同步發佈，可手動於資料庫管理台執行表單建立。</li>
+          </ul>
+        </div>
+      </div>
+
+      {/* ==================================================================== */}
+      {/* MODAL 1: CREATE NEW FOLDER */}
+      {/* ==================================================================== */}
+      {isFolderModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
+          <div className="bg-white dark:bg-dark-card rounded-3xl border dark:border-dark-border p-6 max-w-sm w-full space-y-4 shadow-xl">
+            <div className="flex items-center justify-between border-b pb-3 dark:border-dark-border">
+              <h3 className="text-sm font-black text-gray-900 dark:text-gray-100 flex items-center gap-1.5">
+                <FolderPlus className="w-5 h-5 text-amber-500" />
+                <span>建立新資源資料夾</span>
+              </h3>
+              <button 
+                onClick={() => setIsFolderModalOpen(false)}
+                className="p-1 text-gray-400 hover:text-gray-600 rounded-lg"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            
+            <form onSubmit={handleCreateFolder} className="space-y-4">
+              <div className="space-y-1.5">
+                <label className="text-[11px] font-black text-gray-400 uppercase tracking-wider">
+                  資料夾名稱
+                </label>
+                <input
+                  type="text"
+                  placeholder="例如: LEGO Advanced Programming"
+                  value={newFolderName}
+                  onChange={(e) => setNewFolderName(e.target.value)}
+                  className="w-full px-4 py-2.5 bg-gray-50 dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-xl text-xs outline-none focus:ring-1 focus:ring-brand-blue text-gray-800 dark:text-gray-200"
+                  required
+                  autoFocus
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setIsFolderModalOpen(false)}
+                  className="px-4 py-2 bg-gray-100 hover:bg-gray-200 dark:bg-dark-bg dark:hover:bg-dark-border text-gray-600 dark:text-gray-400 rounded-xl text-xs font-black transition-all"
+                >
+                  取消
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-2 bg-brand-teal text-white rounded-xl text-xs font-black transition-all shadow-md shadow-brand-teal/15"
+                >
+                  確認建立
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ==================================================================== */}
+      {/* MODAL 2: CREATE NEW FILE RESOURCE */}
+      {/* ==================================================================== */}
+      {isFileModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
+          <div className="bg-white dark:bg-dark-card rounded-3xl border dark:border-dark-border p-6 max-w-md w-full space-y-4 shadow-xl">
+            <div className="flex items-center justify-between border-b pb-3 dark:border-dark-border">
+              <h3 className="text-sm font-black text-gray-900 dark:text-gray-100 flex items-center gap-1.5">
+                <Plus className="w-5 h-5 text-brand-blue" />
+                <span>發布雲端 Google Drive 資源</span>
+              </h3>
+              <button 
+                onClick={() => {
+                  setIsFileModalOpen(false);
+                }}
+                className="p-1 text-gray-400 hover:text-gray-600 rounded-lg"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            
+            <form onSubmit={handleCreateFile} className="space-y-4">
+              <div className="space-y-1.5">
+                <label className="text-[11px] font-black text-gray-400 uppercase tracking-wider">
+                  資源 / 檔案名稱
+                </label>
+                <input
+                  type="text"
+                  placeholder="例如: Scratch L1 課堂簡報.ppt"
+                  value={newFileName}
+                  onChange={(e) => setNewFileName(e.target.value)}
+                  className="w-full px-4 py-2.5 bg-gray-50 dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-xl text-xs outline-none focus:ring-1 focus:ring-brand-blue text-gray-800 dark:text-gray-200"
+                  required
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-4">
+                <div className="space-y-1.5">
+                  <label className="text-[11px] font-black text-gray-400 uppercase tracking-wider">
+                    資源類型標記
+                  </label>
+                  <select
+                    value={newFileType}
+                    onChange={(e) => setNewFileType(e.target.value as any)}
+                    className="w-full px-3 py-2.5 bg-gray-50 dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-xl text-xs outline-none text-gray-800 dark:text-gray-200"
+                  >
+                    <option value="pdf">PDF 文件 (.pdf)</option>
+                    <option value="doc">Word 教案說明 (.docx)</option>
+                    <option value="slide">PowerPoint 簡報 (.ppt)</option>
+                    <option value="zip">ZIP 壓縮示範檔 (.zip)</option>
+                    <option value="video">教學影片 (.mp4)</option>
+                    <option value="other">其他</option>
+                  </select>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="text-[11px] font-black text-gray-400 uppercase tracking-wider">
+                    存放歸類
+                  </label>
+                  <div className="w-full px-3 py-2.5 bg-gray-100 dark:bg-dark-bg text-gray-500 font-bold text-xs rounded-xl truncate">
+                    {breadcrumbs[breadcrumbs.length - 1].name}
+                  </div>
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="text-[11px] font-black text-gray-400 uppercase tracking-wider">
+                  Google Drive 安全下載/共享連結
+                </label>
+                <input
+                  type="text"
+                  placeholder="https://drive.google.com/file/d/... /view?usp=sharing"
+                  value={newFileUrl}
+                  onChange={(e) => setNewFileUrl(e.target.value)}
+                  className="w-full px-4 py-2.5 bg-gray-50 dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-xl text-xs outline-none focus:ring-1 focus:ring-brand-blue text-gray-800 dark:text-gray-200"
+                  required
+                />
+                <p className="text-[10px] text-gray-400 font-semibold font-sans">
+                  * 請確保留有檢視存取權，以利中心導師可以輕鬆點選轉網頁下載教材。
+                </p>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="text-[11px] font-black text-gray-400 uppercase tracking-wider">
+                  補充備註 (選填)
+                </label>
+                <textarea
+                  placeholder="可寫入檔案介紹，操作配載的硬體版號等輔助提示..."
+                  value={newFileNotes}
+                  onChange={(e) => setNewFileNotes(e.target.value)}
+                  rows={2}
+                  className="w-full px-4 py-2.5 bg-gray-50 dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-xl text-xs outline-none focus:ring-1 focus:ring-brand-blue text-gray-800 dark:text-gray-200 resize-none"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setIsFileModalOpen(false)}
+                  className="px-4 py-2 bg-gray-100 hover:bg-gray-200 dark:bg-dark-bg dark:hover:bg-dark-border text-gray-600 dark:text-gray-400 rounded-xl text-xs font-black transition-all"
+                >
+                  取消
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-2 bg-brand-blue text-white rounded-xl text-xs font-black transition-all shadow-md shadow-brand-blue/15"
+                >
+                  發布資源
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

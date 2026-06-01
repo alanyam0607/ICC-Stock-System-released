@@ -168,3 +168,17 @@ export interface CompetitionRegistration {
   competitionNumber?: string;
   createdAt: string;
 }
+
+// --- 教學資源庫資料結構 ---
+export interface TeachingResource {
+  id: string;
+  name: string;
+  type: 'folder' | 'file';
+  parentId: string | null; // null for root library
+  url?: string;            // Google Drive Link (for files only)
+  fileType?: 'pdf' | 'doc' | 'zip' | 'video' | 'slide' | 'other'; // file type hint
+  notes?: string;          // optional description/notes
+  createdAt: string;
+  createdBy: string;
+}
+

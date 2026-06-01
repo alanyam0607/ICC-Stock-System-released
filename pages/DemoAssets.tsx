@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useMemo } from 'react';
+import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import * as XLSX from 'xlsx';
 import { Html5Qrcode, Html5QrcodeSupportedFormats } from 'html5-qrcode';
 import { 
@@ -198,6 +198,43 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
   const [formSerialNumber, setFormSerialNumber] = useState('');
   const [formStatus, setFormStatus] = useState<'available' | 'unavailable' | 'unknown'>('available');
   const [formNotes, setFormNotes] = useState('');
+  
+  // Core selected view branch state for "中心教具與電腦管理"
+  const ASSETS_BRANCHES = useMemo(() => [
+    { id: 'fortress-hill', name: '炮台山分校（FORTRESS-HILL）', shortName: '炮台山分校' },
+    { id: 'main', name: '總校（MAIN）', shortName: '總校/總部' },
+    { id: 'kwai-chung', name: '葵涌中央倉庫（KWAI-CHUNG-WH WAREHOUSE）', shortName: '葵涌中央倉庫' }
+  ], []);
+
+  const [selectedViewBranchId, setSelectedViewBranchId] = useState<string>(() => {
+    const currentNorm = (branch.id || '').toLowerCase();
+    if (['fortress-hill', 'fortress_hill'].includes(currentNorm)) return 'fortress-hill';
+    if (['main'].includes(currentNorm)) return 'main';
+    if (['kwai-chung', 'kwai_chung', 'kwai-chung-wh', 'kwai-chung-wh-warehouse'].includes(currentNorm)) return 'kwai-chung';
+    return 'fortress-hill'; // Default to fortress-hill
+  });
+
+  const currentBranchName = useMemo(() => {
+    const selectedBranch = ASSETS_BRANCHES.find(b => b.id === selectedViewBranchId);
+    return selectedBranch ? selectedBranch.shortName : branch.name;
+  }, [selectedViewBranchId, ASSETS_BRANCHES, branch.name]);
+
+  const isAssetForSelectedBranch = useCallback((assetBranchId: string) => {
+    const a = (assetBranchId || '').toLowerCase();
+    const v = selectedViewBranchId.toLowerCase();
+    
+    if (v === 'fortress-hill') {
+      return a === 'fortress-hill' || a === 'fortress_hill';
+    }
+    if (v === 'main') {
+      return a === 'main';
+    }
+    if (v === 'kwai-chung') {
+      return a === 'kwai-chung' || a === 'kwai_chung' || a === 'kwai-chung-wh' || a === 'kwai-chung-wh-warehouse';
+    }
+    return a === v;
+  }, [selectedViewBranchId]);
+
   const [formLocationSelect, setFormLocationSelect] = useState(branch.name);
   const [formLocationCustom, setFormLocationCustom] = useState('');
   const [isAdding, setIsAdding] = useState(false);
@@ -255,15 +292,16 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
     }
   }, [editingAsset, branches]);
 
-  // Sync creation form location select with active branch
+  // Sync creation form location select with selected view branch
   useEffect(() => {
-    setFormLocationSelect(branch.name);
+    setFormLocationSelect(currentBranchName);
     setFormLocationCustom('');
-  }, [branch.id, branches]);
+    setBatchNewLocation(currentBranchName);
+  }, [selectedViewBranchId, currentBranchName]);
 
   // Batch loc update states
   const [batchCodesInput, setBatchCodesInput] = useState('');
-  const [batchNewLocation, setBatchNewLocation] = useState(branch.name);
+  const [batchNewLocation, setBatchNewLocation] = useState(currentBranchName);
   const [batchLocationPreset, setBatchLocationPreset] = useState('');
   const [batchStatusUpdate, setBatchStatusUpdate] = useState<'none' | 'available' | 'unavailable' | 'unknown'>('none');
   const [batchNotesUpdate, setBatchNotesUpdate] = useState('');
@@ -416,6 +454,48 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
     loadAssets(true);
     loadLogs();
     setSelectedReturnIds([]);
+
+    // 建立 Supabase 實時訂閱更新 (Realtime Subscription)
+    // 訂閱資產表 (demo_assets) 的所有變更，當有資料新增/修改/刪除時，自動重載
+    const assetsChannel = supabase
+      .channel('schema-db-changes-demo-assets')
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'demo_assets'
+        },
+        (payload) => {
+          console.log('Realtime update detected for demo_assets:', payload);
+          loadAssets(false);
+          // 觸發自定義事件通知外層即時重算逾期紅色氣泡計數
+          window.dispatchEvent(new CustomEvent('demo-assets-updated'));
+        }
+      )
+      .subscribe();
+
+    // 訂閱日誌表 (demo_asset_logs) 的所有變更，有變更時自動載入日誌
+    const logsChannel = supabase
+      .channel('schema-db-changes-demo-asset-logs')
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'demo_asset_logs'
+        },
+        (payload) => {
+          console.log('Realtime update detected for demo_asset_logs:', payload);
+          loadLogs();
+        }
+      )
+      .subscribe();
+
+    return () => {
+      supabase.removeChannel(assetsChannel);
+      supabase.removeChannel(logsChannel);
+    };
   }, [branch.id]);
 
   useEffect(() => {
@@ -465,7 +545,7 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
     const cleanCode = formCode.trim().toUpperCase();
     
     // 檢查是否有重覆編號
-    const isDuplicate = assets.some(a => a.code.toUpperCase() === cleanCode && a.branchId === branch.id);
+    const isDuplicate = assets.some(a => a.code.toUpperCase() === cleanCode && isAssetForSelectedBranch(a.branchId));
     if (isDuplicate) {
       notify(`資產編號 ${cleanCode} 在此校已存在，請使用不同編號`, 'error');
       return;
@@ -485,7 +565,7 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
 
     // 處理庫存轉 Demo 扣減庫存
     if (formType === 'kit' && formConvertFromStock) {
-      const currentStock = stocks?.find(s => s.branchId === branch.id && s.itemId === formKitItemId);
+      const currentStock = stocks?.find(s => s.branchId === selectedViewBranchId && s.itemId === formKitItemId);
       const currentQty = currentStock ? currentStock.quantity : 0;
       if (currentQty < 1) {
         notify(`該教材在此校量不足 (目前存量: ${currentQty})，無法完成庫存轉 Demo 扣減`, 'error');
@@ -498,20 +578,20 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
       const { error: stockError } = await supabase
         .from('stocks')
         .upsert({ 
-          branch_id: branch.id, 
+          branch_id: selectedViewBranchId, 
           item_id: formKitItemId, 
           quantity: finalQty 
         }, { onConflict: 'branch_id,item_id' });
 
       if (stockError) {
         handleSupabaseError(stockError, notify);
-        return;
+         return;
       }
 
       // 2. 記錄進出庫明細 (Stock Movement)
       if (recordMovement) {
         await recordMovement({
-          branchId: branch.id,
+          branchId: selectedViewBranchId,
           itemId: formKitItemId,
           type: 'Distribution',
           change: -1,
@@ -523,14 +603,14 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
       // 3. 同步記憶體內的 stocks 狀態
       if (setStocks && stocks) {
         const nextStocks = stocks.map(s => {
-          if (s.branchId === branch.id && s.itemId === formKitItemId) {
+          if (s.branchId === selectedViewBranchId && s.itemId === formKitItemId) {
             return { ...s, quantity: finalQty };
           }
           return s;
         });
-        const exists = stocks.some(s => s.branchId === branch.id && s.itemId === formKitItemId);
+        const exists = stocks.some(s => s.branchId === selectedViewBranchId && s.itemId === formKitItemId);
         if (!exists) {
-          nextStocks.push({ branchId: branch.id, itemId: formKitItemId, quantity: finalQty });
+          nextStocks.push({ branchId: selectedViewBranchId, itemId: formKitItemId, quantity: finalQty });
         }
         setStocks(nextStocks);
       }
@@ -552,7 +632,7 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
       serialNumber: formType === 'laptop' ? formSerialNumber.trim() : undefined,
       status: (finalLocation === '未知' || finalLocation === 'unknown') ? 'unknown' : formStatus,
       notes: formNotes.trim(),
-      branchId: branch.id,
+      branchId: selectedViewBranchId,
       currentLocation: finalLocation,
       updatedAt: getNowTimestamp(),
       updatedBy: user.fullName || user.username,
@@ -872,16 +952,16 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
       return;
     }
 
-    // 只更新屬於當前分校的資產
+    // 只更新屬於當前切換校區的資產
     const targetAssets = assets.filter(a => 
-      a.branchId === branch.id && 
+      isAssetForSelectedBranch(a.branchId) && 
       (mergedCodes.includes(a.code.toUpperCase()) || 
        (a.serialNumber && mergedCodes.includes(a.serialNumber.toUpperCase())) ||
        (a.qrCode && mergedCodes.includes(a.qrCode.toUpperCase())))
     );
 
     if (targetAssets.length === 0) {
-      notify('在此校庫存中找不到相符合的資產編號或 Serial Number', 'error');
+      notify('在此校區資料庫中找不到相符合的資產編號或 Serial Number', 'error');
       return;
     }
 
@@ -997,7 +1077,7 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
       '備註'
     ];
     const sampleRows = [
-      ['kit', 'DM-001', 'Scratch編程感應教具盒', '', '', '可用', branch.name, '教具零件完整'],
+      ['kit', 'DM-001', 'Scratch編程感應教具盒', '', '', '可用', currentBranchName, '教具零件完整'],
       ['laptop', 'NB-001', 'ASUS', 'VivoBook Pro 15', 'KLA89201L00B', '不可用', '維修中心', '主機螢幕破裂']
     ];
     const templateWS = XLSX.utils.aoa_to_sheet([templateHeaders, ...sampleRows]);
@@ -1005,7 +1085,7 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
     XLSX.utils.book_append_sheet(wb, instructionsWS, '填寫說明');
     XLSX.utils.book_append_sheet(wb, templateWS, '批次導入範本表');
     
-    XLSX.writeFile(wb, `Center_Demo_Assets_Template_${branch.id}.xlsx`);
+    XLSX.writeFile(wb, `Center_Demo_Assets_Template_${selectedViewBranchId}.xlsx`);
     notify('導入範本下載成功', 'success');
   };
 
@@ -1058,7 +1138,7 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
         let duplicateCount = 0;
         
         const newAssetsToPersist: DemoAsset[] = [];
-        const currentBranchCodeSet = new Set(assets.filter(a => a.branchId === branch.id).map(a => a.code.toUpperCase()));
+        const currentBranchCodeSet = new Set(assets.filter(a => isAssetForSelectedBranch(a.branchId)).map(a => a.code.toUpperCase()));
 
         for (const row of rows) {
           if (!row || row.length === 0 || !row[0]) continue; // 略過空白列
@@ -1069,7 +1149,7 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
           const nameOrBrand = String(row[2] || '').trim();
           const model = row[3] ? String(row[3]).trim() : '';
           const sn = row[4] ? String(row[4]).trim() : '';
-          const loc = row[6] ? String(row[6]).trim() : branch.name;
+          const loc = row[6] ? String(row[6]).trim() : currentBranchName;
           const statusRaw = String(row[5] || '可用').trim();
           const status: 'available' | 'unavailable' | 'unknown' = (loc === '未知' || loc === 'unknown') ? 'unknown' : (statusRaw === '不可用' || statusRaw === 'unavailable' || statusRaw === '損壞') ? 'unavailable' : (statusRaw === '未知' || statusRaw === 'unknown') ? 'unknown' : 'available';
           const notes = row[7] ? String(row[7]).trim() : '';
@@ -1093,8 +1173,8 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
             serialNumber: type === 'laptop' ? sn : undefined,
             status,
             notes,
-            branchId: branch.id,
-            currentLocation: loc || branch.name,
+            branchId: selectedViewBranchId,
+            currentLocation: loc || currentBranchName,
             updatedAt: getNowTimestamp(),
             updatedBy: user.fullName || user.username
           };
@@ -1200,7 +1280,7 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
   };
 
   const exportCurrentAssetsToExcel = () => {
-    const branchAssets = assets.filter(a => a.branchId === branch.id);
+    const branchAssets = assets.filter(a => isAssetForSelectedBranch(a.branchId));
     if (branchAssets.length === 0) {
       notify('目前沒有資產紀錄可供導出', 'warning');
       return;
@@ -1224,7 +1304,7 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
     const wb = XLSX.utils.book_new();
     const ws = XLSX.utils.aoa_to_sheet([headers, ...rows]);
     XLSX.utils.book_append_sheet(wb, ws, '分校教具與電腦目錄');
-    XLSX.writeFile(wb, `Demo_Assets_Report_${branch.id}_${new Date().toISOString().split('T')[0]}.xlsx`);
+    XLSX.writeFile(wb, `Demo_Assets_Report_${selectedViewBranchId}_${new Date().toISOString().split('T')[0]}.xlsx`);
     notify('報告導出成功 (Excel)', 'success');
   };
 
@@ -1232,7 +1312,7 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
   // Filter & Search computation
   // ----------------------------------------------------------------------
   const filteredAssets = useMemo(() => {
-    let result = assets.filter(a => a.branchId === branch.id);
+    let result = assets.filter(a => isAssetForSelectedBranch(a.branchId));
 
     // Type filter
     if (typeFilter !== 'all') {
@@ -1287,7 +1367,7 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
     });
 
     return result;
-  }, [assets, search, typeFilter, statusFilter, sortBy, branch.id]);
+  }, [assets, search, typeFilter, statusFilter, sortBy, selectedViewBranchId, isAssetForSelectedBranch]);
 
   const filteredKits = useMemo(() => {
     return filteredAssets.filter(a => a.type === 'kit');
@@ -1299,7 +1379,7 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
 
   // Aggregate stats
   const stats = useMemo(() => {
-    const list = assets.filter(a => a.branchId === branch.id);
+    const list = assets.filter(a => isAssetForSelectedBranch(a.branchId));
     return {
       kits: list.filter(a => a.type === 'kit').length,
       laptops: list.filter(a => a.type === 'laptop').length,
@@ -1307,14 +1387,14 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
       available: list.filter(a => a.status === 'available').length,
       unknown: list.filter(a => a.status === 'unknown').length
     };
-  }, [assets, branch.id]);
+  }, [assets, selectedViewBranchId, isAssetForSelectedBranch]);
 
   const overdueCount = useMemo(() => {
     return assets.filter(a => {
-      if (a.branchId !== branch.id) return false;
+      if (!isAssetForSelectedBranch(a.branchId)) return false;
       return a.expectedReturnDate ? isAssetOverdue(a.expectedReturnDate) : false;
     }).length;
-  }, [assets, branch.id]);
+  }, [assets, selectedViewBranchId, isAssetForSelectedBranch]);
 
   const handlePrintQr = () => {
     const printContent = document.getElementById("printable-qr-sticker-area");
@@ -1856,6 +1936,47 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
 
   return (
     <div className="space-y-6" id="demo_assets_root_page">
+      {/* ---------------------------------------------------------------------- */}
+      {/* HEADER SECTION WITH ACTIVE DATABASE SELECTOR */}
+      {/* ---------------------------------------------------------------------- */}
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 bg-white dark:bg-dark-card p-6 rounded-3xl border dark:border-dark-border shadow-sm">
+        <div className="space-y-1">
+          <h2 className="text-xl font-black text-gray-900 dark:text-gray-100 font-sans tracking-tight flex items-center gap-2">
+            <span>中心教具與電腦管理</span>
+            <span className="px-2.5 py-1 rounded-full text-[10px] font-black uppercase tracking-wider bg-brand-blue/10 text-brand-blue animate-pulse">
+              REAL-TIME SYNCED
+            </span>
+          </h2>
+          <p className="text-xs text-gray-400 font-semibold font-sans">
+            集中管理全港中心教材備用 Demo 與手提電腦/平板之最新在庫流向與外借日誌
+          </p>
+        </div>
+
+        {/* Segmented Selector for the requested 3 branches */}
+        <div className="flex flex-col sm:flex-row bg-gray-100/80 dark:bg-dark-bg p-1 rounded-2xl border dark:border-dark-border gap-1 max-w-full">
+          {ASSETS_BRANCHES.map((b) => {
+            const isActive = selectedViewBranchId === b.id;
+            return (
+              <button
+                key={b.id}
+                id={`db_switch_btn_${b.id}`}
+                onClick={() => {
+                  setSelectedViewBranchId(b.id);
+                  notify(`已切換至 ${b.name} 資料庫`, 'success');
+                }}
+                className={`flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl text-xs font-black transition-all whitespace-nowrap ${
+                  isActive
+                    ? 'bg-brand-blue text-white shadow-md shadow-brand-blue/15 scale-102 font-bold'
+                    : 'text-gray-500 hover:text-gray-800 dark:hover:text-gray-300'
+                }`}
+              >
+                <div className={`w-2 h-2 rounded-full ${isActive ? 'bg-white animate-pulse' : 'bg-gray-300 dark:bg-gray-600'}`}></div>
+                <span>{b.name}</span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
       {/* ---------------------------------------------------------------------- */}
       {/* TOP STATS CARDS (Bento Style) */}
       {/* ---------------------------------------------------------------------- */}
@@ -3045,7 +3166,7 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
                 </div>
                 <div className="flex-1 space-y-1">
                   <h4 className="text-xs font-black text-brand-teal">導出當前庫存 Excel 報告</h4>
-                  <p className="text-[11px] text-gray-500 font-medium">一鍵下載當前分校共 {assets.filter(a => a.branchId === branch.id).length} 項資產與電腦的最新狀態、行蹤與備註時間表。</p>
+                  <p className="text-[11px] text-gray-500 font-medium">一鍵下載當前校區共 {assets.filter(a => isAssetForSelectedBranch(a.branchId)).length} 項資產與電腦的最新狀態、行蹤與備註時間表。</p>
                 </div>
               </div>
             </div>
@@ -3264,7 +3385,7 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
               <div>
                 <p className="text-[10px] font-black text-gray-400 uppercase tracking-widest font-sans">待收回總數</p>
                 <h4 className="text-2xl font-black mt-1 text-brand-blue font-mono">
-                  {assets.filter(a => !!a.expectedReturnDate && a.branchId === branch.id).length} 件
+                  {assets.filter(a => !!a.expectedReturnDate && isAssetForSelectedBranch(a.branchId)).length} 件
                 </h4>
               </div>
               <div className="w-10 h-10 rounded-2xl bg-brand-blue/10 flex items-center justify-center text-brand-blue">
@@ -3288,7 +3409,7 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
               <div>
                 <p className="text-[10px] font-black text-gray-400 uppercase tracking-widest font-sans">即將到期 (正常安全)</p>
                 <h4 className="text-2xl font-black mt-1 text-green-500 font-mono">
-                  {assets.filter(a => !!a.expectedReturnDate && a.branchId === branch.id && !isAssetOverdue(a.expectedReturnDate)).length} 件
+                  {assets.filter(a => !!a.expectedReturnDate && isAssetForSelectedBranch(a.branchId) && !isAssetOverdue(a.expectedReturnDate)).length} 件
                 </h4>
               </div>
               <div className="w-10 h-10 rounded-2xl bg-green-500/10 flex items-center justify-center text-green-500">
@@ -3307,7 +3428,7 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
 
             {/* BATCH ACTION CONTROLLER BAR (Conditional on checking elements) */}
             {(() => {
-              const returnList = assets.filter(a => !!a.expectedReturnDate && a.branchId === branch.id);
+              const returnList = assets.filter(a => !!a.expectedReturnDate && isAssetForSelectedBranch(a.branchId));
               const selectedCount = selectedReturnIds.filter(id => returnList.some(item => item.id === id)).length;
               if (selectedCount > 0) {
                 return (
@@ -3348,7 +3469,7 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
                   <tr>
                     <th className="px-6 py-4 text-center w-[60px]" style={{ width: '60px' }}>
                       {(() => {
-                        const returnList = assets.filter(a => !!a.expectedReturnDate && a.branchId === branch.id);
+                        const returnList = assets.filter(a => !!a.expectedReturnDate && isAssetForSelectedBranch(a.branchId));
                         if (returnList.length > 0) {
                           const isAllSelected = returnList.every(a => selectedReturnIds.includes(a.id));
                           return (
@@ -3386,7 +3507,7 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
                 </thead>
                 <tbody className="divide-y divide-gray-100 dark:divide-dark-border">
                   {(() => {
-                    const returnList = assets.filter(a => !!a.expectedReturnDate && a.branchId === branch.id);
+                    const returnList = assets.filter(a => !!a.expectedReturnDate && isAssetForSelectedBranch(a.branchId));
                     if (returnList.length === 0) {
                       return (
                         <tr>
