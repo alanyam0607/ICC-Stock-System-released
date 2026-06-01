@@ -19,7 +19,8 @@ import {
   Library,
   ChevronLeft,
   X,
-  Info
+  Info,
+  Edit2
 } from 'lucide-react';
 import { TeachingResource, User, UserRole } from '../types';
 import { supabase, handleSupabaseError, getNowTimestamp } from '../supabase';
@@ -54,6 +55,14 @@ export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ user, notify, 
   const [newFileUrl, setNewFileUrl] = useState('');
   const [newFileNotes, setNewFileNotes] = useState('');
   const [newFileType, setNewFileType] = useState<'pdf' | 'doc' | 'zip' | 'video' | 'slide' | 'other'>('pdf');
+
+  // Edit fields and state
+  const [isEditModalOpen, setIsEditModalOpen] = useState(false);
+  const [editingResource, setEditingResource] = useState<TeachingResource | null>(null);
+  const [editName, setEditName] = useState('');
+  const [editUrl, setEditUrl] = useState('');
+  const [editNotes, setEditNotes] = useState('');
+  const [editFileType, setEditFileType] = useState<'pdf' | 'doc' | 'zip' | 'video' | 'slide' | 'other'>('pdf');
 
   // Check if current user is Master
   const isMaster = user.role === UserRole.MASTER;
@@ -131,13 +140,14 @@ export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ user, notify, 
 
   // Setup Real-time Changes Channel
   useEffect(() => {
-    if (!dbConnected) return;
-
     console.log('Connecting to realtime change updates for teaching_resources...');
     const channel = supabase.channel('teaching-resources-realtime')
       .on('postgres_changes', { event: '*', schema: 'public', table: 'teaching_resources' }, (payload) => {
-        console.log('Realtime update received in teaching_resources:', payload);
-        // Silently reload the catalog list from the server to stay strictly up-to-date
+        console.log('Realtime postgres update received in teaching_resources:', payload);
+        fetchResources();
+      })
+      .on('broadcast', { event: 'catalog_changed' }, (payload) => {
+        console.log('Realtime broadcast update received:', payload);
         fetchResources();
       })
       .subscribe();
@@ -145,7 +155,21 @@ export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ user, notify, 
     return () => {
       supabase.removeChannel(channel);
     };
-  }, [dbConnected, fetchResources]);
+  }, [fetchResources]);
+
+  // Helper function to broadcast changes instantly to all other sessions/tabs
+  const triggerRealtimeBroadcast = () => {
+    try {
+      const channel = supabase.channel('teaching-resources-realtime');
+      channel.send({
+        type: 'broadcast',
+        event: 'catalog_changed',
+        payload: { sentAt: Date.now() }
+      });
+    } catch (err) {
+      console.warn('Could not broadcast change notification:', err);
+    }
+  };
 
   // Sync back to Supabase AND localStorage helper
   const saveResource = async (newRes: TeachingResource) => {
@@ -179,6 +203,41 @@ export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ user, notify, 
       console.warn('Offline Sync Mode Active');
       setDbConnected(false);
     }
+
+    // Trigger instant reload for other tutors
+    triggerRealtimeBroadcast();
+  };
+
+  // Edit and Update Resource helper
+  const updateResource = async (updatedRes: TeachingResource) => {
+    const nextResources = resources.map(r => r.id === updatedRes.id ? updatedRes : r);
+    setResources(nextResources);
+    localStorage.setItem('icancode_resources_v1', JSON.stringify(nextResources));
+
+    try {
+      const { error } = await supabase
+        .from('teaching_resources')
+        .update({
+          name: updatedRes.name,
+          url: updatedRes.url || null,
+          file_type: updatedRes.fileType || null,
+          notes: updatedRes.notes || null
+        })
+        .eq('id', updatedRes.id);
+
+      if (error) {
+        console.warn('Backend tables are unavailable during update; edited offline instead.');
+        setDbConnected(false);
+      } else {
+        setDbConnected(true);
+      }
+    } catch (err) {
+      console.warn('Offline edit active.');
+      setDbConnected(false);
+    }
+
+    // Trigger instant reload for other tutors
+    triggerRealtimeBroadcast();
   };
 
   const deleteResourceRecursive = async (targetId: string) => {
@@ -206,6 +265,9 @@ export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ user, notify, 
     } catch(err) {
       console.warn('Offline Delete Complete');
     }
+
+    // Trigger instant reload for other tutors
+    triggerRealtimeBroadcast();
   };
 
   // Breadcrumbs Generator
@@ -340,6 +402,59 @@ export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ user, notify, 
         notify(`"${target.name}" 及其內容已完全成功刪除`, 'success');
       }
     });
+  };
+
+  const handleEditClick = (target: TeachingResource) => {
+    if (!isMaster) {
+      notify('只有 Master 權限人才可以編輯資源', 'error');
+      return;
+    }
+    setEditingResource(target);
+    setEditName(target.name);
+    setEditUrl(target.url || '');
+    setEditNotes(target.notes || '');
+    setEditFileType(target.fileType || 'pdf');
+    setIsEditModalOpen(true);
+  };
+
+  const handleUpdateResourceSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isMaster) {
+      notify('只有 Master 權限人才可以編輯資源', 'error');
+      return;
+    }
+    if (!editingResource) return;
+
+    if (!editName.trim()) {
+      notify('請輸入名稱', 'error');
+      return;
+    }
+
+    if (editingResource.type === 'file') {
+      if (!editUrl.trim()) {
+        notify('請提供 Google Drive 資源下載連結', 'error');
+        return;
+      }
+      if (!editUrl.trim().toLowerCase().startsWith('http')) {
+        notify('驅動連結格式有誤，請提供完整的 http:// 或 https:// 網址', 'error');
+        return;
+      }
+    }
+
+    const updated: TeachingResource = {
+      ...editingResource,
+      name: editName.trim(),
+      url: editingResource.type === 'file' ? editUrl.trim() : undefined,
+      fileType: editingResource.type === 'file' ? editFileType : undefined,
+      notes: editNotes.trim() || undefined
+    };
+
+    updateResource(updated);
+    notify(`"${updated.name}" 已成功更新`, 'success');
+    
+    // Reset Edit State
+    setEditingResource(null);
+    setIsEditModalOpen(false);
   };
 
   // Helper icons getter
@@ -604,17 +719,30 @@ export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ user, notify, 
 
                   {/* Extra master tools */}
                   {isMaster && (
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        handleDeleteItem(item);
-                      }}
-                      className="opacity-0 group-hover:opacity-100 p-1.5 text-gray-400 hover:text-red-500 rounded-lg hover:bg-gray-100 dark:hover:bg-dark-bg transition-all"
-                      title="刪除"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
+                    <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-all">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleEditClick(item);
+                        }}
+                        className="p-1.5 text-gray-400 hover:text-brand-blue rounded-lg hover:bg-gray-100 dark:hover:bg-dark-bg transition-all"
+                        title="編輯資訊"
+                      >
+                        <Edit2 className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleDeleteItem(item);
+                        }}
+                        className="p-1.5 text-gray-400 hover:text-red-500 rounded-lg hover:bg-gray-100 dark:hover:bg-dark-bg transition-all"
+                        title="刪除"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                   )}
                 </div>
 
@@ -728,13 +856,22 @@ export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ user, notify, 
                         )}
 
                         {isMaster && (
-                          <button
-                            onClick={() => handleDeleteItem(item)}
-                            className="p-2 text-gray-400 hover:text-red-500 rounded-xl hover:bg-gray-100 dark:hover:bg-dark-bg/60 transition-all"
-                            title="刪除"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
+                          <div className="flex items-center gap-1">
+                            <button
+                              onClick={() => handleEditClick(item)}
+                              className="p-2 text-gray-400 hover:text-brand-blue rounded-xl hover:bg-gray-100 dark:hover:bg-dark-bg/60 transition-all"
+                              title="編輯資訊"
+                            >
+                              <Edit2 className="w-4 h-4" />
+                            </button>
+                            <button
+                              onClick={() => handleDeleteItem(item)}
+                              className="p-2 text-gray-400 hover:text-red-500 rounded-xl hover:bg-gray-100 dark:hover:bg-dark-bg/60 transition-all"
+                              title="刪除"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </div>
                         )}
                       </div>
                     </td>
@@ -1043,6 +1180,128 @@ WITH CHECK (true);`;
                 關閉
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* ==================================================================== */}
+      {/* MODAL 4: EDIT RESOURCE MODAL FOR MASTER */}
+      {/* ==================================================================== */}
+      {isEditModalOpen && editingResource && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-xs">
+          <div className="bg-white dark:bg-dark-card rounded-3xl border dark:border-dark-border p-6 max-w-md w-full space-y-4 shadow-2xl animate-fade-in">
+            <div className="flex items-center justify-between border-b pb-3 dark:border-dark-border">
+              <div className="flex items-center gap-2">
+                <Edit2 className="w-5 h-5 text-brand-blue" />
+                <h3 className="text-sm font-black text-gray-900 dark:text-gray-100 font-sans">
+                  編輯 {editingResource.type === 'folder' ? '資料夾' : '外部資源'} 資訊
+                </h3>
+              </div>
+              <button 
+                onClick={() => {
+                  setIsEditModalOpen(false);
+                  setEditingResource(null);
+                }}
+                className="p-1 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 rounded-lg"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleUpdateResourceSubmit} className="space-y-4">
+              <div className="space-y-1.5">
+                <label className="text-[11px] font-black text-gray-400 uppercase tracking-wider">
+                  {editingResource.type === 'folder' ? '資料夾名稱' : '資源項目名稱'}
+                </label>
+                <input
+                  type="text"
+                  placeholder="請輸入名稱"
+                  value={editName}
+                  onChange={(e) => setEditName(e.target.value)}
+                  className="w-full px-4 py-2.5 bg-gray-50 dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-xl text-xs outline-none focus:ring-1 focus:ring-brand-blue text-gray-800 dark:text-gray-200 font-bold"
+                  required
+                />
+              </div>
+
+              {editingResource.type === 'file' && (
+                <>
+                  <div className="grid grid-cols-2 gap-4">
+                    <div className="space-y-1.5">
+                      <label className="text-[11px] font-black text-gray-400 uppercase tracking-wider">
+                        檔案類型
+                      </label>
+                      <select
+                        value={editFileType}
+                        onChange={(e: any) => setEditFileType(e.target.value)}
+                        className="w-full px-3 py-2.5 bg-gray-50 dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-xl text-xs outline-none text-gray-800 dark:text-gray-200 font-bold"
+                      >
+                        <option value="pdf">PDF 文件 (.pdf)</option>
+                        <option value="doc">Word 教案說明 (.docx)</option>
+                        <option value="slide">PowerPoint 簡報 (.ppt)</option>
+                        <option value="zip">ZIP 壓縮示範檔 (.zip)</option>
+                        <option value="video">教學影片 (.mp4)</option>
+                        <option value="other">其他</option>
+                      </select>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <label className="text-[11px] font-black text-gray-400 uppercase tracking-wider">
+                        存放分類
+                      </label>
+                      <div className="w-full px-3 py-2.5 bg-gray-100 dark:bg-dark-bg text-gray-500 font-bold text-xs rounded-xl truncate">
+                        {breadcrumbs[breadcrumbs.length - 1].name}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label className="text-[11px] font-black text-gray-400 uppercase tracking-wider">
+                      Google Drive 共享下載連結
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="https://drive.google.com/file/d/... /view?usp=sharing"
+                      value={editUrl}
+                      onChange={(e) => setEditUrl(e.target.value)}
+                      className="w-full px-4 py-2.5 bg-gray-50 dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-xl text-xs outline-none focus:ring-1 focus:ring-brand-blue text-gray-800 dark:text-gray-200 font-semibold animate-fade-in"
+                      required
+                    />
+                  </div>
+                </>
+              )}
+
+              <div className="space-y-1.5">
+                <label className="text-[11px] font-black text-gray-400 uppercase tracking-wider">
+                  補充備註 (選填)
+                </label>
+                <textarea
+                  placeholder="可寫入教材簡述、學習階段、對應教具等輔助提示..."
+                  value={editNotes}
+                  onChange={(e) => setEditNotes(e.target.value)}
+                  rows={3}
+                  className="w-full px-4 py-2.5 bg-gray-50 dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-xl text-xs outline-none focus:ring-1 focus:ring-brand-blue text-gray-800 dark:text-gray-200 resize-none font-semibold"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsEditModalOpen(false);
+                    setEditingResource(null);
+                  }}
+                  className="px-4 py-2 bg-gray-100 hover:bg-gray-200 dark:bg-dark-bg dark:hover:bg-dark-border text-gray-600 dark:text-gray-400 rounded-xl text-xs font-black transition-all"
+                >
+                  取消
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-2 bg-brand-blue text-white rounded-xl text-xs font-black transition-all shadow-md shadow-brand-blue/15"
+                >
+                  確認更新
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}
