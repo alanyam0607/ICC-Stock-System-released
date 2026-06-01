@@ -30,122 +30,13 @@ interface ResourceLibraryProps {
   showModal: (config: any) => void;
 }
 
-// Default Seed Data if Database is empty or fails
-const TEMPLATE_SEED_RESOURCES: TeachingResource[] = [
-  {
-    id: 'seed-folder-1',
-    name: '01_Scratch 基礎與進階課程',
-    type: 'folder',
-    parentId: null,
-    createdAt: '2026-06-01T00:00:00.000Z',
-    createdBy: 'System Master'
-  },
-  {
-    id: 'seed-folder-2',
-    name: '02_LEGO Robot 編程及教案',
-    type: 'folder',
-    parentId: null,
-    createdAt: '2026-06-01T00:00:00.000Z',
-    createdBy: 'System Master'
-  },
-  {
-    id: 'seed-folder-3',
-    name: '03_App Inventor 行動開發',
-    type: 'folder',
-    parentId: null,
-    createdAt: '2026-06-01T00:00:00.000Z',
-    createdBy: 'System Master'
-  },
-  {
-    id: 'seed-folder-4',
-    name: '04_Python AI 專題資源',
-    type: 'folder',
-    parentId: null,
-    createdAt: '2026-06-01T00:00:00.000Z',
-    createdBy: 'System Master'
-  },
-  // Subfolders & Files for Scratch
-  {
-    id: 'seed-subfolder-1',
-    name: 'Scratch L1 基礎教案 (共12堂)',
-    type: 'folder',
-    parentId: 'seed-folder-1',
-    createdAt: '2026-06-01T00:00:00.000Z',
-    createdBy: 'System Master'
-  },
-  {
-    id: 'seed-file-1',
-    name: 'Scratch L1 課程大綱 (PDF 檔).pdf',
-    type: 'file',
-    parentId: 'seed-folder-1',
-    url: 'https://drive.google.com/file/d/1D8X3_6MskEcl3wRbyIu_g821W_h_Z2sY/view?usp=sharing',
-    fileType: 'pdf',
-    notes: '課程最完整的大綱、學習成果目標以及學期分配說明。',
-    createdAt: '2026-06-01T00:00:00.000Z',
-    createdBy: 'System Master'
-  },
-  {
-    id: 'seed-file-2',
-    name: 'Scratch 第一堂：認識工作區與移動角色.pdf',
-    type: 'file',
-    parentId: 'seed-subfolder-1',
-    url: 'https://drive.google.com/file/d/1qWev5lZ_f_UfN4m4mX_o9vI1QzFkP9aU/view?usp=sharing',
-    fileType: 'pdf',
-    notes: '供老師上課引導、展示簡報與課堂問答設計。',
-    createdAt: '2026-06-01T00:00:00.000Z',
-    createdBy: 'System Master'
-  },
-  {
-    id: 'seed-file-3',
-    name: 'Scratch 期末專題報告範本.ppt',
-    type: 'file',
-    parentId: 'seed-subfolder-1',
-    url: 'https://drive.google.com/file/d/1t87g7W_mSm2P7Y1Xb_m8lV3o9zXkP28a/view?usp=sharing',
-    fileType: 'slide',
-    notes: '最後一堂課學生進行簡報發表的範例範本。',
-    createdAt: '2026-06-01T00:00:00.000Z',
-    createdBy: 'System Master'
-  },
-  // LEGO
-  {
-    id: 'seed-file-4',
-    name: 'EV3 核心編程技巧手冊及感應器除錯.docx',
-    type: 'file',
-    parentId: 'seed-folder-2',
-    url: 'https://drive.google.com/file/d/1_9bJ3aWvMskPdl-91XBYm8lY1Uo2Y-H_/view?usp=sharing',
-    fileType: 'doc',
-    notes: '包括伺服馬達 PID 控制算法，與顏色感應器基準校正指南。',
-    createdAt: '2026-06-01T00:00:00.000Z',
-    createdBy: 'System Master'
-  },
-  {
-    id: 'seed-file-5',
-    name: 'SPIKE Prime 初階越障車建構指南.pdf',
-    type: 'file',
-    parentId: 'seed-folder-2',
-    url: 'https://drive.google.com/file/d/1BcLPlmZ9O2bKl0V2WXM_S23_lU8aP_gM/view?usp=sharing',
-    fileType: 'pdf',
-    notes: '適用於樂高常規編程中階課程。',
-    createdAt: '2026-06-01T00:00:00.000Z',
-    createdBy: 'System Master'
-  },
-  // Python
-  {
-    id: 'seed-file-6',
-    name: 'OpenCV 人臉辨識與相機控制示範包.zip',
-    type: 'file',
-    parentId: 'seed-folder-4',
-    url: 'https://drive.google.com/file/d/1zPLqP1mCl8b0YKm8U_bYLm8lO9XU2aJ9/view?usp=sharing',
-    fileType: 'zip',
-    notes: '內部包含預先訓練好的級聯分類器xml檔案與多項影像濾鏡測試腳本。',
-    createdAt: '2026-06-01T00:00:00.000Z',
-    createdBy: 'System Master'
-  }
-];
+// Default Seed Data if Database is empty or fails (Disabled: set to empty array)
+const TEMPLATE_SEED_RESOURCES: TeachingResource[] = [];
 
 export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ user, notify, showModal }) => {
   const [resources, setResources] = useState<TeachingResource[]>([]);
   const [loading, setLoading] = useState(true);
+  const [dbConnected, setDbConnected] = useState<boolean | null>(null);
   const [currentFolderId, setCurrentFolderId] = useState<string | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
@@ -153,6 +44,9 @@ export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ user, notify, 
   // Modals for Adding Folder or File
   const [isFolderModalOpen, setIsFolderModalOpen] = useState(false);
   const [isFileModalOpen, setIsFileModalOpen] = useState(false);
+
+  // SQL code to display for 1-click schema sync
+  const [showSqlGuide, setShowSqlGuide] = useState(false);
 
   // Form Fields
   const [newFolderName, setNewFolderName] = useState('');
@@ -163,6 +57,20 @@ export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ user, notify, 
 
   // Check if current user is Master
   const isMaster = user.role === UserRole.MASTER;
+
+  const loadFromLocalStorage = () => {
+    const cached = localStorage.getItem('icancode_resources_v1');
+    if (cached) {
+      try {
+        setResources(JSON.parse(cached));
+      } catch (err) {
+        setResources(TEMPLATE_SEED_RESOURCES);
+      }
+    } else {
+      setResources(TEMPLATE_SEED_RESOURCES);
+      localStorage.setItem('icancode_resources_v1', JSON.stringify(TEMPLATE_SEED_RESOURCES));
+    }
+  };
 
   // Load Resources from Database (or Cache)
   const fetchResources = useCallback(async () => {
@@ -176,8 +84,10 @@ export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ user, notify, 
       if (error) {
         // Table may not exist yet, fallback gracefully to Local Storage
         console.warn('Database table teaching_resources might not exist yet. Using localStorage fallback.', error.message);
+        setDbConnected(false);
         loadFromLocalStorage();
       } else {
+        setDbConnected(true);
         if (data && data.length > 0) {
           // Normalize DB types to snakeCase to match CamelCase state
           const normalized: TeachingResource[] = data.map((item: any) => ({
@@ -207,29 +117,34 @@ export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ user, notify, 
       }
     } catch (err) {
       console.error('Error fetching teaching resources:', err);
+      setDbConnected(false);
       loadFromLocalStorage();
     } finally {
       setLoading(false);
     }
   }, []);
 
-  const loadFromLocalStorage = () => {
-    const cached = localStorage.getItem('icancode_resources_v1');
-    if (cached) {
-      try {
-        setResources(JSON.parse(cached));
-      } catch (err) {
-        setResources(TEMPLATE_SEED_RESOURCES);
-      }
-    } else {
-      setResources(TEMPLATE_SEED_RESOURCES);
-      localStorage.setItem('icancode_resources_v1', JSON.stringify(TEMPLATE_SEED_RESOURCES));
-    }
-  };
-
   useEffect(() => {
     fetchResources();
   }, [fetchResources]);
+
+  // Setup Real-time Changes Channel
+  useEffect(() => {
+    if (!dbConnected) return;
+
+    console.log('Connecting to realtime change updates for teaching_resources...');
+    const channel = supabase.channel('teaching-resources-realtime')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'teaching_resources' }, (payload) => {
+        console.log('Realtime update received in teaching_resources:', payload);
+        // Silently reload the catalog list from the server to stay strictly up-to-date
+        fetchResources();
+      })
+      .subscribe();
+
+    return () => {
+      supabase.removeChannel(channel);
+    };
+  }, [dbConnected, fetchResources]);
 
   // Sync back to Supabase AND localStorage helper
   const saveResource = async (newRes: TeachingResource) => {
@@ -255,9 +170,13 @@ export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ user, notify, 
       
       if (error) {
         console.warn('Backend tables are unavailable; successfully synced offline instead.');
+        setDbConnected(false);
+      } else {
+        setDbConnected(true);
       }
     } catch (err) {
       console.warn('Offline Sync Mode Active');
+      setDbConnected(false);
     }
   };
 
@@ -456,12 +375,25 @@ export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ user, notify, 
       {/* HEADER SECTION */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 bg-white dark:bg-dark-card p-6 rounded-3xl border dark:border-dark-border shadow-sm">
         <div className="space-y-1">
-          <h2 className="text-xl font-black text-gray-900 dark:text-gray-100 font-sans tracking-tight flex items-center gap-2">
+          <h2 className="text-xl font-black text-gray-900 dark:text-gray-100 font-sans tracking-tight flex flex-wrap items-center gap-2">
             <Library className="w-6 h-6 text-brand-blue" />
             <span>教學資源庫</span>
             <span className="px-2.5 py-1 rounded-full text-[10px] font-black uppercase tracking-wider bg-green-500/10 text-green-500">
               {isMaster ? 'Master 管理特權' : '唯讀檢視模式'}
             </span>
+            {dbConnected === true ? (
+              <span className="px-2.5 py-1 rounded-full text-[10px] font-black uppercase tracking-wider bg-brand-blue/15 text-brand-blue font-bold">
+                CLOUD SYNC ACTIVE ⚡
+              </span>
+            ) : dbConnected === false ? (
+              <span className="px-2.5 py-1 rounded-full text-[10px] font-black uppercase tracking-wider bg-amber-500/15 text-amber-500 font-bold animate-pulse">
+                OFFLINE LOCAL ONLY ⚠️
+              </span>
+            ) : (
+              <span className="px-2.5 py-1 rounded-full text-[10px] font-black uppercase tracking-wider bg-gray-100 dark:bg-gray-800 text-gray-500 font-bold">
+                連線檢測中...
+              </span>
+            )}
           </h2>
           <p className="text-xs text-gray-400 font-semibold font-sans">
             全體導師專用之教學教案及講義對應區。所有資源均採用 Google Drive 安全連結存放，可快連轉址下載。
@@ -488,6 +420,31 @@ export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ user, notify, 
           </div>
         )}
       </div>
+
+      {/* CLOUD DATABASE CONNECTION ALERT */}
+      {dbConnected === false && (
+        <div className="bg-amber-50 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-900/60 p-5 rounded-3xl flex flex-col md:flex-row items-start justify-between gap-4 shadow-sm animate-fade-in">
+          <div className="space-y-1.5 flex-1">
+            <h4 className="text-xs font-black text-amber-800 dark:text-amber-400 uppercase tracking-widest flex items-center gap-1.5">
+              <span>⚠️ 檢測到雲端資料庫尚未配置表格</span>
+              <span className="px-2 py-0.5 rounded-full text-[9px] bg-amber-500/10 text-amber-500 animate-pulse">LOCAL FALLBACK MODE</span>
+            </h4>
+            <p className="text-xs text-amber-700/95 dark:text-amber-300 font-semibold leading-relaxed">
+              {isMaster 
+                ? '系統偵測到您的 Supabase 還沒有「teaching_resources」資料表。目前更新僅保存在您當前瀏覽器本地 (localStorage)，因此其他使用者或設備無法看見。請以 Master 帳號點選右側按鈕複製 SQL 語報，並在 Supabase 執行以解鎖全體雲端集中同步！'
+                : '系統偵測到雲端資料庫尚未配置資源庫。您目前看到的是本地預載快取。請聯繫 Master 管理員執行 SQL 以開啟跨設備雲端即時同步。'}
+            </p>
+          </div>
+          {isMaster && (
+            <button
+              onClick={() => setShowSqlGuide(true)}
+              className="px-4 py-2.5 bg-amber-500 hover:bg-amber-600 text-white rounded-xl text-xs font-black transition-all shadow-md shadow-amber-500/10 shrink-0 self-center md:self-auto"
+            >
+              獲取 SQL 創建指令碼 ⚡
+            </button>
+          )}
+        </div>
+      )}
 
       {/* FILTER & BREADCRUMB BAR */}
       <div className="bg-white dark:bg-dark-card p-4 rounded-3xl border dark:border-dark-border shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4">
@@ -969,6 +926,122 @@ export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ user, notify, 
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* ==================================================================== */}
+      {/* MODAL 3: SQL GUIDE MODAL FOR MASTER */}
+      {/* ==================================================================== */}
+      {showSqlGuide && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-xs">
+          <div className="bg-white dark:bg-dark-card rounded-3xl border dark:border-dark-border p-6 max-w-2xl w-full space-y-4 shadow-2xl max-h-[85vh] overflow-y-auto">
+            <div className="flex items-center justify-between border-b pb-3 dark:border-dark-border">
+              <div className="flex items-center gap-2">
+                <Library className="w-5 h-5 text-brand-blue" />
+                <h3 className="text-sm font-black text-gray-900 dark:text-gray-100">
+                  初始化 Supabase 教學資源庫表格
+                </h3>
+              </div>
+              <button 
+                onClick={() => setShowSqlGuide(false)}
+                className="p-1 text-gray-400 hover:text-gray-600 rounded-lg"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            
+            <div className="space-y-4">
+              <p className="text-xs text-gray-500 font-semibold leading-relaxed">
+                為讓跨帳戶的導師可以即時檢視和同步您新增的資料夾與 Google Drive 連結，請複製下方 SQL 碼，至您的 
+                <a href="https://supabase.com/" target="_blank" rel="noreferrer" className="text-brand-blue font-bold px-1 hover:underline">Supabase SQL Editor (SQL 編輯器)</a>
+                中貼上並執行：
+              </p>
+              
+              <div className="relative">
+                <pre className="bg-gray-900 text-gray-100 text-[10px] p-4 rounded-xl font-mono overflow-x-auto max-h-60 leading-normal border border-gray-800">
+{`-- 1. 建立教學資源庫與目錄表
+CREATE TABLE IF NOT EXISTS teaching_resources (
+    id VARCHAR(100) PRIMARY KEY,
+    name VARCHAR(255) NOT NULL,
+    type VARCHAR(50) NOT NULL,
+    parent_id VARCHAR(100),
+    url TEXT,
+    file_type VARCHAR(50),
+    notes TEXT,
+    created_at VARCHAR(100) NOT NULL,
+    created_by VARCHAR(255) NOT NULL
+);
+
+-- 2. 建立遞迴及檢索效能索引
+CREATE INDEX IF NOT EXISTS teaching_resources_parent_idx ON teaching_resources(parent_id);
+
+-- 3. 啟用 RLS 與免權限公開讀寫操作
+ALTER TABLE teaching_resources ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "Enable public access for teaching_resources" ON teaching_resources;
+CREATE POLICY "Enable public access for teaching_resources" 
+ON teaching_resources FOR ALL 
+USING (true) 
+WITH CHECK (true);`}
+                </pre>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const sqlCode = `-- 1. 建立教學資源庫與目錄表
+CREATE TABLE IF NOT EXISTS teaching_resources (
+    id VARCHAR(100) PRIMARY KEY,
+    name VARCHAR(255) NOT NULL,
+    type VARCHAR(50) NOT NULL,
+    parent_id VARCHAR(100),
+    url TEXT,
+    file_type VARCHAR(50),
+    notes TEXT,
+    created_at VARCHAR(100) NOT NULL,
+    created_by VARCHAR(255) NOT NULL
+);
+
+-- 2. 建立遞迴及檢索效能索引
+CREATE INDEX IF NOT EXISTS teaching_resources_parent_idx ON teaching_resources(parent_id);
+
+-- 3. 啟用 RLS 與免權限公開讀寫操作
+ALTER TABLE teaching_resources ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "Enable public access for teaching_resources" ON teaching_resources;
+CREATE POLICY "Enable public access for teaching_resources" 
+ON teaching_resources FOR ALL 
+USING (true) 
+WITH CHECK (true);`;
+                    navigator.clipboard.writeText(sqlCode);
+                    notify('SQL 指令碼複製成功！請貼上至 Supabase 點選 Run 執行', 'success');
+                  }}
+                  className="absolute top-2 right-2 px-3 py-1 bg-zinc-850 hover:bg-zinc-800 text-gray-300 rounded-lg text-[9px] font-bold transition-all border border-zinc-700 cursor-pointer"
+                >
+                  複製 SQL 語法 📋
+                </button>
+              </div>
+
+              <div className="bg-blue-50 dark:bg-blue-950/20 p-3.5 rounded-xl border border-blue-100 dark:border-blue-950 flex gap-2">
+                <Info className="w-4 h-4 text-brand-blue shrink-0 mt-0.5" />
+                <div className="space-y-0.5 text-[10px] text-brand-blue font-semibold">
+                  <p className="font-bold">執行成功後：</p>
+                  <ol className="list-decimal list-inside ml-1 space-y-0.5 mt-1">
+                    <li>請刷新或重新載入此頁面</li>
+                    <li>綠色標記將呈現 <b>「CLOUD SYNC ACTIVE ⚡」</b> 代表全體雲端同步已啟用，您的更新其他帳戶就能即時看到了！</li>
+                  </ol>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex justify-end pt-2">
+              <button
+                type="button"
+                onClick={() => setShowSqlGuide(false)}
+                className="px-4 py-2 bg-gray-100 hover:bg-gray-200 dark:bg-dark-bg dark:hover:bg-dark-border text-gray-600 dark:text-gray-400 rounded-xl text-xs font-black transition-all"
+              >
+                關閉
+              </button>
+            </div>
           </div>
         </div>
       )}

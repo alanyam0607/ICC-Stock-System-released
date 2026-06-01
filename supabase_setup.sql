@@ -134,3 +134,33 @@ WHERE
     table_name IN ('demo_assets', 'demo_asset_logs')
 ORDER BY 
     table_name, ordinal_position;
+
+-- --------------------------------------------------------------------
+-- 8. CREATE TABLE: teaching_resources (教學資源庫與目錄表)
+--    Organizes multi-level resource folders or Google Drive share links.
+-- --------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS teaching_resources (
+    id VARCHAR(100) PRIMARY KEY,                  -- Frontend generated unique ID
+    name VARCHAR(255) NOT NULL,                    -- Folder or file name
+    type VARCHAR(50) NOT NULL,                     -- 'folder' or 'file'
+    parent_id VARCHAR(100),                        -- Parent folder ID (NULL for root)
+    url TEXT,                                      -- Google Drive share URL (for files)
+    file_type VARCHAR(50),                         -- e.g., 'pdf', 'doc', 'slide', 'zip', 'video', 'other'
+    notes TEXT,                                    -- Description or brief instructions
+    created_at VARCHAR(100) NOT NULL,              -- Creation ISO Timestamp
+    created_by VARCHAR(255) NOT NULL               -- Name of the Master who created it
+);
+
+-- Index for parent folders to ensure speedy folder traversal
+CREATE INDEX IF NOT EXISTS teaching_resources_parent_idx ON teaching_resources(parent_id);
+
+-- Enable Row Level Security (RLS)
+ALTER TABLE teaching_resources ENABLE ROW LEVEL SECURITY;
+
+-- Dynamic Policy: Allow all operations (Insert, Select, Update, Delete) for everyone
+DROP POLICY IF EXISTS "Enable public access for teaching_resources" ON teaching_resources;
+CREATE POLICY "Enable public access for teaching_resources" 
+ON teaching_resources FOR ALL 
+USING (true) 
+WITH CHECK (true);
+
