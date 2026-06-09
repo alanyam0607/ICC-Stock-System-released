@@ -180,5 +180,8 @@ export interface TeachingResource {
   notes?: string;          // optional description/notes
   createdAt: string;
   createdBy: string;
+  allowedBranches?: string[]; // list of branch IDs allowed to read (empty or undefined means unrestricted)
+  allowedRoles?: string[];    // list of roles allowed to read (empty or undefined means unrestricted)
+  sortOrder?: number;         // custom sorting priority order
 }
 

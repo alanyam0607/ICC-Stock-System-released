@@ -1053,7 +1053,7 @@ const App: React.FC = () => {
       case 'tqukApps': return <TQUKApps {...props} applications={tqukApps} setApplications={setTqukApps} preFillData={tqukPreFill} onClearPreFill={() => setTqukPreFill(null)} />;
       case 'partsApp': return <PartsApps {...props} applications={partsApps} setApplications={setPartsApps} />;
       case 'demoAssets': return <DemoAssets {...props} />;
-      case 'resourceLibrary': return <ResourceLibrary user={currentUser} notify={addNotification} showModal={showModal} />;
+      case 'resourceLibrary': return <ResourceLibrary user={currentUser} notify={addNotification} showModal={showModal} branches={branches} />;
       case 'stocktake': return <Stocktake {...props} />;
       case 'movements': return <Movements {...props} />;
       case 'itemManagement': return <ItemManagement {...props} />;

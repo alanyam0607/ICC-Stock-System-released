@@ -20,21 +20,24 @@ import {
   ChevronLeft,
   X,
   Info,
-  Edit2
+  Edit2,
+  ChevronUp,
+  ChevronDown
 } from 'lucide-react';
-import { TeachingResource, User, UserRole } from '../types';
+import { TeachingResource, User, UserRole, Branch } from '../types';
 import { supabase, handleSupabaseError, getNowTimestamp } from '../supabase';
 
 interface ResourceLibraryProps {
   user: User;
   notify: (msg: string, type?: 'success' | 'error' | 'info') => void;
   showModal: (config: any) => void;
+  branches?: Branch[];
 }
 
 // Default Seed Data if Database is empty or fails (Disabled: set to empty array)
 const TEMPLATE_SEED_RESOURCES: TeachingResource[] = [];
 
-export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ user, notify, showModal }) => {
+export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ user, notify, showModal, branches = [] }) => {
   const [resources, setResources] = useState<TeachingResource[]>([]);
   const [loading, setLoading] = useState(true);
   const [dbConnected, setDbConnected] = useState<boolean | null>(null);
@@ -63,6 +66,11 @@ export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ user, notify, 
   const [editUrl, setEditUrl] = useState('');
   const [editNotes, setEditNotes] = useState('');
   const [editFileType, setEditFileType] = useState<'pdf' | 'doc' | 'zip' | 'video' | 'slide' | 'other'>('pdf');
+
+  // Read Permissions & Display Custom Sorting Order States
+  const [selectedBranches, setSelectedBranches] = useState<string[]>([]); // empty means unrestricted (all branches can view)
+  const [selectedRoles, setSelectedRoles] = useState<string[]>([]);       // empty means unrestricted (all roles can view)
+  const [sortOrderValue, setSortOrderValue] = useState<number>(0);
 
   // Check if current user is Master
   const isMaster = user.role === UserRole.MASTER;
@@ -113,7 +121,10 @@ export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ user, notify, 
             fileType: item.file_type || 'other',
             notes: item.notes,
             createdAt: item.created_at,
-            createdBy: item.created_by
+            createdBy: item.created_by,
+            allowedBranches: item.allowed_branches ? item.allowed_branches.split(',').filter(Boolean) : [],
+            allowedRoles: item.allowed_roles ? item.allowed_roles.split(',').filter(Boolean) : [],
+            sortOrder: typeof item.sort_order === 'number' ? item.sort_order : 0
           }));
           setResources(normalized);
           // Sync to cache
@@ -190,7 +201,10 @@ export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ user, notify, 
           file_type: newRes.fileType || null,
           notes: newRes.notes || null,
           created_at: newRes.createdAt,
-          created_by: newRes.createdBy
+          created_by: newRes.createdBy,
+          allowed_branches: newRes.allowedBranches && newRes.allowedBranches.length > 0 ? newRes.allowedBranches.join(',') : null,
+          allowed_roles: newRes.allowedRoles && newRes.allowedRoles.length > 0 ? newRes.allowedRoles.join(',') : null,
+          sort_order: newRes.sortOrder || 0
         });
       
       if (error) {
@@ -221,7 +235,10 @@ export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ user, notify, 
           name: updatedRes.name,
           url: updatedRes.url || null,
           file_type: updatedRes.fileType || null,
-          notes: updatedRes.notes || null
+          notes: updatedRes.notes || null,
+          allowed_branches: updatedRes.allowedBranches && updatedRes.allowedBranches.length > 0 ? updatedRes.allowedBranches.join(',') : null,
+          allowed_roles: updatedRes.allowedRoles && updatedRes.allowedRoles.length > 0 ? updatedRes.allowedRoles.join(',') : null,
+          sort_order: updatedRes.sortOrder || 0
         })
         .eq('id', updatedRes.id);
 
@@ -237,6 +254,76 @@ export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ user, notify, 
     }
 
     // Trigger instant reload for other tutors
+    triggerRealtimeBroadcast();
+  };
+
+  const handleMoveUp = async (item: TeachingResource) => {
+    const idx = itemsInCurrentFolder.findIndex(r => r.id === item.id);
+    if (idx <= 0) return; // Already first
+    const prevItem = itemsInCurrentFolder[idx - 1];
+    
+    const prevOrder = typeof prevItem.sortOrder === 'number' ? prevItem.sortOrder : 0;
+    
+    // Assign clean distinct values
+    const targetOrder = Math.max(0, prevOrder - 1);
+    const otherOrder = prevOrder;
+    
+    const updatedCurrent = { ...item, sortOrder: targetOrder };
+    const updatedPrev = { ...prevItem, sortOrder: otherOrder };
+    
+    const nextResources = resources.map(r => {
+      if (r.id === item.id) return updatedCurrent;
+      if (r.id === prevItem.id) return updatedPrev;
+      return r;
+    });
+
+    setResources(nextResources);
+    localStorage.setItem('icancode_resources_v1', JSON.stringify(nextResources));
+    
+    try {
+      await supabase.from('teaching_resources').update({ sort_order: targetOrder }).eq('id', item.id);
+      await supabase.from('teaching_resources').update({ sort_order: otherOrder }).eq('id', prevItem.id);
+      setDbConnected(true);
+    } catch (err) {
+      setDbConnected(false);
+    }
+    
+    notify(`已向上微調 "${item.name}" 顯示排序`, 'success');
+    triggerRealtimeBroadcast();
+  };
+
+  const handleMoveDown = async (item: TeachingResource) => {
+    const idx = itemsInCurrentFolder.findIndex(r => r.id === item.id);
+    if (idx < 0 || idx >= itemsInCurrentFolder.length - 1) return; // Already last
+    const nextItem = itemsInCurrentFolder[idx + 1];
+    
+    const nextOrder = typeof nextItem.sortOrder === 'number' ? nextItem.sortOrder : 0;
+    
+    // Swap sorting order
+    const targetOrder = nextOrder + 1;
+    const otherOrder = nextOrder;
+    
+    const updatedCurrent = { ...item, sortOrder: targetOrder };
+    const updatedNext = { ...nextItem, sortOrder: otherOrder };
+    
+    const nextResources = resources.map(r => {
+      if (r.id === item.id) return updatedCurrent;
+      if (r.id === nextItem.id) return updatedNext;
+      return r;
+    });
+
+    setResources(nextResources);
+    localStorage.setItem('icancode_resources_v1', JSON.stringify(nextResources));
+    
+    try {
+      await supabase.from('teaching_resources').update({ sort_order: targetOrder }).eq('id', item.id);
+      await supabase.from('teaching_resources').update({ sort_order: otherOrder }).eq('id', nextItem.id);
+      setDbConnected(true);
+    } catch (err) {
+      setDbConnected(false);
+    }
+    
+    notify(`已向下微調 "${item.name}" 顯示排序`, 'success');
     triggerRealtimeBroadcast();
   };
 
@@ -292,10 +379,65 @@ export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ user, notify, 
     return [...list, ...path];
   }, [currentFolderId, resources]);
 
-  // Current Level Resources filtered by search query
+  // 1. Filter by branch & role permissions for non-master users (master can see everything)
+  const visibleResources = useMemo(() => {
+    if (isMaster) {
+      return resources;
+    }
+    return resources.filter((res) => {
+      // Check branch privileges
+      if (res.allowedBranches && res.allowedBranches.length > 0) {
+        const hasBranchAccess = res.allowedBranches.includes('all') || res.allowedBranches.includes(user.branchId);
+        if (!hasBranchAccess) return false;
+      }
+      
+      // Check role/identity group privileges
+      if (res.allowedRoles && res.allowedRoles.length > 0) {
+        if (res.allowedRoles.includes('all')) return true;
+
+        const hasRoleAccess = res.allowedRoles.some(role => {
+          // Normal exact match
+          if (role === user.role) return true;
+          
+          // Alias manager with admin
+          if (role === 'manager' && user.role === 'admin') return true;
+          if (role === 'admin' && user.role === 'manager') return true;
+
+          // "Manager 能夠看到 Tutor 的資源" -> If role is tutor, and current user is admin/manager
+          if (role === 'tutor' && (user.role === 'admin' || user.role === 'manager')) {
+            return true;
+          }
+
+          return false;
+        });
+
+        if (!hasRoleAccess) return false;
+      }
+      
+      return true;
+    });
+  }, [resources, isMaster, user.branchId, user.role]);
+
+  // 2. Sort by custom sorting order (lower number first), folder first, name fallback
+  const sortedResources = useMemo(() => {
+    const list = [...visibleResources];
+    return list.sort((a, b) => {
+      const orderA = a.sortOrder || 0;
+      const orderB = b.sortOrder || 0;
+      if (orderA !== orderB) {
+        return orderA - orderB;
+      }
+      if (a.type !== b.type) {
+        return a.type === 'folder' ? -1 : 1;
+      }
+      return a.name.localeCompare(b.name, 'zh-Hant');
+    });
+  }, [visibleResources]);
+
+  // 3. Current Level Resources
   const itemsInCurrentFolder = useMemo(() => {
-    return resources.filter(r => r.parentId === currentFolderId);
-  }, [resources, currentFolderId]);
+    return sortedResources.filter(r => r.parentId === currentFolderId);
+  }, [sortedResources, currentFolderId]);
 
   const filteredItems = useMemo(() => {
     if (!searchTerm.trim()) return itemsInCurrentFolder;
@@ -311,6 +453,25 @@ export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ user, notify, 
   }, [itemsInCurrentFolder, searchTerm]);
 
   // Folder Action Hooks
+  const openCreateFolderModal = () => {
+    setSelectedBranches([]);
+    setSelectedRoles([]);
+    setSortOrderValue(0);
+    setNewFolderName('');
+    setIsFolderModalOpen(true);
+  };
+
+  const openCreateFileModal = () => {
+    setSelectedBranches([]);
+    setSelectedRoles([]);
+    setSortOrderValue(0);
+    setNewFileName('');
+    setNewFileUrl('');
+    setNewFileNotes('');
+    setNewFileType('pdf');
+    setIsFileModalOpen(true);
+  };
+
   const handleCreateFolder = (e: React.FormEvent) => {
     e.preventDefault();
     if (!isMaster) {
@@ -329,7 +490,10 @@ export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ user, notify, 
       type: 'folder',
       parentId: currentFolderId,
       createdAt: getNowTimestamp(),
-      createdBy: user.fullName || user.username
+      createdBy: user.fullName || user.username,
+      allowedBranches: selectedBranches,
+      allowedRoles: selectedRoles,
+      sortOrder: sortOrderValue
     };
 
     saveResource(newFolder);
@@ -369,7 +533,10 @@ export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ user, notify, 
       fileType: newFileType,
       notes: newFileNotes.trim() || undefined,
       createdAt: getNowTimestamp(),
-      createdBy: user.fullName || user.username
+      createdBy: user.fullName || user.username,
+      allowedBranches: selectedBranches,
+      allowedRoles: selectedRoles,
+      sortOrder: sortOrderValue
     };
 
     saveResource(newFile);
@@ -414,6 +581,11 @@ export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ user, notify, 
     setEditUrl(target.url || '');
     setEditNotes(target.notes || '');
     setEditFileType(target.fileType || 'pdf');
+
+    setSelectedBranches(target.allowedBranches || []);
+    setSelectedRoles(target.allowedRoles || []);
+    setSortOrderValue(target.sortOrder || 0);
+
     setIsEditModalOpen(true);
   };
 
@@ -446,7 +618,10 @@ export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ user, notify, 
       name: editName.trim(),
       url: editingResource.type === 'file' ? editUrl.trim() : undefined,
       fileType: editingResource.type === 'file' ? editFileType : undefined,
-      notes: editNotes.trim() || undefined
+      notes: editNotes.trim() || undefined,
+      allowedBranches: selectedBranches,
+      allowedRoles: selectedRoles,
+      sortOrder: sortOrderValue
     };
 
     updateResource(updated);
@@ -486,6 +661,136 @@ export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ user, notify, 
     }
   };
 
+  const renderPermissionAndSortFields = () => {
+    return (
+      <div className="p-4 bg-gray-50 dark:bg-dark-bg/60 rounded-2xl border border-gray-100 dark:border-dark-border space-y-4">
+        <h4 className="text-xs font-black text-gray-700 dark:text-gray-300 flex items-center gap-1.5">
+          <Info className="w-4 h-4 text-brand-blue" />
+          <span>設定分校讀取權限 & 排序學期資源</span>
+        </h4>
+
+        {/* Branches Selection */}
+        <div className="space-y-1.5">
+          <label className="text-[10px] font-black text-gray-400 uppercase tracking-wider block">
+            可讀取分校 (未勾選代表所有分校均能讀取)
+          </label>
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                if (selectedBranches.includes('all')) {
+                  setSelectedBranches([]);
+                } else {
+                  setSelectedBranches(['all']);
+                }
+              }}
+              className={`px-3 py-1.5 rounded-xl border text-left text-xs font-black transition-all flex items-center justify-between ${
+                selectedBranches.includes('all')
+                  ? 'border-brand-blue bg-brand-blue/10 text-brand-blue'
+                  : 'border-gray-200 dark:border-dark-border text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-dark-card'
+              }`}
+            >
+              <span>🌐 所有分校 (不限)</span>
+              {selectedBranches.includes('all') && <span className="text-[10px] bg-brand-blue text-white px-1 rounded">✓</span>}
+            </button>
+
+            {!selectedBranches.includes('all') && branches && branches.map((b) => {
+              const bIdAsString = String(b.id);
+              const isChecked = selectedBranches.includes(bIdAsString);
+              return (
+                <button
+                  key={b.id}
+                  type="button"
+                  onClick={() => {
+                    if (isChecked) {
+                      setSelectedBranches(selectedBranches.filter(id => id !== bIdAsString));
+                    } else {
+                      setSelectedBranches([...selectedBranches.filter(id => id !== 'all'), bIdAsString]);
+                    }
+                  }}
+                  className={`px-3 py-1.5 rounded-xl border text-left text-xs font-black transition-all flex items-center justify-between ${
+                    isChecked
+                      ? 'border-brand-blue bg-brand-blue/10 text-brand-blue'
+                      : 'border-gray-200 dark:border-dark-border text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-dark-card'
+                  }`}
+                >
+                  <span className="truncate">{b.name}</span>
+                  {isChecked && <span className="text-[10px] bg-brand-blue text-white px-1 rounded shrink-0">✓</span>}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Roles Selection */}
+        <div className="space-y-1.5">
+          <label className="text-[10px] font-black text-gray-400 uppercase tracking-wider block">
+            可讀取身份租成員 (未勾選代表不限身份均能讀取)
+          </label>
+          <div className="flex flex-wrap gap-2">
+            {[
+              { id: 'all', label: '👥 不限身份' },
+              { id: 'master', label: '👑 總校 (Master)' },
+              { id: 'manager', label: '💼 分校主任 (Manager)' },
+              { id: 'tutor', label: '🧑‍🏫 分校導師 (Tutor)' }
+            ].map((r) => {
+              const isChecked = selectedRoles.includes(r.id);
+              return (
+                <button
+                  key={r.id}
+                  type="button"
+                  onClick={() => {
+                    if (r.id === 'all') {
+                      if (selectedRoles.includes('all')) {
+                        setSelectedRoles([]);
+                      } else {
+                        setSelectedRoles(['all']);
+                      }
+                    } else {
+                      if (isChecked) {
+                        setSelectedRoles(selectedRoles.filter(id => id !== r.id));
+                      } else {
+                        setSelectedRoles([...selectedRoles.filter(id => id !== 'all'), r.id]);
+                      }
+                    }
+                  }}
+                  className={`px-3 py-1 bg-white dark:bg-dark-card rounded-full border text-xs font-black transition-all flex items-center gap-1 ${
+                    isChecked
+                      ? 'border-brand-teal bg-brand-teal/10 text-brand-teal'
+                      : 'border-gray-250 dark:border-dark-border text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-dark-card'
+                  }`}
+                >
+                  <span>{r.label}</span>
+                  {isChecked && <span className="text-[10px] font-black">✓</span>}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Custom display sorting order */}
+        <div className="space-y-1.55">
+          <label className="text-[10px] font-black text-gray-400 uppercase tracking-wider block">
+            自訂顯示排序代號 (數字越小排越前面，例如：0, 1, 2)
+          </label>
+          <div className="flex items-center gap-3">
+            <input
+              type="number"
+              min={0}
+              max={9999}
+              value={sortOrderValue}
+              onChange={(e) => setSortOrderValue(parseInt(e.target.value) || 0)}
+              className="w-24 px-3 py-1.5 bg-white dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-xl text-xs font-black outline-none text-gray-800 dark:text-gray-200"
+            />
+            <span className="text-[10px] text-gray-400 font-semibold leading-tight">
+              同目錄底下也可以在外以箭頭 (Chevron) 自由上下移動項目修改排序
+            </span>
+          </div>
+        </div>
+      </div>
+    );
+  };
+
   return (
     <div className="space-y-6" id="resource_library_root_page">
       {/* HEADER SECTION */}
@@ -520,14 +825,14 @@ export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ user, notify, 
         {isMaster && (
           <div className="flex flex-wrap items-center gap-2">
             <button
-              onClick={() => setIsFolderModalOpen(true)}
+              onClick={openCreateFolderModal}
               className="flex items-center gap-1.5 px-4 py-2.5 bg-brand-teal/10 hover:bg-brand-teal/20 text-brand-teal rounded-xl text-xs font-black transition-all"
             >
               <FolderPlus className="w-4 h-4" />
               <span>建立新資料夾</span>
             </button>
             <button
-              onClick={() => setIsFileModalOpen(true)}
+              onClick={openCreateFileModal}
               className="flex items-center gap-1.5 px-4 py-2.5 bg-brand-blue hover:bg-brand-blue/90 text-white rounded-xl text-xs font-black shadow-md shadow-brand-blue/15 transition-all"
             >
               <Plus className="w-4 h-4" />
@@ -676,13 +981,13 @@ export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ user, notify, 
           {isMaster && (
             <div className="flex gap-2 justify-center pt-2">
               <button
-                onClick={() => setIsFolderModalOpen(true)}
+                onClick={openCreateFolderModal}
                 className="px-4 py-2 bg-gray-100 hover:bg-gray-200 dark:bg-dark-bg dark:hover:bg-dark-border text-gray-600 dark:text-gray-300 rounded-xl text-xs font-black transition-all"
               >
                 新增資料夾
               </button>
               <button
-                onClick={() => setIsFileModalOpen(true)}
+                onClick={openCreateFileModal}
                 className="px-4 py-2 bg-brand-blue text-white rounded-xl text-xs font-black transition-all shadow-md shadow-brand-blue/15"
               >
                 新增雲端檔案
@@ -720,6 +1025,28 @@ export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ user, notify, 
                   {/* Extra master tools */}
                   {isMaster && (
                     <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-all">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleMoveUp(item);
+                        }}
+                        className="p-1.5 text-gray-400 hover:text-brand-teal rounded-lg hover:bg-gray-100 dark:hover:bg-dark-bg transition-all"
+                        title="向上移"
+                      >
+                        <ChevronUp className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleMoveDown(item);
+                        }}
+                        className="p-1.5 text-gray-400 hover:text-brand-teal rounded-lg hover:bg-gray-100 dark:hover:bg-dark-bg transition-all"
+                        title="向下移"
+                      >
+                        <ChevronDown className="w-3.5 h-3.5" />
+                      </button>
                       <button
                         type="button"
                         onClick={(e) => {
@@ -858,6 +1185,20 @@ export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ user, notify, 
                         {isMaster && (
                           <div className="flex items-center gap-1">
                             <button
+                              onClick={() => handleMoveUp(item)}
+                              className="p-2 text-gray-400 hover:text-brand-teal rounded-xl hover:bg-gray-100 dark:hover:bg-dark-bg/60 transition-all"
+                              title="向上移"
+                            >
+                              <ChevronUp className="w-4 h-4" />
+                            </button>
+                            <button
+                              onClick={() => handleMoveDown(item)}
+                              className="p-2 text-gray-400 hover:text-brand-teal rounded-xl hover:bg-gray-100 dark:hover:bg-dark-bg/60 transition-all"
+                              title="向下移"
+                            >
+                              <ChevronDown className="w-4 h-4" />
+                            </button>
+                            <button
                               onClick={() => handleEditClick(item)}
                               className="p-2 text-gray-400 hover:text-brand-blue rounded-xl hover:bg-gray-100 dark:hover:bg-dark-bg/60 transition-all"
                               title="編輯資訊"
@@ -903,7 +1244,7 @@ export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ user, notify, 
       {/* ==================================================================== */}
       {isFolderModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
-          <div className="bg-white dark:bg-dark-card rounded-3xl border dark:border-dark-border p-6 max-w-sm w-full space-y-4 shadow-xl">
+          <div className="bg-white dark:bg-dark-card rounded-3xl border dark:border-dark-border p-6 max-w-md w-full space-y-4 shadow-xl">
             <div className="flex items-center justify-between border-b pb-3 dark:border-dark-border">
               <h3 className="text-sm font-black text-gray-900 dark:text-gray-100 flex items-center gap-1.5">
                 <FolderPlus className="w-5 h-5 text-amber-500" />
@@ -933,6 +1274,8 @@ export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ user, notify, 
                 />
               </div>
 
+              {renderPermissionAndSortFields()}
+
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
@@ -958,7 +1301,7 @@ export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ user, notify, 
       {/* ==================================================================== */}
       {isFileModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
-          <div className="bg-white dark:bg-dark-card rounded-3xl border dark:border-dark-border p-6 max-w-md w-full space-y-4 shadow-xl">
+          <div className="bg-white dark:bg-dark-card rounded-3xl border dark:border-dark-border p-6 max-w-md w-full space-y-4 shadow-xl max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between border-b pb-3 dark:border-dark-border">
               <h3 className="text-sm font-black text-gray-900 dark:text-gray-100 flex items-center gap-1.5">
                 <Plus className="w-5 h-5 text-brand-blue" />
@@ -1047,6 +1390,8 @@ export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ user, notify, 
                   className="w-full px-4 py-2.5 bg-gray-50 dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-xl text-xs outline-none focus:ring-1 focus:ring-brand-blue text-gray-800 dark:text-gray-200 resize-none"
                 />
               </div>
+
+              {renderPermissionAndSortFields()}
 
               <div className="flex justify-end gap-2 pt-2">
                 <button
@@ -1189,7 +1534,7 @@ WITH CHECK (true);`;
       {/* ==================================================================== */}
       {isEditModalOpen && editingResource && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-xs">
-          <div className="bg-white dark:bg-dark-card rounded-3xl border dark:border-dark-border p-6 max-w-md w-full space-y-4 shadow-2xl animate-fade-in">
+          <div className="bg-white dark:bg-dark-card rounded-3xl border dark:border-dark-border p-6 max-w-md w-full space-y-4 shadow-2xl animate-fade-in max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between border-b pb-3 dark:border-dark-border">
               <div className="flex items-center gap-2">
                 <Edit2 className="w-5 h-5 text-brand-blue" />
@@ -1282,6 +1627,8 @@ WITH CHECK (true);`;
                   className="w-full px-4 py-2.5 bg-gray-50 dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-xl text-xs outline-none focus:ring-1 focus:ring-brand-blue text-gray-800 dark:text-gray-200 resize-none font-semibold"
                 />
               </div>
+
+              {renderPermissionAndSortFields()}
 
               <div className="flex justify-end gap-2 pt-2">
                 <button

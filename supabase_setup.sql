@@ -148,8 +148,16 @@ CREATE TABLE IF NOT EXISTS teaching_resources (
     file_type VARCHAR(50),                         -- e.g., 'pdf', 'doc', 'slide', 'zip', 'video', 'other'
     notes TEXT,                                    -- Description or brief instructions
     created_at VARCHAR(100) NOT NULL,              -- Creation ISO Timestamp
-    created_by VARCHAR(255) NOT NULL               -- Name of the Master who created it
+    created_by VARCHAR(255) NOT NULL,              -- Name of the Master who created it
+    allowed_branches TEXT,                         -- Comma-separated allowed branch IDs (null/empty = unrestricted)
+    allowed_roles TEXT,                            -- Comma-separated allowed role names (null/empty = unrestricted)
+    sort_order INT DEFAULT 0                       -- Display order (lower order sorted first)
 );
+
+-- Note: If you already ran create table earlier, please execute these alter commands in Supabase SQL editor:
+-- ALTER TABLE teaching_resources ADD COLUMN IF NOT EXISTS allowed_branches TEXT;
+-- ALTER TABLE teaching_resources ADD COLUMN IF NOT EXISTS allowed_roles TEXT;
+-- ALTER TABLE teaching_resources ADD COLUMN IF NOT EXISTS sort_order INT DEFAULT 0;
 
 -- Index for parent folders to ensure speedy folder traversal
 CREATE INDEX IF NOT EXISTS teaching_resources_parent_idx ON teaching_resources(parent_id);
