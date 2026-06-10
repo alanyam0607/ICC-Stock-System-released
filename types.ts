@@ -3,7 +3,8 @@ export enum UserRole {
   MASTER = 'master',
   ADMIN = 'admin',
   TUTOR = 'tutor',
-  TERMINAL = 'terminal'
+  TERMINAL = 'terminal',
+  TRAINEE = 'trainee'
 }
 
 export enum BranchType {
@@ -184,4 +185,38 @@ export interface TeachingResource {
   allowedRoles?: string[];    // list of roles allowed to read (empty or undefined means unrestricted)
   sortOrder?: number;         // custom sorting priority order
 }
+
+// --- 導師培訓系統資料結構 ---
+export interface TutorTrainingModule {
+  id: string;
+  title: string;
+  videoUrl?: string;
+  description?: string;
+  createdAt: string;
+  createdBy: string;
+}
+
+export interface TrainingQuestion {
+  id: string;
+  moduleId: string;
+  type: 'mc' | 'fill' | 'matching' | 'short';
+  questionText: string;
+  imageUrl?: string;
+  options?: string; // stringified JSON array format of choices or left items
+  correctAnswer?: string; // JSON answer string
+  sortOrder?: number;
+  requiresManualGrading?: boolean;
+}
+
+export interface TrainingSubmission {
+  id: string;
+  userId: string;
+  moduleId: string;
+  status: 'completed' | 'graded' | 'pending_review';
+  answers: string; // stringified JSON questionId -> answer mapping
+  score?: number;
+  submittedAt: string;
+  notes?: string;
+}
+
 

@@ -172,3 +172,56 @@ ON teaching_resources FOR ALL
 USING (true) 
 WITH CHECK (true);
 
+
+-- --------------------------------------------------------------------
+-- 9. CREATE TABLES FOR TUTOR TRAINING SYSTEM (導師培訓與模擬測驗系統)
+-- --------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS tutor_training_modules (
+    id VARCHAR(100) PRIMARY KEY,
+    title VARCHAR(255) NOT NULL,
+    video_url TEXT,
+    description TEXT,
+    created_at VARCHAR(100) NOT NULL,
+    created_by VARCHAR(255) NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS tutor_training_questions (
+    id VARCHAR(100) PRIMARY KEY,
+    module_id VARCHAR(100) NOT NULL,
+    type VARCHAR(50) NOT NULL, -- 'mc' | 'fill' | 'matching' | 'short'
+    question_text TEXT NOT NULL,
+    image_url TEXT,
+    options TEXT, -- JSON array structure of choices or left items
+    correct_answer TEXT, -- JSON array structure or standard text answers
+    sort_order INT DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS tutor_training_submissions (
+    id VARCHAR(100) PRIMARY KEY,
+    user_id VARCHAR(100) NOT NULL,
+    module_id VARCHAR(100) NOT NULL,
+    status VARCHAR(50) NOT NULL, -- 'completed' | 'graded' | 'pending_review'
+    answers TEXT NOT NULL, -- JSON record mapping question_id -> answers
+    score INT DEFAULT 0,
+    submitted_at VARCHAR(100) NOT NULL,
+    notes TEXT -- Trainer review comments
+);
+
+-- Enable Row Level Security (RLS) for training tables
+ALTER TABLE tutor_training_modules ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tutor_training_questions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tutor_training_submissions ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "Enable public access for tutor_training_modules" ON tutor_training_modules;
+CREATE POLICY "Enable public access for tutor_training_modules" 
+ON tutor_training_modules FOR ALL USING (true) WITH CHECK (true);
+
+DROP POLICY IF EXISTS "Enable public access for tutor_training_questions" ON tutor_training_questions;
+CREATE POLICY "Enable public access for tutor_training_questions" 
+ON tutor_training_questions FOR ALL USING (true) WITH CHECK (true);
+
+DROP POLICY IF EXISTS "Enable public access for tutor_training_submissions" ON tutor_training_submissions;
+CREATE POLICY "Enable public access for tutor_training_submissions" 
+ON tutor_training_submissions FOR ALL USING (true) WITH CHECK (true);
+
+

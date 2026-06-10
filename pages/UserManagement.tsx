@@ -18,7 +18,8 @@ import {
   ChevronRight,
   RefreshCw,
   Copy,
-  Monitor
+  Monitor,
+  BookOpen
 } from 'lucide-react';
 import { User, UserRole, Branch, BranchType, InventoryItem } from '../types';
 import { supabase, handleSupabaseError } from '../supabase';
@@ -67,6 +68,7 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
     const roleOptions = [
       { value: UserRole.TERMINAL, label: '中心終端 (Terminal)' },
       { value: UserRole.TUTOR, label: '導師 (Tutor)' },
+      { value: UserRole.TRAINEE, label: '實習導師 (Trainee)' },
       { value: UserRole.ADMIN, label: '管理員 (Admin)' }
     ];
 
@@ -176,6 +178,7 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
     const roleOptions = [
       { value: UserRole.TERMINAL, label: '中心終端 (Terminal)' },
       { value: UserRole.TUTOR, label: '導師 (Tutor)' },
+      { value: UserRole.TRAINEE, label: '實習導師 (Trainee)' },
       { value: UserRole.ADMIN, label: '管理員 (Admin)' }
     ];
 
@@ -304,6 +307,7 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
     [UserRole.MASTER]: "bg-brand-blue text-white", 
     [UserRole.ADMIN]: "bg-brand-pink text-white", 
     [UserRole.TUTOR]: "bg-gray-800 text-white",
+    [UserRole.TRAINEE]: "bg-amber-600 text-white",
     [UserRole.TERMINAL]: "bg-brand-teal text-white" 
   };
   
@@ -311,6 +315,7 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
     [UserRole.MASTER]: <ShieldAlert className="w-3 h-3" />, 
     [UserRole.ADMIN]: <ShieldCheck className="w-3 h-3" />, 
     [UserRole.TUTOR]: <GraduationCap className="w-3 h-3" />,
+    [UserRole.TRAINEE]: <BookOpen className="w-3 h-3" />,
     [UserRole.TERMINAL]: <Monitor className="w-3 h-3" /> 
   };
 
@@ -318,6 +323,7 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
     [UserRole.MASTER]: "校長",
     [UserRole.ADMIN]: "管理員",
     [UserRole.TUTOR]: "導師",
+    [UserRole.TRAINEE]: "實習導師",
     [UserRole.TERMINAL]: "中心終端"
   };
 

@@ -1224,20 +1224,7 @@ export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ user, notify, 
         </div>
       )}
 
-      {/* QUICK INSTRUCTIONS BANNER */}
-      <div className="bg-indigo-50 dark:bg-dark-card p-4 rounded-3xl border border-indigo-100 dark:border-dark-border flex gap-3">
-        <Info className="w-5 h-5 text-indigo-500 shrink-0 mt-0.5" />
-        <div className="space-y-1">
-          <h4 className="text-xs font-black text-indigo-900 dark:text-gray-200">
-            貼心說明：如何在雲端使用此資源庫？
-          </h4>
-          <ul className="text-[11px] text-indigo-700/90 dark:text-gray-400 font-semibold space-y-1 list-disc list-inside">
-            <li>全體導師與行政均可以檢視和共享此處的資源、大綱，但 <b>只有 Master 高級權限帳戶</b> 才有編修與刪增的權力。</li>
-            <li>在創建連結時，強烈建議您將 Google Drive 檔案共用權限設為「知道連結的所有人(檢視者)」，以利所有同仁點開即下載。</li>
-            <li>您若要在 Supabase 主機端同步發佈，可手動於資料庫管理台執行表單建立。</li>
-          </ul>
-        </div>
-      </div>
+
 
       {/* ==================================================================== */}
       {/* MODAL 1: CREATE NEW FOLDER */}

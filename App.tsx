@@ -37,7 +37,8 @@ import {
   Megaphone,
   KeyRound,
   Laptop,
-  Library
+  Library,
+  BookOpen
 } from 'lucide-react';
 import { User, UserRole, Branch, BranchType, Stock, ApplicationRequest, InventoryItem, StockMovement, DistributionRecord, Competition, CompetitionRegistration } from './types';
 import { APP_LOGO } from './constants';
@@ -60,6 +61,7 @@ import Attendance from './pages/Attendance';
 import Login from './pages/Login';
 import DemoAssets from './pages/DemoAssets';
 import { ResourceLibrary } from './pages/ResourceLibrary';
+import { TutorTraining } from './pages/TutorTraining';
 import { Notification, NotificationToast, CustomModal, ModalConfig } from './components/UI';
 
 interface NavigationItem {
@@ -999,9 +1001,10 @@ const App: React.FC = () => {
       category: '主要監控',
       items: [
         { name: '儀表板', id: 'dashboard', icon: LayoutDashboard, roles: [UserRole.MASTER, UserRole.ADMIN, UserRole.TUTOR, UserRole.TERMINAL] },
-        { name: '員工簽到', id: 'attendance', icon: UserCheck, roles: [UserRole.TERMINAL, UserRole.TUTOR, UserRole.ADMIN, UserRole.MASTER] },
+        { name: '員工簽到', id: 'attendance', icon: UserCheck, roles: [UserRole.TERMINAL, UserRole.TUTOR, UserRole.ADMIN, UserRole.MASTER, UserRole.TRAINEE] },
         { name: '實時庫存', id: 'inventory', icon: Package, roles: [UserRole.MASTER, UserRole.ADMIN, UserRole.TUTOR, UserRole.TERMINAL] },
         { name: '教學資源庫', id: 'resourceLibrary', icon: Library, roles: [UserRole.MASTER, UserRole.ADMIN, UserRole.TUTOR, UserRole.TERMINAL] },
+        { name: '導師培訓中心', id: 'tutorTraining', icon: BookOpen, roles: [UserRole.MASTER, UserRole.ADMIN, UserRole.TUTOR, UserRole.TRAINEE] },
       ]
     },
     {
@@ -1034,6 +1037,40 @@ const App: React.FC = () => {
     }
   ];
 
+  useEffect(() => {
+    if (!currentUser) return;
+    
+    const currentBranchInfo = branches.find(b => b.id === (viewingBranchId || currentUser.branchId));
+    const currentBranchType = currentBranchInfo?.type || BranchType.BRANCH;
+    const currentBranchId = currentBranchInfo?.id || '';
+
+    let isAllowed = false;
+    let fallbackTab = '';
+
+    for (const group of navGroups) {
+      for (const item of group.items) {
+        const hasRole = item.roles.includes(currentUser.role);
+        const isTypeAllowed = !item.allowedBranchTypes || item.allowedBranchTypes.includes(currentBranchType);
+        const isIdAllowed = !item.allowedBranchIds || item.allowedBranchIds.includes(currentBranchId);
+        const isTypeExcluded = item.excludeBranchTypes && item.excludeBranchTypes.includes(currentBranchType);
+        
+        const itemAllowed = hasRole && (isTypeAllowed || isIdAllowed) && !isTypeExcluded;
+        if (itemAllowed) {
+          if (!fallbackTab) {
+            fallbackTab = item.id;
+          }
+          if (item.id === activeTab) {
+            isAllowed = true;
+          }
+        }
+      }
+    }
+
+    if (!isAllowed && fallbackTab) {
+      setActiveTab(fallbackTab);
+    }
+  }, [currentUser, activeTab, branches, viewingBranchId]);
+
   const renderTabContent = () => {
     if (!currentUser || !currentBranch) return null;
     const props = {
@@ -1054,6 +1091,7 @@ const App: React.FC = () => {
       case 'partsApp': return <PartsApps {...props} applications={partsApps} setApplications={setPartsApps} />;
       case 'demoAssets': return <DemoAssets {...props} />;
       case 'resourceLibrary': return <ResourceLibrary user={currentUser} notify={addNotification} showModal={showModal} branches={branches} />;
+      case 'tutorTraining': return <TutorTraining user={currentUser} users={users} notify={addNotification} showModal={showModal} />;
       case 'stocktake': return <Stocktake {...props} />;
       case 'movements': return <Movements {...props} />;
       case 'itemManagement': return <ItemManagement {...props} />;

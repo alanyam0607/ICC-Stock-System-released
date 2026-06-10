@@ -1,0 +1,1691 @@
+import React, { useState, useEffect, useMemo } from 'react';
+import { 
+  BookOpen, 
+  Video, 
+  GraduationCap, 
+  Plus, 
+  Trash2, 
+  Edit, 
+  CheckCircle, 
+  X, 
+  Clock, 
+  AlertCircle, 
+  Save, 
+  Award,
+  ChevronRight,
+  User,
+  ExternalLink,
+  ChevronLeft,
+  FileText,
+  Image as ImageIcon
+} from 'lucide-react';
+import { User as UserType, UserRole, TutorTrainingModule, TrainingQuestion, TrainingSubmission } from '../types';
+import { supabase, handleSupabaseError, getNowTimestamp } from '../supabase';
+
+interface TutorTrainingProps {
+  user: UserType;
+  users: UserType[];
+  notify: (msg: string, type?: 'success' | 'error' | 'info') => void;
+  showModal: (config: any) => void;
+}
+
+export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notify, showModal }) => {
+  const [modules, setModules] = useState<TutorTrainingModule[]>([]);
+  const [questions, setQuestions] = useState<TrainingQuestion[]>([]);
+  const [submissions, setSubmissions] = useState<TrainingSubmission[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [activeTab, setActiveTab] = useState<'courses' | 'management' | 'grading'>('courses');
+
+  // Currently opened training module for taking test / learning
+  const [selectedModule, setSelectedModule] = useState<TutorTrainingModule | null>(null);
+  
+  // Current trainee answers (for taking the test)
+  const [traineeAnswers, setTraineeAnswers] = useState<Record<string, string>>({});
+  
+  // Checked answers flags for trainee self-checking (real-time feedback)
+  const [checkedAnswers, setCheckedAnswers] = useState<Record<string, { clicked: boolean, isCorrect: boolean }>>({});
+  
+  // Form dialog states for creating/editing helper
+  const [isModuleModalOpen, setIsModuleModalOpen] = useState(false);
+  const [editingModule, setEditingModule] = useState<TutorTrainingModule | null>(null);
+  const [moduleForm, setModuleForm] = useState({ title: '', videoUrl: '', description: '' });
+
+  const [isQuestionModalOpen, setIsQuestionModalOpen] = useState(false);
+  const [editingQuestion, setEditingQuestion] = useState<TrainingQuestion | null>(null);
+  const [questionModuleId, setQuestionModuleId] = useState('');
+  const [questionForm, setQuestionForm] = useState({
+    type: 'mc' as 'mc' | 'fill' | 'matching' | 'short',
+    questionText: '',
+    imageUrl: '',
+    choicesText: '', // for MC: comma-separated or multi-line
+    fillAnswersText: '', // for Fill: correct answer text
+    matchingText: '', // for Matching: Left1:Right1, Left2:Right2
+    shortAnswerRubric: '', // for Short answer instruction
+    requiresManualGrading: false,
+  });
+
+  // Grading states for Masters
+  const [gradingSubmission, setGradingSubmission] = useState<TrainingSubmission | null>(null);
+  const [manualGrades, setManualGrades] = useState<Record<string, number>>({}); // questionId -> score
+  const [gradingComment, setGradingComment] = useState('');
+
+  const isMaster = user.role === UserRole.MASTER;
+
+  // Sync / Fetch initial values
+  useEffect(() => {
+    fetchData();
+  }, []);
+
+  const fetchData = async () => {
+    setLoading(true);
+    try {
+      // 1. Fetch modules
+      const { data: modData, error: modErr } = await supabase
+        .from('tutor_training_modules')
+        .select('*');
+      if (modErr) throw modErr;
+
+      // 2. Fetch questions
+      const { data: qData, error: qErr } = await supabase
+        .from('tutor_training_questions')
+        .select('*');
+      if (qErr) throw qErr;
+
+      // 3. Fetch submissions
+      const { data: subData, error: subErr } = await supabase
+        .from('tutor_training_submissions')
+        .select('*');
+      if (subErr) throw subErr;
+
+      // Normalize modules
+      if (modData) {
+        setModules(modData.map((m: any) => ({
+          id: m.id,
+          title: m.title,
+          videoUrl: m.video_url,
+          description: m.description,
+          createdAt: m.created_at,
+          createdBy: m.created_by
+        })));
+      }
+
+      // Normalize questions
+      if (qData) {
+        setQuestions(qData.map((q: any) => {
+          let reqManual = q.type === 'short';
+          let finalOptions = q.options;
+          if (q.options) {
+            try {
+              const parsed = JSON.parse(q.options);
+              if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && 'choices' in parsed) {
+                finalOptions = parsed.choices ? JSON.stringify(parsed.choices) : null;
+                if (parsed.requiresManualGrading !== undefined) {
+                  reqManual = parsed.requiresManualGrading;
+                }
+              }
+            } catch (e) {
+              // Standard fallback
+            }
+          }
+          return {
+            id: q.id,
+            moduleId: q.module_id,
+            type: q.type,
+            questionText: q.question_text,
+            imageUrl: q.image_url,
+            options: finalOptions,
+            correctAnswer: q.correct_answer,
+            sortOrder: q.sort_order,
+            requiresManualGrading: reqManual
+          };
+        }));
+      }
+
+      // Normalize submissions
+      if (subData) {
+        setSubmissions(subData.map((s: any) => ({
+          id: s.id,
+          userId: s.user_id,
+          moduleId: s.module_id,
+          status: s.status,
+          answers: s.answers,
+          score: s.score,
+          submittedAt: s.submitted_at,
+          notes: s.notes
+        })));
+      }
+
+    } catch (err: any) {
+      console.warn("Could not sync with Supabase tables, using mockup/fallback store", err);
+      // Fallback localstorage
+      const localMods = localStorage.getItem('icancode_train_modules');
+      const localQs = localStorage.getItem('icancode_train_qs');
+      const localSubs = localStorage.getItem('icancode_train_subs');
+      if (localMods) setModules(JSON.parse(localMods));
+      if (localQs) setQuestions(JSON.parse(localQs));
+      if (localSubs) setSubmissions(JSON.parse(localSubs));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const syncToLocalStorage = (newMods: TutorTrainingModule[], newQs: TrainingQuestion[], newSubs: TrainingSubmission[]) => {
+    localStorage.setItem('icancode_train_modules', JSON.stringify(newMods));
+    localStorage.setItem('icancode_train_qs', JSON.stringify(newQs));
+    localStorage.setItem('icancode_train_subs', JSON.stringify(newSubs));
+  };
+
+  // Helper parser for matching pairs
+  const parseMatchingText = (text: string) => {
+    try {
+      const items = text.split('\n').filter(Boolean);
+      const pairs: Record<string, string> = {};
+      items.forEach(line => {
+        const parts = line.split(':');
+        if (parts.length >= 2) {
+          pairs[parts[0].trim()] = parts.slice(1).join(':').trim();
+        }
+      });
+      return pairs;
+    } catch {
+      return {};
+    }
+  };
+
+  // Create or Update Module
+  const handleSaveModule = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isMaster) return;
+
+    const moduleData = {
+      title: moduleForm.title.trim(),
+      video_url: moduleForm.videoUrl.trim(),
+      description: moduleForm.description.trim(),
+      created_by: user.fullName || user.username,
+      created_at: editingModule ? editingModule.createdAt : getNowTimestamp(),
+    };
+
+    if (!moduleData.title) {
+      notify('請填寫模組名稱', 'error');
+      return;
+    }
+
+    try {
+      let nextModulesOutput = [...modules];
+      if (editingModule) {
+        // Update
+        const { error } = await supabase
+          .from('tutor_training_modules')
+          .update(moduleData)
+          .eq('id', editingModule.id);
+        if (error) throw error;
+
+        nextModulesOutput = modules.map(m => m.id === editingModule.id ? { 
+          ...m, 
+          title: moduleData.title,
+          videoUrl: moduleData.video_url,
+          description: moduleData.description
+        } : m);
+        notify(`已更新培訓模組 "${moduleData.title}"!`, 'success');
+      } else {
+        // Create new
+        const newId = `mod-${Date.now()}`;
+        const { error } = await supabase
+          .from('tutor_training_modules')
+          .insert([{ id: newId, ...moduleData }]);
+        if (error) throw error;
+
+        nextModulesOutput.push({
+          id: newId,
+          title: moduleData.title,
+          videoUrl: moduleData.video_url,
+          description: moduleData.description,
+          createdAt: moduleData.created_at,
+          createdBy: moduleData.created_by
+        });
+        notify(`已成功新增培訓模組 "${moduleData.title}"!`, 'success');
+      }
+
+      setModules(nextModulesOutput);
+      syncToLocalStorage(nextModulesOutput, questions, submissions);
+      setIsModuleModalOpen(false);
+      setEditingModule(null);
+      setModuleForm({ title: '', videoUrl: '', description: '' });
+    } catch (err: any) {
+      handleSupabaseError(err, notify);
+    }
+  };
+
+  const handleEditModuleClick = (m: TutorTrainingModule) => {
+    setEditingModule(m);
+    setModuleForm({
+      title: m.title,
+      videoUrl: m.videoUrl || '',
+      description: m.description || '',
+    });
+    setIsModuleModalOpen(true);
+  };
+
+  const handleDeleteModule = async (mId: string, title: string) => {
+    if (!isMaster) return;
+    
+    showModal({
+      title: '刪除培訓模組',
+      message: `確定要完全刪除培訓模組 "${title}" 嗎？此操作將會刪除該模組底下的所有題目與測驗紀錄，且無法復原！`,
+      confirmLabel: '確認刪除',
+      confirmColor: 'red',
+      onConfirm: async () => {
+        try {
+          // Delete questions
+          await supabase.from('tutor_training_questions').delete().eq('module_id', mId);
+          // Delete submissions
+          await supabase.from('tutor_training_submissions').delete().eq('module_id', mId);
+          // Delete module
+          const { error } = await supabase.from('tutor_training_modules').delete().eq('id', mId);
+          if (error) throw error;
+
+          const updatedMods = modules.filter(m => m.id !== mId);
+          const updatedQs = questions.filter(q => q.moduleId !== mId);
+          const updatedSubs = submissions.filter(s => s.moduleId !== mId);
+
+          setModules(updatedMods);
+          setQuestions(updatedQs);
+          setSubmissions(updatedSubs);
+          syncToLocalStorage(updatedMods, updatedQs, updatedSubs);
+
+          notify(`成功刪除培訓模組 "${title}"`, 'success');
+        } catch (err: any) {
+          handleSupabaseError(err, notify);
+        }
+      }
+    });
+  };
+
+  // Create or Update Question
+  const handleSaveQuestion = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isMaster) return;
+
+    if (!questionForm.questionText.trim()) {
+      notify('請填寫題目描述', 'error');
+      return;
+    }
+
+    let parsedOptions = '';
+    let parsedCorrect = '';
+
+    if (questionForm.type === 'mc') {
+      const choices = questionForm.choicesText.split('\n').map(c => c.trim()).filter(Boolean);
+      if (choices.length < 2) {
+        notify('單選題至少需要 2 個以上選項', 'error');
+        return;
+      }
+      parsedOptions = JSON.stringify(choices);
+      parsedCorrect = questionForm.fillAnswersText.trim();
+    } else if (questionForm.type === 'fill') {
+      parsedCorrect = questionForm.fillAnswersText.trim();
+    } else if (questionForm.type === 'matching') {
+      const pairs = parseMatchingText(questionForm.matchingText);
+      if (Object.keys(pairs).length < 2) {
+        notify('配對題需要至少兩對以上 Left:Right 組合', 'error');
+        return;
+      }
+      parsedOptions = JSON.stringify(Object.keys(pairs)); // Left terms
+      parsedCorrect = JSON.stringify(pairs); // Map of left -> right terms
+    } else if (questionForm.type === 'short') {
+      parsedCorrect = questionForm.shortAnswerRubric.trim();
+    }
+
+    const reqManual = questionForm.requiresManualGrading || questionForm.type === 'short';
+    const finalOptionsPayload = JSON.stringify({
+      choices: parsedOptions ? JSON.parse(parsedOptions) : null,
+      requiresManualGrading: reqManual
+    });
+
+    const qData = {
+      module_id: questionModuleId,
+      type: questionForm.type,
+      question_text: questionForm.questionText.trim(),
+      image_url: questionForm.imageUrl.trim() || null,
+      options: finalOptionsPayload,
+      correct_answer: parsedCorrect || null,
+      sort_order: editingQuestion ? (editingQuestion.sortOrder || 0) : questions.filter(q => q.moduleId === questionModuleId).length + 1
+    };
+
+    try {
+      let nextQs = [...questions];
+      if (editingQuestion) {
+        const { error } = await supabase
+          .from('tutor_training_questions')
+          .update(qData)
+          .eq('id', editingQuestion.id);
+        if (error) throw error;
+
+        nextQs = questions.map(q => q.id === editingQuestion.id ? {
+          ...q,
+          type: qData.type,
+          questionText: qData.question_text,
+          imageUrl: qData.image_url || undefined,
+          options: parsedOptions || undefined,
+          correctAnswer: qData.correct_answer || undefined,
+          requiresManualGrading: reqManual
+        } : q);
+        notify('測驗題目已順利更新', 'success');
+      } else {
+        const newId = `q-${Date.now()}`;
+        const { error } = await supabase
+          .from('tutor_training_questions')
+          .insert([{ id: newId, ...qData }]);
+        if (error) throw error;
+
+        nextQs.push({
+          id: newId,
+          moduleId: qData.module_id,
+          type: qData.type,
+          questionText: qData.question_text,
+          imageUrl: qData.image_url || undefined,
+          options: parsedOptions || undefined,
+          correctAnswer: qData.correct_answer || undefined,
+          sortOrder: qData.sort_order,
+          requiresManualGrading: reqManual
+        });
+        notify('成功新增測驗題目', 'success');
+      }
+
+      setQuestions(nextQs);
+      syncToLocalStorage(modules, nextQs, submissions);
+      setIsQuestionModalOpen(false);
+      setEditingQuestion(null);
+    } catch (err: any) {
+      handleSupabaseError(err, notify);
+    }
+  };
+
+  const handleAddQuestionClick = (modId: string) => {
+    setQuestionModuleId(modId);
+    setEditingQuestion(null);
+    setQuestionForm({
+      type: 'mc',
+      questionText: '',
+      imageUrl: '',
+      choicesText: '選項 A\n選項 B\n選項 C',
+      fillAnswersText: '選項 A',
+      matchingText: '左邊項目1 : 右邊配對1\n左邊項目2 : 右邊配對2',
+      shortAnswerRubric: '請詳細回答 Scratch 對應事件的作法。',
+      requiresManualGrading: false
+    });
+    setIsQuestionModalOpen(true);
+  };
+
+  const handleEditQuestionClick = (q: TrainingQuestion) => {
+    setEditingQuestion(q);
+    setQuestionModuleId(q.moduleId);
+
+    let choiceTextVal = '';
+    let fillAnsVal = '';
+    let matchTextVal = '';
+    let shortRubricVal = '';
+
+    if (q.type === 'mc') {
+      try {
+        const arr = JSON.parse(q.options || '[]');
+        choiceTextVal = arr.join('\n');
+      } catch {
+        choiceTextVal = q.options || '';
+      }
+      fillAnsVal = q.correctAnswer || '';
+    } else if (q.type === 'fill') {
+      fillAnsVal = q.correctAnswer || '';
+    } else if (q.type === 'matching') {
+      try {
+        const obj = JSON.parse(q.correctAnswer || '{}');
+        matchTextVal = Object.entries(obj).map(([l, r]) => `${l} : ${r}`).join('\n');
+      } catch {
+        matchTextVal = q.correctAnswer || '';
+      }
+    } else if (q.type === 'short') {
+      shortRubricVal = q.correctAnswer || '';
+    }
+
+    setQuestionForm({
+      type: q.type,
+      questionText: q.questionText,
+      imageUrl: q.imageUrl || '',
+      choicesText: choiceTextVal,
+      fillAnswersText: fillAnsVal,
+      matchingText: matchTextVal,
+      shortAnswerRubric: shortRubricVal,
+      requiresManualGrading: q.requiresManualGrading || false
+    });
+    setIsQuestionModalOpen(true);
+  };
+
+  const handleDeleteQuestion = (qId: string) => {
+    showModal({
+      title: '刪除此測驗題目',
+      message: '確定要在本模組內完全刪除此道題目嗎？',
+      confirmLabel: '確認刪除',
+      confirmColor: 'red',
+      onConfirm: async () => {
+        try {
+          const { error } = await supabase.from('tutor_training_questions').delete().eq('id', qId);
+          if (error) throw error;
+
+          const updatedQs = questions.filter(q => q.id !== qId);
+          setQuestions(updatedQs);
+          syncToLocalStorage(modules, updatedQs, submissions);
+          notify('題目已刪除', 'success');
+        } catch (err: any) {
+          handleSupabaseError(err, notify);
+        }
+      }
+    });
+  };
+
+  // Trainee Actions: Submit Exam Answers
+  const handleSubmitQuiz = async () => {
+    if (!selectedModule) return;
+
+    const moduleQs = questions.filter(q => q.moduleId === selectedModule.id)
+      .sort((a,b) => (a.sortOrder || 0) - (b.sortOrder || 0));
+
+    if (moduleQs.length === 0) {
+      notify('此培訓模組目前不包含任何題目，無須作答。', 'info');
+      return;
+    }
+
+    // Auto-grading standard types (MC, FILL, MATCHING)
+    let totalQs = moduleQs.length;
+    let autoScorePoints = 0;
+    let hasShortAnswer = false;
+
+    moduleQs.forEach(q => {
+      const isCorrect = checkTraineeAnswer(q, traineeAnswers[q.id]);
+      if (q.type === 'short' || q.requiresManualGrading) {
+        hasShortAnswer = true;
+      } else {
+        if (isCorrect) {
+          autoScorePoints += 1;
+        }
+      }
+    });
+
+    // Score is fraction of non-short-answer questions for auto calculation, standard ratio scale:
+    const autoGradedCount = moduleQs.filter(q => q.type !== 'short' && !q.requiresManualGrading).length;
+    let examScore = 0;
+    if (autoGradedCount > 0) {
+      examScore = Math.round((autoScorePoints / autoGradedCount) * 100);
+    } else {
+      // In case there is only short responses or manual review needed items
+      examScore = 0;
+    }
+
+    const subId = `sub-${Date.now()}`;
+    const submissionData = {
+      user_id: user.id,
+      module_id: selectedModule.id,
+      status: hasShortAnswer ? 'pending_review' : 'completed',
+      answers: JSON.stringify(traineeAnswers),
+      score: examScore,
+      submitted_at: getNowTimestamp(),
+      notes: hasShortAnswer ? '含有簡答題，等待主考校長手動批改！' : '本測驗全數由系統自動核可評分完了。'
+    };
+
+    try {
+      // Create record
+      const { error } = await supabase
+        .from('tutor_training_submissions')
+        .insert([submissionData]);
+      if (error) throw error;
+
+      const userSubmissionRecord: TrainingSubmission = {
+        id: subId,
+        userId: user.id,
+        moduleId: selectedModule.id,
+        status: submissionData.status as any,
+        answers: submissionData.answers,
+        score: submissionData.score,
+        submittedAt: submissionData.submitted_at,
+        notes: submissionData.notes
+      };
+
+      const updatedSubs = [...submissions, userSubmissionRecord];
+      setSubmissions(updatedSubs);
+      syncToLocalStorage(modules, questions, updatedSubs);
+
+      notify(hasShortAnswer 
+        ? '答案已送出！包含需人工審查之題型，系統已提示 Master 校長為您手動批改！' 
+        : `測驗提交成功！您得到的自動評分為: ${examScore} 分`, 'success');
+      
+      setSelectedModule(null);
+      setTraineeAnswers({});
+      setCheckedAnswers({});
+    } catch (err: any) {
+      handleSupabaseError(err, notify);
+    }
+  };
+
+  // Helper verifying answer correctness
+  const checkTraineeAnswer = (q: TrainingQuestion, traineeAns: string): boolean => {
+    if (!traineeAns) return false;
+    
+    if (q.type === 'mc') {
+      return traineeAns.trim().toLowerCase() === (q.correctAnswer || '').trim().toLowerCase();
+    } else if (q.type === 'fill') {
+      // Match exactly or support split variations
+      const correctTargets = (q.correctAnswer || '').split(',').map(s => s.trim().toLowerCase());
+      return correctTargets.includes(traineeAns.trim().toLowerCase());
+    } else if (q.type === 'matching') {
+      try {
+        const correctMap = JSON.parse(q.correctAnswer || '{}');
+        const userMap = JSON.parse(traineeAns);
+        
+        let allCorrect = true;
+        Object.keys(correctMap).forEach(key => {
+          if (String(correctMap[key]).trim().toLowerCase() !== String(userMap[key]).trim().toLowerCase()) {
+            allCorrect = false;
+          }
+        });
+        return allCorrect;
+      } catch {
+        return false;
+      }
+    }
+    return false;
+  };
+
+  // Master Action: Grade Submission
+  const handleOpenGrading = (sub: TrainingSubmission) => {
+    setGradingSubmission(sub);
+    setGradingComment(sub.notes || '');
+    
+    // Preset automatic scores inside manual grades or standard
+    setManualGrades({ 'final': sub.score || 0 });
+  };
+
+  const handleSaveGrading = async () => {
+    if (!gradingSubmission) return;
+
+    const finalScore = manualGrades['final'] || 0;
+    const updData = {
+      score: finalScore,
+      notes: gradingComment.trim() || '批改完成。',
+      status: 'graded'
+    };
+
+    try {
+      const { error } = await supabase
+        .from('tutor_training_submissions')
+        .update(updData)
+        .eq('id', gradingSubmission.id);
+      if (error) throw error;
+
+      const updatedSubs = submissions.map(s => s.id === gradingSubmission.id ? {
+        ...s,
+        score: finalScore,
+        notes: updData.notes,
+        status: 'graded' as const
+      } : s);
+
+      setSubmissions(updatedSubs);
+      syncToLocalStorage(modules, questions, updatedSubs);
+      notify('評分與評語已順利同步發布！', 'success');
+      setGradingSubmission(null);
+    } catch (err: any) {
+      handleSupabaseError(err, notify);
+    }
+  };
+
+  // Find newest trainee submission status
+  const getSubStatusForModule = (mId: string) => {
+    const userSubs = submissions.filter(s => s.userId === user.id && s.moduleId === mId);
+    if (userSubs.length === 0) return { label: '未開始', style: 'bg-gray-100 text-gray-500', isStarted: false, count: 0 };
+    
+    // Pick highest or newest
+    const newest = userSubs.sort((a,b) => b.submittedAt.localeCompare(a.submittedAt))[0];
+    if (newest.status === 'completed') {
+      return { 
+        label: `自動評分: ${newest.score} 分`, 
+        style: 'bg-emerald-50 text-emerald-600 dark:bg-emerald-950/40 dark:text-emerald-400 font-bold', 
+        isStarted: true, 
+        score: newest.score 
+      };
+    } else if (newest.status === 'graded') {
+      return { 
+        label: `批改通過: ${newest.score} 分`, 
+        style: 'bg-brand-blue/10 text-brand-blue font-bold', 
+        isStarted: true, 
+        score: newest.score 
+      };
+    } else {
+      return { 
+        label: '已送出，待批改', 
+        style: 'bg-amber-50 text-amber-600 dark:bg-amber-950/30 dark:text-amber-400', 
+        isStarted: true 
+      };
+    }
+  };
+
+  const getTraineeSubmissionsForGrading = useMemo(() => {
+    // Return all submissions matching trainee users
+    return submissions.map(sub => {
+      const u = users.find(usr => usr.id === sub.userId);
+      const mod = modules.find(m => m.id === sub.moduleId);
+      return {
+        ...sub,
+        traineeName: u?.fullName || u?.username || '實習導師',
+        branchName: users.find(usr => usr.id === sub.userId)?.branchId || '未知分校',
+        moduleTitle: mod?.title || '未知主題'
+      };
+    }).sort((a,b) => b.submittedAt.localeCompare(a.submittedAt));
+  }, [submissions, users, modules]);
+
+  return (
+    <div className="space-y-6" id="tutor_training_portal">
+      {/* HEADER ROW */}
+      <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 bg-white dark:bg-dark-card p-6 md:p-8 rounded-[2.5rem] border-2 dark:border-dark-border shadow-xs">
+        <div className="space-y-1">
+          <h2 className="text-xl md:text-2xl font-black text-gray-900 dark:text-gray-100 flex items-center gap-2">
+            <GraduationCap className="w-7 h-7 text-brand-teal" />
+            <span>🌟 實習導師與教材培訓中心</span>
+          </h2>
+          <p className="text-xs text-gray-400 font-bold">
+            Master 規劃雲端影片與互動題庫，提升實習導師及教職夥伴的現場教學品質。
+          </p>
+        </div>
+
+        {/* TABS SELECTOR */}
+        <div className="flex gap-2 bg-gray-50 dark:bg-dark-bg/60 p-1 rounded-2xl border dark:border-dark-border">
+          <button
+            onClick={() => { setActiveTab('courses'); setSelectedModule(null); }}
+            className={`px-4 py-2 rounded-xl text-xs font-black transition-all ${
+              activeTab === 'courses'
+                ? 'bg-white dark:bg-dark-card text-brand-teal shadow-xs'
+                : 'text-gray-400 hover:text-gray-700 dark:hover:text-gray-200'
+            }`}
+          >
+            培訓課程
+          </button>
+
+          {isMaster && (
+            <>
+              <button
+                onClick={() => { setActiveTab('management'); setSelectedModule(null); }}
+                className={`px-4 py-2 rounded-xl text-xs font-black transition-all ${
+                  activeTab === 'management'
+                    ? 'bg-white dark:bg-dark-card text-brand-teal shadow-xs'
+                    : 'text-gray-400 hover:text-gray-700 dark:hover:text-gray-200'
+                }`}
+              >
+                設課與題庫設定
+              </button>
+              <button
+                onClick={() => { setActiveTab('grading'); setSelectedModule(null); }}
+                className={`px-4 py-2 rounded-xl text-xs font-black transition-all ${
+                  activeTab === 'grading'
+                    ? 'bg-white dark:bg-dark-card text-brand-teal shadow-xs'
+                    : 'text-gray-400 hover:text-gray-700 dark:hover:text-gray-200'
+                }`}
+              >
+                學員測驗批改 ({submissions.filter(s => s.status === 'pending_review').length})
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+
+      {loading ? (
+        <div className="p-12 text-center bg-white dark:bg-dark-card rounded-[2.5rem] border dark:border-dark-border space-y-3">
+          <div className="w-10 h-10 border-4 border-brand-teal/30 border-t-brand-teal rounded-full animate-spin mx-auto" />
+          <p className="text-xs text-gray-400 font-black">同步雲端培訓教材中，請稍候...</p>
+        </div>
+      ) : (
+        <>
+          {/* ==================== TAB 1: USER COURSE PORTAL ==================== */}
+          {activeTab === 'courses' && (
+            <div className="space-y-6">
+              {/* If single module has been selected to perform training and run exams */}
+              {selectedModule ? (
+                <div className="bg-white dark:bg-dark-card rounded-[2.5rem] border-2 dark:border-dark-border p-6 md:p-8 space-y-6">
+                  {/* Back title */}
+                  <button 
+                    onClick={() => setSelectedModule(null)}
+                    className="flex items-center gap-1.5 text-xs font-black text-gray-400 hover:text-brand-teal transition-all"
+                  >
+                    <ChevronLeft className="w-4 h-4" />
+                    <span>返回培訓列表</span>
+                  </button>
+
+                  <div className="border-b pb-4 dark:border-dark-border">
+                    <h3 className="text-lg font-black text-gray-900 dark:text-gray-100">
+                      📝 當前進行：{selectedModule.title}
+                    </h3>
+                    {selectedModule.description && (
+                      <p className="text-xs text-gray-400 font-semibold mt-1">
+                        {selectedModule.description}
+                      </p>
+                    )}
+                  </div>
+
+                  {/* VIDEO DRIVE WATCH */}
+                  {selectedModule.videoUrl && (
+                    <div className="bg-gray-50 dark:bg-dark-bg/60 p-5 rounded-2xl border dark:border-dark-border space-y-3">
+                      <div className="flex items-center justify-between">
+                        <div className="flex items-center gap-2">
+                          <Video className="w-5 h-5 text-brand-pink" />
+                          <h4 className="text-xs font-black text-gray-800 dark:text-gray-200">第一步：觀看 Google Drive 教學影片</h4>
+                        </div>
+                        <a 
+                          href={selectedModule.videoUrl} 
+                          target="_blank" 
+                          rel="noopener noreferrer"
+                          className="flex items-center gap-1 px-3 py-1 bg-white dark:bg-dark-card shadow-xs rounded-xl text-[11px] font-black hover:text-brand-teal transition-all text-gray-600 border dark:border-dark-border"
+                        >
+                          <span>另開大視窗</span>
+                          <ExternalLink className="w-3 h-3" />
+                        </a>
+                      </div>
+                      
+                      {/* Video Embed Placeholder style or Iframe if embeddable */}
+                      <div className="aspect-video w-full max-w-3xl mx-auto bg-black rounded-xl overflow-hidden relative border dark:border-dark-border shadow-inner">
+                        {selectedModule.videoUrl.includes('drive.google.com') && selectedModule.videoUrl.includes('file/d/') ? (
+                          <iframe 
+                            src={selectedModule.videoUrl.replace('/view', '/preview').replace('?usp=sharing', '')} 
+                            className="w-full h-full"
+                            allow="autoplay"
+                            title="Tutor Training Video"
+                          />
+                        ) : (
+                          <div className="absolute inset-0 flex flex-col items-center justify-center text-center p-6 space-y-3">
+                            <Video className="w-12 h-12 text-gray-600 animate-pulse" />
+                            <div className="space-y-1">
+                              <p className="text-xs text-white font-black">Google Drive 授權影片防護</p>
+                              <p className="text-[10px] text-gray-400 font-semibold max-w-sm">請直接複製或點按上方另開大視窗按鈕進行查閱觀看，觀看結束後再返回此頁完成測驗題目。</p>
+                            </div>
+                            <a
+                              href={selectedModule.videoUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="px-4 py-2 bg-brand-pink text-white text-xs font-black rounded-lg hover:bg-brand-pink/90 transition-all shadow-md shadow-brand-pink/20"
+                            >
+                              前往 Google Drive 觀看
+                            </a>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* EXAM / QUIZ PART */}
+                  <div className="space-y-4">
+                    <div className="flex items-center gap-2 border-b pb-2 dark:border-dark-border">
+                      <FileText className="w-5 h-5 text-brand-blue" />
+                      <h4 className="text-xs font-black text-gray-800 dark:text-gray-200">第二步：完成學術或教學常識測驗</h4>
+                    </div>
+
+                    {questions.filter(q => q.moduleId === selectedModule.id).length === 0 ? (
+                      <p className="text-xs text-gray-400 py-6 text-center">😊 該模組內目前尚不提供任何線上題目，學員閱畢該培訓即可點按下方完訓送出。</p>
+                    ) : (
+                      <div className="space-y-6">
+                        {questions.filter(q => q.moduleId === selectedModule.id)
+                          .sort((a,b) => (a.sortOrder || 0) - (b.sortOrder || 0))
+                          .map((q, idx) => {
+                            const studentAns = traineeAnswers[q.id] || '';
+                            return (
+                              <div key={q.id} className="p-5 bg-white dark:bg-dark-card border border-gray-100 dark:border-dark-border rounded-2xl shadow-xs space-y-3">
+                                <div className="flex items-start justify-between gap-3">
+                                  <div className="space-y-1">
+                                    <span className="text-[9px] font-black bg-gray-150 dark:bg-dark-bg/80 text-gray-600 dark:text-gray-300 px-2.5 py-1 rounded-md uppercase tracking-wider block w-max">
+                                      第 {idx + 1} 題 ({q.type === 'mc' ? '單一選擇' : q.type === 'fill' ? '填空填充' : q.type === 'matching' ? '左與右配對' : '開放式短答題'})
+                                    </span>
+                                    <h5 className="text-xs font-black text-gray-900 dark:text-gray-100 leading-relaxed">
+                                      {q.questionText}
+                                    </h5>
+                                  </div>
+                                </div>
+
+                                {/* Supported Image if present */}
+                                {q.imageUrl && (
+                                  <div className="max-w-md border rounded-xl overflow-hidden shadow-sm">
+                                    <img src={q.imageUrl} alt="題目搭配圖" className="w-full object-cover max-h-60" />
+                                  </div>
+                                )}
+
+                                {/* RENDER INTERACTIVE INPUT BY TYPE */}
+                                {q.type === 'mc' && q.options && (
+                                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-2">
+                                    {(JSON.parse(q.options) as string[]).map((opt) => (
+                                      <label 
+                                        key={opt}
+                                        className={`p-3 rounded-xl border text-xs font-semibold cursor-pointer transition-all flex items-center gap-2 ${
+                                          studentAns === opt 
+                                            ? 'border-brand-teal bg-brand-teal/5 text-brand-teal dark:border-brand-teal dark:bg-transparent'
+                                            : 'border-gray-200 dark:border-dark-border hover:bg-gray-50 dark:hover:bg-dark-card'
+                                        }`}
+                                      >
+                                        <input 
+                                          type="radio" 
+                                          name={`q-${q.id}`} 
+                                          value={opt}
+                                          checked={studentAns === opt}
+                                          onChange={() => {
+                                            setTraineeAnswers(prev => ({ ...prev, [q.id]: opt }));
+                                            setCheckedAnswers(prev => ({ ...prev, [q.id]: { clicked: false, isCorrect: false } }));
+                                          }}
+                                          className="text-brand-teal focus:ring-brand-teal"
+                                        />
+                                        <span>{opt}</span>
+                                      </label>
+                                    ))}
+                                  </div>
+                                )}
+
+                                {q.type === 'fill' && (
+                                  <div className="pt-1">
+                                    <input 
+                                      type="text"
+                                      placeholder="請鍵入適當的填空內容..."
+                                      value={studentAns}
+                                      onChange={(e) => {
+                                        setTraineeAnswers(prev => ({ ...prev, [q.id]: e.target.value }));
+                                        setCheckedAnswers(prev => ({ ...prev, [q.id]: { clicked: false, isCorrect: false } }));
+                                      }}
+                                      className="w-full sm:max-w-md px-3 py-2 bg-gray-50 dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-xl text-xs font-semibold text-gray-800 dark:text-gray-100 outline-none focus:border-brand-teal"
+                                    />
+                                  </div>
+                                )}
+
+                                {/* MATCHING VIEW UI - TRAINEE */}
+                                {q.type === 'matching' && q.options && (
+                                  <div className="pt-2 space-y-2 max-w-lg">
+                                    <p className="text-[10px] text-gray-400 font-black">選擇右手邊各選項最合適的關聯物件：</p>
+                                    {(() => {
+                                      const leftTerms = JSON.parse(q.options) as string[];
+                                      // Right terms extract from correctAnswers as choices
+                                      let rightChoices: string[] = [];
+                                      try {
+                                        const correctMapping = JSON.parse(q.correctAnswer || '{}');
+                                        rightChoices = Object.values(correctMapping) as string[];
+                                        // Simple shuffle array to create visual mismatch
+                                        rightChoices = rightChoices.sort(() => 0.5 - Math.random());
+                                      } catch {
+                                        rightChoices = [];
+                                      }
+
+                                      // Parse trainee matching answers (which will be a JSON map)
+                                      let parsedTraineeMatch: Record<string, string> = {};
+                                      try {
+                                        parsedTraineeMatch = studentAns ? JSON.parse(studentAns) : {};
+                                      } catch (_) {
+                                        parsedTraineeMatch = {};
+                                      }
+
+                                      return (
+                                        <div className="space-y-1.5">
+                                          {leftTerms.map(term => {
+                                            const matchedValue = parsedTraineeMatch[term] || '';
+                                            return (
+                                              <div key={term} className="flex items-center gap-2 justify-between p-2 bg-gray-50 dark:bg-dark-bg/60 rounded-xl border dark:border-dark-border">
+                                                <span className="text-xs font-black text-gray-700 dark:text-gray-300 ml-1">{term}</span>
+                                                <ChevronRight className="w-4 h-4 text-gray-300" />
+                                                <select
+                                                  value={matchedValue}
+                                                  onChange={(e) => {
+                                                    const nextMap = { ...parsedTraineeMatch, [term]: e.target.value };
+                                                    setTraineeAnswers(prev => ({ ...prev, [q.id]: JSON.stringify(nextMap) }));
+                                                    setCheckedAnswers(prev => ({ ...prev, [q.id]: { clicked: false, isCorrect: false } }));
+                                                  }}
+                                                  className="px-2 py-1 bg-white dark:bg-dark-card border rounded-lg text-xs font-black text-gray-600 dark:text-gray-300 outline-none"
+                                                >
+                                                  <option value="">-- 請選擇正確配配項目 --</option>
+                                                  {rightChoices.map(rc => (
+                                                    <option key={rc} value={rc}>{rc}</option>
+                                                  ))}
+                                                </select>
+                                              </div>
+                                            );
+                                          })}
+                                        </div>
+                                      );
+                                    })()}
+                                  </div>
+                                )}
+
+                                {q.type === 'short' && (
+                                  <div className="pt-1">
+                                    <textarea 
+                                      rows={3}
+                                      placeholder="請輸入您的手寫簡述答案或心得..."
+                                      value={studentAns}
+                                      onChange={(e) => {
+                                        setTraineeAnswers(prev => ({ ...prev, [q.id]: e.target.value }));
+                                        setCheckedAnswers(prev => ({ ...prev, [q.id]: { clicked: false, isCorrect: false } }));
+                                      }}
+                                      className="w-full px-3 py-2 bg-gray-50 dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-xl text-xs font-semibold text-gray-800 dark:text-gray-100 outline-none focus:border-brand-teal"
+                                    />
+                                  </div>
+                                )}
+
+                                {/* Instant Self Grading Panel ("系統即時刻對") */}
+                                {q.type !== 'short' && !q.requiresManualGrading && (
+                                  <div className="flex items-center gap-3 mt-3 pt-2 border-t border-gray-100 dark:border-dark-border">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        const ans = traineeAnswers[q.id] || '';
+                                        if (!ans || (q.type === 'matching' && Object.keys(JSON.parse(ans || '{}')).length === 0)) {
+                                          notify('請先填寫或選擇答案後，再進行即時核對！', 'info');
+                                          return;
+                                        }
+                                        const isCorrect = checkTraineeAnswer(q, ans);
+                                        setCheckedAnswers(prev => ({
+                                          ...prev,
+                                          [q.id]: { clicked: true, isCorrect }
+                                        }));
+                                      }}
+                                      className="px-3 py-1.5 bg-brand-teal/10 hover:bg-brand-teal/20 text-brand-teal text-[11px] font-black rounded-lg transition-all flex items-center gap-1.5"
+                                    >
+                                      <CheckCircle className="w-3.5 h-3.5" />
+                                      <span>即時核對 (Instant Check)</span>
+                                    </button>
+
+                                    {checkedAnswers[q.id]?.clicked && (
+                                      <span className={`text-[11px] font-black flex items-center gap-1.5 animate-fade-in ${
+                                        checkedAnswers[q.id]?.isCorrect 
+                                          ? 'text-emerald-600 bg-emerald-50 dark:bg-emerald-950/20 px-2.5 py-1 rounded-lg' 
+                                          : 'text-rose-600 bg-rose-50 dark:bg-rose-950/20 px-2.5 py-1 rounded-lg'
+                                      }`}>
+                                        {checkedAnswers[q.id]?.isCorrect ? (
+                                          <>🎉 答案完全正確！超級棒！</>
+                                        ) : (
+                                          <>✗ 答案不太對，請試試別的選項！</>
+                                        )}
+                                      </span>
+                                    )}
+                                  </div>
+                                )}
+
+                                {(q.type === 'short' || q.requiresManualGrading) && (
+                                  <div className="mt-3 pt-2 border-t border-dashed border-gray-150 dark:border-dark-border">
+                                    <span className="text-[10px] text-amber-500 bg-amber-50 dark:bg-amber-950/20 px-2 py-1 rounded-lg font-bold inline-flex items-center gap-1">
+                                      💡 本題設為 Master 教長手動批改題型，送出後會由主考官進行人工審查與最終等級核給。
+                                    </span>
+                                  </div>
+                                )}
+
+                              </div>
+                            );
+                          })}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* BOTTOM SUBMIT COMMANDS */}
+                  <div className="flex justify-end gap-3 pt-4 border-t dark:border-dark-border">
+                    <button
+                      onClick={() => { setSelectedModule(null); setTraineeAnswers({}); }}
+                      className="px-5 py-2.5 bg-gray-100 hover:bg-gray-200 dark:bg-dark-bg text-gray-600 dark:text-gray-300 rounded-xl text-xs font-black transition-all"
+                    >
+                      取消填答
+                    </button>
+                    <button
+                      onClick={handleSubmitQuiz}
+                      className="px-6 py-2.5 bg-brand-teal text-white rounded-xl text-xs font-black hover:bg-brand-teal/90 shadow-md shadow-brand-teal/20 transition-all flex items-center gap-1.5"
+                    >
+                      <Save className="w-4 h-4" />
+                      <span>送出測驗成果</span>
+                    </button>
+                  </div>
+
+                </div>
+              ) : (
+                /* Trainee List of Modules */
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                  {modules.length === 0 ? (
+                    <div className="md:col-span-2 p-12 text-center bg-white dark:bg-dark-card rounded-[2.5rem] border dark:border-dark-border">
+                      <p className="text-xs text-gray-400 font-bold">目前尚未建置任何系統派發的培訓模組，如需要請提示 Master 進行建制。</p>
+                    </div>
+                  ) : (
+                    modules.map(m => {
+                      const status = getSubStatusForModule(m.id);
+                      const mQs = questions.filter(q => q.moduleId === m.id);
+                      return (
+                        <div key={m.id} className="bg-white dark:bg-dark-card rounded-3xl border-2 dark:border-dark-border p-6 shadow-xs flex flex-col justify-between hover:shadow-md transition-all">
+                          <div className="space-y-4">
+                            <div className="flex justify-between items-start">
+                              <span className={`px-2.5 py-1 rounded-lg text-[9px] font-black tracking-wider uppercase ${status.style}`}>
+                                {status.label}
+                              </span>
+                              <span className="text-[10px] text-gray-400 font-semibold flex items-center gap-0.5">
+                                <Clock className="w-3.5 h-3.5" />
+                                {new Date(m.createdAt).toLocaleDateString()}
+                              </span>
+                            </div>
+
+                            <div className="space-y-1.5">
+                              <h3 className="text-sm font-black text-gray-900 dark:text-gray-150 leading-tight">
+                                {m.title}
+                              </h3>
+                              {m.description && (
+                                <p className="text-xs text-gray-400 font-medium line-clamp-2">
+                                  {m.description}
+                                </p>
+                              )}
+                            </div>
+
+                            <div className="flex gap-4 items-center text-[11px] text-gray-400 font-bold bg-gray-50/50 dark:bg-dark-bg/20 p-2.5 rounded-xl border dark:border-dark-border">
+                              {m.videoUrl ? (
+                                <span className="flex items-center gap-1 text-brand-pink">
+                                  <Video className="w-3.5 h-3.5" /> 附帶講義影片 
+                                </span>
+                              ) : (
+                                <span className="text-gray-300">無影片</span>
+                              )}
+                              <span>•</span>
+                              <span>共 {mQs.length} 道題庫</span>
+                            </div>
+                          </div>
+
+                          <div className="pt-5 mt-4 border-t dark:border-dark-border flex justify-end">
+                            <button
+                              onClick={() => setSelectedModule(m)}
+                              className="px-4 py-2 bg-brand-teal text-white rounded-xl text-xs font-black hover:bg-brand-teal/95 transition-all shadow-md shadow-brand-teal/15 flex items-center gap-1"
+                            >
+                              <span>進入課程與測驗</span>
+                              <ChevronRight className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* ==================== TAB 2: MANAGEMENT & CREATE QUESTIONS ==================== */}
+          {activeTab === 'management' && isMaster && (
+            <div className="space-y-6">
+              <div className="flex justify-between items-center bg-gray-50 dark:bg-dark-bg/20 p-4 rounded-2xl border dark:border-dark-border">
+                <span className="text-xs text-gray-500 font-black">
+                  目前已發布 <b>{modules.length}</b> 個培訓單元，連帶題目共 <b>{questions.length}</b> 道。
+                </span>
+                <button
+                  onClick={() => {
+                    setEditingModule(null);
+                    setModuleForm({ title: '', videoUrl: '', description: '' });
+                    setIsModuleModalOpen(true);
+                  }}
+                  className="px-4 py-2 bg-brand-teal hover:bg-brand-teal/90 text-white text-xs font-black rounded-xl shadow-xs transition-all flex items-center gap-1.5"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>新增培訓模組</span>
+                </button>
+              </div>
+
+              {/* Modules list with option to manage questions */}
+              <div className="space-y-6">
+                {modules.map(m => {
+                  const moduleQs = questions.filter(q => q.moduleId === m.id)
+                    .sort((a,b) => (a.sortOrder || 0) - (b.sortOrder || 0));
+                  return (
+                    <div key={m.id} className="bg-white dark:bg-dark-card rounded-[2.5rem] border-2 dark:border-dark-border p-6 shadow-xs space-y-4">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b-2 pb-4 dark:border-dark-border">
+                        <div className="space-y-1">
+                          <h3 className="text-sm font-black text-gray-900 dark:text-gray-150">
+                            📚 {m.title}
+                          </h3>
+                          {m.videoUrl && (
+                            <a 
+                              href={m.videoUrl} 
+                              target="_blank" 
+                              rel="noopener noreferrer" 
+                              className="text-[10px] text-brand-pink font-semibold hover:underline block truncate max-w-sm sm:max-w-md"
+                            >
+                              🎬 Google Drive: {m.videoUrl}
+                            </a>
+                          )}
+                        </div>
+
+                        {/* Mod Controls */}
+                        <div className="flex items-center gap-2">
+                          <button
+                            onClick={() => handleAddQuestionClick(m.id)}
+                            className="px-3 py-1.5 bg-brand-blue/10 hover:bg-brand-blue/20 text-brand-blue text-[11px] font-black rounded-lg transition-all flex items-center gap-1"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            <span>新增問題題目</span>
+                          </button>
+                          <button
+                            onClick={() => handleEditModuleClick(m)}
+                            className="p-1.5 text-gray-400 hover:text-brand-teal hover:bg-gray-100 dark:hover:bg-dark-bg rounded-lg transition-all"
+                            title="編輯模組"
+                          >
+                            <Edit className="w-4 h-4" />
+                          </button>
+                          <button
+                            onClick={() => handleDeleteModule(m.id, m.title)}
+                            className="p-1.5 text-gray-400 hover:text-red-600 hover:bg-gray-100 dark:hover:bg-dark-bg rounded-lg transition-all"
+                            title="刪除模組"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Questions under this module */}
+                      <div className="space-y-3">
+                        {moduleQs.length === 0 ? (
+                          <div className="p-6 text-center bg-gray-50/50 dark:bg-dark-bg/25 rounded-2xl border border-dashed dark:border-dark-border">
+                            <p className="text-[11px] text-gray-400 font-bold">目前無測驗題目。請點按「新增問題題目」按鈕開始上傳！</p>
+                          </div>
+                        ) : (
+                          moduleQs.map((q, idx) => (
+                            <div key={q.id} className="p-4 bg-gray-50/50 dark:bg-dark-bg/40 rounded-2xl border dark:border-dark-border flex flex-col md:flex-row justify-between gap-4 items-start md:items-center">
+                              <div className="space-y-1 w-full max-w-2xl">
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  <span className="text-[9px] font-black bg-gray-200 dark:bg-dark-bg text-gray-600 dark:text-gray-300 px-2 py-0.5 rounded uppercase tracking-wider">
+                                    Q{idx + 1}
+                                  </span>
+                                  <span className="text-[9px] font-black bg-purple-50 text-purple-600 px-2 py-0.5 rounded uppercase tracking-wider">
+                                    {q.type === 'mc' ? '單選 (MC)' : q.type === 'fill' ? '填空 (Fill)' : q.type === 'matching' ? '配對 (Matching)' : '開放簡答 (Short)'}
+                                  </span>
+                                  {q.imageUrl && <span className="text-[9px] font-black bg-amber-50 text-amber-600 px-2 py-0.5 rounded flex items-center gap-0.5"><ImageIcon className="w-3 h-3" />含圖</span>}
+                                </div>
+                                <h4 className="text-xs font-black text-gray-800 dark:text-gray-200 leading-relaxed">
+                                  {q.questionText}
+                                </h4>
+                              </div>
+
+                              <div className="flex gap-2 shrink-0">
+                                <button
+                                  onClick={() => handleEditQuestionClick(q)}
+                                  className="px-2.5 py-1.5 bg-white dark:bg-dark-card border dark:border-dark-border hover:bg-gray-100 dark:hover:bg-dark-bg text-gray-600 dark:text-gray-300 text-[10px] font-black rounded-lg transition-all"
+                                >
+                                  編輯內容
+                                </button>
+                                <button
+                                  onClick={() => handleDeleteQuestion(q.id)}
+                                  className="p-1.5 text-gray-400 hover:text-red-500 rounded-lg"
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                </button>
+                              </div>
+                            </div>
+                          ))
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* ==================== TAB 3: SUBMISSIONS GRADING ==================== */}
+          {activeTab === 'grading' && isMaster && (
+            <div className="bg-white dark:bg-dark-card rounded-[2.5rem] border-2 dark:border-dark-border p-6 md:p-8 space-y-6">
+              <div className="border-b pb-4 dark:border-dark-border">
+                <h3 className="text-sm font-black text-gray-900 dark:text-gray-100">
+                  📋 實習導師與人員填答批改列表
+                </h3>
+                <p className="text-xs text-gray-400 font-bold">
+                  審查實習夥伴觀看完畢後的簡答、配對與手寫申論並填入最終考核成績。
+                </p>
+              </div>
+
+              {getTraineeSubmissionsForGrading.length === 0 ? (
+                <div className="p-12 text-center text-gray-400 text-xs font-bold">
+                  🍃 暫時無任何提交的測驗需要批改。
+                </div>
+              ) : (
+                <div className="divide-y dark:divide-dark-border">
+                  {getTraineeSubmissionsForGrading.map(sub => (
+                    <div key={sub.id} className="py-4 flex flex-col md:flex-row justify-between gap-4 items-start md:items-center">
+                      <div className="space-y-1">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="text-xs font-black text-gray-900 dark:text-gray-200">
+                            🧑‍🏫 {sub.traineeName} <span className="text-[10px] text-gray-400 font-bold">({sub.branchName})</span>
+                          </span>
+                          <span className={`px-2 py-0.5 rounded text-[9px] font-bold ${
+                            sub.status === 'pending_review' 
+                              ? 'bg-amber-50 text-amber-600' 
+                              : sub.status === 'graded' 
+                              ? 'bg-brand-blue/10 text-brand-blue' 
+                              : 'bg-emerald-50 text-emerald-600'
+                          }`}>
+                            {sub.status === 'pending_review' ? '待批改' : sub.status === 'graded' ? '考核通過' : '自動批改'}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-gray-400 font-semibold">
+                          課程模組：<b>{sub.moduleTitle}</b>  • 提交時間：{new Date(sub.submittedAt).toLocaleString()}
+                        </p>
+                      </div>
+
+                      <div className="flex items-center gap-3">
+                        <div className="text-right">
+                          <span className="text-sm font-black text-brand-teal block">
+                            {sub.score || 0} / 100 分
+                          </span>
+                        </div>
+                        <button
+                          onClick={() => handleOpenGrading(sub)}
+                          className="px-4 py-2 bg-brand-blue text-white rounded-xl text-xs font-black hover:bg-brand-blue/90 shadow-md shadow-brand-blue/15 transition-all"
+                        >
+                          審查並給分
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+        </>
+      )}
+
+      {/* ==================== MODAL A: CREATE/EDIT MODULE ==================== */}
+      {isModuleModalOpen && isMaster && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
+          <form onSubmit={handleSaveModule} className="bg-white dark:bg-dark-card rounded-3xl border dark:border-dark-border p-6 max-w-md w-full space-y-4 shadow-xl">
+            <div className="flex items-center justify-between border-b pb-3 dark:border-dark-border">
+              <h3 className="text-sm font-black text-gray-900 dark:text-gray-100 flex items-center gap-1.5">
+                <BookOpen className="w-5 h-5 text-brand-teal" />
+                <span>{editingModule ? '修訂培訓模組' : '建置新培訓模組'}</span>
+              </h3>
+              <button 
+                type="button" 
+                onClick={() => setIsModuleModalOpen(false)}
+                className="p-1.5 text-gray-400 hover:text-gray-600 rounded-lg"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="space-y-3">
+              <div>
+                <label className="text-[10px] font-black text-gray-400 uppercase tracking-wider block mb-1">培訓單元名稱 (課程主題)*</label>
+                <input 
+                  type="text" 
+                  value={moduleForm.title}
+                  onChange={(e) => setModuleForm({ ...moduleForm, title: e.target.value })}
+                  placeholder="例如: Scratch 基礎觀念與常規教學指引..."
+                  className="w-full px-3 py-2 bg-gray-50 border dark:border-dark-border dark:bg-dark-bg rounded-xl text-xs font-semibold outline-none text-gray-800 dark:text-gray-200"
+                />
+              </div>
+
+              <div>
+                <label className="text-[10px] font-black text-gray-400 uppercase tracking-wider block mb-1">Google Drive 雲端影片共享網址</label>
+                <input 
+                  type="text" 
+                  value={moduleForm.videoUrl}
+                  onChange={(e) => setModuleForm({ ...moduleForm, videoUrl: e.target.value })}
+                  placeholder="例如: https://drive.google.com/file/d/xxxx/view?usp=sharing"
+                  className="w-full px-3 py-2 bg-gray-50 border dark:border-dark-border dark:bg-dark-bg rounded-xl text-xs font-semibold outline-none text-gray-800 dark:text-gray-200"
+                />
+              </div>
+
+              <div>
+                <label className="text-[10px] font-black text-gray-400 uppercase tracking-wider block mb-1">單元描述或學習大綱要點</label>
+                <textarea 
+                  rows={3}
+                  value={moduleForm.description}
+                  onChange={(e) => setModuleForm({ ...moduleForm, description: e.target.value })}
+                  placeholder="請在此鍵入本培訓的大綱，以便實習導師掌握重點..."
+                  className="w-full px-3 py-2 bg-gray-50 border dark:border-dark-border dark:bg-dark-bg rounded-xl text-xs font-semibold outline-none text-gray-800 dark:text-gray-200"
+                />
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setIsModuleModalOpen(false)}
+                className="px-4 py-2 bg-gray-100 text-gray-600 hover:bg-gray-250 rounded-xl text-xs font-black transition-all"
+              >
+                關閉
+              </button>
+              <button
+                type="submit"
+                className="px-5 py-2 bg-brand-teal text-white rounded-xl text-xs font-black hover:bg-brand-teal/90 transition-all shadow-md shadow-brand-teal/15"
+              >
+                儲存发布
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* ==================== MODAL B: CREATE/EDIT QUESTION ==================== */}
+      {isQuestionModalOpen && isMaster && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
+          <form onSubmit={handleSaveQuestion} className="bg-white dark:bg-dark-card rounded-3xl border dark:border-dark-border p-6 max-w-lg w-full space-y-4 shadow-xl max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between border-b pb-3 dark:border-dark-border">
+              <h3 className="text-sm font-black text-gray-900 dark:text-gray-100 flex items-center gap-1.5">
+                <FileText className="w-5 h-5 text-brand-blue" />
+                <span>{editingQuestion ? '編輯測驗題目' : '建置新題庫題目'}</span>
+              </h3>
+              <button 
+                type="button" 
+                onClick={() => setIsQuestionModalOpen(false)}
+                className="p-1.5 text-gray-400 hover:text-gray-600 rounded-lg"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="space-y-4">
+              <div>
+                <label className="text-[10px] font-black text-gray-400 uppercase tracking-wider block mb-1">題目類型 (Type)</label>
+                <div className="grid grid-cols-4 gap-2">
+                  {[
+                    { id: 'mc', label: '單選題' },
+                    { id: 'fill', label: '填空題' },
+                    { id: 'matching', label: '配對題' },
+                    { id: 'short', label: '簡答題' }
+                  ].map(item => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => setQuestionForm({ ...questionForm, type: item.id as any })}
+                      className={`py-2 px-1 rounded-xl border text-center text-xs font-black transition-all ${
+                        questionForm.type === item.id 
+                          ? 'border-brand-blue bg-brand-blue/10 text-brand-blue font-black'
+                          : 'border-gray-200 dark:border-dark-border text-gray-500 hover:bg-gray-50'
+                      }`}
+                    >
+                      {item.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <label className="text-[10px] font-black text-gray-400 uppercase tracking-wider block mb-1">題目描述內容 (問題主體)*</label>
+                <input 
+                  type="text" 
+                  value={questionForm.questionText}
+                  onChange={(e) => setQuestionForm({ ...questionForm, questionText: e.target.value })}
+                  placeholder="例如: 請問 Scratch 控制流程中，無窮重複運算的積木位置在哪裡？"
+                  className="w-full px-3 py-2 bg-gray-50 border dark:border-dark-border dark:bg-dark-bg rounded-xl text-xs font-semibold outline-none text-gray-800 dark:text-gray-200"
+                />
+              </div>
+
+              <div>
+                <label className="text-[10px] font-black text-gray-400 uppercase tracking-wider block mb-1">題目附帶圖片網址 (圖片題型支撐)</label>
+                <input 
+                  type="text" 
+                  value={questionForm.imageUrl}
+                  onChange={(e) => setQuestionForm({ ...questionForm, imageUrl: e.target.value })}
+                  placeholder="例如: https://imgur.com/... 圖片 URL"
+                  className="w-full px-3 py-2 bg-gray-50 border dark:border-dark-border dark:bg-dark-bg rounded-xl text-xs font-semibold outline-none text-gray-800 dark:text-gray-200"
+                />
+              </div>
+
+              {/* Manual Grading Toggle Option */}
+              {questionForm.type !== 'short' && (
+                <div className="p-3 bg-amber-500/5 hover:bg-amber-500/10 border border-amber-500/10 rounded-2xl flex items-center justify-between gap-3 transition-colors">
+                  <div className="space-y-0.5">
+                    <label className="text-[10px] font-black text-gray-800 dark:text-gray-200 flex items-center gap-1">
+                      <Award className="w-3.5 h-3.5 text-amber-500" />
+                      <span>設定為「需主考官/Master 批改」</span>
+                    </label>
+                    <span className="text-[9px] text-gray-400 font-semibold block leading-tight">
+                      啟用後，答題完後系統會改用「待批改」狀態，需 Master 審核。
+                    </span>
+                  </div>
+                  <input 
+                    type="checkbox"
+                    id="chk_manual_grading"
+                    checked={questionForm.requiresManualGrading}
+                    onChange={(e) => setQuestionForm({ ...questionForm, requiresManualGrading: e.target.checked })}
+                    className="w-4.5 h-4.5 rounded text-brand-teal focus:ring-brand-teal cursor-pointer"
+                  />
+                </div>
+              )}
+
+              {/* MC FORM CHOICES & CORRECT CHOSEN */}
+              {questionForm.type === 'mc' && (
+                <div className="p-4 bg-gray-50 dark:bg-dark-bg/40 border rounded-2xl space-y-3">
+                  <div>
+                    <label className="text-[10px] font-black text-gray-400 uppercase tracking-wider block mb-1">設定單選題的選項 (每行一個)</label>
+                    <textarea 
+                      rows={3}
+                      value={questionForm.choicesText}
+                      onChange={(e) => setQuestionForm({ ...questionForm, choicesText: e.target.value })}
+                      placeholder="選項 A&#10;選項 B&#10;選項 C"
+                      className="w-full px-3 py-2 bg-white dark:bg-dark-bg border dark:border-dark-border rounded-xl text-xs font-semibold outline-none text-gray-800 dark:text-gray-200"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[10px] font-black text-gray-400 uppercase tracking-wider block mb-1">正確選項文字答案內容 (必須與上述選項之一吻合)</label>
+                    <input 
+                      type="text" 
+                      value={questionForm.fillAnswersText}
+                      onChange={(e) => setQuestionForm({ ...questionForm, fillAnswersText: e.target.value })}
+                      placeholder="例如: 選項 A"
+                      className="w-full px-3 py-2 bg-white dark:bg-dark-bg border dark:border-dark-border rounded-xl text-xs font-semibold outline-none text-gray-800 dark:text-gray-200"
+                    />
+                  </div>
+                </div>
+              )}
+
+              {/* FILL FORM CORRECT ANSWER */}
+              {questionForm.type === 'fill' && (
+                <div className="p-4 bg-gray-50 dark:bg-dark-bg/40 border rounded-2xl space-y-2">
+                  <label className="text-[10px] font-black text-gray-400 uppercase tracking-wider block">正確填空答案 (多個允許的答案用英文逗號對接，不分大小寫)</label>
+                  <input 
+                    type="text" 
+                    value={questionForm.fillAnswersText}
+                    onChange={(e) => setQuestionForm({ ...questionForm, fillAnswersText: e.target.value })}
+                    placeholder="例如: 變數, variable"
+                    className="w-full px-3 py-2 bg-white dark:bg-dark-bg border dark:border-dark-border rounded-xl text-xs font-semibold outline-none text-gray-800 dark:text-gray-200"
+                  />
+                </div>
+              )}
+
+              {/* MATCHING FORM */}
+              {questionForm.type === 'matching' && (
+                <div className="p-4 bg-gray-50 dark:bg-dark-bg/40 border rounded-2xl space-y-3">
+                  <div>
+                    <label className="text-[10px] font-black text-gray-400 uppercase tracking-wider block mb-1">配對清單定義 (格式: 左邊內容 : 右邊正確關聯，每行一對)</label>
+                    <textarea 
+                      rows={3}
+                      value={questionForm.matchingText}
+                      onChange={(e) => setQuestionForm({ ...questionForm, matchingText: e.target.value })}
+                      placeholder="綠旗積木 : 事件&#10;重複積木 : 控制&#10;加號積木 : 運算"
+                      className="w-full px-3 py-2 bg-white dark:bg-dark-bg border dark:border-dark-border rounded-xl text-xs font-semibold outline-none text-gray-800 dark:text-gray-200"
+                    />
+                    <span className="text-[9px] text-gray-450 leading-snug">
+                      系統會自動打亂右邊的配對選項，由實習導師自行利用下拉選單將其匹配。
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              {/* SHORT RESPONSE MANUAL RUBRIC */}
+              {questionForm.type === 'short' && (
+                <div className="p-4 bg-gray-50 dark:bg-dark-bg/40 border rounded-2xl space-y-2">
+                  <label className="text-[10px] font-black text-gray-400 uppercase tracking-wider block">主考評比參考指引 / 參考答案 (供 Master 閱卷時輔佐參考)</label>
+                  <textarea 
+                    rows={3}
+                    value={questionForm.shortAnswerRubric}
+                    onChange={(e) => setQuestionForm({ ...questionForm, shortAnswerRubric: e.target.value })}
+                    placeholder="例如: 本題需要提到 Scratch 重複執行與事件監聽的順序結構..."
+                    className="w-full px-2 py-1.5 bg-white dark:bg-dark-bg border dark:border-dark-border rounded-xl text-xs font-semibold outline-none text-gray-800 dark:text-gray-200"
+                  />
+                </div>
+              )}
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setIsQuestionModalOpen(false)}
+                className="px-4 py-2 bg-gray-100 text-gray-600 hover:bg-gray-250 rounded-xl text-xs font-black transition-all"
+              >
+                關閉
+              </button>
+              <button
+                type="submit"
+                className="px-5 py-2 bg-brand-blue text-white rounded-xl text-xs font-black hover:bg-brand-blue/90 transition-all shadow-md shadow-brand-blue/15"
+              >
+                發布問題
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* ==================== MODAL C: GRADE SUBMISSION EXAM ==================== */}
+      {gradingSubmission && isMaster && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
+          <div className="bg-white dark:bg-dark-card rounded-3xl border dark:border-dark-border p-6 max-w-2xl w-full space-y-4 shadow-xl max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between border-b pb-3 dark:border-dark-border">
+              <h3 className="text-sm font-black text-gray-900 dark:text-gray-100 flex items-center gap-1.5">
+                <Award className="w-5 h-5 text-brand-pink" />
+                <span>評量考核與手動批改</span>
+              </h3>
+              <button 
+                type="button" 
+                onClick={() => setGradingSubmission(null)}
+                className="p-1.5 text-gray-400 hover:text-gray-600 rounded-lg"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Answer Inspecting */}
+            <div className="space-y-4">
+              <div className="flex justify-between items-center bg-gray-50 dark:bg-dark-bg/60 p-3 rounded-xl border dark:border-dark-border">
+                <span className="text-xs text-gray-600 dark:text-gray-300 font-bold">
+                  實習學員：<b>{users.find(u => u.id === gradingSubmission.userId)?.fullName || '實習導師'}</b>  • 模組：<b>{modules.find(m => m.id === gradingSubmission.moduleId)?.title}</b>
+                </span>
+                <span className="text-[11px] text-gray-400 font-semibold">{new Date(gradingSubmission.submittedAt).toLocaleDateString()}</span>
+              </div>
+
+              {/* List answers */}
+              <div className="space-y-4 max-h-[45vh] overflow-y-auto pr-2">
+                {(() => {
+                  const moduleQs = questions.filter(q => q.moduleId === gradingSubmission.moduleId)
+                    .sort((a,b) => (a.sortOrder || 0) - (b.sortOrder || 0));
+                  let studentAnswerMap: Record<string, string> = {};
+                  try {
+                    studentAnswerMap = JSON.parse(gradingSubmission.answers || '{}');
+                  } catch {
+                    studentAnswerMap = {};
+                  }
+
+                  return moduleQs.map((q, idx) => {
+                    const ans = studentAnswerMap[q.id] || '';
+                    let isAutoCorrect = false;
+                    const needsManual = q.type === 'short' || q.requiresManualGrading;
+                    if (q.type !== 'short') {
+                      isAutoCorrect = checkTraineeAnswer(q, ans);
+                    }
+
+                    return (
+                      <div key={q.id} className="p-4 bg-gray-50/40 dark:bg-dark-bg/20 rounded-xl border border-gray-150 dark:border-dark-border space-y-2 text-xs font-semibold text-gray-800 dark:text-gray-200">
+                        <div className="flex justify-between gap-2">
+                          <span className="font-black text-gray-900 dark:text-gray-150">Q{idx + 1}. {q.questionText}</span>
+                          <span className={`text-[10px] uppercase font-bold shrink-0 ${needsManual ? 'text-amber-500 bg-amber-50 dark:bg-amber-950/20 px-2 rounded-lg' : isAutoCorrect ? 'text-emerald-500' : 'text-red-500'}`}>
+                            {needsManual ? '需手動審查' : isAutoCorrect ? '✓ 自動答對' : '✗ 自動答錯'}
+                          </span>
+                        </div>
+
+                        {q.imageUrl && <img src={q.imageUrl} alt="題目配圖" className="max-w-xs rounded-lg border my-1" />}
+
+                        <div className="pl-4 border-l-2 dark:border-dark-border space-y-1 bg-white dark:bg-dark-bg/60 p-3 rounded-lg mt-1 text-[11px] font-medium text-gray-600 dark:text-gray-300">
+                          {q.type === 'matching' ? (
+                            <div>
+                              <p className="font-extrabold text-gray-700 dark:text-gray-200">實際配對答案：</p>
+                              {(() => {
+                                try {
+                                  let userMap: Record<string, string> = {};
+                                  try { userMap = JSON.parse(ans); } catch { userMap = {}; }
+                                  const correctMap = JSON.parse(q.correctAnswer || '{}');
+                                  return Object.keys(correctMap).map(k => (
+                                    <div key={k} className="flex gap-2 text-[10px]">
+                                      <span><b>{k}</b> 對接 <i>{userMap[k] || '未作答'}</i></span>
+                                      <span className={userMap[k] === correctMap[k] ? 'text-emerald-500' : 'text-rose-500'}>
+                                        (正確解答: {correctMap[k]})
+                                      </span>
+                                    </div>
+                                  ));
+                                } catch {
+                                  return <span>解讀數據失敗</span>;
+                                }
+                              })()}
+                            </div>
+                          ) : (
+                            <>
+                              <p>學員回答：<b className="text-gray-800 dark:text-gray-100">{ans || '(空)'}</b></p>
+                              <p className="text-[10px] text-gray-400 mt-1">
+                                {q.type === 'mc' && `參考解答: ${q.correctAnswer}`}
+                                {q.type === 'fill' && `參考解答: ${q.correctAnswer}`}
+                                {q.type === 'short' && `評分參考標準: ${q.correctAnswer}`}
+                              </p>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  });
+                })()}
+              </div>
+
+              {/* Form to submit final custom score */}
+              <div className="p-4 bg-brand-pink/5 border border-brand-pink/10 rounded-2xl space-y-3">
+                <div className="flex items-center justify-between gap-4">
+                  <div className="space-y-0.5">
+                    <label className="text-[10px] font-black text-gray-400 uppercase block">綜合評估 final 最終得分數 (0 - 100 分)*</label>
+                    <span className="text-[10px] text-gray-400 font-bold block leading-tight">手動核查所有題目(包含簡答)後，給予學員該培訓最後的得分數。</span>
+                  </div>
+                  <input 
+                    type="number"
+                    min={0}
+                    max={100}
+                    value={manualGrades['final'] || 0}
+                    onChange={(e) => setManualGrades({ 'final': Math.min(100, Math.max(0, parseInt(e.target.value) || 0)) })}
+                    className="w-24 px-3 py-2 bg-white dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-xl text-xs font-black outline-none text-gray-800 dark:text-gray-200 text-center focus:border-brand-pink"
+                  />
+                </div>
+
+                <div>
+                  <label className="text-[10px] font-black text-gray-400 uppercase tracking-wider block mb-1">對該學員回答的回饋/評語</label>
+                  <textarea 
+                    rows={2}
+                    value={gradingComment}
+                    onChange={(e) => setGradingComment(e.target.value)}
+                    placeholder="請在此輸入給予該實習學員的改進建議或通過評語..."
+                    className="w-full px-3 py-2 bg-white dark:bg-dark-bg border dark:border-dark-border rounded-xl text-xs font-semibold outline-none text-gray-800 dark:text-gray-200"
+                  />
+                </div>
+              </div>
+
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2 border-t dark:border-dark-border">
+              <button
+                type="button"
+                onClick={() => setGradingSubmission(null)}
+                className="px-4 py-2 bg-gray-100 text-gray-600 hover:bg-gray-250 rounded-xl text-xs font-black transition-all"
+              >
+                關閉
+              </button>
+              <button
+                onClick={handleSaveGrading}
+                className="px-5 py-2 bg-brand-pink text-white rounded-xl text-xs font-black hover:bg-brand-pink/90 transition-all shadow-md shadow-brand-pink/15"
+              >
+                送出成績與評語
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+    </div>
+  );
+};
