@@ -38,6 +38,7 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
 
   // Currently opened training module for taking test / learning
   const [selectedModule, setSelectedModule] = useState<TutorTrainingModule | null>(null);
+  const [activeVideoIndex, setActiveVideoIndex] = useState(0);
   
   // Current trainee answers (for taking the test)
   const [traineeAnswers, setTraineeAnswers] = useState<Record<string, string>>({});
@@ -558,6 +559,7 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
         : `測驗提交成功！您得到的自動評分為: ${examScore} 分`, 'success');
       
       setSelectedModule(null);
+      setActiveVideoIndex(0);
       setTraineeAnswers({});
       setCheckedAnswers({});
     } catch (err: any) {
@@ -768,53 +770,90 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
                   </div>
 
                   {/* VIDEO DRIVE WATCH */}
-                  {selectedModule.videoUrl && (
-                    <div className="bg-gray-50 dark:bg-dark-bg/60 p-5 rounded-2xl border dark:border-dark-border space-y-3">
-                      <div className="flex items-center justify-between">
-                        <div className="flex items-center gap-2">
-                          <Video className="w-5 h-5 text-brand-pink" />
-                          <h4 className="text-xs font-black text-gray-800 dark:text-gray-200">第一步：觀看 Google Drive 教學影片</h4>
+                  {(() => {
+                    const videoUrls = selectedModule.videoUrl
+                      ? selectedModule.videoUrl.split(/[\n,;]+/).map(url => url.trim()).filter(url => url.length > 0)
+                      : [];
+                    if (videoUrls.length === 0) return null;
+
+                    const activeVideoUrl = videoUrls[activeVideoIndex] || videoUrls[0] || '';
+
+                    return (
+                      <div className="bg-gray-50 dark:bg-dark-bg/60 p-5 rounded-2xl border dark:border-dark-border space-y-4">
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b dark:border-dark-border/60 font-black">
+                          <div className="flex items-center gap-2">
+                            <Video className="w-5 h-5 text-brand-pink" />
+                            <h4 className="text-xs font-black text-gray-800 dark:text-gray-200">
+                              第一步：觀看教學影片 ({videoUrls.length > 1 ? `${activeVideoIndex + 1} / ${videoUrls.length}` : '共 1 部'})
+                            </h4>
+                          </div>
+
+                          <div className="flex flex-wrap gap-2 items-center">
+                            {videoUrls.length > 1 && (
+                              <div className="flex bg-white dark:bg-dark-card border dark:border-dark-border rounded-xl p-1 gap-1 shadow-inner">
+                                {videoUrls.map((_, idx) => (
+                                  <button
+                                    key={idx}
+                                    type="button"
+                                    onClick={() => setActiveVideoIndex(idx)}
+                                    className={`px-2.5 py-1 text-[10px] font-black rounded-lg transition-all ${
+                                      activeVideoIndex === idx
+                                        ? 'bg-brand-pink text-white shadow-xs'
+                                        : 'text-gray-500 dark:text-gray-400 hover:text-gray-900 dark:hover:text-gray-100'
+                                    }`}
+                                  >
+                                    影片 {idx + 1}
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+
+                            {activeVideoUrl && (
+                              <a 
+                                href={activeVideoUrl} 
+                                target="_blank" 
+                                rel="noopener noreferrer"
+                                className="flex items-center gap-1 px-3 py-1 bg-white dark:bg-dark-card shadow-xs rounded-xl text-[11px] font-black hover:text-brand-teal transition-all text-gray-600 border dark:border-dark-border"
+                              >
+                                <span>另開大視窗</span>
+                                <ExternalLink className="w-3 h-3" />
+                              </a>
+                            )}
+                          </div>
                         </div>
-                        <a 
-                          href={selectedModule.videoUrl} 
-                          target="_blank" 
-                          rel="noopener noreferrer"
-                          className="flex items-center gap-1 px-3 py-1 bg-white dark:bg-dark-card shadow-xs rounded-xl text-[11px] font-black hover:text-brand-teal transition-all text-gray-600 border dark:border-dark-border"
-                        >
-                          <span>另開大視窗</span>
-                          <ExternalLink className="w-3 h-3" />
-                        </a>
-                      </div>
-                      
-                      {/* Video Embed Placeholder style or Iframe if embeddable */}
-                      <div className="aspect-video w-full max-w-3xl mx-auto bg-black rounded-xl overflow-hidden relative border dark:border-dark-border shadow-inner">
-                        {selectedModule.videoUrl.includes('drive.google.com') && selectedModule.videoUrl.includes('file/d/') ? (
-                          <iframe 
-                            src={selectedModule.videoUrl.replace('/view', '/preview').replace('?usp=sharing', '')} 
-                            className="w-full h-full"
-                            allow="autoplay"
-                            title="Tutor Training Video"
-                          />
-                        ) : (
-                          <div className="absolute inset-0 flex flex-col items-center justify-center text-center p-6 space-y-3">
-                            <Video className="w-12 h-12 text-gray-600 animate-pulse" />
-                            <div className="space-y-1">
-                              <p className="text-xs text-white font-black">Google Drive 授權影片防護</p>
-                              <p className="text-[10px] text-gray-400 font-semibold max-w-sm">請直接複製或點按上方另開大視窗按鈕進行查閱觀看，觀看結束後再返回此頁完成測驗題目。</p>
-                            </div>
-                            <a
-                              href={selectedModule.videoUrl}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="px-4 py-2 bg-brand-pink text-white text-xs font-black rounded-lg hover:bg-brand-pink/90 transition-all shadow-md shadow-brand-pink/20"
-                            >
-                              前往 Google Drive 觀看
-                            </a>
+                        
+                        {/* Video Embed Placeholder style or Iframe if embeddable */}
+                        {activeVideoUrl && (
+                          <div className="aspect-video w-full max-w-3xl mx-auto bg-black rounded-xl overflow-hidden relative border dark:border-dark-border shadow-inner">
+                            {activeVideoUrl.includes('drive.google.com') && activeVideoUrl.includes('file/d/') ? (
+                              <iframe 
+                                src={activeVideoUrl.replace('/view', '/preview').split('?').shift() + '?autoplay=0'} 
+                                className="w-full h-full"
+                                allow="autoplay; encrypted-media"
+                                title={`Tutor Training Video - ${activeVideoIndex + 1}`}
+                              />
+                            ) : (
+                              <div className="absolute inset-0 flex flex-col items-center justify-center text-center p-6 space-y-3">
+                                <Video className="w-12 h-12 text-gray-600 animate-pulse" />
+                                <div className="space-y-1">
+                                  <p className="text-xs text-white font-black">Google Drive 授權影片或外部影片</p>
+                                  <p className="text-[10px] text-gray-400 font-semibold max-w-sm">請直接複製或點按上方或下方按鈕進行另開視窗觀看，觀看結束後再返回此頁完成測驗題目。</p>
+                                </div>
+                                <a
+                                  href={activeVideoUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="px-4 py-2 bg-brand-pink text-white text-xs font-black rounded-lg hover:bg-brand-pink/90 transition-all shadow-md shadow-brand-pink/20"
+                                >
+                                  前往外部播放頁面觀看
+                                </a>
+                              </div>
+                            )}
                           </div>
                         )}
                       </div>
-                    </div>
-                  )}
+                    );
+                  })()}
 
                   {/* EXAM / QUIZ PART */}
                   <div className="space-y-4">
@@ -1023,7 +1062,7 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
                   {/* BOTTOM SUBMIT COMMANDS */}
                   <div className="flex justify-end gap-3 pt-4 border-t dark:border-dark-border">
                     <button
-                      onClick={() => { setSelectedModule(null); setTraineeAnswers({}); }}
+                      onClick={() => { setSelectedModule(null); setActiveVideoIndex(0); setTraineeAnswers({}); }}
                       className="px-5 py-2.5 bg-gray-100 hover:bg-gray-200 dark:bg-dark-bg text-gray-600 dark:text-gray-300 rounded-xl text-xs font-black transition-all"
                     >
                       取消填答
@@ -1074,13 +1113,16 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
                             </div>
 
                             <div className="flex gap-4 items-center text-[11px] text-gray-400 font-bold bg-gray-50/50 dark:bg-dark-bg/20 p-2.5 rounded-xl border dark:border-dark-border">
-                              {m.videoUrl ? (
-                                <span className="flex items-center gap-1 text-brand-pink">
-                                  <Video className="w-3.5 h-3.5" /> 附帶講義影片 
-                                </span>
-                              ) : (
-                                <span className="text-gray-300">無影片</span>
-                              )}
+                              {(() => {
+                                const count = m.videoUrl ? m.videoUrl.split(/[\n,;]+/).map(url => url.trim()).filter(url => url.length > 0).length : 0;
+                                return count > 0 ? (
+                                  <span className="flex items-center gap-1 text-brand-pink">
+                                    <Video className="w-3.5 h-3.5" /> 附帶 {count} 部教學影片 
+                                  </span>
+                                ) : (
+                                  <span className="text-gray-300">無影片</span>
+                                );
+                              })()}
                               <span>•</span>
                               <span>共 {mQs.length} 道題庫</span>
                             </div>
@@ -1088,7 +1130,7 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
 
                           <div className="pt-5 mt-4 border-t dark:border-dark-border flex justify-end">
                             <button
-                              onClick={() => setSelectedModule(m)}
+                              onClick={() => { setSelectedModule(m); setActiveVideoIndex(0); }}
                               className="px-4 py-2 bg-brand-teal text-white rounded-xl text-xs font-black hover:bg-brand-teal/95 transition-all shadow-md shadow-brand-teal/15 flex items-center gap-1"
                             >
                               <span>進入課程與測驗</span>
@@ -1136,15 +1178,20 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
                           <h3 className="text-sm font-black text-gray-900 dark:text-gray-150">
                             📚 {m.title}
                           </h3>
-                          {m.videoUrl && (
-                            <a 
-                              href={m.videoUrl} 
-                              target="_blank" 
-                              rel="noopener noreferrer" 
-                              className="text-[10px] text-brand-pink font-semibold hover:underline block truncate max-w-sm sm:max-w-md"
-                            >
-                              🎬 Google Drive: {m.videoUrl}
-                            </a>
+                          {m.videoUrl && m.videoUrl.split(/[\n,;]+/).map(url => url.trim()).filter(url => url.length > 0).length > 0 && (
+                            <div className="space-y-1 mt-0.5">
+                              {m.videoUrl.split(/[\n,;]+/).map(url => url.trim()).filter(url => url.length > 0).map((url, idx) => (
+                                <a 
+                                  key={idx}
+                                  href={url} 
+                                  target="_blank" 
+                                  rel="noopener noreferrer" 
+                                  className="text-[10px] text-brand-pink font-semibold hover:underline flex items-center gap-1 max-w-sm sm:max-w-md"
+                                >
+                                  🎬 影片 {idx + 1}: <span className="truncate">{url}</span>
+                                </a>
+                              ))}
+                            </div>
                           )}
                         </div>
 
@@ -1317,12 +1364,12 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
               </div>
 
               <div>
-                <label className="text-[10px] font-black text-gray-400 uppercase tracking-wider block mb-1">Google Drive 雲端影片共享網址</label>
-                <input 
-                  type="text" 
+                <label className="text-[10px] font-black text-gray-400 uppercase tracking-wider block mb-1">Google Drive 雲端影片共享網址 (支援多條影片，一列填寫一條)</label>
+                <textarea 
+                  rows={3}
                   value={moduleForm.videoUrl}
                   onChange={(e) => setModuleForm({ ...moduleForm, videoUrl: e.target.value })}
-                  placeholder="例如: https://drive.google.com/file/d/xxxx/view?usp=sharing"
+                  placeholder="支援輸入單個或多個影片連結，每行寫入一條。例如：&#10;https://drive.google.com/file/d/xxxx1/view&#10;https://drive.google.com/file/d/xxxx2/view"
                   className="w-full px-3 py-2 bg-gray-50 border dark:border-dark-border dark:bg-dark-bg rounded-xl text-xs font-semibold outline-none text-gray-800 dark:text-gray-200"
                 />
               </div>
