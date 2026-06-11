@@ -596,6 +596,7 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
 
     const subId = `sub-${Date.now()}`;
     const submissionData = {
+      id: subId,
       user_id: user.id,
       module_id: selectedModule.id,
       status: hasShortAnswer ? 'pending_review' : 'completed',
@@ -711,7 +712,7 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
     }
   };
 
-  // Find newest trainee submission status
+  // Find newest trainee submission status with 50% pass check
   const getSubStatusForModule = (mId: string) => {
     const userSubs = submissions.filter(s => s.userId === user.id && s.moduleId === mId);
     if (userSubs.length === 0) return { label: '未開始', style: 'bg-gray-100 text-gray-500', isStarted: false, count: 0 };
@@ -719,26 +720,59 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
     // Pick highest or newest
     const newest = userSubs.sort((a,b) => b.submittedAt.localeCompare(a.submittedAt))[0];
     if (newest.status === 'completed') {
+      const isFailed = (newest.score ?? 0) < 50;
       return { 
-        label: `自動評分: ${newest.score} 分`, 
-        style: 'bg-emerald-50 text-emerald-600 dark:bg-emerald-950/40 dark:text-emerald-400 font-bold', 
+        label: isFailed ? `不合格: ${newest.score} 分 (低於 50 分，須重考 ❌)` : `自動評分: ${newest.score} 分 (合格 🎉)`, 
+        style: isFailed 
+          ? 'bg-rose-50 text-rose-600 dark:bg-rose-950/40 dark:text-rose-400 font-bold border border-rose-200 dark:border-rose-800 animate-pulse' 
+          : 'bg-emerald-50 text-emerald-600 dark:bg-emerald-950/40 dark:text-emerald-400 font-bold', 
         isStarted: true, 
         score: newest.score 
       };
     } else if (newest.status === 'graded') {
+      const isFailed = (newest.score ?? 0) < 50;
       return { 
-        label: `批改通過: ${newest.score} 分`, 
-        style: 'bg-brand-blue/10 text-brand-blue font-bold', 
+        label: isFailed ? `未達標: ${newest.score} 分 (手動評分，須重考 ❌)` : `批改通過: ${newest.score} 分 (合格 🎉)`, 
+        style: isFailed 
+          ? 'bg-rose-50 text-rose-600 dark:bg-rose-950/40 dark:text-rose-400 font-bold border border-rose-200 dark:border-rose-800 animate-pulse' 
+          : 'bg-brand-blue/10 text-brand-blue font-bold', 
         isStarted: true, 
         score: newest.score 
       };
     } else {
       return { 
-        label: '已送出，待批改', 
-        style: 'bg-amber-50 text-amber-600 dark:bg-amber-950/30 dark:text-amber-400', 
+        label: '已送出，待批改 ⏳', 
+        style: 'bg-amber-50 text-amber-600 dark:bg-amber-950/30 dark:text-amber-400 font-bold', 
         isStarted: true 
       };
     }
+  };
+
+  const handleDeleteSubmission = async (subId: string, traineeName: string) => {
+    if (!canManage) return;
+
+    showModal({
+      title: '刪除測驗填答紀錄',
+      message: `確定要刪除「${traineeName}」的此筆測驗提交紀錄嗎？刪除後該學員可能需要重新進行此模組測驗，且此操作無法復原！`,
+      confirmLabel: '確認刪除',
+      confirmColor: 'red',
+      onConfirm: async () => {
+        try {
+          const { error } = await supabase
+            .from('tutor_training_submissions')
+            .delete()
+            .eq('id', subId);
+          if (error) throw error;
+
+          const updatedSubs = submissions.filter(s => s.id !== subId);
+          setSubmissions(updatedSubs);
+          syncToLocalStorage(modules, questions, updatedSubs);
+          notify('測驗紀錄已成功刪除！', 'success');
+        } catch (err: any) {
+          handleSupabaseError(err, notify);
+        }
+      }
+    });
   };
 
   const getTraineeSubmissionsForGrading = useMemo(() => {
@@ -841,6 +875,53 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
                       </p>
                     )}
                   </div>
+
+                  {(() => {
+                    const userSubs = submissions.filter(s => s.userId === user.id && s.moduleId === selectedModule.id);
+                    const newest = userSubs.sort((a,b) => b.submittedAt.localeCompare(a.submittedAt))[0];
+                    if (!newest) return null;
+
+                    if (newest.status === 'pending_review') {
+                      return (
+                        <div className="p-4 bg-amber-50 dark:bg-amber-950/25 border border-amber-200 dark:border-amber-900/40 rounded-2xl flex items-start gap-2.5">
+                          <Clock className="w-5 h-5 text-amber-500 shrink-0 mt-0.5" />
+                          <div className="space-y-1">
+                            <h4 className="text-xs font-black text-amber-800 dark:text-amber-400">目前答案已提交，等待主考官手動核閱批改中 ⏳</h4>
+                            <p className="text-[10px] text-amber-600 dark:text-amber-500 font-semibold">
+                              提報時間：{new Date(newest.submittedAt).toLocaleString()}。在 Master 校長核定並公告新分數前，您無需進行重複補考。
+                            </p>
+                          </div>
+                        </div>
+                      );
+                    }
+
+                    const isFailed = (newest.score ?? 0) < 50;
+                    if (isFailed) {
+                      return (
+                        <div className="p-4 bg-rose-50 dark:bg-rose-950/20 border border-rose-200 dark:border-rose-900/40 rounded-2xl flex items-start gap-2.5 border-l-4 border-l-rose-500">
+                          <AlertCircle className="w-5 h-5 text-rose-500 shrink-0 mt-0.5 animate-pulse" />
+                          <div className="space-y-1">
+                            <h4 className="text-xs font-black text-rose-800 dark:text-rose-400">⚠️ 培訓考核成績未達滿分 50% 標準！系統已要求您進行補考與重試</h4>
+                            <p className="text-[10px] text-rose-600 dark:text-rose-500 font-semibold">
+                              您的最新測驗得分為：<b className="text-rose-700 dark:text-rose-300 text-xs font-black underline">{newest.score} 分</b> (合格底限：50 分)。請重新讀取下方培訓教材與教學影片，並在完成答案後再次點選「送出測驗成果」進行重新作答。
+                            </p>
+                          </div>
+                        </div>
+                      );
+                    }
+
+                    return (
+                      <div className="p-4 bg-emerald-50 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-900/40 rounded-2xl flex items-start gap-2.5">
+                        <CheckCircle className="w-5 h-5 text-emerald-500 shrink-0 mt-0.5" />
+                        <div className="space-y-1">
+                          <h4 className="text-xs font-black text-emerald-800 dark:text-emerald-400">🎉 恭喜！您已順利獲得本培訓單元的合格認證！</h4>
+                          <p className="text-[10px] text-emerald-600 dark:text-emerald-500 font-semibold">
+                            您的最終考核得分：<b className="text-emerald-700 dark:text-emerald-300 text-xs font-black">{newest.score} 分</b>（合格標準：50 分）。您已完全符合此項目的能力要求，無需重複提交。
+                          </p>
+                        </div>
+                      </div>
+                    );
+                  })()}
 
                   {/* VIDEO DRIVE WATCH */}
                   {(() => {
@@ -1394,6 +1475,13 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
                           className="px-4 py-2 bg-brand-blue text-white rounded-xl text-xs font-black hover:bg-brand-blue/90 shadow-md shadow-brand-blue/15 transition-all"
                         >
                           審查並給分
+                        </button>
+                        <button
+                          onClick={() => handleDeleteSubmission(sub.id, sub.traineeName)}
+                          className="p-2 text-gray-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-950/20 rounded-xl transition-all"
+                          title="刪除此筆填答紀錄"
+                        >
+                          <Trash2 className="w-4 h-4" />
                         </button>
                       </div>
                     </div>
