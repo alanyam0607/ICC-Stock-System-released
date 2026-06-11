@@ -19,7 +19,8 @@ import {
   RefreshCw,
   Copy,
   Monitor,
-  BookOpen
+  BookOpen,
+  ArrowUpCircle
 } from 'lucide-react';
 import { User, UserRole, Branch, BranchType, InventoryItem } from '../types';
 import { supabase, handleSupabaseError } from '../supabase';
@@ -235,6 +236,42 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
     });
   };
 
+  const handlePromoteTrainee = (targetUser: User) => {
+    const suggestedId = `T${Math.floor(100 + Math.random() * 900)}`;
+    showModal({
+      title: `一鍵提升為導師 - ${targetUser.username}`,
+      message: `一鍵將「${targetUser.username}」的身份組提升為「正式導師 (Tutor)」。請分配導師專屬編號：`,
+      fields: [
+        { id: 'tutorId', label: '導師編號 (Tutor ID)', type: 'text', defaultValue: suggestedId, placeholder: '例如: T001' }
+      ],
+      confirmLabel: '確認晉升',
+      onConfirm: async (vals: Record<string, string>) => {
+        const { tutorId } = vals;
+        if (!tutorId?.trim()) {
+          notify("請輸入導師編號以進行晉升", "error");
+          return;
+        }
+
+        const { error } = await supabase
+          .from('users')
+          .update({
+            role: UserRole.TUTOR,
+            tutor_id: tutorId.trim()
+          })
+          .eq('id', targetUser.id);
+
+        if (!handleSupabaseError(error, notify)) {
+          setUsers(prev => prev.map(u => u.id === targetUser.id ? { 
+            ...u, 
+            role: UserRole.TUTOR, 
+            tutorId: tutorId.trim() 
+          } : u));
+          notify(`成員「${targetUser.username}」已成功一鍵晉升為導師，指派編號為: ${tutorId.trim()}`, "success");
+        }
+      }
+    });
+  };
+
   const handleAddBranch = () => {
     showModal({
       title: "新增加盟分校",
@@ -410,6 +447,16 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
                                 title="修改用戶資料"
                               >
                                 <Edit3 className="w-4 h-4" />
+                              </button>
+                            )}
+                            {u.role === UserRole.TRAINEE && (isMaster || (user.role === UserRole.ADMIN && u.branchId === user.branchId)) && (
+                              <button 
+                                onClick={() => handlePromoteTrainee(u)}
+                                className="px-3 py-2 bg-amber-50 dark:bg-amber-950/25 text-amber-600 dark:text-amber-400 hover:bg-amber-100 dark:hover:bg-amber-950/50 rounded-xl transition-all flex items-center gap-1 font-bold text-[10px]"
+                                title="一鍵提升為正式導師"
+                              >
+                                <ArrowUpCircle className="w-3.5 h-3.5 text-amber-500" />
+                                <span>一鍵晉升</span>
                               </button>
                             )}
                             <button 

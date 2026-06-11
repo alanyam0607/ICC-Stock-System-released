@@ -37,10 +37,15 @@ export const handleSupabaseError = (error: any, notify: (msg: string, type: any)
       errorDetail = error.code ? `系統處理失敗 (代碼: ${error.code})` : '連線逾時或權限不足';
     }
 
-    // 針對外鍵約束錯誤進行友善化，但保留代碼
-    const friendlyMsg = errorDetail.includes('violates foreign key constraint') 
-      ? `此項目目前受保護 (FK Error)，無法執行操作。請確保相關項目 ID 存在於總庫中。` 
-      : errorDetail;
+    // 針對外鍵及唯一性限制等約束錯誤進行友善化
+    let friendlyMsg = errorDetail;
+    if (errorDetail.includes('violates foreign key constraint')) {
+      friendlyMsg = `此項目目前受保護 (FK Error)，無法執行操作。請確保相關項目 ID 存在於總庫中。`;
+    } else if (errorDetail.includes('users_username_key')) {
+      friendlyMsg = `此用戶帳號 (Username) 已存在！請重新設定一個不重複的帳號名稱。`;
+    } else if (errorDetail.includes('violates unique constraint')) {
+      friendlyMsg = `資料重複：此欄位內容已在資料庫中存在，不允許重複新增！`;
+    }
 
     const errMsg = `系統提示: ${friendlyMsg}`;
     

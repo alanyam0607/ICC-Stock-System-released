@@ -225,3 +225,14 @@ CREATE POLICY "Enable public access for tutor_training_submissions"
 ON tutor_training_submissions FOR ALL USING (true) WITH CHECK (true);
 
 
+-- --------------------------------------------------------------------
+-- 10. MIGRATION & SCHEMAS PATCH: UPDATE USER ROLES CHECK CONSTRAINT
+--     Reason: Modernized Tutor Training system introduces a new role 'trainee'
+--     Run this script in Supabase SQL editor to allow creating "實習導師" (Trainee) accounts.
+-- --------------------------------------------------------------------
+ALTER TABLE users DROP CONSTRAINT IF EXISTS users_role_check;
+ALTER TABLE users ADD CONSTRAINT users_role_check 
+  CHECK (role IN ('master', 'admin', 'tutor', 'terminal', 'trainee'));
+
+
+

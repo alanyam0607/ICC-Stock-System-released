@@ -71,6 +71,7 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
   const [gradingComment, setGradingComment] = useState('');
 
   const isMaster = user.role === UserRole.MASTER;
+  const canManage = isMaster || user.role === UserRole.ADMIN;
 
   // Sync / Fetch initial values
   useEffect(() => {
@@ -196,7 +197,7 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
   // Create or Update Module
   const handleSaveModule = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!isMaster) return;
+    if (!canManage) return;
 
     const moduleData = {
       title: moduleForm.title.trim(),
@@ -268,7 +269,7 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
   };
 
   const handleDeleteModule = async (mId: string, title: string) => {
-    if (!isMaster) return;
+    if (!canManage) return;
     
     showModal({
       title: '刪除培訓模組',
@@ -305,7 +306,7 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
   // Create or Update Question
   const handleSaveQuestion = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!isMaster) return;
+    if (!canManage) return;
 
     if (!questionForm.questionText.trim()) {
       notify('請填寫題目描述', 'error');
@@ -709,7 +710,7 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
             培訓課程
           </button>
 
-          {isMaster && (
+          {canManage && (
             <>
               <button
                 onClick={() => { setActiveTab('management'); setSelectedModule(null); }}
@@ -1147,7 +1148,7 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
           )}
 
           {/* ==================== TAB 2: MANAGEMENT & CREATE QUESTIONS ==================== */}
-          {activeTab === 'management' && isMaster && (
+          {activeTab === 'management' && canManage && (
             <div className="space-y-6">
               <div className="flex justify-between items-center bg-gray-50 dark:bg-dark-bg/20 p-4 rounded-2xl border dark:border-dark-border">
                 <span className="text-xs text-gray-500 font-black">
@@ -1271,7 +1272,7 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
           )}
 
           {/* ==================== TAB 3: SUBMISSIONS GRADING ==================== */}
-          {activeTab === 'grading' && isMaster && (
+          {activeTab === 'grading' && canManage && (
             <div className="bg-white dark:bg-dark-card rounded-[2.5rem] border-2 dark:border-dark-border p-6 md:p-8 space-y-6">
               <div className="border-b pb-4 dark:border-dark-border">
                 <h3 className="text-sm font-black text-gray-900 dark:text-gray-100">
@@ -1334,7 +1335,7 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
       )}
 
       {/* ==================== MODAL A: CREATE/EDIT MODULE ==================== */}
-      {isModuleModalOpen && isMaster && (
+      {isModuleModalOpen && canManage && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
           <form onSubmit={handleSaveModule} className="bg-white dark:bg-dark-card rounded-3xl border dark:border-dark-border p-6 max-w-md w-full space-y-4 shadow-xl">
             <div className="flex items-center justify-between border-b pb-3 dark:border-dark-border">
@@ -1406,7 +1407,7 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
       )}
 
       {/* ==================== MODAL B: CREATE/EDIT QUESTION ==================== */}
-      {isQuestionModalOpen && isMaster && (
+      {isQuestionModalOpen && canManage && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
           <form onSubmit={handleSaveQuestion} className="bg-white dark:bg-dark-card rounded-3xl border dark:border-dark-border p-6 max-w-lg w-full space-y-4 shadow-xl max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between border-b pb-3 dark:border-dark-border">
@@ -1587,7 +1588,7 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
       )}
 
       {/* ==================== MODAL C: GRADE SUBMISSION EXAM ==================== */}
-      {gradingSubmission && isMaster && (
+      {gradingSubmission && canManage && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
           <div className="bg-white dark:bg-dark-card rounded-3xl border dark:border-dark-border p-6 max-w-2xl w-full space-y-4 shadow-xl max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between border-b pb-3 dark:border-dark-border">
