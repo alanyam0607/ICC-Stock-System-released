@@ -22,6 +22,78 @@ import {
 import { User as UserType, UserRole, TutorTrainingModule, TrainingQuestion, TrainingSubmission } from '../types';
 import { supabase, handleSupabaseError, getNowTimestamp } from '../supabase';
 
+const UploadCcImage: React.FC<{
+  src: string;
+  alt: string;
+  className?: string;
+}> = ({ src, alt, className }) => {
+  const isUploadCc = src && (src.includes('upload.cc') || src.includes('cc/i/'));
+
+  if (!isUploadCc) {
+    return <img src={src} alt={alt} className={className} referrerPolicy="no-referrer" />;
+  }
+
+  // Define an isolated document inside standard blank srcDoc to guarantee zero referer leakage across Safari/iOS and nested iframes
+  const srcDoc = `
+    <!DOCTYPE html>
+    <html>
+      <head>
+        <meta charset="utf-8">
+        <meta name="referrer" content="no-referrer">
+        <style>
+          * {
+            box-sizing: border-box;
+          }
+          html, body {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background: transparent;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+          }
+          img {
+            max-width: 100%;
+            max-height: 100%;
+            object-fit: contain;
+            border-radius: 8px;
+            display: block;
+          }
+        </style>
+      </head>
+      <body>
+        <img src="${src}" alt="${alt.replace(/"/g, '&quot;')}" referrerpolicy="no-referrer" />
+      </body>
+    </html>
+  `;
+
+  return (
+    <div className="relative w-full overflow-hidden">
+      <iframe
+        srcDoc={srcDoc}
+        title={alt || "Image Sandbox"}
+        scrolling="no"
+        className={`w-full bg-transparent border-0 overflow-hidden ${className || 'h-[300px]'}`}
+        style={{ colorScheme: 'auto' }}
+      />
+      <span className="mt-1 text-[9px] text-gray-400 dark:text-gray-500 block text-right flex items-center justify-end gap-1.5 px-1 font-semibold leading-none">
+        <span>此圖儲存在外部託管。若無法載入：</span>
+        <a
+          href={src}
+          target="_blank"
+          rel="noreferrer noopener"
+          className="text-brand-blue hover:underline cursor-pointer flex items-center gap-0.5"
+        >
+          點此直達連結 ↗
+        </a>
+      </span>
+    </div>
+  );
+};
+
 interface TutorTrainingProps {
   user: UserType;
   users: UserType[];
@@ -886,8 +958,8 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
 
                                 {/* Supported Image if present */}
                                 {q.imageUrl && (
-                                  <div className="max-w-2xl border rounded-xl overflow-hidden shadow-sm bg-gray-50 dark:bg-dark-bg/40">
-                                    <img src={q.imageUrl} alt="題目搭配圖" className="w-full h-auto object-contain max-h-[550px]" />
+                                  <div className="max-w-2xl border rounded-xl overflow-hidden shadow-sm bg-gray-50 dark:bg-dark-bg/40 p-1">
+                                    <UploadCcImage src={q.imageUrl} alt="題目搭配圖" className="h-[250px] sm:h-[350px] md:h-[400px]" />
                                   </div>
                                 )}
 
@@ -1643,7 +1715,11 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
                           </span>
                         </div>
 
-                        {q.imageUrl && <img src={q.imageUrl} alt="題目配圖" className="max-w-md h-auto object-contain rounded-lg border my-1 bg-gray-50 dark:bg-dark-bg/40 shadow-sm" />}
+                        {q.imageUrl && (
+                          <div className="max-w-md border rounded-lg overflow-hidden my-1 bg-gray-50 dark:bg-dark-bg/40 shadow-sm p-1">
+                            <UploadCcImage src={q.imageUrl} alt="題目配圖" className="h-[200px]" />
+                          </div>
+                        )}
 
                         <div className="pl-4 border-l-2 dark:border-dark-border space-y-1 bg-white dark:bg-dark-bg/60 p-3 rounded-lg mt-1 text-[11px] font-medium text-gray-600 dark:text-gray-300">
                           {q.type === 'matching' ? (
