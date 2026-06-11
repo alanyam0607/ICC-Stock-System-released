@@ -83,12 +83,13 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
       { id: 'tutorId', label: '導師編號 (僅導師需填)', type: 'text', placeholder: '例如: T001' }
     ];
 
-    if (isMaster) {
+    if (isMaster || user.role === UserRole.ADMIN) {
       fields.push({
         id: 'targetBranchId',
         label: '指派所屬分校',
         type: 'select',
         placeholder: '選擇分校...',
+        defaultValue: user.branchId,
         options: branches.map(b => ({ value: b.id, label: b.name }))
       });
     }
@@ -104,7 +105,7 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
         const { username, role, targetBranchId, tutorId, fullName } = vals;
         if (!username?.trim() || !role) { notify("資料不完整", "error"); return; }
         
-        const finalBranchId = isMaster ? (targetBranchId || branch.id) : branch.id;
+        const finalBranchId = (isMaster || user.role === UserRole.ADMIN) ? (targetBranchId || branch.id) : branch.id;
         const targetBranchName = branches.find(b => b.id === finalBranchId)?.name || "未知校區";
 
         const newUser: any = { 
@@ -193,7 +194,7 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
       { id: 'tutorId', label: '導師編號 (僅導師需填)', type: 'text', defaultValue: targetUser.tutorId || '' }
     ];
 
-    if (isMaster) {
+    if (isMaster || user.role === UserRole.ADMIN) {
       fields.push({
         id: 'branchId',
         label: '指派所屬分校',
