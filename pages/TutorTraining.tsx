@@ -874,7 +874,7 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
                               <div key={q.id} className="p-5 bg-white dark:bg-dark-card border border-gray-100 dark:border-dark-border rounded-2xl shadow-xs space-y-3">
                                 <div className="flex items-start justify-between gap-3">
                                   <div className="space-y-1">
-                                    <span className="text-[9px] font-black bg-gray-150 dark:bg-dark-bg/80 text-gray-600 dark:text-gray-300 px-2.5 py-1 rounded-md uppercase tracking-wider block w-max">
+                                    <span className="text-[9px] font-black bg-gray-100 dark:bg-dark-bg/80 text-gray-600 dark:text-gray-300 px-2.5 py-1 rounded-md uppercase tracking-wider block w-max">
                                       第 {idx + 1} 題 ({q.type === 'mc' ? '單一選擇' : q.type === 'fill' ? '填空填充' : q.type === 'matching' ? '左與右配對' : '開放式短答題'})
                                     </span>
                                     <h5 className="text-xs font-black text-gray-900 dark:text-gray-100 leading-relaxed">
@@ -885,8 +885,8 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
 
                                 {/* Supported Image if present */}
                                 {q.imageUrl && (
-                                  <div className="max-w-md border rounded-xl overflow-hidden shadow-sm">
-                                    <img src={q.imageUrl} alt="題目搭配圖" className="w-full object-cover max-h-60" />
+                                  <div className="max-w-2xl border rounded-xl overflow-hidden shadow-sm bg-gray-50 dark:bg-dark-bg/40">
+                                    <img src={q.imageUrl} alt="題目搭配圖" className="w-full h-auto object-contain max-h-[550px]" />
                                   </div>
                                 )}
 
@@ -1045,7 +1045,7 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
                                 )}
 
                                 {(q.type === 'short' || q.requiresManualGrading) && (
-                                  <div className="mt-3 pt-2 border-t border-dashed border-gray-150 dark:border-dark-border">
+                                  <div className="mt-3 pt-2 border-t border-dashed border-gray-200 dark:border-dark-border">
                                     <span className="text-[10px] text-amber-500 bg-amber-50 dark:bg-amber-950/20 px-2 py-1 rounded-lg font-bold inline-flex items-center gap-1">
                                       💡 本題設為 Master 教長手動批改題型，送出後會由主考官進行人工審查與最終等級核給。
                                     </span>
@@ -1102,7 +1102,7 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
                             </div>
 
                             <div className="space-y-1.5">
-                              <h3 className="text-sm font-black text-gray-900 dark:text-gray-150 leading-tight">
+                              <h3 className="text-base font-black text-gray-950 dark:text-gray-100 leading-tight">
                                 {m.title}
                               </h3>
                               {m.description && (
@@ -1175,7 +1175,7 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
                     <div key={m.id} className="bg-white dark:bg-dark-card rounded-[2.5rem] border-2 dark:border-dark-border p-6 shadow-xs space-y-4">
                       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b-2 pb-4 dark:border-dark-border">
                         <div className="space-y-1">
-                          <h3 className="text-sm font-black text-gray-900 dark:text-gray-150">
+                          <h3 className="text-base font-black text-gray-950 dark:text-gray-100">
                             📚 {m.title}
                           </h3>
                           {m.videoUrl && m.videoUrl.split(/[\n,;]+/).map(url => url.trim()).filter(url => url.length > 0).length > 0 && (
@@ -1634,15 +1634,15 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
                     }
 
                     return (
-                      <div key={q.id} className="p-4 bg-gray-50/40 dark:bg-dark-bg/20 rounded-xl border border-gray-150 dark:border-dark-border space-y-2 text-xs font-semibold text-gray-800 dark:text-gray-200">
+                      <div key={q.id} className="p-4 bg-gray-50/40 dark:bg-dark-bg/20 rounded-xl border border-gray-200 dark:border-dark-border space-y-2 text-xs font-semibold text-gray-800 dark:text-gray-200">
                         <div className="flex justify-between gap-2">
-                          <span className="font-black text-gray-900 dark:text-gray-150">Q{idx + 1}. {q.questionText}</span>
+                          <span className="font-black text-gray-900 dark:text-gray-100">Q{idx + 1}. {q.questionText}</span>
                           <span className={`text-[10px] uppercase font-bold shrink-0 ${needsManual ? 'text-amber-500 bg-amber-50 dark:bg-amber-950/20 px-2 rounded-lg' : isAutoCorrect ? 'text-emerald-500' : 'text-red-500'}`}>
                             {needsManual ? '需手動審查' : isAutoCorrect ? '✓ 自動答對' : '✗ 自動答錯'}
                           </span>
                         </div>
 
-                        {q.imageUrl && <img src={q.imageUrl} alt="題目配圖" className="max-w-xs rounded-lg border my-1" />}
+                        {q.imageUrl && <img src={q.imageUrl} alt="題目配圖" className="max-w-md h-auto object-contain rounded-lg border my-1 bg-gray-50 dark:bg-dark-bg/40 shadow-sm" />}
 
                         <div className="pl-4 border-l-2 dark:border-dark-border space-y-1 bg-white dark:bg-dark-bg/60 p-3 rounded-lg mt-1 text-[11px] font-medium text-gray-600 dark:text-gray-300">
                           {q.type === 'matching' ? (
