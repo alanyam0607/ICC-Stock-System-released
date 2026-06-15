@@ -67,6 +67,7 @@ interface AttendanceLog {
   lunch_minutes?: number;
   verified_by?: string;
   verified_at?: string;
+  created_at?: string;
 }
 
 interface WorkSession {
@@ -219,7 +220,15 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
       } else {
         return logDate.startsWith(selectedMonth);
       }
-    }).sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime());
+    }).sort((a, b) => {
+      const timeA = new Date(a.timestamp).getTime();
+      const timeB = new Date(b.timestamp).getTime();
+      if (timeA !== timeB) return timeA - timeB;
+      if (a.type !== b.type) return a.type === 'OUT' ? -1 : 1;
+      const orderA = a.created_at || a.id || '';
+      const orderB = b.created_at || b.id || '';
+      return orderA.localeCompare(orderB);
+    });
   }, [logs, selectedDate, selectedMonth, viewMode, branch.id, user.id, isMaster, isAdmin, isTerminal]);
 
   const startScanner = () => {
@@ -275,29 +284,48 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
         return;
       }
       
-      const { data: lastLog } = await supabase
+      const { data: lastLogs } = await supabase
         .from('attendance_logs')
-        .select('type, timestamp, purpose')
+        .select('id, type, timestamp, purpose, created_at')
         .eq('user_id', data.userId)
         .order('timestamp', { ascending: false })
-        .limit(1);
+        .limit(5);
+      
+      let lastLog = null;
+      if (lastLogs && lastLogs.length > 0) {
+        const sortedLastLogs = [...lastLogs].sort((a, b) => {
+          const timeA = new Date(a.timestamp).getTime();
+          const timeB = new Date(b.timestamp).getTime();
+          if (timeA !== timeB) return timeB - timeA; // Descending (latest first)
+          
+          if (a.type !== b.type) {
+            // For descending order, the chronological-later action 'IN' should come before 'OUT'
+            return a.type === 'IN' ? -1 : 1;
+          }
+          
+          const orderA = a.created_at || a.id || '';
+          const orderB = b.created_at || b.id || '';
+          return orderB.localeCompare(orderA); // Descending (latest first)
+        });
+        lastLog = sortedLastLogs[0];
+      }
       
       let status: 'IN' | 'OUT' = 'OUT';
       let lastInTime: string | undefined = undefined;
       let lastPurpose: string | undefined = undefined;
 
-      if (lastLog && lastLog[0] && lastLog[0].type === 'IN') {
-        const lastLogTime = new Date(lastLog[0].timestamp).getTime();
+      if (lastLog && lastLog.type === 'IN') {
+        const lastLogTime = new Date(lastLog.timestamp).getTime();
         const elapsedHours = (Date.now() - lastLogTime) / (1000 * 60 * 60);
         
-        const lastLogLocalDate = new Date(lastLog[0].timestamp).toLocaleDateString('zh-HK');
+        const lastLogLocalDate = new Date(lastLog.timestamp).toLocaleDateString('zh-HK');
         const currentLocalDate = new Date().toLocaleDateString('zh-HK');
         
         // Only treat as currently logged in if on the same day OR within 16 hours
         if (lastLogLocalDate === currentLocalDate || elapsedHours < 16) {
           status = 'IN';
-          lastInTime = lastLog[0].timestamp;
-          lastPurpose = lastLog[0].purpose;
+          lastInTime = lastLog.timestamp;
+          lastPurpose = lastLog.purpose;
         }
       }
       
@@ -759,7 +787,15 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
     });
 
     Object.values(userMap).forEach(userLogs => {
-      const sorted = [...userLogs].sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime());
+      const sorted = [...userLogs].sort((a, b) => {
+        const timeA = new Date(a.timestamp).getTime();
+        const timeB = new Date(b.timestamp).getTime();
+        if (timeA !== timeB) return timeA - timeB;
+        if (a.type !== b.type) return a.type === 'OUT' ? -1 : 1;
+        const idA = a.id || '';
+        const idB = b.id || '';
+        return idA.localeCompare(idB);
+      });
       
       for (let i = 0; i < sorted.length; i++) {
         const log = sorted[i];
