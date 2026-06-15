@@ -127,6 +127,7 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
   const [splitTime, setSplitTime] = useState('');
   const [secondPurpose, setSecondPurpose] = useState('Admin');
   const scannerRef = useRef<Html5QrcodeScanner | null>(null);
+  const isProcessingRef = useRef(false);
   const [currentTime, setCurrentTime] = useState(new Date());
   const [showTutorial, setShowTutorial] = useState(false);
 
@@ -262,32 +263,66 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
   const onScanFailure = (error: string) => {};
 
   const onScanSuccess = async (decodedText: string) => {
-    if (isProcessing) return;
+    if (isProcessing || isProcessingRef.current || scannedUser) return;
+    isProcessingRef.current = true;
+    setIsProcessing(true);
     try {
       const data = JSON.parse(decodedText);
       if (Math.abs(Date.now() - data.timestamp) > 60000) {
         notify("簽到碼已過時，請導師刷新 QR Code", "error");
+        isProcessingRef.current = false;
+        setIsProcessing(false);
         return;
       }
       
-      const { data: lastLog } = await supabase.from('attendance_logs').select('type, timestamp, purpose').eq('user_id', data.userId).order('timestamp', { ascending: false }).limit(1);
-      const status = (lastLog && lastLog[0]?.type === 'IN') ? 'IN' : 'OUT';
+      const { data: lastLog } = await supabase
+        .from('attendance_logs')
+        .select('type, timestamp, purpose')
+        .eq('user_id', data.userId)
+        .order('timestamp', { ascending: false })
+        .limit(1);
+      
+      let status: 'IN' | 'OUT' = 'OUT';
+      let lastInTime: string | undefined = undefined;
+      let lastPurpose: string | undefined = undefined;
+
+      if (lastLog && lastLog[0] && lastLog[0].type === 'IN') {
+        const lastLogTime = new Date(lastLog[0].timestamp).getTime();
+        const elapsedHours = (Date.now() - lastLogTime) / (1000 * 60 * 60);
+        
+        const lastLogLocalDate = new Date(lastLog[0].timestamp).toLocaleDateString('zh-HK');
+        const currentLocalDate = new Date().toLocaleDateString('zh-HK');
+        
+        // Only treat as currently logged in if on the same day OR within 16 hours
+        if (lastLogLocalDate === currentLocalDate || elapsedHours < 16) {
+          status = 'IN';
+          lastInTime = lastLog[0].timestamp;
+          lastPurpose = lastLog[0].purpose;
+        }
+      }
       
       setScannedUser({ 
         userId: data.userId, 
         username: data.username, 
         currentStatus: status, 
-        lastInTime: status === 'IN' ? lastLog[0].timestamp : undefined,
-        lastPurpose: status === 'IN' ? lastLog[0].purpose : undefined
+        lastInTime,
+        lastPurpose
       });
       setLunchMode('none');
       setCustomLunchMins(0);
       stopScanner();
-    } catch (e) { notify("無效的簽到碼", "error"); }
+    } catch (e) { 
+      notify("無效的簽到碼", "error"); 
+    } finally {
+      isProcessingRef.current = false;
+      setIsProcessing(false);
+    }
   };
 
   const handleAttendance = async (purpose: string) => {
     if (!scannedUser) return;
+    if (isProcessing || isProcessingRef.current) return;
+    isProcessingRef.current = true;
     setIsProcessing(true);
     try {
       const nextType = scannedUser.currentStatus === 'IN' ? 'OUT' : 'IN';
@@ -307,6 +342,7 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
         const inTime = new Date(scannedUser.lastInTime || now);
         if (splitDate <= inTime || splitDate >= now) {
           notify("拆分時間必須在簽到時間與現在之間", "error");
+          isProcessingRef.current = false;
           setIsProcessing(false);
           return;
         }
@@ -377,8 +413,12 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
           resetUI();
         }
       }
-    } catch (err) { notify("操作失敗", "error"); } 
-    finally { setIsProcessing(false); }
+    } catch (err) { 
+      notify("操作失敗", "error"); 
+    } finally { 
+      isProcessingRef.current = false;
+      setIsProcessing(false); 
+    }
   };
 
   const handleVerifySession = async (session: WorkSession, isVerified: boolean) => {
@@ -706,6 +746,7 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
     setIsSplitMode(false);
     setSplitTime('');
     setSecondPurpose('Admin');
+    isProcessingRef.current = false;
   };
 
   const allSessions = useMemo(() => {
@@ -1280,23 +1321,29 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
                     
                     <button 
                       onClick={() => handleAttendance('簽退')} 
-                      className="w-full py-6 bg-brand-blue text-white rounded-[2.5rem] font-black text-xl shadow-2xl hover:brightness-110 active:scale-95 transition-all flex items-center justify-center space-x-4 group"
+                      disabled={isProcessing}
+                      className="w-full py-6 bg-brand-blue text-white rounded-[2.5rem] font-black text-xl shadow-2xl hover:brightness-110 active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed transition-all flex items-center justify-center space-x-4 group"
                     >
                       <CheckCircle2 className="w-7 h-7 group-hover:scale-110 transition-transform" />
-                      <span className="tracking-tight">確認結算並簽退</span>
+                      <span className="tracking-tight">{isProcessing ? "處理中..." : "確認結算並簽退"}</span>
                     </button>
                   </div>
                 ) : (
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
                     {purposes.map(p => (
-                      <button key={p.name} onClick={() => handleAttendance(p.name)} className="flex flex-col items-center space-y-3 p-5 bg-gray-50/50 dark:bg-dark-bg/50 border-2 border-transparent hover:border-brand-blue rounded-[2rem] transition-all">
+                      <button 
+                        key={p.name} 
+                        onClick={() => handleAttendance(p.name)} 
+                        disabled={isProcessing}
+                        className="flex flex-col items-center space-y-3 p-5 bg-gray-50/50 dark:bg-dark-bg/50 border-2 border-transparent hover:border-brand-blue rounded-[2rem] disabled:opacity-50 disabled:cursor-not-allowed transition-all"
+                      >
                         <div className={`p-3 rounded-xl ${p.color} text-white`}><p.icon className="w-6 h-6" /></div>
                         <span className="font-black text-xs">{p.name}</span>
                       </button>
                     ))}
                   </div>
                 )}
-                <button onClick={resetUI} className="w-full text-[10px] font-black text-gray-400 hover:text-red-500 mt-2 uppercase tracking-[0.2em] transition-colors">CANCEL SESSION</button>
+                <button onClick={resetUI} disabled={isProcessing} className="w-full text-[10px] font-black text-gray-400 hover:text-red-500 mt-2 uppercase tracking-[0.2em] disabled:opacity-50 transition-colors">CANCEL SESSION</button>
             </div>
           )}
         </div>
