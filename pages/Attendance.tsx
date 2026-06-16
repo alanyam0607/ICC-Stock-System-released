@@ -906,29 +906,171 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
       XLSX.utils.book_append_sheet(wb, summaryWS, "總覽");
 
       // 2. Individual Tutor Sheets
+      const usedNames = new Set<string>(["總覽"]);
+      
+      const safeFormatDate = (timestampStr: any) => {
+        if (!timestampStr) return "---";
+        try {
+          const d = new Date(timestampStr);
+          if (isNaN(d.getTime())) return "---";
+          return d.toLocaleDateString('zh-HK');
+        } catch {
+          return "---";
+        }
+      };
+
+      const safeFormatTime = (timestampStr: any) => {
+        if (!timestampStr) return "---";
+        try {
+          const d = new Date(timestampStr);
+          if (isNaN(d.getTime())) return "---";
+          return d.toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' });
+        } catch {
+          return "---";
+        }
+      };
+
+      const safeFormatDateTime = (timestampStr: any) => {
+        if (!timestampStr) return "---";
+        try {
+          const d = new Date(timestampStr);
+          if (isNaN(d.getTime())) return "---";
+          return d.toLocaleString('zh-HK');
+        } catch {
+          return "---";
+        }
+      };
+
       tutorList.forEach(t => {
-        const tutorSessions = allSessions.filter(s => s.user_id === t.id);
-        const detailHeaders = ["導師編號", "導師全名", "日期", "目的", "結算簽到時間", "簽到時間", "結算簽退時間", "簽退時間", "午餐扣除", "淨工時", "分校", "確認狀態", "確認者", "確認時間"];
-        const detailRows = tutorSessions.map(s => [
-          t.tutorId || "",
-          t.fullName || t.username,
-          new Date(s.in.timestamp).toLocaleDateString('zh-HK'), 
-          s.in.purpose, 
-          new Date(s.in.timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' }), 
-          s.in.original_timestamp ? new Date(s.in.original_timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' }) : new Date(s.in.timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' }),
-          s.out ? new Date(s.out.timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' }) : "未離開", 
-          s.out?.original_timestamp ? new Date(s.out.original_timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' }) : (s.out ? new Date(s.out.timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' }) : ""),
-          s.lunchMinutes > 0 ? `${s.lunchMinutes}m` : "無", 
-          s.isComplete ? formatDuration(s.durationMinutes || 0) : "異常", 
-          branches.find(b => b.id === s.in.branch_id)?.name || "",
-          s.in.verified_by ? "已確認" : "未確認",
-          s.in.verified_by || "",
-          s.in.verified_at ? new Date(s.in.verified_at).toLocaleString('zh-HK') : ""
-        ]);
-        const detailWS = XLSX.utils.aoa_to_sheet([detailHeaders, ...detailRows]);
-        // Sheet name limit is 31 chars, and must be unique.
-        const sheetName = (t.fullName || t.username).slice(0, 31).replace(/[\\/?*[\]]/g, '_');
-        XLSX.utils.book_append_sheet(wb, detailWS, sheetName);
+        try {
+          const tutorSessions = allSessions.filter(s => s.user_id === t.id);
+          const detailHeaders = ["導師編號", "導師全名", "日期", "目的", "結算簽到時間", "簽到時間", "結算簽退時間", "簽退時間", "午餐扣除", "淨工時", "分校", "確認狀態", "確認者", "確認時間"];
+          const detailRows = tutorSessions.map(s => {
+            let dateStr = "---";
+            let inTimeStr = "---";
+            let originalInTimeStr = "---";
+            let outTimeStr = "未離開";
+            let originalOutTimeStr = "";
+            let verifiedAtStr = "";
+            
+            try {
+              if (s.in && s.in.timestamp) {
+                const d = new Date(s.in.timestamp);
+                if (!isNaN(d.getTime())) {
+                  dateStr = d.toLocaleDateString('zh-HK');
+                  inTimeStr = d.toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' });
+                }
+              }
+            } catch (e) {
+              console.error(e);
+            }
+
+            try {
+              if (s.in && s.in.original_timestamp) {
+                const d = new Date(s.in.original_timestamp);
+                if (!isNaN(d.getTime())) {
+                  originalInTimeStr = d.toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' });
+                }
+              } else if (s.in && s.in.timestamp) {
+                const d = new Date(s.in.timestamp);
+                if (!isNaN(d.getTime())) {
+                  originalInTimeStr = d.toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' });
+                }
+              }
+            } catch (e) {
+              console.error(e);
+            }
+
+            try {
+              if (s.out && s.out.timestamp) {
+                const d = new Date(s.out.timestamp);
+                if (!isNaN(d.getTime())) {
+                  outTimeStr = d.toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' });
+                }
+              }
+            } catch (e) {
+              console.error(e);
+            }
+
+            try {
+              if (s.out && s.out.original_timestamp) {
+                const d = new Date(s.out.original_timestamp);
+                if (!isNaN(d.getTime())) {
+                  originalOutTimeStr = d.toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' });
+                }
+              } else if (s.out && s.out.timestamp) {
+                const d = new Date(s.out.timestamp);
+                if (!isNaN(d.getTime())) {
+                  originalOutTimeStr = d.toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' });
+                }
+              }
+            } catch (e) {
+              console.error(e);
+            }
+
+            try {
+              if (s.in && s.in.verified_at) {
+                const d = new Date(s.in.verified_at);
+                if (!isNaN(d.getTime())) {
+                  verifiedAtStr = d.toLocaleString('zh-HK');
+                }
+              }
+            } catch (e) {
+              console.error(e);
+            }
+
+            return [
+              t.tutorId || "",
+              t.fullName || t.username || "",
+              dateStr, 
+              (s.in && s.in.purpose) || "", 
+              inTimeStr, 
+              originalInTimeStr,
+              outTimeStr, 
+              originalOutTimeStr,
+              s.lunchMinutes > 0 ? `${s.lunchMinutes}m` : "無", 
+              s.isComplete ? formatDuration(s.durationMinutes || 0) : "異常", 
+              (s.in && branches.find(b => b.id === s.in.branch_id)?.name) || "",
+              (s.in && s.in.verified_by) ? "已確認" : "未確認",
+              (s.in && s.in.verified_by) || "",
+              verifiedAtStr
+            ];
+          });
+          const detailWS = XLSX.utils.aoa_to_sheet([detailHeaders, ...detailRows]);
+          
+          // Excel Sheet Name strict requirements:
+          // 1. Max 31 characters.
+          // 2. Must not contain: \ / ? * : [ ] and start/end quotes
+          // 3. Must be completely unique (case-insensitively).
+          let rawName = t.fullName || t.username || "Tutor";
+          if (t.tutorId) {
+            rawName = `${t.tutorId}_${rawName}`;
+          }
+          let cleanName = rawName
+            .replace(/[\\/?*:[\]"']/g, '') // Remove these characters entirely
+            .trim();
+          
+          // Remove leading/trailing marks/space
+          cleanName = cleanName.replace(/^['"\s_]+|['"\s_]+$/g, '');
+          
+          if (!cleanName) {
+            cleanName = "Tutor";
+          }
+          
+          let sheetName = cleanName.slice(0, 31);
+          let counter = 1;
+          while (usedNames.has(sheetName.toLowerCase())) {
+            const suffix = `_${counter}`;
+            const maxLen = 31 - suffix.length;
+            sheetName = cleanName.slice(0, maxLen) + suffix;
+            counter++;
+          }
+          usedNames.add(sheetName.toLowerCase());
+          
+          XLSX.utils.book_append_sheet(wb, detailWS, sheetName);
+        } catch (err) {
+          console.error("Individual sheet compile failed for tutor: ", t, err);
+        }
       });
 
       XLSX.writeFile(wb, `Monthly_Report_${selectedMonth}.xlsx`);

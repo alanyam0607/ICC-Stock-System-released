@@ -145,6 +145,25 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
   const isMaster = user.role === UserRole.MASTER;
   const canManage = isMaster || user.role === UserRole.ADMIN;
 
+  const handleSelectModule = (m: TutorTrainingModule) => {
+    setSelectedModule(m);
+    setActiveVideoIndex(0);
+    
+    // Preload previous answers if there was a submission
+    const userSubs = submissions.filter(s => s.userId === user.id && s.moduleId === m.id);
+    const newest = userSubs.sort((a,b) => b.submittedAt.localeCompare(a.submittedAt))[0];
+    if (newest) {
+      try {
+        const parsed = JSON.parse(newest.answers || '{}');
+        setTraineeAnswers(parsed);
+      } catch {
+        setTraineeAnswers({});
+      }
+    } else {
+      setTraineeAnswers({});
+    }
+  };
+
   // Sync / Fetch initial values
   useEffect(() => {
     fetchData();
@@ -599,11 +618,13 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
       id: subId,
       user_id: user.id,
       module_id: selectedModule.id,
-      status: hasShortAnswer ? 'pending_review' : 'completed',
+      status: 'pending_review',
       answers: JSON.stringify(traineeAnswers),
       score: examScore,
       submitted_at: getNowTimestamp(),
-      notes: hasShortAnswer ? '含有簡答題，等待主考校長手動批改！' : '本測驗全數由系統自動核可評分完了。'
+      notes: hasShortAnswer 
+        ? '含有簡答題，等待主考校長手動批改！' 
+        : `本測驗客觀卷全數完成，已取得系統登分: ${examScore} 分，等待主考官手動審查批核。`
     };
 
     try {
@@ -629,8 +650,8 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
       syncToLocalStorage(modules, questions, updatedSubs);
 
       notify(hasShortAnswer 
-        ? '答案已送出！包含需人工審查之題型，系統已提示 Master 校長為您手動批改！' 
-        : `測驗提交成功！您得到的自動評分為: ${examScore} 分`, 'success');
+        ? '答案已呈交！包含部分需手動審判之題型。系統已登載您本次分項成績並提示 Master 校長！' 
+        : `測驗提交成功並已登分！自動計算評分為: ${examScore} 分。主考官批核後如發現錯誤，系統會提示您點選並重新改正。`, 'success');
       
       setSelectedModule(null);
       setActiveVideoIndex(0);
@@ -712,7 +733,7 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
     }
   };
 
-  // Find newest trainee submission status with 50% pass check
+  // Find newest trainee submission status with 100% correct pass check
   const getSubStatusForModule = (mId: string) => {
     const userSubs = submissions.filter(s => s.userId === user.id && s.moduleId === mId);
     if (userSubs.length === 0) return { label: '未開始', style: 'bg-gray-100 text-gray-500', isStarted: false, count: 0 };
@@ -720,9 +741,9 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
     // Pick highest or newest
     const newest = userSubs.sort((a,b) => b.submittedAt.localeCompare(a.submittedAt))[0];
     if (newest.status === 'completed') {
-      const isFailed = (newest.score ?? 0) < 50;
+      const isFailed = (newest.score ?? 0) < 100;
       return { 
-        label: isFailed ? `不合格: ${newest.score} 分 (低於 50 分，須重考 ❌)` : `自動評分: ${newest.score} 分 (合格 🎉)`, 
+        label: isFailed ? `不合格: ${newest.score} 分 (存在錯漏，須改正 ❌)` : `自動評分: ${newest.score} 分 (完全正確 🎉)`, 
         style: isFailed 
           ? 'bg-rose-50 text-rose-600 dark:bg-rose-950/40 dark:text-rose-400 font-bold border border-rose-200 dark:border-rose-800 animate-pulse' 
           : 'bg-emerald-50 text-emerald-600 dark:bg-emerald-950/40 dark:text-emerald-400 font-bold', 
@@ -730,9 +751,9 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
         score: newest.score 
       };
     } else if (newest.status === 'graded') {
-      const isFailed = (newest.score ?? 0) < 50;
+      const isFailed = (newest.score ?? 0) < 100;
       return { 
-        label: isFailed ? `未達標: ${newest.score} 分 (手動評分，須重考 ❌)` : `批改通過: ${newest.score} 分 (合格 🎉)`, 
+        label: isFailed ? `未達標: ${newest.score} 分 (批核有誤，須改正 ❌)` : `審批通過: ${newest.score} 分 (完全正確 🎉)`, 
         style: isFailed 
           ? 'bg-rose-50 text-rose-600 dark:bg-rose-950/40 dark:text-rose-400 font-bold border border-rose-200 dark:border-rose-800 animate-pulse' 
           : 'bg-brand-blue/10 text-brand-blue font-bold', 
@@ -895,15 +916,15 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
                       );
                     }
 
-                    const isFailed = (newest.score ?? 0) < 50;
+                    const isFailed = (newest.score ?? 0) < 100;
                     if (isFailed) {
                       return (
                         <div className="p-4 bg-rose-50 dark:bg-rose-950/20 border border-rose-200 dark:border-rose-900/40 rounded-2xl flex items-start gap-2.5 border-l-4 border-l-rose-500">
                           <AlertCircle className="w-5 h-5 text-rose-500 shrink-0 mt-0.5 animate-pulse" />
                           <div className="space-y-1">
-                            <h4 className="text-xs font-black text-rose-800 dark:text-rose-400">⚠️ 培訓考核成績未達滿分 50% 標準！系統已要求您進行補考與重試</h4>
+                            <h4 className="text-xs font-black text-rose-800 dark:text-rose-400">⚠️ 培訓考核答卷中存在錯誤！請根據提示進行改正</h4>
                             <p className="text-[10px] text-rose-600 dark:text-rose-500 font-semibold">
-                              您的最新測驗得分為：<b className="text-rose-700 dark:text-rose-300 text-xs font-black underline">{newest.score} 分</b> (合格底限：50 分)。請重新讀取下方培訓教材與教學影片，並在完成答案後再次點選「送出測驗成果」進行重新作答。
+                              您的最新測驗得分為：<b className="text-rose-700 dark:text-rose-300 text-xs font-black underline">{newest.score} 分</b> (校方合格底限為 100% 完全正確)。系統已在下方為您標註前次回答錯誤的題目，請配合正確解答進行改正並調整選項，隨後再次「送出測驗成果」。
                             </p>
                           </div>
                         </div>
@@ -914,9 +935,9 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
                       <div className="p-4 bg-emerald-50 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-900/40 rounded-2xl flex items-start gap-2.5">
                         <CheckCircle className="w-5 h-5 text-emerald-500 shrink-0 mt-0.5" />
                         <div className="space-y-1">
-                          <h4 className="text-xs font-black text-emerald-800 dark:text-emerald-400">🎉 恭喜！您已順利獲得本培訓單元的合格認證！</h4>
+                          <h4 className="text-xs font-black text-emerald-800 dark:text-emerald-400">🎉 恭喜！您已獲得本培訓項目完全正確的合格認證！</h4>
                           <p className="text-[10px] text-emerald-600 dark:text-emerald-500 font-semibold">
-                            您的最終考核得分：<b className="text-emerald-700 dark:text-emerald-300 text-xs font-black">{newest.score} 分</b>（合格標準：50 分）。您已完全符合此項目的能力要求，無需重複提交。
+                            您的最終考核得分：<b className="text-emerald-700 dark:text-emerald-300 text-xs font-black">{newest.score} 分</b>（完全正確滿分，無任何錯漏）。
                           </p>
                         </div>
                       </div>
@@ -1024,6 +1045,39 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
                           .sort((a,b) => (a.sortOrder || 0) - (b.sortOrder || 0))
                           .map((q, idx) => {
                             const studentAns = traineeAnswers[q.id] || '';
+                            
+                            // Check if their last submission's answer was incorrect for this question
+                            let previousAnsErrorInfo = null;
+                            const userSubs = submissions.filter(s => s.userId === user.id && s.moduleId === selectedModule.id);
+                            const newest = userSubs.sort((a,b) => b.submittedAt.localeCompare(a.submittedAt))[0];
+                            if (newest && (newest.status === 'completed' || newest.status === 'graded')) {
+                              try {
+                                const parsedLastAnswers = JSON.parse(newest.answers || '{}');
+                                const lastAnswer = parsedLastAnswers[q.id] || '';
+                                if (q.type !== 'short' && !q.requiresManualGrading) {
+                                  const wasLastCorrect = checkTraineeAnswer(q, lastAnswer);
+                                  if (!wasLastCorrect && lastAnswer) {
+                                    let lastDesc = lastAnswer;
+                                    let correctDesc = q.correctAnswer || '';
+                                    if (q.type === 'matching') {
+                                      try {
+                                        const uMap = JSON.parse(lastAnswer);
+                                        const cMap = JSON.parse(q.correctAnswer || '{}');
+                                        lastDesc = Object.keys(cMap).map(k => `${k}➔${uMap[k] || '未答'}`).join(', ');
+                                        correctDesc = Object.keys(cMap).map(k => `${k}➔${cMap[k]}`).join(', ');
+                                      } catch {}
+                                    }
+                                    previousAnsErrorInfo = {
+                                      lastAnswer: lastDesc,
+                                      correctAnswer: correctDesc
+                                    };
+                                  }
+                                }
+                              } catch (e) {
+                                console.error(e);
+                              }
+                            }
+
                             return (
                               <div key={q.id} className="p-5 bg-white dark:bg-dark-card border border-gray-100 dark:border-dark-border rounded-2xl shadow-xs space-y-3">
                                 <div className="flex items-start justify-between gap-3">
@@ -1036,6 +1090,18 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
                                     </h5>
                                   </div>
                                 </div>
+
+                                {previousAnsErrorInfo && (
+                                  <div className="p-3 bg-rose-500/10 border border-rose-500/20 rounded-xl space-y-1 animate-fade-in text-[11px]">
+                                    <p className="font-extrabold text-rose-600 dark:text-rose-400 flex items-center gap-1.5">
+                                      <span className="shrink-0 font-extrabold uppercase bg-rose-500 text-white px-1.5 py-0.5 rounded text-[8px]">前次答卷有誤 (Mistake)</span>
+                                      <span>您的前次選擇為：<b className="underline decoration-wavy">{previousAnsErrorInfo.lastAnswer}</b></span>
+                                    </p>
+                                    <p className="text-gray-500 dark:text-gray-400 font-bold">
+                                      💡 本題正確答案應為：<b className="text-emerald-600 dark:text-emerald-400 font-extrabold">{previousAnsErrorInfo.correctAnswer}</b>。請對本題答案進行補正！
+                                    </p>
+                                  </div>
+                                )}
 
                                 {/* Supported Image if present */}
                                 {q.imageUrl && (
@@ -1160,7 +1226,7 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
                                 )}
 
                                 {/* Instant Self Grading Panel ("系統即時刻對") */}
-                                {q.type !== 'short' && !q.requiresManualGrading && (
+                                {canManage && q.type !== 'short' && !q.requiresManualGrading && (
                                   <div className="flex items-center gap-3 mt-3 pt-2 border-t border-gray-100 dark:border-dark-border">
                                     <button
                                       type="button"
@@ -1284,7 +1350,7 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
 
                           <div className="pt-5 mt-4 border-t dark:border-dark-border flex justify-end">
                             <button
-                              onClick={() => { setSelectedModule(m); setActiveVideoIndex(0); }}
+                              onClick={() => handleSelectModule(m)}
                               className="px-4 py-2 bg-brand-teal text-white rounded-xl text-xs font-black hover:bg-brand-teal/95 transition-all shadow-md shadow-brand-teal/15 flex items-center gap-1"
                             >
                               <span>進入課程與測驗</span>
