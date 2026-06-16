@@ -137,6 +137,60 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
     requiresManualGrading: false,
   });
 
+  // ImgBB Upload States
+  const [isUploadingImg, setIsUploadingImg] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState('');
+
+  const handleImgBBUpload = async (file: File) => {
+    if (!file) return;
+    
+    // Check if file is an image
+    if (!file.type.startsWith('image/')) {
+      notify("請上傳有效的圖片檔案", "error");
+      return;
+    }
+
+    const apiKey = import.meta.env.VITE_IMGBB_API_KEY;
+    if (!apiKey) {
+      notify("系統尚未設定 ImgBB API Key（請在環境變數或後台 Settings 中配置 VITE_IMGBB_API_KEY）", "error");
+      return;
+    }
+
+    setIsUploadingImg(true);
+    setUploadProgress('讀取中...');
+
+    try {
+      const formData = new FormData();
+      formData.append('image', file);
+
+      setUploadProgress('傳送至 ImgBB...');
+      
+      const response = await fetch(`https://api.imgbb.com/1/upload?key=${apiKey}`, {
+        method: 'POST',
+        body: formData,
+      });
+
+      if (!response.ok) {
+        throw new Error(`上傳失敗: ${response.statusText}`);
+      }
+
+      const resJson = await response.json();
+      if (resJson && resJson.success && resJson.data && resJson.data.url) {
+        const uploadedUrl = resJson.data.url;
+        setQuestionForm(prev => ({ ...prev, imageUrl: uploadedUrl }));
+        notify("圖片上傳 ImgBB 成功！", "success");
+      } else {
+        throw new Error(resJson?.error?.message || "無法解析 ImgBB 伺服器回應");
+      }
+    } catch (err: any) {
+      console.error(err);
+      notify(`圖片上傳失敗: ${err.message || err}`, "error");
+    } finally {
+      setIsUploadingImg(false);
+      setUploadProgress('');
+    }
+  };
+
   // Grading states for Masters
   const [gradingSubmission, setGradingSubmission] = useState<TrainingSubmission | null>(null);
   const [manualGrades, setManualGrades] = useState<Record<string, number>>({}); // questionId -> score
@@ -1687,15 +1741,87 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
                 />
               </div>
 
-              <div>
-                <label className="text-[10px] font-black text-gray-400 uppercase tracking-wider block mb-1">題目附帶圖片網址 (圖片題型支撐)</label>
-                <input 
-                  type="text" 
-                  value={questionForm.imageUrl}
-                  onChange={(e) => setQuestionForm({ ...questionForm, imageUrl: e.target.value })}
-                  placeholder="例如: https://imgur.com/... 圖片 URL"
-                  className="w-full px-3 py-2 bg-gray-50 border dark:border-dark-border dark:bg-dark-bg rounded-xl text-xs font-semibold outline-none text-gray-800 dark:text-gray-200"
-                />
+              <div className="space-y-2">
+                <label className="text-[10px] font-black text-gray-400 uppercase tracking-wider block mb-1">題目附帶圖片 (支援拖放上傳 / ImgBB 託管)</label>
+                
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  {/* Option A: Direct Input */}
+                  <div className="space-y-1">
+                    <span className="text-[9px] text-gray-400 font-bold block">1. 貼上現有圖片連結</span>
+                    <input 
+                      type="text" 
+                      value={questionForm.imageUrl}
+                      onChange={(e) => setQuestionForm({ ...questionForm, imageUrl: e.target.value })}
+                      placeholder="例如: https://i.ibb.co/... 圖片 URL"
+                      className="w-full px-3 py-2.5 bg-gray-50 border dark:border-dark-border dark:bg-dark-bg rounded-xl text-xs font-semibold outline-none text-gray-800 dark:text-gray-200"
+                    />
+                  </div>
+
+                  {/* Option B: Local File upload via ImgBB */}
+                  <div className="space-y-1">
+                    <span className="text-[9px] text-gray-400 font-bold block">2. 上傳本機圖片檔至 ImgBB</span>
+                    <div 
+                      onDragOver={(e) => { e.preventDefault(); e.stopPropagation(); }}
+                      onDrop={async (e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        const file = e.dataTransfer.files?.[0];
+                        if (file) await handleImgBBUpload(file);
+                      }}
+                      className="relative border-2 border-dashed border-gray-200 dark:border-dark-border hover:border-brand-teal/50 dark:hover:border-brand-teal/50 rounded-xl p-3 flex flex-col items-center justify-center cursor-pointer transition-colors text-center bg-gray-50/50 dark:bg-dark-bg/10 min-h-[70px]"
+                      onClick={() => document.getElementById('imgbb_file_input')?.click()}
+                    >
+                      <input 
+                        type="file" 
+                        id="imgbb_file_input"
+                        accept="image/*"
+                        className="hidden"
+                        onChange={async (e) => {
+                          const file = e.target.files?.[0];
+                          if (file) await handleImgBBUpload(file);
+                        }}
+                      />
+                      {isUploadingImg ? (
+                        <div className="flex flex-col items-center gap-1.5">
+                          <span className="w-4 h-4 border-2 border-brand-teal border-t-transparent rounded-full animate-spin"></span>
+                          <span className="text-[9px] font-bold text-gray-500">{uploadProgress || '正在上傳至 ImgBB...'}</span>
+                        </div>
+                      ) : (
+                        <div className="flex flex-col items-center gap-1">
+                          <ImageIcon className="w-4 h-4 text-gray-400" />
+                          <span className="text-[9px] font-bold text-gray-500">拖放圖片或點選此處上傳</span>
+                          <span className="text-[8px] text-gray-400">自動由 ImgBB 託管，免去手動拼貼網址</span>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Preview of selected/uploaded image */}
+                {questionForm.imageUrl && (
+                  <div className="relative mt-2 p-1.5 border dark:border-dark-border bg-gray-50 dark:bg-dark-bg rounded-xl max-w-sm overflow-hidden flex items-center gap-3">
+                    <img 
+                      src={questionForm.imageUrl} 
+                      alt="預覽圖片" 
+                      className="w-12 h-12 object-cover rounded-lg border dark:border-dark-border shrink-0" 
+                      referrerPolicy="no-referrer"
+                    />
+                    <div className="flex-1 min-w-0 pr-8">
+                      <p className="text-[9px] font-black text-emerald-600 dark:text-emerald-400 flex items-center gap-0.5">
+                        <CheckCircle className="w-3 h-3" /> 圖片載入預覽成功
+                      </p>
+                      <p className="text-[8px] text-gray-400 truncate font-mono">{questionForm.imageUrl}</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setQuestionForm({ ...questionForm, imageUrl: '' })}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-gray-400 hover:text-rose-500 transition-colors"
+                      title="清除圖片"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+                )}
               </div>
 
               {/* Manual Grading Toggle Option */}

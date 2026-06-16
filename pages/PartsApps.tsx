@@ -27,7 +27,9 @@ import {
   EyeOff,
   ChevronDown,
   ChevronUp,
-  Receipt
+  Receipt,
+  X,
+  Edit
 } from 'lucide-react';
 import { Branch, User, ApplicationRequest, InventoryItem, ApplicationItem, UserRole, StockMovement, Stock } from '../types';
 import { CustomSelect } from '../components/UI';
@@ -123,6 +125,213 @@ const PartsApps: React.FC<PartsAppsProps> = ({
   const [requestBasket, setRequestBasket] = useState<{itemId: string, qty: number}[]>([]);
   const [refInput, setRefInput] = useState<Record<string, string>>({});
   const [confirmQty, setConfirmQty] = useState<Record<string, Record<string, number>>>({});
+
+  // --- 新增 / 編輯零件 Modal 相關狀態 ---
+  const [isPartModalOpen, setIsPartModalOpen] = useState(false);
+  const [modalMode, setModalMode] = useState<'add' | 'edit'>('add');
+  const [isSavingPart, setIsSavingPart] = useState(false);
+  
+  const [partForm, setPartForm] = useState({
+    id: '',
+    name: '',
+    skuCode: '',
+    skuSuffix: '',
+    series: '',
+    unitPrice: 0,
+    pictureUrl: '',
+    sortOrder: 0
+  });
+
+  // ImgBB 上傳狀態
+  const [isUploadingFormImg, setIsUploadingFormImg] = useState(false);
+  const [uploadFormProgress, setUploadFormProgress] = useState('');
+
+  const handleOpenAddPartModal = () => {
+    setModalMode('add');
+    setPartForm({
+      id: '',
+      name: '',
+      skuCode: '',
+      skuSuffix: '',
+      series: activeSeries !== '通用零件' ? activeSeries : '',
+      unitPrice: 0,
+      pictureUrl: '',
+      sortOrder: partItems.length + 1
+    });
+    setIsPartModalOpen(true);
+  };
+
+  const handleOpenEditPartModal = (part: InventoryItem) => {
+    setModalMode('edit');
+    const skuParts = part.sku ? part.sku.split(':::') : ['', ''];
+    setPartForm({
+      id: part.id,
+      name: part.name,
+      skuCode: skuParts[0],
+      skuSuffix: skuParts[1] || '',
+      series: part.series || '通用零件',
+      unitPrice: part.unitPrice ?? 0,
+      pictureUrl: part.pictureUrl || '',
+      sortOrder: part.sortOrder ?? 0
+    });
+    setIsPartModalOpen(true);
+  };
+
+  const handlePartImgBBUpload = async (file: File) => {
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      notify("請上傳有效的圖片檔案", "error");
+      return;
+    }
+
+    const apiKey = import.meta.env.VITE_IMGBB_API_KEY;
+    if (!apiKey) {
+      notify("系統尚未設定 ImgBB API Key（請在環境變數或後台 Settings 中配置 VITE_IMGBB_API_KEY）", "error");
+      return;
+    }
+
+    setIsUploadingFormImg(true);
+    setUploadFormProgress('讀取中...');
+
+    try {
+      const formData = new FormData();
+      formData.append('image', file);
+      setUploadFormProgress('傳送至 ImgBB...');
+      
+      const response = await fetch(`https://api.imgbb.com/1/upload?key=${apiKey}`, {
+        method: 'POST',
+        body: formData,
+      });
+
+      if (!response.ok) {
+        throw new Error(`上傳失敗: ${response.statusText}`);
+      }
+
+      const resJson = await response.json();
+      if (resJson && resJson.success && resJson.data && resJson.data.url) {
+        setPartForm(prev => ({ ...prev, pictureUrl: resJson.data.url }));
+        notify("圖片上傳 ImgBB 成功！", "success");
+      } else {
+        throw new Error(resJson?.error?.message || "無法解析 ImgBB 伺服器回應");
+      }
+    } catch (err: any) {
+      console.error(err);
+      notify(`圖片上傳失敗: ${err.message || err}`, "error");
+    } finally {
+      setIsUploadingFormImg(false);
+      setUploadFormProgress('');
+    }
+  };
+
+  const handleSavePart = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!partForm.name.trim()) {
+      notify("請輸入零件名稱", "error");
+      return;
+    }
+    if (!partForm.skuCode.trim()) {
+      notify("請輸入零件編號", "error");
+      return;
+    }
+
+    setIsSavingPart(true);
+
+    try {
+      const finalSuffix = partForm.skuSuffix || Math.random().toString(36).substr(2, 4);
+      const finalSku = `${partForm.skuCode.trim()}:::${finalSuffix}`;
+      const finalId = modalMode === 'add' ? `part-${Date.now()}-${Math.random().toString(36).substr(2, 4)}` : partForm.id;
+      
+      const payload = {
+        name: partForm.name.trim(),
+        sku: finalSku,
+        category: 'Part',
+        series: partForm.series.trim() || '通用零件',
+        picture_url: partForm.pictureUrl.trim() || null,
+        unit_price: parseFloat(partForm.unitPrice.toString()) || 0,
+        sort_order: partForm.sortOrder || 999
+      };
+
+      if (modalMode === 'add') {
+        const { error: insertErr } = await supabase.from('inventory_items').insert([{ id: finalId, ...payload }]);
+        if (insertErr) throw insertErr;
+
+        const initialStocks = branches.map(b => ({
+          branch_id: b.id,
+          item_id: finalId,
+          quantity: 0,
+          min_threshold: 10,
+          is_threshold_enabled: true
+        }));
+        const { error: stockErr } = await supabase.from('stocks').insert(initialStocks);
+        if (stockErr) {
+          console.error("Initialized stocks warning:", stockErr);
+        }
+
+        const addedItem: InventoryItem = {
+          id: finalId,
+          name: payload.name,
+          sku: payload.sku,
+          category: 'Part',
+          series: payload.series,
+          pictureUrl: payload.picture_url || undefined,
+          unitPrice: payload.unit_price,
+          sortOrder: payload.sort_order
+        };
+        setItems(prev => [...prev, addedItem].sort((a,b) => (a.sortOrder ?? 999) - (b.sortOrder ?? 999)));
+        
+        setActiveSeries(payload.series);
+        notify("新增零件成功，並已初始化所有分校的庫存！", "success");
+      } else {
+        const { error: updateErr } = await supabase.from('inventory_items').update(payload).eq('id', finalId);
+        if (updateErr) throw updateErr;
+
+        setItems(prev => prev.map(item => {
+          if (item.id === finalId) {
+            return {
+              ...item,
+              name: payload.name,
+              sku: payload.sku,
+              series: payload.series,
+              pictureUrl: payload.picture_url || undefined,
+              unitPrice: payload.unit_price,
+              sortOrder: payload.sort_order
+            };
+          }
+          return item;
+        }).sort((a,b) => (a.sortOrder ?? 999) - (b.sortOrder ?? 999)));
+
+        notify("編輯零件成功！", "success");
+      }
+
+      setIsPartModalOpen(false);
+    } catch (err: any) {
+      console.error(err);
+      handleSupabaseError(err, notify);
+    } finally {
+      setIsSavingPart(false);
+    }
+  };
+
+  const handleDeletePart = (part: InventoryItem) => {
+    showModal({
+      title: "⚠️ 確定要永久刪除此零件嗎？",
+      message: `您即將永久刪除「${part.name}」。此動作將連同所有分校的對應庫存記錄一併移除，請確認沒有任何未結案申請單在使用此零件。`,
+      confirmLabel: "確認刪除",
+      onConfirm: async () => {
+        try {
+          await supabase.from('stocks').delete().eq('item_id', part.id);
+          const { error } = await supabase.from('inventory_items').delete().eq('id', part.id);
+          if (error) throw error;
+
+          setItems(prev => prev.filter(i => i.id !== part.id));
+          notify("零件已成功移除！", "success");
+        } catch (err: any) {
+          console.error(err);
+          handleSupabaseError(err, notify);
+        }
+      }
+    });
+  };
 
   const isMain = branch.id === 'main';
   const isMaster = user.role === UserRole.MASTER;
@@ -440,7 +649,7 @@ const PartsApps: React.FC<PartsAppsProps> = ({
             <div className="p-3 bg-brand-blue/10 rounded-2xl text-brand-blue shadow-inner shrink-0"><Database className="w-6 h-6" /></div>
             <div><h3 className="text-sm font-black text-gray-900 dark:text-gray-100 uppercase tracking-widest leading-none mb-2">零件庫管理工具</h3><p className="text-[10px] font-black text-gray-400 uppercase tracking-[0.15em]">管理零件清單與瀏覽圖鑑</p></div>
           </div>
-          <div className="flex items-center space-x-2">
+          <div className="flex flex-wrap items-center gap-2">
              {isMain && (
                <button 
                 onClick={() => setShowCatalog(!showCatalog)} 
@@ -448,6 +657,15 @@ const PartsApps: React.FC<PartsAppsProps> = ({
                >
                  {showCatalog ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                  <span>{showCatalog ? '隱藏零件清單' : '顯示零件圖鑑'}</span>
+               </button>
+             )}
+             {(isMaster || (isMain && isAdmin)) && (
+               <button 
+                onClick={handleOpenAddPartModal} 
+                className="px-5 py-3 bg-brand-teal text-white rounded-xl text-[10px] font-black uppercase shadow-lg shadow-brand-teal/20 hover:brightness-110 transition-all flex items-center gap-2"
+               >
+                 <Plus className="w-4 h-4" />
+                 <span>新增零件</span>
                </button>
              )}
              {isMaster && (
@@ -503,13 +721,31 @@ const PartsApps: React.FC<PartsAppsProps> = ({
                       <h4 className="font-black text-xs text-gray-900 dark:text-gray-100 line-clamp-2 leading-tight h-8">{part.name}</h4>
                       <p className="text-[10px] font-bold text-gray-400 mt-1 uppercase tracking-tighter">{part.series}</p>
                     </div>
-                    <div className="flex items-center justify-between mt-auto">
+                    <div className="flex items-center justify-between mt-auto w-full gap-2 font-black">
                       <div className="flex items-center text-brand-teal">
                         <DollarSign className="w-3 h-3" />
                         <span className="text-sm font-black">{part.unitPrice ?? 0}</span>
                       </div>
                       {!isMain && (
-                        <button onClick={() => addToBasket(part.id)} className="p-2.5 bg-brand-blue text-white rounded-xl hover:bg-gray-900 dark:hover:bg-gray-100 dark:hover:text-gray-900 transition-all active:scale-90 shadow-md"><Plus className="w-4 h-4" /></button>
+                        <button onClick={() => addToBasket(part.id)} className="p-2.5 bg-brand-blue text-white rounded-xl hover:bg-gray-900 dark:hover:bg-gray-100 dark:hover:text-gray-900 transition-all active:scale-90 shadow-md" title="加入申請車"><Plus className="w-4 h-4" /></button>
+                      )}
+                      {isMain && (isMaster || isAdmin) && (
+                        <div className="flex items-center gap-1.5">
+                          <button 
+                            onClick={() => handleOpenEditPartModal(part)} 
+                            className="p-2 bg-brand-blue/10 text-brand-blue hover:bg-brand-blue hover:text-white rounded-xl transition-all active:scale-95 shadow-sm"
+                            title="編輯零件資料"
+                          >
+                            <Edit className="w-3.5 h-3.5" />
+                          </button>
+                          <button 
+                            onClick={() => handleDeletePart(part)} 
+                            className="p-2 bg-rose-50 text-white hover:bg-rose-600 rounded-xl transition-all active:scale-95 shadow-sm"
+                            title="刪除零件"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
                       )}
                     </div>
                   </div>
@@ -694,6 +930,214 @@ const PartsApps: React.FC<PartsAppsProps> = ({
           {displayApps.length === 0 && <div className="py-24 text-center text-gray-300 italic font-black text-sm uppercase tracking-widest border-2 border-dashed border-gray-100 dark:border-dark-border rounded-[2.8rem]">目前暫無零件申請紀錄</div>}
         </div>
       </div>
+
+      {/* 零件新增 / 編輯 Modal */}
+      {isPartModalOpen && (
+        <div className="fixed inset-0 bg-gray-900/40 dark:bg-black/60 backdrop-blur-sm z-50 flex items-center justify-center p-4 overflow-y-auto">
+          <div className="bg-white dark:bg-dark-card rounded-[2.5rem] border-2 border-brand-blue/20 dark:border-dark-border w-full max-w-lg overflow-hidden shadow-2xl animate-in zoom-in-95 duration-200 my-8">
+            {/* Header */}
+            <div className="p-6 border-b dark:border-dark-border flex items-center justify-between bg-gray-50/50 dark:bg-dark-bg/10">
+              <h3 className="text-sm font-black text-gray-900 dark:text-gray-100 uppercase tracking-widest flex items-center gap-2">
+                <Wrench className="w-5 h-5 text-brand-teal animate-pulse" />
+                <span>{modalMode === 'add' ? '新增零件資料' : '編輯零件資料'}</span>
+              </h3>
+              <button 
+                type="button"
+                onClick={() => setIsPartModalOpen(false)}
+                className="p-1 rounded-full text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 transition-colors"
+                title="關閉"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Form */}
+            <form onSubmit={handleSavePart} className="p-6 space-y-4">
+              {/* Name */}
+              <div className="space-y-1">
+                <label className="text-[10px] font-black text-gray-400 uppercase tracking-wider block">零件中文名稱</label>
+                <input 
+                  type="text" 
+                  value={partForm.name}
+                  onChange={(e) => setPartForm({ ...partForm, name: e.target.value })}
+                  placeholder="例如: 智能雙軸舵機, 5mm 沉頭螺絲"
+                  className="w-full px-4 py-2.5 bg-gray-50 border dark:border-dark-border dark:bg-dark-bg/50 rounded-xl text-xs font-semibold outline-none focus:border-brand-blue dark:text-gray-100 placeholder-gray-400"
+                  required
+                />
+              </div>
+
+              {/* Grid 1: SKU & Price */}
+              <div className="grid grid-cols-2 gap-4">
+                <div className="space-y-1">
+                  <label className="text-[10px] font-black text-gray-400 uppercase tracking-wider block">零件編號 (SKU Code)</label>
+                  <input 
+                    type="text" 
+                    value={partForm.skuCode}
+                    onChange={(e) => setPartForm({ ...partForm, skuCode: e.target.value })}
+                    placeholder="例如: P-MTR-01"
+                    className="w-full px-4 py-2.5 bg-gray-50 border dark:border-dark-border dark:bg-dark-bg/50 rounded-xl text-xs font-semibold outline-none focus:border-brand-blue dark:text-gray-100 placeholder-gray-400"
+                    required
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[10px] font-black text-gray-400 uppercase tracking-wider block">單一售價 (Price HKD)</label>
+                  <input 
+                    type="number" 
+                    step="0.01"
+                    min="0"
+                    value={partForm.unitPrice}
+                    onChange={(e) => setPartForm({ ...partForm, unitPrice: parseFloat(e.target.value) || 0 })}
+                    placeholder="0.0"
+                    className="w-full px-4 py-2.5 bg-gray-50 border dark:border-dark-border dark:bg-dark-bg/50 rounded-xl text-xs font-semibold outline-none focus:border-brand-blue dark:text-gray-100 placeholder-gray-400"
+                    required
+                  />
+                </div>
+              </div>
+
+              {/* Series (Grouping) */}
+              <div className="space-y-1">
+                <label className="text-[10px] font-black text-gray-400 uppercase tracking-wider block">所屬系列 / 分類</label>
+                <input 
+                  type="text" 
+                  value={partForm.series}
+                  onChange={(e) => setPartForm({ ...partForm, series: e.target.value })}
+                  placeholder="例如: Aikrio, 結構件, 電子配件"
+                  className="w-full px-4 py-2.5 bg-gray-50 border dark:border-dark-border dark:bg-dark-bg/50 rounded-xl text-xs font-semibold outline-none focus:border-brand-blue dark:text-gray-100 placeholder-gray-400"
+                  required
+                />
+                
+                {/* Series Pills Suggestions */}
+                {seriesList.length > 0 && (
+                  <div className="pt-1.5">
+                    <span className="text-[8px] font-black text-gray-400 uppercase tracking-wider block mb-1">現有系列 (點擊快速套用)：</span>
+                    <div className="flex flex-wrap gap-1">
+                      {seriesList.map(s => (
+                        <button
+                          key={s}
+                          type="button"
+                          onClick={() => setPartForm({ ...partForm, series: s })}
+                          className="px-2 py-0.5 bg-gray-100 dark:bg-dark-bg text-gray-500 hover:text-brand-blue text-[8px] font-black uppercase rounded-md transition-colors"
+                        >
+                          {s}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Image URL & Drag-to-upload widget */}
+              <div className="space-y-2 pt-1 font-black">
+                <label className="text-[10px] font-black text-gray-400 uppercase tracking-wider block">零件配圖 (ImgBB API 上傳支援)</label>
+                
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  {/* Left: Input URL */}
+                  <div className="space-y-1">
+                    <span className="text-[8px] text-gray-400 font-black block uppercase tracking-wider">1. 現有圖片網址</span>
+                    <input 
+                      type="text" 
+                      value={partForm.pictureUrl}
+                      onChange={(e) => setPartForm({ ...partForm, pictureUrl: e.target.value })}
+                      placeholder="https://i.ibb.co/..."
+                      className="w-full px-3 py-2 bg-gray-50 border dark:border-dark-border dark:bg-dark-bg/50 rounded-xl text-[10px] font-semibold outline-none focus:border-brand-blue dark:text-gray-100 placeholder-gray-400"
+                    />
+                  </div>
+
+                  {/* Right: Drag and Drop to Upload */}
+                  <div className="space-y-1">
+                    <span className="text-[8px] text-gray-400 font-black block uppercase tracking-wider">2. 上傳新圖檔</span>
+                    <div 
+                      onDragOver={(e) => { e.preventDefault(); e.stopPropagation(); }}
+                      onDrop={async (e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        const file = e.dataTransfer.files?.[0];
+                        if (file) await handlePartImgBBUpload(file);
+                      }}
+                      onClick={() => document.getElementById('part_modal_imgbb_input')?.click()}
+                      className="border-2 border-dashed border-gray-100 dark:border-dark-border/60 hover:border-brand-teal hover:bg-gray-50/20 rounded-xl p-2.5 flex flex-col items-center justify-center cursor-pointer transition-all text-center min-h-[66px] bg-gray-50 dark:bg-dark-bg/30"
+                    >
+                      <input 
+                        type="file" 
+                        id="part_modal_imgbb_input"
+                        accept="image/*"
+                        className="hidden"
+                        onChange={async (e) => {
+                          const file = e.target.files?.[0];
+                          if (file) await handlePartImgBBUpload(file);
+                        }}
+                      />
+                      {isUploadingFormImg ? (
+                        <div className="flex flex-col items-center gap-1">
+                          <span className="w-3.5 h-3.5 border-2 border-brand-teal border-t-transparent rounded-full animate-spin"></span>
+                          <span className="text-[8px] font-black text-gray-500">{uploadFormProgress || '上傳中...'}</span>
+                        </div>
+                      ) : (
+                        <div className="flex flex-col items-center gap-0.5">
+                          <ImageIcon className="w-4 h-4 text-gray-400" />
+                          <span className="text-[8px] font-black text-gray-500">拖放或點擊上傳</span>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Picture Preview */}
+                {partForm.pictureUrl && (
+                  <div className="relative mt-2 p-1.5 border dark:border-dark-border bg-gray-50 dark:bg-dark-bg/20 rounded-xl max-w-sm overflow-hidden flex items-center gap-3">
+                    <img 
+                      src={partForm.pictureUrl} 
+                      alt="零件預覽" 
+                      className="w-10 h-10 object-contain rounded-lg border dark:border-dark-border p-1 bg-white shrink-0" 
+                      referrerPolicy="no-referrer"
+                      onError={handleImageError}
+                    />
+                    <div className="flex-1 min-w-0 pr-8">
+                      <p className="text-[9px] font-black text-emerald-600 dark:text-emerald-400 flex items-center gap-0.5">
+                        <CheckCircle className="w-3 h-3" /> 圖片預覽正常
+                      </p>
+                      <p className="text-[8px] text-gray-400 truncate font-mono">{partForm.pictureUrl}</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setPartForm({ ...partForm, pictureUrl: '' })}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-gray-400 hover:text-rose-500 transition-colors"
+                      title="清除配圖"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {/* Footer Actions */}
+              <div className="pt-4 border-t dark:border-dark-border flex items-center justify-end gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setIsPartModalOpen(false)}
+                  className="px-5 py-2.5 bg-gray-100 hover:bg-gray-200 dark:bg-dark-bg/40 dark:hover:bg-dark-bg/80 border dark:border-dark-border text-gray-500 dark:text-gray-400 rounded-xl text-[10px] font-black uppercase transition-all"
+                >
+                  取消
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSavingPart || isUploadingFormImg}
+                  className="px-6 py-2.5 bg-brand-blue text-white rounded-xl text-[10px] font-black uppercase shadow-lg shadow-brand-blue/20 hover:brightness-110 disabled:opacity-50 transition-all flex items-center gap-1.5"
+                >
+                  {isSavingPart ? (
+                    <>
+                      <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                      <span>正在儲存</span>
+                    </>
+                  ) : (
+                    <span>確認儲存</span>
+                  )}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
