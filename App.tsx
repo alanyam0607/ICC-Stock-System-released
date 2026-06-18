@@ -1091,7 +1091,7 @@ const App: React.FC = () => {
       case 'partsApp': return <PartsApps {...props} applications={partsApps} setApplications={setPartsApps} />;
       case 'demoAssets': return <DemoAssets {...props} />;
       case 'resourceLibrary': return <ResourceLibrary user={currentUser} notify={addNotification} showModal={showModal} branches={branches} />;
-      case 'tutorTraining': return <TutorTraining user={currentUser} users={users} notify={addNotification} showModal={showModal} />;
+      case 'tutorTraining': return <TutorTraining user={currentUser} users={users} notify={addNotification} showModal={showModal} branches={branches} />;
       case 'stocktake': return <Stocktake {...props} />;
       case 'movements': return <Movements {...props} />;
       case 'itemManagement': return <ItemManagement {...props} />;

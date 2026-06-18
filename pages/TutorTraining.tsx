@@ -99,14 +99,132 @@ interface TutorTrainingProps {
   users: UserType[];
   notify: (msg: string, type?: 'success' | 'error' | 'info') => void;
   showModal: (config: any) => void;
+  branches?: any[];
 }
 
-export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notify, showModal }) => {
+export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notify, showModal, branches = [] }) => {
   const [modules, setModules] = useState<TutorTrainingModule[]>([]);
   const [questions, setQuestions] = useState<TrainingQuestion[]>([]);
   const [submissions, setSubmissions] = useState<TrainingSubmission[]>([]);
   const [loading, setLoading] = useState(true);
-  const [activeTab, setActiveTab] = useState<'courses' | 'management' | 'grading'>('courses');
+  const [activeTab, setActiveTab] = useState<'courses' | 'management' | 'grading' | 'progress'>('courses');
+  const [selectedProfileUser, setSelectedProfileUser] = useState<UserType | null>(null);
+  const isMaster = user.role === UserRole.MASTER;
+  const canManage = isMaster || user.role === UserRole.ADMIN;
+
+  const [progressSearch, setProgressSearch] = useState('');
+  const [progressBranchFilter, setProgressBranchFilter] = useState('');
+  const [progressRoleFilter, setProgressRoleFilter] = useState('');
+
+  const filteredProgressUsers = useMemo(() => {
+    return users.filter(u => {
+      if (u.role === UserRole.TERMINAL) return false;
+      const uName = (u.fullName || u.username || '').toLowerCase();
+      if (progressSearch && !uName.includes(progressSearch.toLowerCase())) return false;
+      
+      // Branch-level access scoping
+      if (!isMaster) {
+        if (u.branchId !== user.branchId) return false;
+      } else {
+        if (progressBranchFilter && u.branchId !== progressBranchFilter) return false;
+      }
+
+      if (progressRoleFilter && u.role !== progressRoleFilter) return false;
+      return true;
+    });
+  }, [users, progressSearch, progressBranchFilter, progressRoleFilter, isMaster, user.branchId]);
+
+  const pendingGradingCount = useMemo(() => {
+    return submissions.filter(s => {
+      if (s.status !== 'pending_review') return false;
+      const u = users.find(usr => usr.id === s.userId);
+      if (!u) return false;
+      if (!isMaster && u.branchId !== user.branchId) return false;
+      return true;
+    }).length;
+  }, [submissions, users, isMaster, user.branchId]);
+
+  // Helpers to pack/unpack metadata from the description column
+  const parseDescriptionPayload = (rawDesc: string | null | undefined) => {
+    if (!rawDesc) {
+      return { text: '', allowedRoles: [] as string[], allowedBranches: [] as string[] };
+    }
+    const trimmed = rawDesc.trim();
+    if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (parsed && typeof parsed === 'object') {
+          return {
+            text: typeof parsed.text === 'string' ? parsed.text : '',
+            allowedRoles: Array.isArray(parsed.allowedRoles) ? parsed.allowedRoles : [] as string[],
+            allowedBranches: Array.isArray(parsed.allowedBranches) ? parsed.allowedBranches : [] as string[]
+          };
+        }
+      } catch (e) {
+        // fallback to plain text
+      }
+    }
+    return {
+      text: rawDesc,
+      allowedRoles: [] as string[],
+      allowedBranches: [] as string[]
+    };
+  };
+
+  const serializeDescriptionPayload = (text: string, allowedRoles: string[], allowedBranches: string[]) => {
+    return JSON.stringify({
+      text: text.trim(),
+      allowedRoles: allowedRoles || [],
+      allowedBranches: allowedBranches || []
+    });
+  };
+
+  const getUserStats = (userId: string, userRole: string, userBranchId: string) => {
+    // Determine which modules are allowed for this user
+    const allowed = modules.filter(m => {
+      // Masters and Admins see everything
+      if (userRole === UserRole.MASTER || userRole === UserRole.ADMIN) {
+        return true;
+      }
+      
+      // Check role restriction
+      if (m.allowedRoles && m.allowedRoles.length > 0) {
+        if (!m.allowedRoles.includes(userRole)) return false;
+      }
+      
+      // Check branch restriction
+      if (m.allowedBranches && m.allowedBranches.length > 0) {
+        if (!m.allowedBranches.includes(userBranchId)) return false;
+      }
+      
+      return true;
+    });
+
+    const userSubs = submissions.filter(s => s.userId === userId);
+    
+    // Check which of the allowed modules have a submission
+    const details = allowed.map(m => {
+      const subsForMod = userSubs.filter(s => s.moduleId === m.id);
+      // Sort submission by date, newest first
+      const newestSub = subsForMod.sort((a, b) => b.submittedAt.localeCompare(a.submittedAt))[0] || null;
+      return {
+        module: m,
+        hasSubmission: !!newestSub,
+        submission: newestSub
+      };
+    });
+
+    const completedCount = details.filter(d => d.hasSubmission).length;
+    const totalCount = allowed.length;
+    const percentage = totalCount > 0 ? Math.round((completedCount / totalCount) * 100) : 0;
+
+    return {
+      totalCount,
+      completedCount,
+      percentage,
+      details
+    };
+  };
 
   // Currently opened training module for taking test / learning
   const [selectedModule, setSelectedModule] = useState<TutorTrainingModule | null>(null);
@@ -121,7 +239,13 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
   // Form dialog states for creating/editing helper
   const [isModuleModalOpen, setIsModuleModalOpen] = useState(false);
   const [editingModule, setEditingModule] = useState<TutorTrainingModule | null>(null);
-  const [moduleForm, setModuleForm] = useState({ title: '', videoUrl: '', description: '' });
+  const [moduleForm, setModuleForm] = useState({ 
+    title: '', 
+    videoUrl: '', 
+    description: '',
+    allowedRoles: [] as string[],
+    allowedBranches: [] as string[]
+  });
 
   const [isQuestionModalOpen, setIsQuestionModalOpen] = useState(false);
   const [editingQuestion, setEditingQuestion] = useState<TrainingQuestion | null>(null);
@@ -196,9 +320,6 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
   const [manualGrades, setManualGrades] = useState<Record<string, number>>({}); // questionId -> score
   const [gradingComment, setGradingComment] = useState('');
 
-  const isMaster = user.role === UserRole.MASTER;
-  const canManage = isMaster || user.role === UserRole.ADMIN;
-
   const handleSelectModule = (m: TutorTrainingModule) => {
     setSelectedModule(m);
     setActiveVideoIndex(0);
@@ -246,14 +367,19 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
 
       // Normalize modules
       if (modData) {
-        setModules(modData.map((m: any) => ({
-          id: m.id,
-          title: m.title,
-          videoUrl: m.video_url,
-          description: m.description,
-          createdAt: m.created_at,
-          createdBy: m.created_by
-        })));
+        setModules(modData.map((m: any) => {
+          const parsed = parseDescriptionPayload(m.description);
+          return {
+            id: m.id,
+            title: m.title,
+            videoUrl: m.video_url,
+            description: parsed.text,
+            createdAt: m.created_at,
+            createdBy: m.created_by,
+            allowedRoles: parsed.allowedRoles,
+            allowedBranches: parsed.allowedBranches
+          };
+        }));
       }
 
       // Normalize questions
@@ -308,7 +434,20 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
       const localMods = localStorage.getItem('icancode_train_modules');
       const localQs = localStorage.getItem('icancode_train_qs');
       const localSubs = localStorage.getItem('icancode_train_subs');
-      if (localMods) setModules(JSON.parse(localMods));
+      if (localMods) {
+        const rawLocalMods = JSON.parse(localMods);
+        if (Array.isArray(rawLocalMods)) {
+          setModules(rawLocalMods.map((m: any) => {
+            const parsed = parseDescriptionPayload(m.description);
+            return {
+              ...m,
+              description: parsed.text,
+              allowedRoles: m.allowedRoles || parsed.allowedRoles,
+              allowedBranches: m.allowedBranches || parsed.allowedBranches
+            };
+          }));
+        }
+      }
       if (localQs) setQuestions(JSON.parse(localQs));
       if (localSubs) setSubmissions(JSON.parse(localSubs));
     } finally {
@@ -344,10 +483,16 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
     e.preventDefault();
     if (!canManage) return;
 
+    const serializedDesc = serializeDescriptionPayload(
+      moduleForm.description,
+      moduleForm.allowedRoles,
+      moduleForm.allowedBranches
+    );
+
     const moduleData = {
       title: moduleForm.title.trim(),
       video_url: moduleForm.videoUrl.trim(),
-      description: moduleForm.description.trim(),
+      description: serializedDesc,
       created_by: user.fullName || user.username,
       created_at: editingModule ? editingModule.createdAt : getNowTimestamp(),
     };
@@ -371,7 +516,9 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
           ...m, 
           title: moduleData.title,
           videoUrl: moduleData.video_url,
-          description: moduleData.description
+          description: moduleForm.description.trim(),
+          allowedRoles: moduleForm.allowedRoles,
+          allowedBranches: moduleForm.allowedBranches
         } : m);
         notify(`已更新培訓模組 "${moduleData.title}"!`, 'success');
       } else {
@@ -386,9 +533,11 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
           id: newId,
           title: moduleData.title,
           videoUrl: moduleData.video_url,
-          description: moduleData.description,
+          description: moduleForm.description.trim(),
           createdAt: moduleData.created_at,
-          createdBy: moduleData.created_by
+          createdBy: moduleData.created_by,
+          allowedRoles: moduleForm.allowedRoles,
+          allowedBranches: moduleForm.allowedBranches
         });
         notify(`已成功新增培訓模組 "${moduleData.title}"!`, 'success');
       }
@@ -397,7 +546,7 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
       syncToLocalStorage(nextModulesOutput, questions, submissions);
       setIsModuleModalOpen(false);
       setEditingModule(null);
-      setModuleForm({ title: '', videoUrl: '', description: '' });
+      setModuleForm({ title: '', videoUrl: '', description: '', allowedRoles: [], allowedBranches: [] });
     } catch (err: any) {
       handleSupabaseError(err, notify);
     }
@@ -409,6 +558,8 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
       title: m.title,
       videoUrl: m.videoUrl || '',
       description: m.description || '',
+      allowedRoles: m.allowedRoles || [],
+      allowedBranches: m.allowedBranches || []
     });
     setIsModuleModalOpen(true);
   };
@@ -852,17 +1003,27 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
 
   const getTraineeSubmissionsForGrading = useMemo(() => {
     // Return all submissions matching trainee users
-    return submissions.map(sub => {
-      const u = users.find(usr => usr.id === sub.userId);
-      const mod = modules.find(m => m.id === sub.moduleId);
-      return {
-        ...sub,
-        traineeName: u?.fullName || u?.username || '實習導師',
-        branchName: users.find(usr => usr.id === sub.userId)?.branchId || '未知分校',
-        moduleTitle: mod?.title || '未知主題'
-      };
-    }).sort((a,b) => b.submittedAt.localeCompare(a.submittedAt));
-  }, [submissions, users, modules]);
+    return submissions
+      .filter(sub => {
+        const u = users.find(usr => usr.id === sub.userId);
+        if (!u) return false;
+        // Restrict to their own branch if not Master
+        if (!isMaster && u.branchId !== user.branchId) return false;
+        return true;
+      })
+      .map(sub => {
+        const u = users.find(usr => usr.id === sub.userId);
+        const mod = modules.find(m => m.id === sub.moduleId);
+        const branchObj = branches.find(b => b.id === u?.branchId);
+        return {
+          ...sub,
+          traineeName: u?.fullName || u?.username || '學員導師',
+          branchName: branchObj ? branchObj.name : '未知分校',
+          moduleTitle: mod?.title || '未知主題'
+        };
+      })
+      .sort((a,b) => b.submittedAt.localeCompare(a.submittedAt));
+  }, [submissions, users, modules, isMaster, user.branchId, branches]);
 
   return (
     <div className="space-y-6" id="tutor_training_portal">
@@ -911,7 +1072,17 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
                     : 'text-gray-400 hover:text-gray-700 dark:hover:text-gray-200'
                 }`}
               >
-                學員測驗批改 ({submissions.filter(s => s.status === 'pending_review').length})
+                學員測驗批改 ({pendingGradingCount})
+              </button>
+              <button
+                onClick={() => { setActiveTab('progress'); setSelectedModule(null); }}
+                className={`px-4 py-2 rounded-xl text-xs font-black transition-all ${
+                  activeTab === 'progress'
+                    ? 'bg-white dark:bg-dark-card text-brand-teal shadow-xs'
+                    : 'text-gray-400 hover:text-gray-700 dark:hover:text-gray-200'
+                }`}
+              >
+                導師考核進度
               </button>
             </>
           )}
@@ -1352,14 +1523,74 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
 
                 </div>
               ) : (
-                /* Trainee List of Modules */
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                  {modules.length === 0 ? (
-                    <div className="md:col-span-2 p-12 text-center bg-white dark:bg-dark-card rounded-[2.5rem] border dark:border-dark-border">
-                      <p className="text-xs text-gray-400 font-bold">目前尚未建置任何系統派發的培訓模組，如需要請提示 Master 進行建制。</p>
-                    </div>
-                  ) : (
-                    modules.map(m => {
+                /* Trainee List of Modules with top progress banner */
+                <div className="space-y-6">
+                  {(() => {
+                    const stats = getUserStats(user.id, user.role, user.branchId || '');
+                    
+                    return (
+                      <div className="p-5 md:p-6 bg-linear-to-r from-brand-teal/5 to-brand-blue/5 dark:from-brand-teal/10 dark:to-brand-blue/10 rounded-[2rem] border-2 border-brand-teal/20 dark:border-brand-teal/30 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
+                        <div className="space-y-1 w-full sm:max-w-xl">
+                          <h4 className="text-xs font-black text-brand-teal uppercase tracking-wider flex items-center gap-1.5">
+                            <Award className="w-4.5 h-4.5 text-brand-teal" />
+                            <span>📊 個人培訓學術與考核進度 (My Training Progress)</span>
+                          </h4>
+                          <p className="text-[11px] text-gray-500 font-bold">
+                            親愛的 <b>{user.fullName || user.username}</b> 老師，目前在所屬職務角色與校區配置下，您的認證進度如下：
+                          </p>
+                          
+                          {/* Inner progress bar */}
+                          <div className="pt-2 flex items-center gap-3">
+                            <div className="flex-1 h-3 bg-gray-200/60 dark:bg-dark-bg/60 rounded-full overflow-hidden border dark:border-dark-border relative estimation-bar">
+                              <div 
+                                className="h-full bg-linear-to-r from-brand-teal to-brand-blue rounded-full transition-all"
+                                style={{ width: `${stats.percentage}%` }}
+                              />
+                            </div>
+                            <span className="text-xs font-black text-brand-teal shrink-0">
+                              {stats.percentage}% ({stats.completedCount} / {stats.totalCount} 項)
+                            </span>
+                          </div>
+                        </div>
+
+                        <button
+                          onClick={() => setSelectedProfileUser(user)}
+                          className="shrink-0 px-4 py-2 bg-brand-teal text-white text-xs font-black rounded-xl hover:bg-brand-teal/90 transition-all shadow-md shadow-brand-teal/15 flex items-center gap-1"
+                        >
+                          <FileText className="w-3.5 h-3.5" />
+                          <span>查看我的考核履歷 & 考卷評語</span>
+                        </button>
+                      </div>
+                    );
+                  })()}
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                  {(() => {
+                    const filteredModules = modules.filter(m => {
+                      if (canManage) return true; // Admins / Masters see all modules
+                      
+                      // Check role restriction
+                      if (m.allowedRoles && m.allowedRoles.length > 0) {
+                        if (!m.allowedRoles.includes(user.role)) return false;
+                      }
+                      
+                      // Check branch restriction
+                      if (m.allowedBranches && m.allowedBranches.length > 0) {
+                        if (!m.allowedBranches.includes(user.branchId)) return false;
+                      }
+                      
+                      return true;
+                    });
+
+                    if (filteredModules.length === 0) {
+                      return (
+                        <div className="md:col-span-2 p-12 text-center bg-white dark:bg-dark-card rounded-[2.5rem] border dark:border-dark-border">
+                          <p className="text-xs text-gray-400 font-bold">目前無您所屬身份或代表校區可存取的培訓模組，如有疑問請聯絡系統管理員。</p>
+                        </div>
+                      );
+                    }
+
+                    return filteredModules.map(m => {
                       const status = getSubStatusForModule(m.id);
                       const mQs = questions.filter(q => q.moduleId === m.id);
                       return (
@@ -1413,8 +1644,9 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
                           </div>
                         </div>
                       );
-                    })
-                  )}
+                    });
+                  })()}
+                  </div>
                 </div>
               )}
             </div>
@@ -1611,13 +1843,150 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
             </div>
           )}
 
+          {/* ==================== TAB 4: TUTOR AUDITS & PROGRESS ==================== */}
+          {activeTab === 'progress' && canManage && (
+            <div className="bg-white dark:bg-dark-card rounded-[2.5rem] border-2 dark:border-dark-border p-6 md:p-8 space-y-6">
+              <div className="border-b pb-4 dark:border-dark-border flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
+                <div>
+                  <h3 className="text-sm font-black text-gray-900 dark:text-gray-100 flex items-center gap-2">
+                    <span>📈 實習與常規導師培訓考核總表</span>
+                  </h3>
+                  <p className="text-xs text-gray-400 font-bold">
+                    追蹤全校所有導師與實習夥伴之專屬課程、合規認證測驗之完成進度與得分明細。
+                  </p>
+                </div>
+              </div>
+
+              {/* Filtering Controls */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 bg-gray-50/55 dark:bg-dark-bg/25 p-4 rounded-2xl border dark:border-dark-border">
+                {/* Search */}
+                <div>
+                  <label className="text-[10px] font-black text-gray-405 block mb-1">搜尋成員名稱</label>
+                  <input
+                    type="text"
+                    value={progressSearch}
+                    onChange={(e) => setProgressSearch(e.target.value)}
+                    placeholder="請輸入導師姓名..."
+                    className="w-full px-3 py-1.5 bg-white border dark:border-dark-border dark:bg-dark-bg rounded-xl text-xs font-semibold outline-none text-gray-800 dark:text-gray-200"
+                  />
+                </div>
+
+                {/* Branch */}
+                <div>
+                  <label className="text-[10px] font-black text-gray-405 block mb-1">篩選所屬分校</label>
+                  <select
+                    value={isMaster ? progressBranchFilter : user.branchId || ''}
+                    disabled={!isMaster}
+                    onChange={(e) => setProgressBranchFilter(e.target.value)}
+                    className="w-full px-3 py-1.5 bg-white border dark:border-dark-border dark:bg-dark-bg rounded-xl text-xs font-semibold outline-none text-gray-800 dark:text-gray-200 disabled:opacity-75 disabled:bg-gray-100 dark:disabled:bg-dark-bg/60"
+                  >
+                    {isMaster && <option value="">所有分校</option>}
+                    {branches
+                      .filter(b => isMaster || b.id === user.branchId)
+                      .map(b => (
+                        <option key={b.id} value={b.id}>{b.name}</option>
+                      ))
+                    }
+                  </select>
+                </div>
+
+                {/* Role */}
+                <div>
+                  <label className="text-[10px] font-black text-gray-405 block mb-1">篩選職務角色</label>
+                  <select
+                    value={progressRoleFilter}
+                    onChange={(e) => setProgressRoleFilter(e.target.value)}
+                    className="w-full px-3 py-1.5 bg-white border dark:border-dark-border dark:bg-dark-bg rounded-xl text-xs font-semibold outline-none text-gray-800 dark:text-gray-200"
+                  >
+                    <option value="">所有身份</option>
+                    <option value={UserRole.TUTOR}>常規導師 (Tutor)</option>
+                    <option value={UserRole.TRAINEE}>實習導師 (Trainee)</option>
+                    <option value={UserRole.ADMIN}>系統管理員 (Admin)</option>
+                  </select>
+                </div>
+              </div>
+
+              {filteredProgressUsers.length === 0 ? (
+                <div className="p-12 text-center text-gray-400 text-xs font-bold">
+                  🍃 查無任何符合篩選條件的導師或學員夥伴。
+                </div>
+              ) : (
+                <div className="space-y-4">
+                  {filteredProgressUsers.map(usr => {
+                    const stats = getUserStats(usr.id, usr.role, usr.branchId || '');
+                    const bName = branches.find(b => b.id === usr.branchId)?.name || '未配置分校';
+                    
+                    return (
+                      <div 
+                        key={usr.id} 
+                        className="p-5 bg-white dark:bg-dark-card border dark:border-dark-border rounded-3xl hover:border-brand-teal/40 dark:hover:border-brand-teal/40 shadow-xs hover:shadow-md transition-all flex flex-col md:flex-row justify-between items-start md:items-center gap-4"
+                      >
+                        {/* Member Details */}
+                        <div className="space-y-1.5 w-full md:w-1/4">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="text-xs font-black text-gray-900 dark:text-gray-100">
+                              🧑‍🏫 {usr.fullName || usr.username}
+                            </span>
+                            <span className={`px-2 py-0.5 rounded text-[8px] font-black tracking-wider uppercase ${
+                              usr.role === UserRole.TUTOR 
+                                ? 'bg-brand-blue/10 text-brand-blue' 
+                                : usr.role === UserRole.TRAINEE 
+                                ? 'bg-purple-100 text-purple-700 dark:bg-purple-950/40 dark:text-purple-400' 
+                                : 'bg-gray-100 text-gray-600'
+                            }`}>
+                              {usr.role === UserRole.TUTOR ? '常規導師' : usr.role === UserRole.TRAINEE ? '實習導師' : '管理員'}
+                            </span>
+                          </div>
+                          <p className="text-[10px] text-gray-400 font-bold flex items-center gap-1">
+                            <span>所屬分校：<b>{bName}</b></span>
+                            <span>•</span>
+                            <span>帳號：@{usr.username}</span>
+                          </p>
+                        </div>
+
+                        {/* Progress Bar & Rate Container */}
+                        <div className="flex-1 w-full space-y-1.5">
+                          <div className="flex justify-between items-center text-[10px] font-black text-gray-405">
+                            <span>合規項目訓練完成率</span>
+                            <span className="text-brand-teal font-black text-[11px]">
+                              {stats.percentage}% ({stats.completedCount} / {stats.totalCount} 項)
+                            </span>
+                          </div>
+                          
+                          {/* Progress Line */}
+                          <div className="w-full h-3 bg-gray-100 dark:bg-dark-bg/60 rounded-full overflow-hidden border dark:border-dark-border relative estimation-bar">
+                            <div 
+                              className="h-full bg-linear-to-r from-brand-teal to-brand-blue rounded-full transition-all duration-500"
+                              style={{ width: `${stats.percentage}%` }}
+                            />
+                          </div>
+                        </div>
+
+                        {/* Actions */}
+                        <div className="shrink-0 w-full md:w-auto text-right">
+                          <button
+                            onClick={() => setSelectedProfileUser(usr)}
+                            className="w-full md:w-auto px-4 py-2 bg-brand-teal/5 hover:bg-brand-teal/10 text-brand-teal dark:text-brand-teal rounded-xl text-xs font-black transition-all border border-brand-teal/15 shadow-xs flex items-center justify-center gap-1"
+                          >
+                            <FileText className="w-3.5 h-3.5" />
+                            <span>詳細檔案與戰績</span>
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
         </>
       )}
 
       {/* ==================== MODAL A: CREATE/EDIT MODULE ==================== */}
       {isModuleModalOpen && canManage && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
-          <form onSubmit={handleSaveModule} className="bg-white dark:bg-dark-card rounded-3xl border dark:border-dark-border p-6 max-w-md w-full space-y-4 shadow-xl">
+          <form onSubmit={handleSaveModule} className="bg-white dark:bg-dark-card rounded-3xl border dark:border-dark-border p-6 max-w-md w-full space-y-4 shadow-xl max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between border-b pb-3 dark:border-dark-border">
               <h3 className="text-sm font-black text-gray-900 dark:text-gray-100 flex items-center gap-1.5">
                 <BookOpen className="w-5 h-5 text-brand-teal" />
@@ -1665,6 +2034,71 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
                   className="w-full px-3 py-2 bg-gray-50 border dark:border-dark-border dark:bg-dark-bg rounded-xl text-xs font-semibold outline-none text-gray-800 dark:text-gray-200"
                 />
               </div>
+
+              {/* 指定開放角色 (用戶組/角色角色限制) */}
+              <div>
+                <label className="text-[10px] font-black text-gray-400 uppercase tracking-wider block mb-1">
+                  指定開放身份組 (預設全不勾選代表「全部身份皆可存取」)
+                </label>
+                <div className="grid grid-cols-2 gap-2 p-3 bg-gray-50 dark:bg-dark-bg/40 border dark:border-dark-border rounded-xl">
+                  {[
+                    { id: 'master', label: '總督導 (Master)' },
+                    { id: 'admin', label: '系統管理員 (Admin)' },
+                    { id: 'tutor', label: '常規導師 (Tutor)' },
+                    { id: 'trainee', label: '實習導師 (Trainee)' },
+                  ].map(r => {
+                    const checked = moduleForm.allowedRoles?.includes(r.id);
+                    return (
+                      <label key={r.id} className="flex items-center gap-1.5 cursor-pointer text-xs font-bold text-gray-700 dark:text-gray-300">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => {
+                            const current = moduleForm.allowedRoles || [];
+                            const next = checked 
+                              ? current.filter(x => x !== r.id)
+                              : [...current, r.id];
+                            setModuleForm({ ...moduleForm, allowedRoles: next });
+                          }}
+                          className="rounded border-gray-300 text-brand-teal focus:ring-brand-teal w-3.5 h-3.5"
+                        />
+                        <span>{r.label}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* 指定開放分校 */}
+              {branches && branches.length > 0 && (
+                <div>
+                  <label className="text-[10px] font-black text-gray-400 uppercase tracking-wider block mb-1">
+                    指定限制分校 (預設全不勾選代表「全部校區皆可存取」)
+                  </label>
+                  <div className="max-h-[110px] overflow-y-auto p-3 bg-gray-50 dark:bg-dark-bg/40 border dark:border-dark-border rounded-xl space-y-1.5">
+                    {branches.map(b => {
+                      const checked = moduleForm.allowedBranches?.includes(b.id);
+                      return (
+                        <label key={b.id} className="flex items-center gap-1.5 cursor-pointer text-xs font-bold text-gray-700 dark:text-gray-300 w-full">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => {
+                              const current = moduleForm.allowedBranches || [];
+                              const next = checked
+                                ? current.filter(x => x !== b.id)
+                                : [...current, b.id];
+                              setModuleForm({ ...moduleForm, allowedBranches: next });
+                            }}
+                            className="rounded border-gray-300 text-brand-teal focus:ring-brand-teal w-3.5 h-3.5"
+                          />
+                          <span>{b.name}</span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
             </div>
 
             <div className="flex justify-end gap-2 pt-2">
@@ -1679,7 +2113,7 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
                 type="submit"
                 className="px-5 py-2 bg-brand-teal text-white rounded-xl text-xs font-black hover:bg-brand-teal/90 transition-all shadow-md shadow-brand-teal/15"
               >
-                儲存发布
+                儲存發布
               </button>
             </div>
           </form>
@@ -1898,7 +2332,7 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
                       placeholder="綠旗積木 : 事件&#10;重複積木 : 控制&#10;加號積木 : 運算"
                       className="w-full px-3 py-2 bg-white dark:bg-dark-bg border dark:border-dark-border rounded-xl text-xs font-semibold outline-none text-gray-800 dark:text-gray-200"
                     />
-                    <span className="text-[9px] text-gray-450 leading-snug">
+                    <span className="text-[9px] text-gray-400 leading-snug">
                       系統會自動打亂右邊的配對選項，由實習導師自行利用下拉選單將其匹配。
                     </span>
                   </div>
@@ -1938,15 +2372,13 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
           </form>
         </div>
       )}
-
-      {/* ==================== MODAL C: GRADE SUBMISSION EXAM ==================== */}
-      {gradingSubmission && canManage && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
-          <div className="bg-white dark:bg-dark-card rounded-3xl border dark:border-dark-border p-6 max-w-2xl w-full space-y-4 shadow-xl max-h-[90vh] overflow-y-auto">
+      {gradingSubmission && (canManage || gradingSubmission.userId === user.id) && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-fade-in">
+          <div className="bg-white dark:bg-dark-card rounded-3xl border-2 dark:border-dark-border p-6 max-w-2xl w-full space-y-4 shadow-2xl max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between border-b pb-3 dark:border-dark-border">
               <h3 className="text-sm font-black text-gray-900 dark:text-gray-100 flex items-center gap-1.5">
                 <Award className="w-5 h-5 text-brand-pink" />
-                <span>評量考核與手動批改</span>
+                <span>{canManage ? "評量考核與手動批改" : "考核答案卷核查明細"}</span>
               </h3>
               <button 
                 type="button" 
@@ -1961,7 +2393,7 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
             <div className="space-y-4">
               <div className="flex justify-between items-center bg-gray-50 dark:bg-dark-bg/60 p-3 rounded-xl border dark:border-dark-border">
                 <span className="text-xs text-gray-600 dark:text-gray-300 font-bold">
-                  實習學員：<b>{users.find(u => u.id === gradingSubmission.userId)?.fullName || '實習導師'}</b>  • 模組：<b>{modules.find(m => m.id === gradingSubmission.moduleId)?.title}</b>
+                  考核學員：<b>{users.find(u => u.id === gradingSubmission.userId)?.fullName || '實習導師'}</b>  • 模組：<b>{modules.find(m => m.id === gradingSubmission.moduleId)?.title}</b>
                 </span>
                 <span className="text-[11px] text-gray-400 font-semibold">{new Date(gradingSubmission.submittedAt).toLocaleDateString()}</span>
               </div>
@@ -2040,32 +2472,46 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
                 })()}
               </div>
 
-              {/* Form to submit final custom score */}
+              {/* Form to submit final custom score / view comments */}
               <div className="p-4 bg-brand-pink/5 border border-brand-pink/10 rounded-2xl space-y-3">
                 <div className="flex items-center justify-between gap-4">
                   <div className="space-y-0.5">
-                    <label className="text-[10px] font-black text-gray-400 uppercase block">綜合評估 final 最終得分數 (0 - 100 分)*</label>
-                    <span className="text-[10px] text-gray-400 font-bold block leading-tight">手動核查所有題目(包含簡答)後，給予學員該培訓最後的得分數。</span>
+                    <label className="text-[10px] font-black text-gray-400 uppercase block">綜合評估 最終得分數 (0 - 100 分)*</label>
+                    <span className="text-[10px] text-gray-400 font-bold block leading-tight">
+                      {canManage ? "手動核查所有題目(包含簡答)後，給予學員該培訓最後的得分數。" : "主考校長或系統經人工批改審核後，所給予您的最終百分制考核實力分數。"}
+                    </span>
                   </div>
-                  <input 
-                    type="number"
-                    min={0}
-                    max={100}
-                    value={manualGrades['final'] || 0}
-                    onChange={(e) => setManualGrades({ 'final': Math.min(100, Math.max(0, parseInt(e.target.value) || 0)) })}
-                    className="w-24 px-3 py-2 bg-white dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-xl text-xs font-black outline-none text-gray-800 dark:text-gray-200 text-center focus:border-brand-pink"
-                  />
+                  {canManage ? (
+                    <input 
+                      type="number"
+                      min={0}
+                      max={100}
+                      value={manualGrades['final'] || 0}
+                      onChange={(e) => setManualGrades({ 'final': Math.min(100, Math.max(0, parseInt(e.target.value) || 0)) })}
+                      className="w-24 px-3 py-2 bg-white dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-xl text-xs font-black outline-none text-gray-800 dark:text-gray-200 text-center focus:border-brand-pink"
+                    />
+                  ) : (
+                    <span className="text-sm font-black text-brand-teal bg-white dark:bg-dark-bg border px-4 py-2 rounded-xl">
+                      {gradingSubmission.score ?? 0} 分
+                    </span>
+                  )}
                 </div>
 
                 <div>
                   <label className="text-[10px] font-black text-gray-400 uppercase tracking-wider block mb-1">對該學員回答的回饋/評語</label>
-                  <textarea 
-                    rows={2}
-                    value={gradingComment}
-                    onChange={(e) => setGradingComment(e.target.value)}
-                    placeholder="請在此輸入給予該實習學員的改進建議或通過評語..."
-                    className="w-full px-3 py-2 bg-white dark:bg-dark-bg border dark:border-dark-border rounded-xl text-xs font-semibold outline-none text-gray-800 dark:text-gray-200"
-                  />
+                  {canManage ? (
+                    <textarea 
+                      rows={2}
+                      value={gradingComment}
+                      onChange={(e) => setGradingComment(e.target.value)}
+                      placeholder="請在此輸入給予該實習學員的改進建議或通過評語..."
+                      className="w-full px-3 py-2 bg-white dark:bg-dark-bg border dark:border-dark-border rounded-xl text-xs font-semibold outline-none text-gray-800 dark:text-gray-200"
+                    />
+                  ) : (
+                    <p className="p-3 bg-white dark:bg-dark-bg border dark:border-dark-border rounded-xl text-[11px] font-semibold text-gray-700 dark:text-gray-300 min-h-12 leading-relaxed">
+                      💬 {gradingSubmission.notes || "主考官暫無撰寫文字評語與補充建議。"}
+                    </p>
+                  )}
                 </div>
               </div>
 
@@ -2075,15 +2521,199 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
               <button
                 type="button"
                 onClick={() => setGradingSubmission(null)}
-                className="px-4 py-2 bg-gray-100 text-gray-600 hover:bg-gray-250 rounded-xl text-xs font-black transition-all"
+                className="px-4 py-2 bg-gray-100 text-gray-600 hover:bg-gray-255 dark:bg-dark-bg dark:text-gray-300 rounded-xl text-xs font-black transition-all"
               >
                 關閉
               </button>
-              <button
-                onClick={handleSaveGrading}
-                className="px-5 py-2 bg-brand-pink text-white rounded-xl text-xs font-black hover:bg-brand-pink/90 transition-all shadow-md shadow-brand-pink/15"
+              {canManage && (
+                <button
+                  onClick={handleSaveGrading}
+                  className="px-5 py-2 bg-brand-pink text-white rounded-xl text-xs font-black hover:bg-brand-pink/90 transition-all shadow-md shadow-brand-pink/15"
+                >
+                  送出成績與評語
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+      {/* ==================== SELECTED USER PROGRESS PROFILE MODAL ==================== */}
+      {selectedProfileUser && (isMaster || selectedProfileUser.id === user.id || selectedProfileUser.branchId === user.branchId) && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
+          <div className="bg-white dark:bg-dark-card rounded-[2.5rem] border-2 dark:border-dark-border p-6 md:p-8 max-w-2xl w-full space-y-6 shadow-2xl max-h-[90vh] overflow-y-auto">
+            {/* Header */}
+            <div className="flex items-center justify-between border-b pb-4 dark:border-dark-border">
+              <div className="space-y-1">
+                <span className="text-[10px] font-black text-brand-teal uppercase tracking-wider block">
+                  🛡️ 培訓歷程與認證檔案 (Trainee Audit Profile)
+                </span>
+                <h3 className="text-base font-black text-gray-900 dark:text-gray-100 flex items-center gap-2">
+                  <span>🧑‍🏫 {selectedProfileUser.fullName || selectedProfileUser.username} 的詳細歷程</span>
+                </h3>
+              </div>
+              <button 
+                type="button" 
+                onClick={() => setSelectedProfileUser(null)}
+                className="p-2 text-gray-400 hover:text-gray-600 hover:bg-gray-100 dark:hover:bg-dark-bg rounded-full transition-all"
               >
-                送出成績與評語
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Profile Meta Cards */}
+            {(() => {
+              const stats = getUserStats(selectedProfileUser.id, selectedProfileUser.role, selectedProfileUser.branchId || '');
+              const bName = branches.find(b => b.id === selectedProfileUser.branchId)?.name || '未配置分校';
+              
+              return (
+                <div className="space-y-6">
+                  {/* Stats Grid */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 bg-gray-50/50 dark:bg-dark-bg/25 p-5 rounded-2xl border dark:border-dark-border">
+                    <div className="space-y-1">
+                      <span className="text-[10px] font-black text-gray-400 uppercase animate-pulse">帳號資訊 與 職務校區</span>
+                      <p className="text-xs text-gray-800 dark:text-gray-200 font-bold">
+                        職稱角色：<span className="text-brand-blue">{selectedProfileUser.role === UserRole.TUTOR ? '常規導師 (Tutor)' : selectedProfileUser.role === UserRole.TRAINEE ? '實習導師 (Trainee)' : '系統管理員'}</span>
+                      </p>
+                      <p className="text-[11px] text-gray-500 font-semibold">
+                        代表校區：<b>{bName}</b>  • 帳號：@{selectedProfileUser.username}
+                      </p>
+                    </div>
+
+                    <div className="space-y-1">
+                      <span className="text-[10px] font-black text-gray-400 uppercase animate-pulse">學校合規認證進度率</span>
+                      <p className="text-xs text-gray-800 dark:text-gray-200 font-black">
+                        考核通過：<span className="text-brand-teal font-black">{stats.percentage}%</span> ({stats.completedCount} / {stats.totalCount} 項)
+                      </p>
+                      {/* Progress Line */}
+                      <div className="w-full h-2.5 bg-gray-200 dark:bg-dark-bg/60 rounded-full overflow-hidden mt-1 relative estimation-bar border dark:border-dark-border">
+                        <div 
+                          className="h-full bg-linear-to-r from-brand-teal to-brand-blue rounded-full transition-all duration-300"
+                          style={{ width: `${stats.percentage}%` }}
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Course / Module List Detail */}
+                  <div className="space-y-3">
+                    <h4 className="text-xs font-black text-gray-900 dark:text-gray-200 uppercase tracking-wider">
+                      📚 所屬可存取培訓模組填答狀態 (Access Modules Status)
+                    </h4>
+                    
+                    {stats.details.length === 0 ? (
+                      <p className="text-xs text-gray-400 font-bold p-6 text-center bg-gray-50 dark:bg-dark-bg/20 rounded-xl">
+                        目前該人員在此配置下（身份/校區）暫無任何可存取的培訓單元。
+                      </p>
+                    ) : (
+                      <div className="space-y-3 max-h-[38vh] overflow-y-auto pr-2">
+                        {stats.details.map(d => {
+                          const hasSub = d.hasSubmission;
+                          const sub = d.submission;
+                          
+                          // Determine status display beautifully
+                          let statusLabel = '未開始填寫 ⏳';
+                          let statusStyle = 'bg-gray-100 text-gray-500 dark:bg-gray-800 dark:text-gray-400';
+                          let scoreDisplay = '';
+                          
+                          if (hasSub && sub) {
+                            if (sub.status === 'pending_review') {
+                              statusLabel = '已提交，待批改 ⏳';
+                              statusStyle = 'bg-amber-50 text-amber-600 dark:bg-amber-950/20 dark:text-amber-400 border border-amber-200 dark:border-amber-800';
+                              scoreDisplay = `${sub.score ?? 0} / 100 分`;
+                            } else {
+                              const isFailed = (sub.score ?? 0) < 100;
+                              if (sub.status === 'completed') {
+                                statusLabel = isFailed ? '未達標：不合格 ❌' : '自動批改：合格 🎉';
+                              } else {
+                                statusLabel = isFailed ? '人工複核：未達標 ❌' : '審查認證：合格 🎉';
+                              }
+                              statusStyle = isFailed
+                                ? 'bg-rose-50 text-rose-600 dark:bg-rose-950/20 dark:text-rose-400 border border-rose-200 dark:border-rose-800'
+                                : 'bg-emerald-50 text-emerald-600 dark:bg-emerald-950/20 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800';
+                              scoreDisplay = `${sub.score ?? 0} / 100 分`;
+                            }
+                          }
+
+                          return hasSub && sub ? (
+                            <button 
+                              type="button"
+                              key={d.module.id} 
+                              onClick={() => handleOpenGrading(sub)}
+                              className="p-4 bg-white dark:bg-dark-bg border dark:border-dark-border rounded-2xl hover:border-brand-pink/40 hover:bg-brand-pink/[0.02] dark:hover:bg-brand-pink/[0.03] hover:shadow-sm transition-all space-y-2.5 text-left w-full cursor-pointer focus:outline-none focus:ring-2 focus:ring-brand-pink/20 block group"
+                            >
+                              <div className="flex flex-col sm:flex-row justify-between items-start gap-2 border-b dark:border-dark-border pb-2">
+                                <div className="space-y-0.5">
+                                  <h5 className="text-xs font-black text-gray-900 dark:text-gray-100 group-hover:text-brand-pink transition-colors flex items-center gap-1">
+                                    <span>📚 {d.module.title}</span>
+                                    <span className="text-[10px] text-gray-400 group-hover:text-brand-pink/70 transition-colors">🔍 點擊看答卷與批改</span>
+                                  </h5>
+                                  {d.module.videoUrl && (
+                                    <span className="text-[9px] text-brand-pink font-semibold">🎬 包含培訓影片</span>
+                                  )}
+                                </div>
+                                <div className="flex items-center gap-1.5 self-stretch sm:self-auto justify-between sm:justify-start">
+                                  <span className={`px-2 py-0.5 rounded text-[8px] font-black uppercase tracking-wider ${statusStyle}`}>
+                                    {statusLabel}
+                                  </span>
+                                  {scoreDisplay && (
+                                    <span className="text-xs font-black text-brand-teal">{scoreDisplay}</span>
+                                  )}
+                                </div>
+                              </div>
+
+                              {/* Review notes and detailed submit feedback */}
+                              <div className="space-y-1.5">
+                                <div className="flex justify-between text-[9px] text-gray-400 font-semibold">
+                                  <span>提交時間：{new Date(sub.submittedAt).toLocaleString()}</span>
+                                  <span>狀態代碼：{sub.status}</span>
+                                </div>
+                                
+                                {/* Render comments if any */}
+                                {sub.notes && (
+                                  <div className="p-2.5 bg-gray-50/80 dark:bg-dark-bg/60 rounded-xl border dark:border-dark-border text-[11px] text-gray-600 dark:text-gray-300 leading-relaxed font-semibold">
+                                    💬 <span className="text-brand-pink font-black text-[10px] mr-1">教長評語及回饋：</span>
+                                    {sub.notes}
+                                  </div>
+                                )}
+                              </div>
+                            </button>
+                          ) : (
+                            <div 
+                              key={d.module.id} 
+                              className="p-4 bg-white dark:bg-dark-bg border border-dashed dark:border-dark-border rounded-2xl space-y-2.5 text-left w-full block opacity-60"
+                            >
+                              <div className="flex flex-col sm:flex-row justify-between items-start gap-2 pb-2">
+                                <div className="space-y-0.5">
+                                  <h5 className="text-xs font-black text-gray-500 dark:text-gray-400">
+                                    📚 {d.module.title}
+                                  </h5>
+                                  {d.module.videoUrl && (
+                                    <span className="text-[9px] text-gray-450 font-semibold">🎬 包含培訓影片</span>
+                                  )}
+                                </div>
+                                <div className="flex items-center gap-1.5 self-stretch sm:self-auto justify-between sm:justify-start">
+                                  <span className={`px-2 py-0.5 rounded text-[8px] font-black uppercase tracking-wider ${statusStyle}`}>
+                                    {statusLabel}
+                                  </span>
+                                </div>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })()}
+
+            <div className="flex justify-end pt-2 border-t dark:border-dark-border">
+              <button
+                type="button"
+                onClick={() => setSelectedProfileUser(null)}
+                className="px-5 py-2.5 bg-gray-100 hover:bg-gray-200 dark:bg-dark-bg text-gray-600 dark:text-gray-300 rounded-xl text-xs font-black transition-all"
+              >
+                關閉檔案
               </button>
             </div>
           </div>

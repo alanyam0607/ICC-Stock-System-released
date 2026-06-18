@@ -194,6 +194,8 @@ export interface TutorTrainingModule {
   description?: string;
   createdAt: string;
   createdBy: string;
+  allowedRoles?: string[];
+  allowedBranches?: string[];
 }
 
 export interface TrainingQuestion {
