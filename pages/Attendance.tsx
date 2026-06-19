@@ -224,7 +224,7 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
       const timeA = new Date(a.timestamp).getTime();
       const timeB = new Date(b.timestamp).getTime();
       if (timeA !== timeB) return timeA - timeB;
-      if (a.type !== b.type) return a.type === 'OUT' ? -1 : 1;
+      if (a.type !== b.type) return a.type === 'IN' ? -1 : 1;
       const orderA = a.created_at || a.id || '';
       const orderB = b.created_at || b.id || '';
       return orderA.localeCompare(orderB);
@@ -284,23 +284,38 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
         return;
       }
       
-      const { data: lastLogs } = await supabase
+      // 1. Fetch latest logs from database
+      const { data: dbLogs, error: dbLogsError } = await supabase
         .from('attendance_logs')
         .select('id, type, timestamp, purpose, created_at')
         .eq('user_id', data.userId)
         .order('timestamp', { ascending: false })
-        .limit(5);
+        .limit(10);
+      
+      if (dbLogsError) {
+        console.warn("Supabase query error, falling back/merging with local logs:", dbLogsError);
+      }
+
+      // 2. Merge database logs with local logs prop (bypasses potential RLS read restrictions)
+      const mergedQueryLogs = dbLogs || [];
+      const localUserLogs = (logs || []).filter(l => l.user_id === data.userId);
+      const allFetchedLogs = [...mergedQueryLogs];
+      localUserLogs.forEach(loc => {
+        if (!allFetchedLogs.some(f => f.id === loc.id)) {
+          allFetchedLogs.push(loc);
+        }
+      });
       
       let lastLog = null;
-      if (lastLogs && lastLogs.length > 0) {
-        const sortedLastLogs = [...lastLogs].sort((a, b) => {
+      if (allFetchedLogs.length > 0) {
+        const sortedLastLogs = [...allFetchedLogs].sort((a, b) => {
           const timeA = new Date(a.timestamp).getTime();
           const timeB = new Date(b.timestamp).getTime();
           if (timeA !== timeB) return timeB - timeA; // Descending (latest first)
           
           if (a.type !== b.type) {
-            // For descending order, the chronological-later action 'IN' should come before 'OUT'
-            return a.type === 'IN' ? -1 : 1;
+            // For descending order, the chronological-later action 'OUT' should come before 'IN'
+            return a.type === 'OUT' ? -1 : 1;
           }
           
           const orderA = a.created_at || a.id || '';
@@ -791,7 +806,7 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
         const timeA = new Date(a.timestamp).getTime();
         const timeB = new Date(b.timestamp).getTime();
         if (timeA !== timeB) return timeA - timeB;
-        if (a.type !== b.type) return a.type === 'OUT' ? -1 : 1;
+        if (a.type !== b.type) return a.type === 'IN' ? -1 : 1;
         const idA = a.id || '';
         const idB = b.id || '';
         return idA.localeCompare(idB);
