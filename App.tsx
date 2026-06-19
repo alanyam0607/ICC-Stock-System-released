@@ -1084,7 +1084,7 @@ const App: React.FC = () => {
       case 'transfer': return <Transfer {...props} />;
       case 'sales': return <Sales {...props} />;
       case 'distribution': return <Distribution {...props} applications={[...applications, ...certAccountApps, ...tqukApps, ...partsApps]} />;
-      case 'applications': return <Applications {...props} applications={applications} setApplications={setApplications} />;
+      case 'applications': return <Applications {...props} applications={applications} setApplications={setApplications} partsApps={partsApps} setPartsApps={setPartsApps} />;
       case 'competitions': return <CompetitionApps {...props} isRealtimeActive={isRealtimeActive} />;
       case 'accountApps': return <AccountApps {...props} applications={certAccountApps} setApplications={setCertAccountApps} onTqukPreFill={(data) => { setTqukPreFill(data); setActiveTab('tqukApps'); }} />;
       case 'tqukApps': return <TQUKApps {...props} applications={tqukApps} setApplications={setTqukApps} preFillData={tqukPreFill} onClearPreFill={() => setTqukPreFill(null)} />;

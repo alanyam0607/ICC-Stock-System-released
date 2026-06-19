@@ -66,6 +66,8 @@ interface ApplicationsProps {
   branch: Branch;
   applications: ApplicationRequest[];
   setApplications: React.Dispatch<React.SetStateAction<ApplicationRequest[]>>;
+  partsApps?: ApplicationRequest[];
+  setPartsApps?: React.Dispatch<React.SetStateAction<ApplicationRequest[]>>;
   notify: (msg: string, type?: 'success' | 'error' | 'info') => void;
   showModal: (config: any) => void;
   items: InventoryItem[];
@@ -134,7 +136,7 @@ const formatDisplayDate = (date: Date | string) => {
 };
 
 const Applications: React.FC<ApplicationsProps> = ({ 
-  stocks, setStocks, branch, applications, setApplications, notify, showModal, items, user, branches, recordMovement
+  stocks, setStocks, branch, applications, setApplications, partsApps, setPartsApps, notify, showModal, items, user, branches, recordMovement
 }) => {
   const [showInventoryPreview, setShowInventoryPreview] = useState(false);
   const isDark = document.documentElement.classList.contains('dark');
@@ -314,7 +316,7 @@ const Applications: React.FC<ApplicationsProps> = ({
   };
 
   const handleDeleteApplication = (appId: string) => {
-    const app = applications.find(a => a.id === appId);
+    const app = applications.find(a => a.id === appId) || (partsApps || []).find(a => a.id === appId);
     if (!app) return;
 
     // 開放權限：Master 或 該分校自己且狀態為 Pending
@@ -329,6 +331,7 @@ const Applications: React.FC<ApplicationsProps> = ({
         const { error } = await supabase.from('applications').delete().eq('id', appId);
         if (!handleSupabaseError(error, notify)) {
           setApplications(prev => prev.filter(a => a.id !== appId));
+          if (setPartsApps) setPartsApps(prev => prev.filter(a => a.id !== appId));
           notify("紀錄已刪除", "info");
         }
       }
@@ -485,8 +488,24 @@ const Applications: React.FC<ApplicationsProps> = ({
   };
 
   const handleShip = async (appId: string) => {
-    const app = applications.find(a => a.id === appId);
+    const app = applications.find(a => a.id === appId) || (partsApps || []).find(a => a.id === appId);
     if (!app) return;
+
+    if (app.type === 'Part') {
+      const shippedAt = getNowTimestamp();
+      const { error } = await supabase.from('applications').update(toDBApplication({ 
+        status: 'Shipped', 
+        shippedAt: shippedAt 
+      })).eq('id', app.id);
+
+      if (!handleSupabaseError(error, notify)) {
+        if (setPartsApps) {
+          setPartsApps(prev => prev.map(a => a.id === app.id ? { ...a, status: 'Shipped', shippedAt } : a));
+        }
+        notify("零件與配件發貨成功", "success");
+      }
+      return;
+    }
     
     const currentConfirms = confirmQty[appId] || {};
     const shipItems: ApplicationItem[] = [];
@@ -531,6 +550,27 @@ const Applications: React.FC<ApplicationsProps> = ({
 
   const handleRollbackStatus = (app: ApplicationRequest) => {
     if (!isMaster) return;
+
+    if (app.type === 'Part') {
+      const targetStatus: ApplicationRequest['status'] = app.status === 'Partially Confirmed' ? 'Pending Payment' : 'Pending';
+      const msg = app.status === 'Partially Confirmed' ? "將狀態從「待發貨」回溯至「待付款」。" : "確定要將此零件申請單退回到「待處理」狀態嗎？單號紀錄將被清除。";
+      
+      showModal({
+        title: "退回上一個階段",
+        message: `您確定要將零件申請單 #${app.id} 執行回溯嗎？\n\n${msg}`,
+        confirmLabel: "確認執行回溯",
+        onConfirm: async () => {
+          const { error } = await supabase.from('applications').update(toDBApplication({ status: targetStatus, referenceId: targetStatus === 'Pending' ? null : app.referenceId })).eq('id', app.id);
+          if (!handleSupabaseError(error, notify)) {
+            if (setPartsApps) {
+              setPartsApps(prev => prev.map(a => a.id === app.id ? { ...a, status: targetStatus, referenceId: targetStatus === 'Pending' ? null : a.referenceId } : a));
+            }
+            notify("零件申請已成功回溯", "success");
+          }
+        }
+      });
+      return;
+    }
     
     let prevStatus: ApplicationRequest['status'];
     let message = "";
@@ -659,6 +699,9 @@ const Applications: React.FC<ApplicationsProps> = ({
             deliveryPhone: vals.deliveryPhone
           };
           setApplications(prev => prev.map(a => appIds.includes(a.id) ? { ...a, ...mappedUpdate } : a));
+          if (setPartsApps) {
+            setPartsApps(prev => prev.map(a => appIds.includes(a.id) ? { ...a, ...mappedUpdate } : a));
+          }
           notify(`已更新 ${apps.length} 個批次的發貨資訊`, "success");
           return true;
         }
@@ -682,7 +725,7 @@ const Applications: React.FC<ApplicationsProps> = ({
   const generatePacklistPDF = async () => {
     if (selectedAppIds.length === 0) return;
     
-    const selectedApps = applications.filter(a => selectedAppIds.includes(a.id));
+    const selectedApps = [...applications, ...(partsApps || [])].filter(a => selectedAppIds.includes(a.id));
     if (selectedApps.length === 0) return;
 
     // Group by branch
@@ -886,7 +929,7 @@ const Applications: React.FC<ApplicationsProps> = ({
   const handleProjectedStock = () => {
     if (selectedAppIds.length === 0) return;
 
-    const selectedApps = applications.filter(a => selectedAppIds.includes(a.id));
+    const selectedApps = [...applications, ...(partsApps || [])].filter(a => selectedAppIds.includes(a.id));
     const hqBranchId = 'main';
     
     // Aggregate required quantities
@@ -998,14 +1041,32 @@ const Applications: React.FC<ApplicationsProps> = ({
       .sort((a, b) => parseDateString(b.createdAt).getTime() - parseDateString(a.createdAt).getTime());
   }, [applications, isMain, branch.id, selectedBranchFilter]);
 
+  const filteredPartsApps = useMemo(() => {
+    if (!partsApps) return [];
+    return partsApps
+      .filter(a => {
+        if (a.type !== 'Part') return false;
+        if (isMain) {
+          if (selectedBranchFilter !== 'All') return a.fromBranchId === selectedBranchFilter;
+          return true;
+        }
+        return a.fromBranchId === branch.id;
+      })
+      .sort((a, b) => parseDateString(b.createdAt).getTime() - parseDateString(a.createdAt).getTime());
+  }, [partsApps, isMain, branch.id, selectedBranchFilter]);
+
   const displayApps = useMemo(() => {
+    if (activeHistoryStatus === 'pending_shipment') {
+      const matPending = filteredApps.filter(app => app.status === 'Partially Confirmed');
+      const partPending = filteredPartsApps.filter(app => app.status === 'Partially Confirmed');
+      return [...matPending, ...partPending].sort((a, b) => parseDateString(b.createdAt).getTime() - parseDateString(a.createdAt).getTime());
+    }
     return filteredApps.filter(app => {
       if (activeHistoryStatus === 'ongoing') return ['Pending', 'Pending Payment'].includes(app.status);
-      if (activeHistoryStatus === 'pending_shipment') return app.status === 'Partially Confirmed';
       if (activeHistoryStatus === 'completed') return ['Shipped', 'Confirmed', 'Completed'].includes(app.status);
       return false;
     });
-  }, [filteredApps, activeHistoryStatus]);
+  }, [filteredApps, filteredPartsApps, activeHistoryStatus]);
 
   const getStatusStyle = (status: string) => {
     switch (status) {
@@ -1105,9 +1166,9 @@ const Applications: React.FC<ApplicationsProps> = ({
                 </button>
                 <button onClick={() => setActiveHistoryStatus('pending_shipment')} className={`px-5 py-2.5 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all flex items-center gap-2 ${activeHistoryStatus === 'pending_shipment' ? 'bg-white dark:bg-dark-card text-brand-yellow shadow-md' : 'text-gray-400'}`}>
                   <span>待發貨</span>
-                  {filteredApps.filter(a => a.status === 'Partially Confirmed').length > 0 && (
+                  {(filteredApps.filter(a => a.status === 'Partially Confirmed').length + filteredPartsApps.filter(a => a.status === 'Partially Confirmed').length) > 0 && (
                     <span className={`w-4 h-4 rounded-full flex items-center justify-center text-[8px] ${activeHistoryStatus === 'pending_shipment' ? 'bg-brand-yellow text-gray-900 font-black' : 'bg-gray-200 text-gray-400'}`}>
-                      {filteredApps.filter(a => a.status === 'Partially Confirmed').length}
+                      {filteredApps.filter(a => a.status === 'Partially Confirmed').length + filteredPartsApps.filter(a => a.status === 'Partially Confirmed').length}
                     </span>
                   )}
                 </button>
