@@ -180,6 +180,7 @@ const Distribution: React.FC<DistributionProps> = ({
   const [sliderResets, setSliderResets] = useState<Record<string, number>>({});
   const [showPasswords, setShowPasswords] = useState<Record<string, boolean>>({});
   const [remarks, setRemarks] = useState<Record<string, string>>({});
+  const [showSummaryModal, setShowSummaryModal] = useState(false);
 
   const isManagement = user.role === UserRole.MASTER || user.role === UserRole.ADMIN;
 
@@ -406,6 +407,33 @@ const Distribution: React.FC<DistributionProps> = ({
     return { label: '教材', icon: BookOpen, border: 'border-brand-yellow/80 shadow-brand-yellow/5', text: 'text-gray-900', badge: 'bg-brand-yellow text-gray-900', btn: 'bg-brand-yellow', category: 'Material' };
   };
 
+  const pendingRecordsForSummary = useMemo(() => {
+    return distributionRecords.filter(r => r.branchId === branch.id && r.status === 'Pending');
+  }, [distributionRecords, branch.id]);
+
+  const pendingSummary = useMemo(() => {
+    const summary: Record<string, { name: string; category: string; qty: number }> = {};
+    
+    pendingRecordsForSummary.forEach(r => {
+      const item = items.find(i => i.id === r.itemId);
+      const resolvedName = item?.name || (r.remarks?.includes('考試課程') ? r.remarks : '物資');
+      const info = getItemInfo(r);
+      const categoryLabel = info.label;
+      
+      const key = r.itemId || resolvedName;
+      if (!summary[key]) {
+        summary[key] = {
+          name: resolvedName,
+          category: categoryLabel,
+          qty: 0
+        };
+      }
+      summary[key].qty += r.qty;
+    });
+    
+    return Object.values(summary).sort((a, b) => b.qty - a.qty);
+  }, [pendingRecordsForSummary, items]);
+
   return (
     <div className="space-y-6 animate-in fade-in duration-700">
       <div className="bg-white/70 dark:bg-dark-card/70 backdrop-blur-xl p-6 rounded-[2.5rem] border-2 dark:border-dark-border shadow-md flex flex-col lg:flex-row lg:items-center justify-between gap-6">
@@ -416,9 +444,18 @@ const Distribution: React.FC<DistributionProps> = ({
             <p className="text-xs text-gray-500 dark:text-gray-400 font-black uppercase tracking-[0.15em] mt-2">{branch.name}</p>
           </div>
         </div>
-        <div className="relative flex-1 max-w-md">
-          <Search className="absolute left-4 top-1/2 -translate-y-1/2 w-5 h-5 text-gray-400" />
-          <input type="text" placeholder="搜尋姓名、項目或單號..." className="w-full pl-12 pr-5 py-3 bg-gray-50 dark:bg-dark-bg border-2 dark:border-dark-border rounded-2xl text-base font-bold outline-none dark:text-gray-100" value={searchTerm} onChange={(e) => setSearchTerm(e.target.value)} />
+        <div className="flex flex-col sm:flex-row items-center gap-4 flex-1 max-w-xl">
+          <div className="relative flex-1 w-full">
+            <Search className="absolute left-4 top-1/2 -translate-y-1/2 w-5 h-5 text-gray-400" />
+            <input type="text" placeholder="搜尋姓名、項目或單號..." className="w-full pl-12 pr-5 py-3 bg-gray-50 dark:bg-dark-bg border-2 dark:border-dark-border rounded-2xl text-base font-bold outline-none dark:text-gray-100" value={searchTerm} onChange={(e) => setSearchTerm(e.target.value)} />
+          </div>
+          <button 
+            onClick={() => setShowSummaryModal(true)}
+            className="w-full sm:w-auto h-[52px] px-6 bg-brand-teal text-white rounded-2xl text-xs font-black hover:brightness-110 active:scale-95 transition-all flex items-center justify-center gap-2 shadow-lg shadow-brand-teal/20 shrink-0"
+          >
+            <ClipboardList className="w-4 h-4" />
+            <span>待派發統計</span>
+          </button>
         </div>
       </div>
 
@@ -618,6 +655,111 @@ const Distribution: React.FC<DistributionProps> = ({
           )}
         </div>
       </div>
+
+      {showSummaryModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+          {/* Backdrop */}
+          <div 
+            className="absolute inset-0 bg-black/60 backdrop-blur-md transition-opacity" 
+            onClick={() => setShowSummaryModal(false)}
+          />
+          
+          {/* Modal Content */}
+          <div className="bg-white dark:bg-dark-card w-full max-w-2xl rounded-[2.5rem] border-2 dark:border-dark-border shadow-2xl p-8 relative overflow-hidden animate-in zoom-in duration-300 max-h-[85vh] flex flex-col z-10">
+            {/* Header */}
+            <div className="flex justify-between items-start mb-6">
+              <div>
+                <h3 className="text-lg font-black text-gray-900 dark:text-gray-100 flex items-center gap-2">
+                  <ClipboardList className="w-5 h-5 text-brand-teal" />
+                  <span>待派發項目及數量統計</span>
+                </h3>
+                <p className="text-[10px] text-gray-500 dark:text-gray-400 font-black uppercase tracking-widest mt-1">
+                  分校：{branch.name} • 實時統計自未領取任務
+                </p>
+              </div>
+              <button 
+                onClick={() => setShowSummaryModal(false)}
+                className="p-2 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 hover:bg-gray-100 dark:hover:bg-dark-bg rounded-xl transition-all"
+              >
+                <XCircle className="w-6 h-6" />
+              </button>
+            </div>
+
+            {/* List/Table with Scroll Container */}
+            <div className="flex-1 overflow-y-auto pr-2 space-y-4 max-h-[50vh]">
+              {pendingSummary.length > 0 ? (
+                <div className="border-2 dark:border-dark-border rounded-3xl overflow-hidden shadow-inner bg-gray-50/50 dark:bg-dark-bg/20">
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr className="border-b-2 dark:border-dark-border bg-gray-50 dark:bg-dark-bg/50">
+                        <th className="px-6 py-4 text-[10px] font-black uppercase tracking-wider text-gray-400 text-center w-24">類別</th>
+                        <th className="px-6 py-4 text-[10px] font-black uppercase tracking-wider text-gray-400">項目名稱</th>
+                        <th className="px-6 py-4 text-[10px] font-black uppercase tracking-wider text-gray-400 text-right w-28">待派發數量</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y-2 dark:divide-dark-border">
+                      {pendingSummary.map((item, idx) => (
+                        <tr key={idx} className="hover:bg-white/40 dark:hover:bg-dark-card/40 transition-colors">
+                          <td className="px-6 py-4">
+                            <span className={`inline-block px-2.5 py-1 rounded-lg text-[9px] font-black uppercase tracking-wider text-center w-full shadow-sm
+                              ${item.category === '教材' ? 'bg-brand-yellow/15 text-amber-600 dark:text-brand-yellow' : 
+                                item.category === '帳號' || item.category === 'TQUK 證書' ? 'bg-brand-blue/15 text-brand-blue' : 
+                                item.category === '證書' ? 'bg-brand-pink/15 text-brand-pink' : 
+                                item.category === '考試報名' ? 'bg-brand-teal/15 text-brand-teal' : 'bg-gray-100 dark:bg-gray-800 text-gray-500'}`}
+                            >
+                              {item.category}
+                            </span>
+                          </td>
+                          <td className="px-6 py-4 text-sm font-black text-gray-800 dark:text-gray-200">
+                            {item.name}
+                          </td>
+                          <td className="px-6 py-4 text-right">
+                            <span className="text-lg font-black text-brand-teal tabular-nums">
+                              {item.qty} <span className="text-[10px] font-black text-gray-400 uppercase tracking-tighter">份</span>
+                            </span>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <div className="py-20 text-center text-gray-300 dark:text-gray-700">
+                  <ClipboardList className="w-16 h-16 mx-auto mb-4 opacity-10" />
+                  <p className="font-black italic text-base uppercase tracking-widest">目前暫無待派發項目</p>
+                </div>
+              )}
+            </div>
+
+            {/* Footer Summary of totals */}
+            {pendingSummary.length > 0 && (
+              <div className="mt-6 pt-5 border-t-2 dark:border-dark-border flex justify-between items-center bg-gray-50/50 dark:bg-dark-bg/20 p-5 rounded-3xl border-2 dark:border-dark-border">
+                <span className="text-xs font-black text-gray-500 dark:text-gray-400 uppercase tracking-wider">
+                  總計：{pendingSummary.length} 款不同項目
+                </span>
+                <span className="text-base font-black text-gray-900 dark:text-gray-100 flex items-center">
+                  待發總合：
+                  <span className="text-2xl font-black text-brand-teal tabular-nums ml-2">
+                    {pendingSummary.reduce((acc, curr) => acc + curr.qty, 0)}
+                  </span>
+                  <span className="text-xs font-black text-gray-400 uppercase ml-1">份</span>
+                </span>
+              </div>
+            )}
+
+            {/* Close button */}
+            <div className="mt-6 flex justify-end gap-3 shrink-0">
+              <button
+                type="button"
+                onClick={() => setShowSummaryModal(false)}
+                className="w-full sm:w-auto px-6 py-3 bg-gray-100 dark:bg-dark-bg hover:bg-gray-200 dark:hover:bg-dark-border rounded-xl text-xs font-black text-gray-600 dark:text-gray-300 transition-all uppercase tracking-widest"
+              >
+                關閉
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
