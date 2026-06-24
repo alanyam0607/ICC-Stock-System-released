@@ -167,6 +167,7 @@ const Applications: React.FC<ApplicationsProps> = ({
   const [activeHistoryStatus, setActiveHistoryStatus] = useState<'ongoing' | 'pending_shipment' | 'completed'>('ongoing');
   const [selectedBranchFilter, setSelectedBranchFilter] = useState('All');
   const [selectedAppIds, setSelectedAppIds] = useState<string[]>([]);
+  const [showProjectedAnalysis, setShowProjectedAnalysis] = useState(false);
 
   const isMaster = user.role === UserRole.MASTER;
   const isMain = branch.id === 'main';
@@ -229,6 +230,35 @@ const Applications: React.FC<ApplicationsProps> = ({
 
     return finalData;
   }, [stocks, branch.id, appItems, showInventoryPreview]);
+
+  const projectedResults = useMemo(() => {
+    if (selectedAppIds.length === 0) return [];
+    const selectedApps = [...applications, ...(partsApps || [])].filter(a => selectedAppIds.includes(a.id));
+    const hqBranchId = 'main';
+    
+    // Aggregate required quantities
+    const requiredQtys: Record<string, number> = {};
+    selectedApps.forEach(app => {
+      app.items.forEach(item => {
+        if (item.isNonStock) return;
+        requiredQtys[item.itemId] = (requiredQtys[item.itemId] || 0) + (item.confirmedQty || item.requestedQty || 0);
+      });
+    });
+
+    return Object.entries(requiredQtys).map(([itemId, reqQty]) => {
+      const item = items.find(i => i.id === itemId);
+      const currentStock = stocks.find(s => s.branchId === (isMain ? hqBranchId : branch.id) && s.itemId === itemId)?.quantity || 0;
+      const projected = isMain ? (currentStock - reqQty) : (currentStock + reqQty);
+      return {
+        id: itemId,
+        name: item?.name || itemId,
+        current: currentStock,
+        required: reqQty,
+        projected: projected,
+        isWarning: isMain && projected < 0
+      };
+    }).sort((a, b) => isMain ? (a.projected - b.projected) : (b.projected - a.projected));
+  }, [selectedAppIds, applications, partsApps, stocks, isMain, branch.id, items]);
 
   const addToRequestBasket = (isNonStock: boolean = false) => {
     if (isNonStock) {
@@ -928,76 +958,7 @@ const Applications: React.FC<ApplicationsProps> = ({
 
   const handleProjectedStock = () => {
     if (selectedAppIds.length === 0) return;
-
-    const selectedApps = [...applications, ...(partsApps || [])].filter(a => selectedAppIds.includes(a.id));
-    const hqBranchId = 'main';
-    
-    // Aggregate required quantities
-    const requiredQtys: Record<string, number> = {};
-    selectedApps.forEach(app => {
-      app.items.forEach(item => {
-        if (item.isNonStock) return;
-        requiredQtys[item.itemId] = (requiredQtys[item.itemId] || 0) + (item.confirmedQty || 0);
-      });
-    });
-
-    const results = Object.entries(requiredQtys).map(([itemId, reqQty]) => {
-      const item = items.find(i => i.id === itemId);
-      const hqStock = stocks.find(s => s.branchId === hqBranchId && s.itemId === itemId)?.quantity || 0;
-      const projected = hqStock - reqQty;
-      return {
-        name: item?.name || itemId,
-        current: hqStock,
-        required: reqQty,
-        projected: projected,
-        isWarning: projected < 0
-      };
-    }).sort((a, b) => a.projected - b.projected);
-
-    const message = (
-      <div className="space-y-4 max-h-[60vh] overflow-y-auto pr-2 custom-scrollbar">
-        <p className="text-xs font-bold text-gray-500 uppercase tracking-widest">
-          預計扣除 {selectedAppIds.length} 張申請單後的總校庫存變動：
-        </p>
-        <div className="space-y-2">
-          {results.map((res, idx) => (
-            <div key={idx} className={`p-4 rounded-2xl border-2 transition-all ${res.isWarning ? 'bg-red-50 border-red-100 dark:bg-red-900/10 dark:border-red-900/20' : 'bg-gray-50 border-gray-100 dark:bg-dark-bg/50 dark:border-dark-border'}`}>
-              <div className="flex justify-between items-start mb-2">
-                <span className="text-sm font-black text-gray-900 dark:text-gray-100">{res.name}</span>
-                {res.isWarning && <AlertTriangle className="w-4 h-4 text-red-500 animate-pulse" />}
-              </div>
-              <div className="grid grid-cols-3 gap-4 text-center">
-                <div>
-                  <p className="text-[10px] font-black text-gray-400 uppercase tracking-tighter">現有</p>
-                  <p className="text-sm font-black text-gray-700 dark:text-gray-300">{res.current}</p>
-                </div>
-                <div>
-                  <p className="text-[10px] font-black text-brand-pink uppercase tracking-tighter">需扣除</p>
-                  <p className="text-sm font-black text-brand-pink">-{res.required}</p>
-                </div>
-                <div>
-                  <p className="text-[10px] font-black text-gray-400 uppercase tracking-tighter">預計剩餘</p>
-                  <p className={`text-sm font-black ${res.isWarning ? 'text-red-500' : 'text-brand-teal'}`}>{res.projected}</p>
-                </div>
-              </div>
-            </div>
-          ))}
-          {results.length === 0 && (
-            <div className="py-10 text-center text-gray-400 italic font-bold">
-              所選申請單中沒有庫存項目
-            </div>
-          )}
-        </div>
-      </div>
-    );
-
-    showModal({
-      title: "📊 總校庫存預算分析",
-      message: message as any,
-      confirmLabel: "關閉分析",
-      hideCancel: true,
-      onConfirm: () => true
-    });
+    setShowProjectedAnalysis(true);
   };
 
   const toggleAppSelection = (appId: string) => {
@@ -1175,7 +1136,7 @@ const Applications: React.FC<ApplicationsProps> = ({
                 <button onClick={() => setActiveHistoryStatus('completed')} className={`px-5 py-2.5 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all ${activeHistoryStatus === 'completed' ? 'bg-white dark:bg-dark-card text-brand-teal shadow-md' : 'text-gray-400'}`}>已完成</button>
              </div>
              {isMain && (<button onClick={handleExportCSV} className="h-[48px] px-6 bg-gray-900 dark:bg-gray-100 dark:text-gray-900 text-white rounded-xl text-xs font-black hover:bg-brand-teal hover:text-white transition-all flex items-center justify-center shadow-lg active:scale-95"><Download className="w-4 h-4 mr-2" /><span>匯出</span></button>)}
-             {isMain && activeHistoryStatus === 'pending_shipment' && (
+             {activeHistoryStatus === 'pending_shipment' && (
                <div className="flex items-center gap-2">
                  <button 
                    onClick={handleProjectedStock} 
@@ -1185,14 +1146,16 @@ const Applications: React.FC<ApplicationsProps> = ({
                    <Calculator className="w-4 h-4 mr-2" />
                    <span>庫存預算</span>
                  </button>
-                 <button 
-                   onClick={generatePacklistPDF} 
-                   disabled={selectedAppIds.length === 0}
-                   className="h-[48px] px-6 bg-brand-blue text-white rounded-xl text-xs font-black hover:opacity-90 transition-all flex items-center justify-center shadow-lg active:scale-95 disabled:opacity-30"
-                 >
-                   <Printer className="w-4 h-4 mr-2" />
-                   <span>生成 Packlist ({selectedAppIds.length})</span>
-                 </button>
+                 {isMain && (
+                   <button 
+                     onClick={generatePacklistPDF} 
+                     disabled={selectedAppIds.length === 0}
+                     className="h-[48px] px-6 bg-brand-blue text-white rounded-xl text-xs font-black hover:opacity-90 transition-all flex items-center justify-center shadow-lg active:scale-95 disabled:opacity-30"
+                   >
+                     <Printer className="w-4 h-4 mr-2" />
+                     <span>生成 Packlist ({selectedAppIds.length})</span>
+                   </button>
+                 )}
                </div>
              )}
           </div>
@@ -1222,13 +1185,49 @@ const Applications: React.FC<ApplicationsProps> = ({
 
               return (
                 <div key={branchId} className="space-y-6">
-                  {isMain && selectedBranchFilter === 'All' && (
+                  {((isMain && selectedBranchFilter === 'All') || activeHistoryStatus === 'pending_shipment') && (
                     <div className="flex items-center gap-4 mb-6">
                       <div className="h-px flex-1 bg-brand-teal/20"></div>
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-2 flex-wrap justify-center">
                         <h3 className="px-6 py-2 bg-brand-teal/5 border-2 border-brand-teal/20 rounded-2xl text-xs font-black text-brand-teal uppercase tracking-[0.3em] shadow-sm">
                           {branchName} ({branchApps.length} 批次)
                         </h3>
+                        {activeHistoryStatus === 'pending_shipment' && (
+                          <button 
+                            onClick={() => {
+                              const branchAppIds = branchApps.map(a => a.id);
+                              const allSelected = branchAppIds.every(id => selectedAppIds.includes(id));
+                              if (allSelected) {
+                                setSelectedAppIds(prev => prev.filter(id => !branchAppIds.includes(id)));
+                              } else {
+                                setSelectedAppIds(prev => {
+                                  const next = [...prev];
+                                  branchAppIds.forEach(id => {
+                                    if (!next.includes(id)) next.push(id);
+                                  });
+                                  return next;
+                                });
+                              }
+                            }}
+                            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl border-2 text-[10px] font-black transition-all shadow-sm ${
+                              branchApps.every(a => selectedAppIds.includes(a.id))
+                                ? 'bg-brand-blue border-brand-blue text-white shadow-brand-blue/10'
+                                : branchApps.some(a => selectedAppIds.includes(a.id))
+                                ? 'bg-brand-blue/10 border-brand-blue/30 text-brand-blue'
+                                : 'bg-white dark:bg-dark-card border-gray-100 dark:border-dark-border text-gray-500 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-dark-bg'
+                            }`}
+                            title="快速選擇/取消全選分校訂單"
+                          >
+                            <span className="w-3.5 h-3.5 rounded border flex items-center justify-center bg-white text-brand-blue shrink-0">
+                              {branchApps.every(a => selectedAppIds.includes(a.id)) ? (
+                                <Check className="w-2.5 h-2.5 stroke-[3]" />
+                              ) : branchApps.some(a => selectedAppIds.includes(a.id)) ? (
+                                <div className="w-1.5 h-1.5 bg-brand-blue rounded-sm" />
+                              ) : null}
+                            </span>
+                            <span>全選分校</span>
+                          </button>
+                        )}
                         {activeHistoryStatus === 'pending_shipment' && isMaster && (
                           <button 
                             onClick={() => handleEditDeliveryInfoForApps(branchApps.filter(a => selectedAppIds.includes(a.id)).length > 0 ? branchApps.filter(a => selectedAppIds.includes(a.id)) : branchApps)} 
@@ -1247,7 +1246,7 @@ const Applications: React.FC<ApplicationsProps> = ({
                       <div key={app.id} className={`border-2 rounded-[2rem] p-5 hover:bg-gray-50/50 dark:hover:bg-dark-bg/20 transition-all animate-in slide-in-from-bottom-2 ${selectedAppIds.includes(app.id) ? 'border-brand-blue bg-brand-blue/5' : 'border-gray-100 dark:border-dark-border'}`}>
                         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-5 pb-5 border-b-2 dark:border-dark-border">
                           <div className="flex flex-wrap items-center gap-2.5">
-                            {isMain && activeHistoryStatus === 'pending_shipment' && (
+                            {activeHistoryStatus === 'pending_shipment' && (
                               <button 
                                 onClick={() => toggleAppSelection(app.id)}
                                 className={`w-6 h-6 rounded-lg border-2 flex items-center justify-center transition-all ${selectedAppIds.includes(app.id) ? 'bg-brand-blue border-brand-blue text-white' : 'border-gray-300 dark:border-dark-border'}`}
@@ -1400,6 +1399,156 @@ const Applications: React.FC<ApplicationsProps> = ({
           })()}
         </div>
       </div>
+
+      {showProjectedAnalysis && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+          {/* Backdrop */}
+          <div 
+            className="absolute inset-0 bg-black/60 backdrop-blur-md transition-opacity" 
+            onClick={() => setShowProjectedAnalysis(false)}
+          />
+          
+          {/* Modal Content */}
+          <div className="bg-white dark:bg-dark-card w-full max-w-4xl rounded-[2.5rem] border-2 dark:border-dark-border shadow-2xl p-8 relative overflow-hidden animate-in zoom-in duration-300 max-h-[90vh] flex flex-col z-10">
+            {/* Header */}
+            <div className="flex justify-between items-start mb-6 shrink-0">
+              <div>
+                <h3 className="text-xl font-black text-gray-900 dark:text-gray-100 flex items-center gap-2">
+                  <Calculator className="w-6 h-6 text-brand-blue" />
+                  <span>{isMain ? '總校庫存變動預算分析' : '本校預計收貨與庫存預算分析'}</span>
+                </h3>
+                <p className="text-[10px] text-gray-500 dark:text-gray-400 font-black uppercase tracking-widest mt-1">
+                  目前分校：{branch.name} • 已選擇 {selectedAppIds.length} 筆待發貨申請單
+                </p>
+              </div>
+              <button 
+                onClick={() => setShowProjectedAnalysis(false)}
+                className="p-2 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 hover:bg-gray-100 dark:hover:bg-dark-bg rounded-xl transition-all"
+              >
+                <X className="w-6 h-6" />
+              </button>
+            </div>
+
+            {/* Scroll Container */}
+            <div className="flex-1 overflow-y-auto pr-2 space-y-8 custom-scrollbar">
+              
+              {/* Top: Projected results split into clean layout */}
+              <div>
+                <h4 className="text-xs font-black text-gray-400 dark:text-gray-500 uppercase tracking-widest mb-3">
+                  {isMain ? '總校庫存預期變動（出庫扣除）' : '本校庫存預期變動（入庫增加）'}
+                </h4>
+                
+                {projectedResults.length > 0 ? (
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                    {projectedResults.map((res, idx) => (
+                      <div 
+                        key={idx} 
+                        className={`p-4 rounded-2xl border-2 transition-all ${
+                          res.isWarning 
+                            ? 'bg-red-50 border-red-100 dark:bg-red-900/10 dark:border-red-900/20' 
+                            : 'bg-gray-50 border-gray-100 dark:bg-dark-bg/40 dark:border-dark-border'
+                        }`}
+                      >
+                        <div className="flex justify-between items-start mb-2 gap-2 min-w-0">
+                          <span className="text-xs font-black text-gray-900 dark:text-gray-100 truncate" title={res.name}>
+                            {res.name}
+                          </span>
+                          {res.isWarning && <AlertTriangle className="w-4 h-4 text-red-500 animate-pulse shrink-0" />}
+                        </div>
+                        <div className="grid grid-cols-3 gap-2 text-center">
+                          <div>
+                            <p className="text-[9px] font-black text-gray-400 uppercase tracking-tighter">
+                              {isMain ? '總校現有' : '本校現有'}
+                            </p>
+                            <p className="text-xs font-black text-gray-700 dark:text-gray-300">{res.current}</p>
+                          </div>
+                          <div>
+                            <p className={`text-[9px] font-black uppercase tracking-tighter ${isMain ? 'text-brand-pink' : 'text-brand-teal'}`}>
+                              {isMain ? '需扣除' : '預計新增'}
+                            </p>
+                            <p className={`text-xs font-black ${isMain ? 'text-brand-pink' : 'text-brand-teal'}`}>
+                              {isMain ? `-${res.required}` : `+${res.required}`}
+                            </p>
+                          </div>
+                          <div>
+                            <p className="text-[9px] font-black text-gray-400 uppercase tracking-tighter">
+                              {isMain ? '預計剩餘' : '預計新量'}
+                            </p>
+                            <p className={`text-xs font-black ${res.isWarning ? 'text-red-500' : 'text-brand-blue'}`}>
+                              {res.projected}
+                            </p>
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="py-10 text-center text-gray-400 italic font-bold border-2 border-dashed dark:border-dark-border rounded-2xl">
+                    所選申請單中沒有標準庫存項目
+                  </div>
+                )}
+              </div>
+
+              {/* Bottom: Own branch's entire stock level chart */}
+              <div className="bg-gray-50/50 dark:bg-dark-bg/20 border-2 dark:border-dark-border p-6 rounded-3xl space-y-4">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center space-x-2">
+                    <div className="p-1.5 bg-brand-blue/10 text-brand-blue rounded-lg">
+                      <BarChartBig className="w-4 h-4" />
+                    </div>
+                    <span className="text-xs font-black text-gray-900 dark:text-gray-100 uppercase tracking-wider">
+                      {branch.name} 全校核心物資存量分佈（自己校整個庫存存量圖）
+                    </span>
+                  </div>
+                  <span className="text-[9px] font-black text-gray-400 uppercase tracking-wider">
+                    實時庫存分佈
+                  </span>
+                </div>
+
+                <div className="h-[220px] w-full">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart data={chartData} barSize={24} margin={{ top: 10, right: 10, left: -20, bottom: 40 }}>
+                      <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={isDark ? "#334155" : "#f1f5f9"} />
+                      <XAxis dataKey="displayKey" axisLine={false} tickLine={false} tick={<CustomAxisTick />} interval={0} />
+                      <YAxis axisLine={false} tickLine={false} tick={{fontSize: 9, fontWeight: 900, fill: '#94a3b8'}} />
+                      <Tooltip cursor={{fill: isDark ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.02)'}} contentStyle={{ backgroundColor: isDark ? '#1e293b' : '#fff', borderRadius: '12px', border: isDark ? '2px solid #334155' : '2px solid #f1f5f9', fontWeight: 900, fontSize: '10px' }} labelStyle={{ display: 'none' }} />
+                      <Bar dataKey="qty" radius={[6, 6, 0, 0]}>
+                        {chartData.map((entry, index) => {
+                          const isProjectedItem = projectedResults.some(res => res.id === entry.id);
+                          return (
+                            <Cell 
+                              key={`cell-${index}`} 
+                              fill={entry.isSpacer ? 'transparent' : entry.fill} 
+                              fillOpacity={isProjectedItem ? 1.0 : 0.4}
+                              stroke={isProjectedItem ? (isDark ? '#60a5fa' : '#3b82f6') : 'none'}
+                              strokeWidth={isProjectedItem ? 2 : 0}
+                            />
+                          );
+                        })}
+                      </Bar>
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+                <p className="text-[8px] text-center text-gray-400 font-bold uppercase tracking-widest">
+                  提示：高亮顯示的柱子代表本次庫存預算中包含變動的項目，其餘則為本校其他物資的目前存量
+                </p>
+              </div>
+
+            </div>
+
+            {/* Footer */}
+            <div className="mt-6 pt-4 border-t-2 dark:border-dark-border flex justify-end shrink-0">
+              <button
+                type="button"
+                onClick={() => setShowProjectedAnalysis(false)}
+                className="px-6 py-3 bg-gray-100 dark:bg-dark-bg hover:bg-gray-200 dark:hover:bg-dark-border rounded-xl text-xs font-black text-gray-600 dark:text-gray-300 transition-all uppercase tracking-widest"
+              >
+                關閉
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
