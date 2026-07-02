@@ -224,7 +224,13 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
       const timeA = new Date(a.timestamp).getTime();
       const timeB = new Date(b.timestamp).getTime();
       if (timeA !== timeB) return timeA - timeB;
-      if (a.type !== b.type) return a.type === 'IN' ? -1 : 1;
+
+      const origA = new Date(a.original_timestamp || a.timestamp).getTime();
+      const origB = new Date(b.original_timestamp || b.timestamp).getTime();
+      if (origA !== origB) return origA - origB;
+
+      if (a.type !== b.type) return a.type === 'OUT' ? -1 : 1;
+
       const orderA = a.created_at || a.id || '';
       const orderB = b.created_at || b.id || '';
       return orderA.localeCompare(orderB);
@@ -287,7 +293,7 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
       // 1. Fetch latest logs from database
       const { data: dbLogs, error: dbLogsError } = await supabase
         .from('attendance_logs')
-        .select('id, type, timestamp, purpose, created_at')
+        .select('id, type, timestamp, purpose, created_at, original_timestamp')
         .eq('user_id', data.userId)
         .order('timestamp', { ascending: false })
         .limit(10);
@@ -313,9 +319,13 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
           const timeB = new Date(b.timestamp).getTime();
           if (timeA !== timeB) return timeB - timeA; // Descending (latest first)
           
+          const origA = new Date(a.original_timestamp || a.timestamp).getTime();
+          const origB = new Date(b.original_timestamp || b.timestamp).getTime();
+          if (origA !== origB) return origB - origA; // Descending (latest first)
+
           if (a.type !== b.type) {
-            // For descending order, the chronological-later action 'OUT' should come before 'IN'
-            return a.type === 'OUT' ? -1 : 1;
+            // For descending order, the chronological-later action 'IN' should come before 'OUT' if they are at the exact same time
+            return a.type === 'IN' ? -1 : 1;
           }
           
           const orderA = a.created_at || a.id || '';
@@ -806,7 +816,13 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
         const timeA = new Date(a.timestamp).getTime();
         const timeB = new Date(b.timestamp).getTime();
         if (timeA !== timeB) return timeA - timeB;
-        if (a.type !== b.type) return a.type === 'IN' ? -1 : 1;
+
+        const origA = new Date(a.original_timestamp || a.timestamp).getTime();
+        const origB = new Date(b.original_timestamp || b.timestamp).getTime();
+        if (origA !== origB) return origA - origB;
+
+        if (a.type !== b.type) return a.type === 'OUT' ? -1 : 1;
+
         const idA = a.id || '';
         const idB = b.id || '';
         return idA.localeCompare(idB);
