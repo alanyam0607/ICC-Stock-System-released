@@ -250,7 +250,12 @@ const App: React.FC = () => {
     const savedUser = localStorage.getItem('user_session');
     if (savedUser) {
       try {
-        return JSON.parse(savedUser);
+        const u = JSON.parse(savedUser);
+        if (u && u.role === UserRole.RESIGNED) {
+          localStorage.removeItem('user_session');
+          return null;
+        }
+        return u;
       } catch (e) {
         return null;
       }
@@ -710,6 +715,48 @@ const App: React.FC = () => {
           setTqukApps(prev => prev.filter(a => a.id !== id));
           setPartsApps(prev => prev.filter(a => a.id !== id));
           setCertAccountApps(prev => prev.filter(a => a.id !== id));
+        }
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'users' }, (payload) => {
+        if (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') {
+          const mapped: User = {
+            id: payload.new.id,
+            username: payload.new.username,
+            password: payload.new.password,
+            role: payload.new.role,
+            branchId: payload.new.branchId || payload.new.branch_id,
+            fullName: payload.new.full_name || payload.new.fullName,
+            tutorId: payload.new.tutor_id || payload.new.tutorId
+          };
+          
+          setUsers(prev => {
+            const idx = prev.findIndex(u => u.id === mapped.id);
+            if (idx !== -1) {
+              const next = [...prev];
+              next[idx] = mapped;
+              return next;
+            }
+            return [...prev, mapped];
+          });
+
+          // Check if current user is affected
+          if (currentUserRef.current && currentUserRef.current.id === mapped.id) {
+            if (mapped.role === UserRole.RESIGNED) {
+              localStorage.removeItem('user_session');
+              window.location.reload(); // Force refresh to redirect to login
+            } else {
+              setCurrentUser(mapped);
+              localStorage.setItem('user_session', JSON.stringify(mapped));
+            }
+          }
+        }
+        if (payload.eventType === 'DELETE') {
+          const id = payload.old.id;
+          setUsers(prev => prev.filter(u => u.id !== id));
+          if (currentUserRef.current && currentUserRef.current.id === id) {
+            localStorage.removeItem('user_session');
+            window.location.reload();
+          }
         }
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'distribution_records' }, (payload) => {

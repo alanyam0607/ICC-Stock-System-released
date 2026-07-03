@@ -20,7 +20,8 @@ import {
   Copy,
   Monitor,
   BookOpen,
-  ArrowUpCircle
+  ArrowUpCircle,
+  UserX
 } from 'lucide-react';
 import { User, UserRole, Branch, BranchType, InventoryItem } from '../types';
 import { supabase, handleSupabaseError } from '../supabase';
@@ -70,7 +71,8 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
       { value: UserRole.TERMINAL, label: '中心終端 (Terminal)' },
       { value: UserRole.TUTOR, label: '導師 (Tutor)' },
       { value: UserRole.TRAINEE, label: '實習導師 (Trainee)' },
-      { value: UserRole.ADMIN, label: '管理員 (Admin)' }
+      { value: UserRole.ADMIN, label: '管理員 (Admin)' },
+      { value: UserRole.RESIGNED, label: '已離職 (Resigned)' }
     ];
 
     if (isMaster) {
@@ -181,7 +183,8 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
       { value: UserRole.TERMINAL, label: '中心終端 (Terminal)' },
       { value: UserRole.TUTOR, label: '導師 (Tutor)' },
       { value: UserRole.TRAINEE, label: '實習導師 (Trainee)' },
-      { value: UserRole.ADMIN, label: '管理員 (Admin)' }
+      { value: UserRole.ADMIN, label: '管理員 (Admin)' },
+      { value: UserRole.RESIGNED, label: '已離職 (Resigned)' }
     ];
 
     if (isMaster) {
@@ -346,7 +349,8 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
     [UserRole.ADMIN]: "bg-brand-pink text-white", 
     [UserRole.TUTOR]: "bg-gray-800 text-white",
     [UserRole.TRAINEE]: "bg-amber-600 text-white",
-    [UserRole.TERMINAL]: "bg-brand-teal text-white" 
+    [UserRole.TERMINAL]: "bg-brand-teal text-white",
+    [UserRole.RESIGNED]: "bg-red-500 text-white"
   };
   
   const roleIcons = { 
@@ -354,7 +358,8 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
     [UserRole.ADMIN]: <ShieldCheck className="w-3 h-3" />, 
     [UserRole.TUTOR]: <GraduationCap className="w-3 h-3" />,
     [UserRole.TRAINEE]: <BookOpen className="w-3 h-3" />,
-    [UserRole.TERMINAL]: <Monitor className="w-3 h-3" /> 
+    [UserRole.TERMINAL]: <Monitor className="w-3 h-3" />,
+    [UserRole.RESIGNED]: <UserX className="w-3 h-3" />
   };
 
   const roleLabels = {
@@ -362,7 +367,8 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
     [UserRole.ADMIN]: "管理員",
     [UserRole.TUTOR]: "導師",
     [UserRole.TRAINEE]: "實習導師",
-    [UserRole.TERMINAL]: "中心終端"
+    [UserRole.TERMINAL]: "中心終端",
+    [UserRole.RESIGNED]: "已離職"
   };
 
   return (

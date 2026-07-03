@@ -1,7 +1,7 @@
 
 import React, { useState, useEffect, useRef } from 'react';
 import { Lock, User as UserIcon, ArrowRight, ShieldCheck, Sun, Moon, AlertCircle } from 'lucide-react';
-import { User } from '../types';
+import { User, UserRole } from '../types';
 import { APP_LOGO } from '../constants';
 
 interface LoginProps {
@@ -35,6 +35,11 @@ const Login: React.FC<LoginProps> = ({ users, onLogin, isDarkMode, setIsDarkMode
     const foundUser = users.find(u => u.username === username && u.password === password);
     
     if (foundUser) {
+      if (foundUser.role === UserRole.RESIGNED) {
+        setError('此帳號已被停用 (已離職)');
+        triggerShake();
+        return;
+      }
       onLogin(foundUser);
     } else {
       setError('用戶名或密碼錯誤');

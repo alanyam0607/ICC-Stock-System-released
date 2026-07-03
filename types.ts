@@ -4,7 +4,8 @@ export enum UserRole {
   ADMIN = 'admin',
   TUTOR = 'tutor',
   TERMINAL = 'terminal',
-  TRAINEE = 'trainee'
+  TRAINEE = 'trainee',
+  RESIGNED = 'resigned'
 }
 
 export enum BranchType {
