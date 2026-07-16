@@ -43,6 +43,8 @@ export const handleSupabaseError = (error: any, notify: (msg: string, type: any)
       friendlyMsg = `此項目目前受保護 (FK Error)，無法執行操作。請確保相關項目 ID 存在於總庫中。`;
     } else if (errorDetail.includes('users_username_key')) {
       friendlyMsg = `此用戶帳號 (Username) 已存在！請重新設定一個不重複的帳號名稱。`;
+    } else if (errorDetail.includes('users_role_check')) {
+      friendlyMsg = `資料庫缺少「已離職 (resigned)」身份組權限。請在 Supabase SQL Editor 執行以下 SQL 修正：\n\nALTER TABLE users DROP CONSTRAINT IF EXISTS users_role_check;\nALTER TABLE users ADD CONSTRAINT users_role_check CHECK (role IN ('master', 'admin', 'tutor', 'terminal', 'trainee', 'resigned'));`;
     } else if (errorDetail.includes('violates unique constraint')) {
       friendlyMsg = `資料重複：此欄位內容已在資料庫中存在，不允許重複新增！`;
     }

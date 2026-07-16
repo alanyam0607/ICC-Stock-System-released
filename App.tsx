@@ -38,7 +38,8 @@ import {
   KeyRound,
   Laptop,
   Library,
-  BookOpen
+  BookOpen,
+  FolderArchive
 } from 'lucide-react';
 import { User, UserRole, Branch, BranchType, Stock, ApplicationRequest, InventoryItem, StockMovement, DistributionRecord, Competition, CompetitionRegistration } from './types';
 import { APP_LOGO } from './constants';
@@ -58,6 +59,7 @@ import ItemManagement from './pages/ItemManagement';
 import PartsApps from './pages/PartsApps';
 import CompetitionApps from './pages/CompetitionApps';
 import Attendance from './pages/Attendance';
+import CertSplitter from './pages/CertSplitter';
 import Login from './pages/Login';
 import DemoAssets from './pages/DemoAssets';
 import { ResourceLibrary } from './pages/ResourceLibrary';
@@ -1080,6 +1082,7 @@ const App: React.FC = () => {
         { name: '變動流水帳', id: 'movements', icon: History, roles: [UserRole.MASTER, UserRole.ADMIN] },
         { name: '物資主控', id: 'itemManagement', icon: Settings, roles: [UserRole.MASTER] },
         { name: '權限與分校', id: 'userManagement', icon: Users, roles: [UserRole.MASTER, UserRole.ADMIN] },
+        { name: '電子證書拆分打包', id: 'certSplitter', icon: FolderArchive, roles: [UserRole.MASTER], allowedBranchIds: ['main'] },
       ]
     }
   ];
@@ -1143,6 +1146,7 @@ const App: React.FC = () => {
       case 'movements': return <Movements {...props} />;
       case 'itemManagement': return <ItemManagement {...props} />;
       case 'userManagement': return <UserManagement {...props} />;
+      case 'certSplitter': return <CertSplitter user={currentUser} notify={addNotification} />;
       default: return <Dashboard {...props} records={[]} applications={[]} announcement={announcement} setAnnouncement={setAnnouncement} notify={addNotification} showModal={showModal} />;
     }
   };

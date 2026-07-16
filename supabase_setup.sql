@@ -227,12 +227,12 @@ ON tutor_training_submissions FOR ALL USING (true) WITH CHECK (true);
 
 -- --------------------------------------------------------------------
 -- 10. MIGRATION & SCHEMAS PATCH: UPDATE USER ROLES CHECK CONSTRAINT
---     Reason: Modernized Tutor Training system introduces a new role 'trainee'
---     Run this script in Supabase SQL editor to allow creating "實習導師" (Trainee) accounts.
+--     Reason: Modernized Tutor Training system introduces a new role 'trainee', and Resigned role 'resigned' is added to suspend accounts.
+--     Run this script in Supabase SQL editor to allow creating "實習導師" (Trainee) and "已離職" (Resigned) accounts.
 -- --------------------------------------------------------------------
 ALTER TABLE users DROP CONSTRAINT IF EXISTS users_role_check;
 ALTER TABLE users ADD CONSTRAINT users_role_check 
-  CHECK (role IN ('master', 'admin', 'tutor', 'terminal', 'trainee'));
+  CHECK (role IN ('master', 'admin', 'tutor', 'terminal', 'trainee', 'resigned'));
 
 
 
