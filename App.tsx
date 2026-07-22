@@ -40,7 +40,8 @@ import {
   Library,
   BookOpen,
   FolderArchive,
-  Calendar
+  Calendar,
+  CalendarDays
 } from 'lucide-react';
 import { User, UserRole, Branch, BranchType, Stock, ApplicationRequest, InventoryItem, StockMovement, DistributionRecord, Competition, CompetitionRegistration } from './types';
 import { APP_LOGO } from './constants';
@@ -62,6 +63,7 @@ import CompetitionApps from './pages/CompetitionApps';
 import Attendance from './pages/Attendance';
 import CertSplitter from './pages/CertSplitter';
 import SchoolCourses from './pages/SchoolCourses';
+import TutorShifts from './pages/TutorShifts';
 import Login from './pages/Login';
 import DemoAssets from './pages/DemoAssets';
 import { ResourceLibrary } from './pages/ResourceLibrary';
@@ -1056,6 +1058,7 @@ const App: React.FC = () => {
         { name: '實時庫存', id: 'inventory', icon: Package, roles: [UserRole.MASTER, UserRole.ADMIN, UserRole.TUTOR, UserRole.TERMINAL] },
         { name: '教學資源庫', id: 'resourceLibrary', icon: Library, roles: [UserRole.MASTER, UserRole.ADMIN, UserRole.TUTOR, UserRole.TERMINAL] },
         { name: '導師培訓中心', id: 'tutorTraining', icon: BookOpen, roles: [UserRole.MASTER, UserRole.ADMIN, UserRole.TUTOR, UserRole.TRAINEE] },
+        { name: '導師報更與排班', id: 'tutorShifts', icon: CalendarDays, roles: [UserRole.MASTER, UserRole.ADMIN, UserRole.TUTOR, UserRole.TRAINEE] },
         { name: '到校課程管理', id: 'schoolCourses', icon: Calendar, roles: [UserRole.MASTER, UserRole.ADMIN, UserRole.TUTOR, UserRole.TRAINEE] },
       ]
     },
@@ -1150,6 +1153,7 @@ const App: React.FC = () => {
       case 'demoAssets': return <DemoAssets {...props} />;
       case 'resourceLibrary': return <ResourceLibrary user={currentUser} notify={addNotification} showModal={showModal} branches={branches} />;
       case 'tutorTraining': return <TutorTraining user={currentUser} users={users} notify={addNotification} showModal={showModal} branches={branches} />;
+      case 'tutorShifts': return <TutorShifts user={currentUser} users={users} branches={branches} notify={addNotification} showModal={showModal} />;
       case 'schoolCourses': return <SchoolCourses user={currentUser} users={users} branches={branches} notify={addNotification} showModal={showModal} />;
       case 'stocktake': return <Stocktake {...props} />;
       case 'movements': return <Movements {...props} />;

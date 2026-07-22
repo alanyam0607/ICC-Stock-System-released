@@ -28,7 +28,12 @@ import {
   ClipboardCheck,
   CheckCircle2,
   Check,
-  Pencil
+  Pencil,
+  ArrowRightLeft,
+  ShieldCheck,
+  SearchCode,
+  Building2,
+  AlertTriangle
 } from 'lucide-react';
 import { Branch, User, ApplicationRequest, ApplicationItem, UserRole } from '../types';
 import { CustomSelect, CustomDatePicker } from '../components/UI';
@@ -80,6 +85,109 @@ const formatDateDMY = (str: string) => {
   const month = (d.getMonth() + 1).toString().padStart(2, '0');
   const year = d.getFullYear();
   return `${day}/${month}/${year}`;
+};
+
+const normalizeStr = (s?: string) => (s || '').trim().toLowerCase().replace(/\s+/g, '');
+
+const normalizeDob = (d?: string) => {
+  if (!d) return '';
+  const parsed = parseDateString(d);
+  if (parsed.getTime() > 0) {
+    return `${parsed.getFullYear()}-${(parsed.getMonth() + 1).toString().padStart(2, '0')}-${parsed.getDate().toString().padStart(2, '0')}`;
+  }
+  return d.trim().toLowerCase();
+};
+
+interface DuplicateCheckResult {
+  appId: string;
+  status: string;
+  studentName: string;
+  courseName: string;
+  dob: string;
+  branchName?: string;
+  isBasketDuplicate?: boolean;
+}
+
+const isSameStudent = (
+  candidate: { studentName?: string; enLastName?: string; enFirstName?: string },
+  existing: { studentName?: string; enLastName?: string; enFirstName?: string }
+) => {
+  const cn1 = normalizeStr(candidate.studentName);
+  const cn2 = normalizeStr(existing.studentName);
+  const hasCn1 = cn1 && cn1 !== '未知' && cn1 !== 'null';
+  const hasCn2 = cn2 && cn2 !== '未知' && cn2 !== 'null';
+
+  if (hasCn1 && hasCn2 && cn1 === cn2) {
+    return true;
+  }
+
+  const en1 = `${normalizeStr(candidate.enLastName)}_${normalizeStr(candidate.enFirstName)}`;
+  const en2 = `${normalizeStr(existing.enLastName)}_${normalizeStr(existing.enFirstName)}`;
+  if (en1 !== '_' && en2 !== '_' && en1 === en2) {
+    return true;
+  }
+
+  return false;
+};
+
+const checkDuplicateTQUKApp = (
+  candidate: { studentName: string; enLastName: string; enFirstName: string; dob: string; courseName: string },
+  existingApps: ApplicationRequest[],
+  currentBasket: ApplicationItem[] = [],
+  excludeAppId?: string
+): DuplicateCheckResult | null => {
+  const candCourse = normalizeStr(candidate.courseName);
+  const candDob = normalizeDob(candidate.dob);
+
+  // 1. 檢查當前暫存清單 (Basket)
+  for (const item of currentBasket) {
+    const itemCourse = normalizeStr(item.courseName);
+    const itemDob = normalizeDob(item.dob);
+
+    if (candCourse === itemCourse && candDob === itemDob && isSameStudent(candidate, item)) {
+      return {
+        appId: '當前暫存清單 (Basket)',
+        status: '準備遞交中',
+        studentName: item.studentName || `${item.enLastName} ${item.enFirstName}`,
+        courseName: item.courseName || '',
+        dob: item.dob || '',
+        isBasketDuplicate: true
+      };
+    }
+  }
+
+  // 2. 檢查資料庫中先前已登記／正在處理／已考試之申請
+  for (const app of existingApps) {
+    if ((app as any).status === 'Cancelled' || app.id === excludeAppId) continue;
+    if (app.type && app.type !== 'TQUK') continue;
+
+    for (const item of (app.items || [])) {
+      const itemCourse = normalizeStr(item.courseName);
+      const itemDob = normalizeDob(item.dob);
+
+      if (candCourse === itemCourse && candDob === itemDob && isSameStudent(candidate, item)) {
+        let statusLabel: string = app.status;
+        if (app.status === 'Pending') statusLabel = '正在處理 (待總校確認)';
+        else if (app.status === 'Completed') statusLabel = '已登記完成 (修讀中)';
+        else if (app.status === 'Partially Confirmed') statusLabel = '已報名考試 / 審核中';
+        else if (app.status === 'Confirmed') statusLabel = '已完成考試';
+        else if (app.status === 'Shipped') statusLabel = '已領取/已考試完結';
+
+        const bName = BRANCHES.find(b => b.id === app.fromBranchId)?.name || app.fromBranchId;
+
+        return {
+          appId: app.id,
+          status: statusLabel,
+          studentName: item.studentName || `${item.enLastName} ${item.enFirstName}`,
+          courseName: item.courseName || '',
+          dob: item.dob || '',
+          branchName: bName
+        };
+      }
+    }
+  }
+
+  return null;
 };
 
 interface RestrictedSlot {
@@ -154,6 +262,294 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
   const isMain = branch.id === 'main';
   const isMaster = user.role === UserRole.MASTER;
   const isHeadOffice = isMain || isMaster;
+
+  // Master 轉移分校功能
+  const handleTransferBranch = (appId: string, itemIdx?: number) => {
+    const app = applications.find(a => a.id === appId);
+    if (!app) return;
+
+    const currentBranchName = branches.find(b => b.id === app.fromBranchId)?.name || app.fromBranchId;
+    const targetBranchOptions = branches
+      .filter(b => b.id !== app.fromBranchId)
+      .map(b => ({
+        value: b.id,
+        label: `${b.name} (${b.id})`
+      }));
+
+    if (targetBranchOptions.length === 0) {
+      notify("無其他可供轉移的分校選項", "error");
+      return;
+    }
+
+    const item = itemIdx !== undefined ? app.items[itemIdx] : null;
+    const studentLabel = item 
+      ? `學員：${item.studentName || ''} (${item.enLastName} ${item.enFirstName})`
+      : `整批登記單 (#${app.id}，共 ${app.items.length} 位學員)`;
+
+    showModal({
+      title: "🔀 轉移 TQUK 登記至其他分校",
+      message: `您（Master 管理員）正在進行跨分校轉移作業。轉移對象為「${studentLabel}」，目前屬於【${currentBranchName}】。請選擇目標分校：`,
+      fields: [
+        {
+          id: 'targetBranchId',
+          label: '目標新分校',
+          type: 'select',
+          required: true,
+          options: targetBranchOptions
+        }
+      ],
+      confirmLabel: "確認執行轉移",
+      onConfirm: async (vals: Record<string, string>) => {
+        const targetBranchId = vals.targetBranchId;
+        if (!targetBranchId) return;
+
+        const targetBranchName = branches.find(b => b.id === targetBranchId)?.name || targetBranchId;
+
+        if (itemIdx === undefined || app.items.length === 1) {
+          // 轉移整個 Application Request
+          const updatedApp = { ...app, fromBranchId: targetBranchId };
+          const { error } = await supabase
+            .from('applications')
+            .update({ from_branch_id: targetBranchId })
+            .eq('id', appId);
+
+          if (!handleSupabaseError(error, notify)) {
+            setApplications(prev => prev.map(a => a.id === appId ? updatedApp : a));
+            notify(`成功將登記單 #${appId} 由【${currentBranchName}】轉移至【${targetBranchName}】`, "success");
+          }
+        } else {
+          // 獨立拆分轉移單一學員
+          const transferredItem = app.items[itemIdx];
+          const remainingItems = app.items.filter((_, i) => i !== itemIdx);
+
+          // 1. 更新原申請單扣除該學員
+          const { error: updateErr } = await supabase
+            .from('applications')
+            .update(toDBApplication({ ...app, items: remainingItems }))
+            .eq('id', appId);
+
+          if (handleSupabaseError(updateErr, notify)) return;
+
+          // 2. 為目標分校新增獨立申請單
+          const newAppId = `TQUK-TR-${Date.now().toString().slice(-6)}`;
+          const newApp: ApplicationRequest = {
+            ...app,
+            id: newAppId,
+            fromBranchId: targetBranchId,
+            items: [transferredItem],
+            createdAt: getNowTimestamp()
+          };
+
+          const { error: insertErr } = await supabase
+            .from('applications')
+            .insert([toDBApplication(newApp)]);
+
+          if (!handleSupabaseError(insertErr, notify)) {
+            setApplications(prev => [
+              newApp,
+              ...prev.map(a => a.id === appId ? { ...a, items: remainingItems } : a)
+            ]);
+            notify(`已成功將學員「${transferredItem.studentName}」獨立轉移至【${targetBranchName}】(新單號: #${newAppId})`, "success");
+          }
+        }
+      }
+    });
+  };
+
+  // Master 歷史/重複登記查核 States
+  const [masterSearchName, setMasterSearchName] = useState('');
+  const [masterSearchDob, setMasterSearchDob] = useState('');
+  const [masterSearchCourse, setMasterSearchCourse] = useState('All');
+
+  // Master 即時查核比對結果
+  const masterAuditMatches = useMemo(() => {
+    if (!isMaster) return [];
+    const qName = normalizeStr(masterSearchName);
+    const qDob = normalizeDob(masterSearchDob);
+    const qCourse = masterSearchCourse !== 'All' ? normalizeStr(masterSearchCourse) : '';
+
+    if (!qName && !qDob && (qCourse === '' || masterSearchCourse === 'All')) return [];
+
+    const results: { app: ApplicationRequest; item: ApplicationItem; itemIdx: number; bName: string }[] = [];
+
+    applications.forEach(app => {
+      if ((app as any).status === 'Cancelled' || app.type !== 'TQUK') return;
+
+      const bName = branches.find(b => b.id === app.fromBranchId)?.name || app.fromBranchId;
+
+      app.items.forEach((item, itemIdx) => {
+        const cnMatch = qName && normalizeStr(item.studentName).includes(qName);
+        const enMatch = qName && `${normalizeStr(item.enLastName)}${normalizeStr(item.enFirstName)}`.includes(qName);
+        const dobMatch = qDob && normalizeDob(item.dob).includes(qDob);
+        const courseMatch = qCourse && normalizeStr(item.courseName) === qCourse;
+
+        const isMatch = (qName ? (cnMatch || enMatch) : true) &&
+                        (qDob ? dobMatch : true) &&
+                        (qCourse ? courseMatch : true);
+
+        if (isMatch) {
+          results.push({ app, item, itemIdx, bName });
+        }
+      });
+    });
+
+    return results;
+  }, [applications, isMaster, masterSearchName, masterSearchDob, masterSearchCourse, branches]);
+
+  // Master 排查刪除重複紀錄 (二揀一/清理)
+  const handleDeleteRecordFromDuplicateScan = (appId: string, itemIdx: number, studentName: string) => {
+    const app = applications.find(a => a.id === appId);
+    if (!app) return;
+
+    const bName = branches.find(b => b.id === app.fromBranchId)?.name || app.fromBranchId;
+
+    showModal({
+      title: "🗑️ 確認刪除重複登記紀錄",
+      message: `您確定要刪除分校【${bName}】單號 #${appId} 中的學員「${studentName}」此筆 TQUK 登記嗎？此操作將永久清理該筆重複資料。`,
+      confirmLabel: "確認刪除",
+      onConfirm: async () => {
+        if (app.items.length <= 1) {
+          // 若該單號只有該一位學員，刪除整張申請單
+          const { error } = await supabase
+            .from('applications')
+            .delete()
+            .eq('id', appId);
+
+          if (!handleSupabaseError(error, notify)) {
+            setApplications(prev => prev.filter(a => a.id !== appId));
+            notify(`已成功刪除申請單 #${appId}`, "success");
+          }
+        } else {
+          // 多位學員時，僅從 items 陣列中移除該重複學員
+          const remainingItems = app.items.filter((_, idx) => idx !== itemIdx);
+          const { error } = await supabase
+            .from('applications')
+            .update({ items: remainingItems })
+            .eq('id', appId);
+
+          if (!handleSupabaseError(error, notify)) {
+            setApplications(prev => prev.map(a => a.id === appId ? { ...a, items: remainingItems } : a));
+            notify(`已成功從單號 #${appId} 移除重複學員「${studentName}」`, "success");
+          }
+        }
+      }
+    });
+  };
+
+  // 一鍵排查全系統重複登記
+  const handleAutoScanAllDuplicates = () => {
+    const dupMap = new Map<string, { key: string; name: string; course: string; dob: string; records: { app: ApplicationRequest; item: ApplicationItem; itemIdx: number }[] }>();
+
+    applications.forEach(app => {
+      if ((app as any).status === 'Cancelled' || app.type !== 'TQUK') return;
+
+      app.items.forEach((item, itemIdx) => {
+        const cCourse = normalizeStr(item.courseName);
+        const cDob = normalizeDob(item.dob);
+
+        const cn = normalizeStr(item.studentName);
+        const en = `${normalizeStr(item.enLastName)}_${normalizeStr(item.enFirstName)}`;
+        const nameKey = (cn && cn !== '未知' && cn !== 'null') ? cn : en;
+
+        if (!nameKey || !cCourse || !cDob) return;
+
+        const groupKey = `${nameKey}_${cDob}_${cCourse}`;
+
+        if (!dupMap.has(groupKey)) {
+          dupMap.set(groupKey, {
+            key: groupKey,
+            name: item.studentName || `${item.enLastName} ${item.enFirstName}`,
+            course: item.courseName || '',
+            dob: item.dob || '',
+            records: []
+          });
+        }
+        dupMap.get(groupKey)!.records.push({ app, item, itemIdx });
+      });
+    });
+
+    const duplicateGroups = Array.from(dupMap.values()).filter(g => g.records.length > 1);
+
+    if (duplicateGroups.length === 0) {
+      notify("✅ 系統全面排查完成：目前未發現任何重複之 TQUK 登記紀錄！", "info");
+      return;
+    }
+
+    showModal({
+      title: `⚠️ 排查發現 ${duplicateGroups.length} 組重複登記紀錄`,
+      message: `系統已為您比對全庫資料，以下學員存在同名、同課程、同出生日期的重複紀錄。請 Master 檢視詳細資料並進行二揀一刪除清理：`,
+      customContent: (
+        <div className="p-4 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900 rounded-2xl text-xs space-y-5 max-h-[420px] overflow-y-auto text-left my-2 custom-scrollbar">
+          {duplicateGroups.map((group, idx) => (
+            <div key={idx} className="p-4 bg-white dark:bg-dark-card rounded-2xl border-2 border-amber-300 dark:border-amber-800 space-y-3 shadow-md">
+              <div className="flex items-center justify-between pb-2 border-b border-gray-100 dark:border-dark-border">
+                <div className="flex items-center space-x-2">
+                  <span className="px-2.5 py-1 bg-amber-500 text-white font-black rounded-lg text-[10px]">組別 {idx + 1}</span>
+                  <span className="font-black text-gray-900 dark:text-gray-100 text-sm">{group.name}</span>
+                </div>
+                <span className="text-[10px] bg-red-100 text-red-700 font-black px-2.5 py-1 rounded-full border border-red-200">
+                  ⚠️ 重複 {group.records.length} 筆
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {group.records.map((r, rIdx) => {
+                  const bName = branches.find(b => b.id === r.app.fromBranchId)?.name || r.app.fromBranchId;
+                  let statusText: string = r.app.status;
+                  if (r.app.status === 'Pending') statusText = '正在處理 (待總校確認)';
+                  else if (r.app.status === 'Completed') statusText = '已登記完成 (修讀中)';
+                  else if (r.app.status === 'Partially Confirmed') statusText = '已報名考試/審核中';
+                  else if (r.app.status === 'Confirmed') statusText = '待考試';
+                  else if (r.app.status === 'Shipped') statusText = '已領取/考試完結';
+
+                  return (
+                    <div key={rIdx} className="p-3.5 bg-gray-50 dark:bg-dark-bg rounded-xl border border-gray-200 dark:border-dark-border flex flex-col justify-between space-y-3">
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between">
+                          <span className="font-mono font-black text-brand-blue text-xs">#{r.app.id}</span>
+                          <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-blue-50 text-blue-700 dark:bg-blue-900/30 dark:text-blue-300 border border-blue-200 dark:border-blue-800">
+                            {bName}
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-gray-700 dark:text-gray-300 space-y-1 pt-1.5 border-t border-gray-200 dark:border-dark-border">
+                          <div>• <strong>中文姓名：</strong>{r.item.studentName || '未提供'}</div>
+                          <div>• <strong>英文姓名：</strong>{r.item.enLastName} {r.item.enFirstName}</div>
+                          <div>• <strong>出生日期：</strong>{r.item.dob}</div>
+                          <div>• <strong>報讀課程：</strong><span className="text-brand-pink font-bold">{r.item.courseName}</span></div>
+                          {r.item.courseNumber && <div>• <strong>課程編號：</strong>{r.item.courseNumber}</div>}
+                          <div>• <strong>遞交日期：</strong>{formatDateDMY(r.app.createdAt)}</div>
+                          <div>• <strong>目前狀態：</strong><span className="font-bold text-amber-600 dark:text-amber-400">{statusText}</span></div>
+                          {r.item.examDate && <div>• <strong>考試時間：</strong>{r.item.examDate} {r.item.examTime || ''}</div>}
+                        </div>
+                      </div>
+
+                      <div className="pt-2 border-t border-gray-200 dark:border-dark-border flex items-center gap-2">
+                        <button
+                          onClick={() => {
+                            handleDeleteRecordFromDuplicateScan(
+                              r.app.id,
+                              r.itemIdx,
+                              r.item.studentName || `${r.item.enLastName} ${r.item.enFirstName}`
+                            );
+                          }}
+                          className="w-full py-2 bg-red-500 hover:bg-red-600 text-white rounded-xl text-[10px] font-black transition-all flex items-center justify-center gap-1.5 shadow-sm active:scale-95"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>二揀一：刪除此筆重複紀錄</span>
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
+        </div>
+      ),
+      confirmLabel: "完成排查檢視",
+      onConfirm: async () => true
+    });
+  };
 
   // 初始化獲取考試日期
   useEffect(() => {
@@ -288,6 +684,40 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
     const finalCnName = (!cnName.trim() || cnName.toLowerCase() === 'null') ? '未知' : cnName.trim();
     const finalDob = (!dob || dob.toLowerCase() === 'null') ? '未知' : dob;
 
+    const candidate = {
+      studentName: finalCnName,
+      enLastName: enLastName.trim(),
+      enFirstName: enFirstName.trim(),
+      dob: finalDob,
+      courseName: selectedCourse
+    };
+
+    // 自動檢查先前已登記／正在處理／已考試有冇同名、同課程、同出生日期之申請
+    const duplicate = checkDuplicateTQUKApp(candidate, applications, requestBasket);
+    if (duplicate) {
+      notify(`🚫 禁止重複遞交：學員「${enLastName.trim()} ${enFirstName.trim()} (${finalCnName})」已有相同課程與出生日期之申請紀錄 (單號: #${duplicate.appId})`, "error");
+
+      showModal({
+        title: "🚫 系統禁止遞交 (重複申請提醒)",
+        message: `系統檢測到先前已有相同資料（同姓名、同課程、同出生日期）的 TQUK 申請，為防止重複開單，已被系統禁止加入與遞交：`,
+        customContent: (
+          <div className="p-4 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 rounded-2xl text-xs space-y-2 text-left my-2">
+            <div className="font-black text-red-700 dark:text-red-400">【重複申請資料詳情】</div>
+            <div>• <strong>學員姓名：</strong>{finalCnName} ({enLastName.trim()} {enFirstName.trim()})</div>
+            <div>• <strong>報讀課程：</strong>{selectedCourse}</div>
+            <div>• <strong>出生日期：</strong>{finalDob}</div>
+            <div className="pt-2 border-t border-red-200 dark:border-red-800">
+              • <strong>現有單號：</strong><span className="font-mono font-bold text-brand-blue">#{duplicate.appId}</span>
+            </div>
+            <div>• <strong>申請狀態：</strong><span className="font-bold text-amber-600 dark:text-amber-400">{duplicate.status}</span> ({duplicate.branchName || '分校'})</div>
+          </div>
+        ),
+        confirmLabel: "明白並關閉",
+        onConfirm: async () => true
+      });
+      return;
+    }
+
     const newItem: ApplicationItem = {
       itemId: 'TQUK-REG',
       requestedQty: 1,
@@ -314,6 +744,47 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
 
   const handleSubmit = () => {
     if (requestBasket.length === 0) return;
+
+    // 遞交前全面再次驗證
+    const duplicateList: { item: ApplicationItem; dup: DuplicateCheckResult }[] = [];
+    for (const item of requestBasket) {
+      const dup = checkDuplicateTQUKApp(
+        {
+          studentName: item.studentName || '',
+          enLastName: item.enLastName || '',
+          enFirstName: item.enFirstName || '',
+          dob: item.dob || '',
+          courseName: item.courseName || ''
+        },
+        applications,
+        []
+      );
+      if (dup) {
+        duplicateList.push({ item, dup });
+      }
+    }
+
+    if (duplicateList.length > 0) {
+      notify("🚫 遞交失敗：清單中包含已存在的重複申請紀錄", "error");
+      showModal({
+        title: "🚫 禁止遞交重複申請",
+        message: "以下學員在系統中已有相同課程與出生日期的登記/處理/考試紀錄，無法重複遞交：",
+        customContent: (
+          <div className="p-4 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 rounded-2xl text-xs space-y-3 text-left my-2 max-h-[250px] overflow-y-auto">
+            {duplicateList.map(({ item, dup }, idx) => (
+              <div key={idx} className="p-3 bg-white dark:bg-dark-card rounded-xl border border-red-100 dark:border-red-900/30">
+                <div className="font-bold text-gray-900 dark:text-gray-100">{item.studentName} ({item.enLastName} {item.enFirstName})</div>
+                <div className="text-[11px] text-gray-500">課程: {item.courseName} | 生日: {item.dob}</div>
+                <div className="text-[11px] font-bold text-red-600 mt-1">現有單號: #{dup.appId} ({dup.status})</div>
+              </div>
+            ))}
+          </div>
+        ),
+        confirmLabel: "明白並關閉",
+        onConfirm: async () => true
+      });
+      return;
+    }
 
     showModal({
       title: "確認遞交 TQUK 課程登記",
@@ -638,6 +1109,20 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
               }
             }
           }
+        }
+
+        // 檢查是否與其他單號重複
+        const editCandidate = {
+          studentName: vals.studentName || '',
+          enLastName: vals.enLastName || '',
+          enFirstName: vals.enFirstName || '',
+          dob: vals.dob || '',
+          courseName: vals.courseName || ''
+        };
+        const editDup = checkDuplicateTQUKApp(editCandidate, applications, [], appId);
+        if (editDup) {
+          notify(`🚫 修改失敗：學員「${vals.enLastName} ${vals.enFirstName} (${vals.studentName})」已有相同課程與出生日期之申請紀錄 (單號: #${editDup.appId})`, "error");
+          return;
         }
 
         const updatedItems = [...app.items];
@@ -970,53 +1455,180 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
     <div className="space-y-6 animate-in fade-in duration-700">
       {/* Master 工具列 */}
       {isMaster && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 animate-in slide-in-from-top-4 duration-500">
-          <div className="lg:col-span-6 bg-white dark:bg-dark-card p-6 md:p-8 rounded-[2.5rem] border-2 border-brand-teal/20 shadow-xl flex flex-col space-y-6">
-             <div className="flex flex-col space-y-4">
-                <div className="flex items-center space-x-3 shrink-0">
-                   <div className="p-2.5 bg-brand-teal/10 rounded-xl text-brand-teal shadow-inner"><CalendarDays className="w-5 h-5" /></div>
-                   <h3 className="text-sm font-black text-gray-900 dark:text-gray-100 uppercase tracking-widest leading-none">官方考試日期與時間範圍</h3>
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <div className="space-y-1">
-                    <label className="text-[10px] font-black uppercase text-gray-400 ml-1">日期</label>
-                    <CustomDatePicker value={newExamDate} onChange={setNewExamDate} />
+        <div className="space-y-6 animate-in slide-in-from-top-4 duration-500">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            <div className="lg:col-span-6 bg-white dark:bg-dark-card p-6 md:p-8 rounded-[2.5rem] border-2 border-brand-teal/20 shadow-xl flex flex-col space-y-6">
+               <div className="flex flex-col space-y-4">
+                  <div className="flex items-center space-x-3 shrink-0">
+                     <div className="p-2.5 bg-brand-teal/10 rounded-xl text-brand-teal shadow-inner"><CalendarDays className="w-5 h-5" /></div>
+                     <h3 className="text-sm font-black text-gray-900 dark:text-gray-100 uppercase tracking-widest leading-none">官方考試日期與時間範圍</h3>
                   </div>
-                  <div className="space-y-1">
-                    <label className="text-[10px] font-black uppercase text-gray-400 ml-1">開始時間</label>
-                    <input type="time" value={newExamStartTime} onChange={(e) => setNewExamStartTime(e.target.value)} className="w-full px-4 py-2.5 bg-gray-50 dark:bg-dark-bg border-2 border-gray-100 dark:border-dark-border rounded-xl text-sm font-bold outline-none focus:border-brand-teal" />
-                  </div>
-                  <div className="space-y-1">
-                    <label className="text-[10px] font-black uppercase text-gray-400 ml-1">結束時間</label>
-                    <div className="flex gap-2">
-                      <input type="time" value={newExamEndTime} onChange={(e) => setNewExamEndTime(e.target.value)} className="w-full px-4 py-2.5 bg-gray-50 dark:bg-dark-bg border-2 border-gray-100 dark:border-dark-border rounded-xl text-sm font-bold outline-none focus:border-brand-teal" />
-                      <button onClick={handleAddExamDate} disabled={isSyncingExamDates || !newExamDate} className="p-2.5 bg-brand-teal text-white rounded-xl shadow-lg hover:scale-105 active:scale-95 transition-all disabled:opacity-30 shrink-0"><Plus className="w-5 h-5" /></button>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div className="space-y-1">
+                      <label className="text-[10px] font-black uppercase text-gray-400 ml-1">日期</label>
+                      <CustomDatePicker value={newExamDate} onChange={setNewExamDate} />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-[10px] font-black uppercase text-gray-400 ml-1">開始時間</label>
+                      <input type="time" value={newExamStartTime} onChange={(e) => setNewExamStartTime(e.target.value)} className="w-full px-4 py-2.5 bg-gray-50 dark:bg-dark-bg border-2 border-gray-100 dark:border-dark-border rounded-xl text-sm font-bold outline-none focus:border-brand-teal" />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-[10px] font-black uppercase text-gray-400 ml-1">結束時間</label>
+                      <div className="flex gap-2">
+                        <input type="time" value={newExamEndTime} onChange={(e) => setNewExamEndTime(e.target.value)} className="w-full px-4 py-2.5 bg-gray-50 dark:bg-dark-bg border-2 border-gray-100 dark:border-dark-border rounded-xl text-sm font-bold outline-none focus:border-brand-teal" />
+                        <button onClick={handleAddExamDate} disabled={isSyncingExamDates || !newExamDate} className="p-2.5 bg-brand-teal text-white rounded-xl shadow-lg hover:scale-105 active:scale-95 transition-all disabled:opacity-30 shrink-0"><Plus className="w-5 h-5" /></button>
+                      </div>
                     </div>
                   </div>
-                </div>
-             </div>
-             <div className="flex flex-wrap gap-2 max-h-[120px] overflow-y-auto custom-scrollbar p-1">
-                {examDates.length === 0 ? <span className="text-[10px] text-gray-400 font-bold italic py-2">目前尚未設立任何考試日期</span> : examDates.map(d => (
-                  <div key={d.date_str} className="flex items-center space-x-1.5 px-3 py-1.5 bg-brand-teal/5 border border-brand-teal/20 rounded-xl text-[10px] font-black text-brand-teal animate-in zoom-in group">
-                    <span>{d.date_str} ({d.start_time} - {d.end_time})</span>
-                    <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
-                      <button onClick={() => handleManageSlots(d.date_str)} className="hover:text-brand-blue" title="管理禁選時段"><Clock className="w-3 h-3" /></button>
-                      <button onClick={() => handleDeleteExamDate(d.date_str)} className="hover:text-red-500" title="刪除日期"><X className="w-3 h-3" /></button>
+               </div>
+               <div className="flex flex-wrap gap-2 max-h-[120px] overflow-y-auto custom-scrollbar p-1">
+                  {examDates.length === 0 ? <span className="text-[10px] text-gray-400 font-bold italic py-2">目前尚未設立任何考試日期</span> : examDates.map(d => (
+                    <div key={d.date_str} className="flex items-center space-x-1.5 px-3 py-1.5 bg-brand-teal/5 border border-brand-teal/20 rounded-xl text-[10px] font-black text-brand-teal animate-in zoom-in group">
+                      <span>{d.date_str} ({d.start_time} - {d.end_time})</span>
+                      <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+                        <button onClick={() => handleManageSlots(d.date_str)} className="hover:text-brand-blue" title="管理禁選時段"><Clock className="w-3 h-3" /></button>
+                        <button onClick={() => handleDeleteExamDate(d.date_str)} className="hover:text-red-500" title="刪除日期"><X className="w-3 h-3" /></button>
+                      </div>
                     </div>
-                  </div>
-                ))}
-             </div>
+                  ))}
+               </div>
+            </div>
+            <div className="lg:col-span-6 bg-white dark:bg-dark-card p-6 md:p-8 rounded-[2.5rem] border-2 border-brand-blue/20 shadow-xl flex flex-col md:flex-row md:items-center justify-between gap-6">
+               <div className="flex items-center space-x-4">
+                 <div className="p-3 bg-brand-blue/10 rounded-2xl text-brand-blue shadow-inner shrink-0"><Database className="w-6 h-6" /></div>
+                 <div><h3 className="text-sm font-black text-gray-900 dark:text-gray-100 uppercase tracking-widest leading-none mb-2">批量數據管理</h3><p className="text-[10px] font-black text-gray-400 uppercase tracking-[0.15em]">匯入歷史紀錄或下載範本</p></div>
+               </div>
+               <div className="flex items-center space-x-2">
+                  <button onClick={downloadTemplate} className="px-5 py-3 bg-gray-50 dark:bg-dark-bg border dark:border-dark-border text-gray-600 dark:text-gray-400 rounded-xl text-[10px] font-black uppercase hover:border-brand-blue hover:text-brand-blue transition-all flex items-center gap-2"><FileDown className="w-4 h-4" /><span>下載範本</span></button>
+                  <button onClick={() => fileInputRef.current?.click()} disabled={isImporting} className="px-6 py-3 bg-brand-blue text-white rounded-xl text-[10px] font-black uppercase shadow-lg shadow-brand-blue/20 hover:brightness-110 transition-all flex items-center gap-2">{isImporting ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />}<span>{isImporting ? '正在匯入' : '批量匯入 CSV'}</span></button>
+                  <input type="file" ref={fileInputRef} className="hidden" accept=".csv" onChange={handleImportCSV} />
+               </div>
+            </div>
           </div>
-          <div className="lg:col-span-6 bg-white dark:bg-dark-card p-6 md:p-8 rounded-[2.5rem] border-2 border-brand-blue/20 shadow-xl flex flex-col md:flex-row md:items-center justify-between gap-6">
-             <div className="flex items-center space-x-4">
-               <div className="p-3 bg-brand-blue/10 rounded-2xl text-brand-blue shadow-inner shrink-0"><Database className="w-6 h-6" /></div>
-               <div><h3 className="text-sm font-black text-gray-900 dark:text-gray-100 uppercase tracking-widest leading-none mb-2">批量數據管理</h3><p className="text-[10px] font-black text-gray-400 uppercase tracking-[0.15em]">匯入歷史紀錄或下載範本</p></div>
-             </div>
-             <div className="flex items-center space-x-2">
-                <button onClick={downloadTemplate} className="px-5 py-3 bg-gray-50 dark:bg-dark-bg border dark:border-dark-border text-gray-600 dark:text-gray-400 rounded-xl text-[10px] font-black uppercase hover:border-brand-blue hover:text-brand-blue transition-all flex items-center gap-2"><FileDown className="w-4 h-4" /><span>下載範本</span></button>
-                <button onClick={() => fileInputRef.current?.click()} disabled={isImporting} className="px-6 py-3 bg-brand-blue text-white rounded-xl text-[10px] font-black uppercase shadow-lg shadow-brand-blue/20 hover:brightness-110 transition-all flex items-center gap-2">{isImporting ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />}<span>{isImporting ? '正在匯入' : '批量匯入 CSV'}</span></button>
-                <input type="file" ref={fileInputRef} className="hidden" accept=".csv" onChange={handleImportCSV} />
-             </div>
+
+          {/* Master 稽核與轉移工具列 */}
+          <div className="bg-gradient-to-r from-amber-500/10 via-brand-purple/10 to-brand-blue/10 p-6 md:p-8 rounded-[2.5rem] border-2 border-amber-500/30 shadow-xl space-y-5">
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-amber-200/50 dark:border-amber-900/30 pb-4">
+              <div className="flex items-center space-x-3">
+                <div className="p-3 bg-amber-500 text-white rounded-2xl shadow-lg shadow-amber-500/20">
+                  <ShieldCheck className="w-6 h-6" />
+                </div>
+                <div>
+                  <h3 className="text-base font-black text-gray-900 dark:text-gray-100 uppercase tracking-widest leading-none flex items-center gap-2">
+                    Master 全域重複登記稽核與跨分校轉移中心
+                  </h3>
+                  <p className="text-[11px] font-bold text-gray-500 mt-1">
+                    可在遞交前或隨時即時查核所有分校歷史/正在處理之同名、同出生日期、同課程登記紀錄，並隨時進行跨分校轉移
+                  </p>
+                </div>
+              </div>
+              <button
+                onClick={handleAutoScanAllDuplicates}
+                className="px-5 py-3 bg-amber-500 hover:bg-amber-600 text-white rounded-2xl text-xs font-black shadow-lg shadow-amber-500/20 transition-all flex items-center gap-2 shrink-0 active:scale-95"
+              >
+                <SearchCode className="w-4 h-4" />
+                <span>一鍵自動排查全系統重複登記</span>
+              </button>
+            </div>
+
+            {/* 即時反查搜尋 Form */}
+            <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
+              <div className="md:col-span-4 space-y-1">
+                <label className="text-[10px] font-black uppercase text-gray-500 ml-1">學員姓名 (中/英文)</label>
+                <div className="relative">
+                  <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
+                  <input
+                    type="text"
+                    placeholder="例如: 陳大文 或 CHAN TAI MAN"
+                    value={masterSearchName}
+                    onChange={(e) => setMasterSearchName(e.target.value)}
+                    className="w-full pl-10 pr-3 py-2.5 bg-white dark:bg-dark-card border-2 border-gray-200 dark:border-dark-border rounded-xl text-xs font-bold outline-none focus:border-amber-500"
+                  />
+                </div>
+              </div>
+              <div className="md:col-span-3 space-y-1">
+                <label className="text-[10px] font-black uppercase text-gray-500 ml-1">出生日期 (DOB)</label>
+                <CustomDatePicker value={masterSearchDob} onChange={setMasterSearchDob} placeholder="出生日期..." />
+              </div>
+              <div className="md:col-span-4 space-y-1">
+                <label className="text-[10px] font-black uppercase text-gray-500 ml-1">報讀課程</label>
+                <CustomSelect
+                  options={[{ value: 'All', label: '所有課程' }, ...TQUK_COURSES.map(c => ({ value: c, label: c }))]}
+                  value={masterSearchCourse}
+                  onChange={setMasterSearchCourse}
+                />
+              </div>
+              <div className="md:col-span-1">
+                <button
+                  onClick={() => {
+                    setMasterSearchName('');
+                    setMasterSearchDob('');
+                    setMasterSearchCourse('All');
+                  }}
+                  className="w-full py-2.5 bg-gray-200 dark:bg-dark-bg text-gray-600 dark:text-gray-400 rounded-xl text-xs font-bold hover:bg-gray-300 transition-all"
+                  title="清除搜尋條件"
+                >
+                  重設
+                </button>
+              </div>
+            </div>
+
+            {/* 即時查核結果清單 */}
+            {(masterSearchName || masterSearchDob || masterSearchCourse !== 'All') && (
+              <div className="pt-3 border-t border-amber-200/50 dark:border-amber-900/30 animate-in fade-in">
+                <div className="flex items-center justify-between mb-2">
+                  <span className="text-xs font-black text-amber-800 dark:text-amber-300">
+                    🔍 查核匹配結果 ({masterAuditMatches.length} 筆)
+                  </span>
+                  {masterAuditMatches.length >= 2 && (
+                    <span className="text-[10px] font-black text-red-500 bg-red-100 dark:bg-red-950/50 px-2 py-0.5 rounded-full">
+                      ⚠️ 發現潛在重複紀錄！
+                    </span>
+                  )}
+                </div>
+
+                {masterAuditMatches.length === 0 ? (
+                  <div className="p-4 bg-white/60 dark:bg-dark-card/60 rounded-2xl text-center text-xs font-bold text-gray-400">
+                    未找到符合搜尋條件的 TQUK 登記紀錄
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3 max-h-[250px] overflow-y-auto custom-scrollbar p-1">
+                    {masterAuditMatches.map(({ app, item, itemIdx, bName }, i) => (
+                      <div key={i} className="bg-white dark:bg-dark-card p-4 rounded-2xl border-2 border-amber-200/70 dark:border-amber-900/40 shadow-sm flex flex-col justify-between space-y-2">
+                        <div className="flex items-center justify-between">
+                          <span className="font-black text-gray-900 dark:text-gray-100 text-xs">
+                            {item.studentName} ({item.enLastName} {item.enFirstName})
+                          </span>
+                          <span className="text-[10px] font-mono font-bold text-brand-blue">#{app.id}</span>
+                        </div>
+                        <div className="text-[10px] text-gray-500 space-y-1">
+                          <div>• 所屬分校：<strong className="text-gray-900 dark:text-gray-100">{bName}</strong></div>
+                          <div>• 課程：<strong className="text-brand-pink">{item.courseName}</strong></div>
+                          <div>• 出生日期：<strong>{item.dob}</strong></div>
+                          <div>• 狀態：<span className="font-bold text-amber-600">{app.status}</span></div>
+                        </div>
+                        <div className="pt-2 border-t dark:border-dark-border flex items-center justify-end gap-2">
+                          <button
+                            onClick={() => handleDeleteRecordFromDuplicateScan(app.id, itemIdx, item.studentName || `${item.enLastName} ${item.enFirstName}`)}
+                            className="px-3 py-1 bg-red-500 hover:bg-red-600 text-white rounded-xl text-[10px] font-black transition-all flex items-center gap-1 shadow-sm active:scale-95"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                            <span>二揀一：刪除紀錄</span>
+                          </button>
+                          <button
+                            onClick={() => handleTransferBranch(app.id, itemIdx)}
+                            className="px-3 py-1 bg-brand-blue hover:bg-brand-teal text-white rounded-xl text-[10px] font-black transition-all flex items-center gap-1 shadow-sm active:scale-95"
+                          >
+                            <ArrowRightLeft className="w-3 h-3" />
+                            <span>轉移分校</span>
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -1268,6 +1880,16 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
                   <span className="text-sm font-black text-gray-600 dark:text-gray-400">{branches.find(b => b.id === app.fromBranchId)?.name}</span>
                 </div>
                 <div className="flex items-center space-x-3">
+                  {isMaster && (
+                    <button 
+                      onClick={() => handleTransferBranch(app.id)} 
+                      className="px-3 py-1.5 bg-brand-blue/10 hover:bg-brand-blue text-brand-blue hover:text-white rounded-xl text-xs font-black transition-all flex items-center gap-1.5 active:scale-95 shadow-sm"
+                      title="轉移整單至其他分校"
+                    >
+                      <ArrowRightLeft className="w-3.5 h-3.5" />
+                      <span>轉移分校</span>
+                    </button>
+                  )}
                   {(isMaster || (!isHeadOffice && app.fromBranchId === branch.id && app.status === 'Pending')) && (
                     <button onClick={() => handleDeleteApp(app.id)} className="p-2 text-gray-300 hover:text-red-500 transition-colors" title="刪除紀錄"><Trash2 className="w-5 h-5" /></button>
                   )}
@@ -1347,13 +1969,22 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
                         <div className="flex items-center gap-2">
                           <span className="text-[9px] text-brand-pink font-black uppercase tracking-tighter shrink-0">TQUK</span>
                           {isMaster && (
-                            <button 
-                              onClick={(e) => { e.stopPropagation(); handleEditItem(app.id, idx); }}
-                              className="p-1 hover:bg-gray-100 dark:hover:bg-dark-bg rounded-lg text-gray-400 hover:text-brand-blue transition-all"
-                              title="修改資料"
-                            >
-                              <Pencil className="w-3 h-3" />
-                            </button>
+                            <div className="flex items-center gap-1">
+                              <button 
+                                onClick={(e) => { e.stopPropagation(); handleTransferBranch(app.id, idx); }}
+                                className="p-1 hover:bg-brand-blue/10 rounded-lg text-gray-400 hover:text-brand-blue transition-all"
+                                title="獨立將此學員轉移至其他分校"
+                              >
+                                <ArrowRightLeft className="w-3 h-3" />
+                              </button>
+                              <button 
+                                onClick={(e) => { e.stopPropagation(); handleEditItem(app.id, idx); }}
+                                className="p-1 hover:bg-gray-100 dark:hover:bg-dark-bg rounded-lg text-gray-400 hover:text-brand-blue transition-all"
+                                title="修改資料"
+                              >
+                                <Pencil className="w-3 h-3" />
+                              </button>
+                            </div>
                           )}
                         </div>
                       </div>

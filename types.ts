@@ -222,4 +222,21 @@ export interface TrainingSubmission {
   notes?: string;
 }
 
-
+// --- 導師報更與排班資料結構 ---
+export interface TutorShift {
+  id: string;
+  tutorId: string;
+  tutorName: string;
+  branchId: string;
+  shiftDate: string;             // YYYY-MM-DD
+  availableStartTime: string;   // e.g. "09:00"
+  availableEndTime: string;     // e.g. "18:00"
+  approvedStartTime?: string;  // e.g. "10:00"
+  approvedEndTime?: string;    // e.g. "17:00"
+  status: 'pending' | 'approved' | 'declined' | 'cancelled';
+  tutorNote?: string;
+  adminNote?: string;
+  createdAt: string;
+  updatedAt: string;
+  updatedBy?: string;
+}
