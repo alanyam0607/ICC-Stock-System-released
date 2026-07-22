@@ -39,7 +39,8 @@ import {
   Laptop,
   Library,
   BookOpen,
-  FolderArchive
+  FolderArchive,
+  Calendar
 } from 'lucide-react';
 import { User, UserRole, Branch, BranchType, Stock, ApplicationRequest, InventoryItem, StockMovement, DistributionRecord, Competition, CompetitionRegistration } from './types';
 import { APP_LOGO } from './constants';
@@ -60,6 +61,7 @@ import PartsApps from './pages/PartsApps';
 import CompetitionApps from './pages/CompetitionApps';
 import Attendance from './pages/Attendance';
 import CertSplitter from './pages/CertSplitter';
+import SchoolCourses from './pages/SchoolCourses';
 import Login from './pages/Login';
 import DemoAssets from './pages/DemoAssets';
 import { ResourceLibrary } from './pages/ResourceLibrary';
@@ -1054,6 +1056,7 @@ const App: React.FC = () => {
         { name: '實時庫存', id: 'inventory', icon: Package, roles: [UserRole.MASTER, UserRole.ADMIN, UserRole.TUTOR, UserRole.TERMINAL] },
         { name: '教學資源庫', id: 'resourceLibrary', icon: Library, roles: [UserRole.MASTER, UserRole.ADMIN, UserRole.TUTOR, UserRole.TERMINAL] },
         { name: '導師培訓中心', id: 'tutorTraining', icon: BookOpen, roles: [UserRole.MASTER, UserRole.ADMIN, UserRole.TUTOR, UserRole.TRAINEE] },
+        { name: '到校課程管理', id: 'schoolCourses', icon: Calendar, roles: [UserRole.MASTER, UserRole.ADMIN, UserRole.TUTOR, UserRole.TRAINEE] },
       ]
     },
     {
@@ -1104,7 +1107,12 @@ const App: React.FC = () => {
         const isIdAllowed = !item.allowedBranchIds || item.allowedBranchIds.includes(currentBranchId);
         const isTypeExcluded = item.excludeBranchTypes && item.excludeBranchTypes.includes(currentBranchType);
         
-        const itemAllowed = hasRole && (isTypeAllowed || isIdAllowed) && !isTypeExcluded;
+        let itemAllowed = hasRole && (isTypeAllowed || isIdAllowed) && !isTypeExcluded;
+        if (item.id === 'schoolCourses') {
+          const isMasterOrAdmin = currentUser.role === UserRole.MASTER || currentUser.role === UserRole.ADMIN;
+          const isMainTutorOrTrainee = (currentUser.role === UserRole.TUTOR || currentUser.role === UserRole.TRAINEE) && currentUser.branchId === 'main';
+          itemAllowed = isMasterOrAdmin || isMainTutorOrTrainee;
+        }
         if (itemAllowed) {
           if (!fallbackTab) {
             fallbackTab = item.id;
@@ -1142,6 +1150,7 @@ const App: React.FC = () => {
       case 'demoAssets': return <DemoAssets {...props} />;
       case 'resourceLibrary': return <ResourceLibrary user={currentUser} notify={addNotification} showModal={showModal} branches={branches} />;
       case 'tutorTraining': return <TutorTraining user={currentUser} users={users} notify={addNotification} showModal={showModal} branches={branches} />;
+      case 'schoolCourses': return <SchoolCourses user={currentUser} users={users} branches={branches} notify={addNotification} showModal={showModal} />;
       case 'stocktake': return <Stocktake {...props} />;
       case 'movements': return <Movements {...props} />;
       case 'itemManagement': return <ItemManagement {...props} />;
@@ -1184,7 +1193,13 @@ const App: React.FC = () => {
                   const isTypeAllowed = !item.allowedBranchTypes || item.allowedBranchTypes.includes(currentBranch?.type || BranchType.BRANCH);
                   const isIdAllowed = !item.allowedBranchIds || item.allowedBranchIds.includes(currentBranch?.id || '');
                   const isTypeExcluded = item.excludeBranchTypes && item.excludeBranchTypes.includes(currentBranch?.type || BranchType.BRANCH);
-                  return hasRole && (isTypeAllowed || isIdAllowed) && !isTypeExcluded;
+                  let allowed = hasRole && (isTypeAllowed || isIdAllowed) && !isTypeExcluded;
+                  if (item.id === 'schoolCourses') {
+                    const isMasterOrAdmin = currentUser.role === UserRole.MASTER || currentUser.role === UserRole.ADMIN;
+                    const isMainTutorOrTrainee = (currentUser.role === UserRole.TUTOR || currentUser.role === UserRole.TRAINEE) && currentUser.branchId === 'main';
+                    allowed = isMasterOrAdmin || isMainTutorOrTrainee;
+                  }
+                  return allowed;
                 });
                 if (visibleItems.length === 0) return null;
                 return (

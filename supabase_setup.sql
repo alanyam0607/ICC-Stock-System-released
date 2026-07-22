@@ -235,4 +235,78 @@ ALTER TABLE users ADD CONSTRAINT users_role_check
   CHECK (role IN ('master', 'admin', 'tutor', 'terminal', 'trainee', 'resigned'));
 
 
+-- --------------------------------------------------------------------
+-- 11. SCHOOL COURSES & TUTOR ASSIGNMENT TABLES
+-- --------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS school_courses (
+    id VARCHAR(100) PRIMARY KEY,
+    course_name VARCHAR(255) NOT NULL,
+    start_date VARCHAR(50) NOT NULL, -- YYYY-MM-DD
+    end_date VARCHAR(50) NOT NULL, -- YYYY-MM-DD
+    recurrence VARCHAR(50) NOT NULL, -- 'weekly' | 'single'
+    start_time VARCHAR(50) NOT NULL, -- HH:MM
+    end_time VARCHAR(50) NOT NULL, -- HH:MM
+    base_duration DECIMAL(10, 2) NOT NULL DEFAULT 1.0,
+    
+    main_tutor_id VARCHAR(100),
+    main_tutor_rate DECIMAL(10, 2) DEFAULT 0,
+    main_tutor_hour_subsidy DECIMAL(10, 2) DEFAULT 0,
+    main_tutor_rate_subsidy DECIMAL(10, 2) DEFAULT 0,
+    main_tutor_extra_subsidy DECIMAL(10, 2) DEFAULT 0,
+    main_tutor_subsidy_reason TEXT,
+    
+    assistant_tutor_id VARCHAR(100),
+    assistant_tutor_rate DECIMAL(10, 2) DEFAULT 0,
+    assistant_tutor_hour_subsidy DECIMAL(10, 2) DEFAULT 0,
+    assistant_tutor_rate_subsidy DECIMAL(10, 2) DEFAULT 0,
+    assistant_tutor_extra_subsidy DECIMAL(10, 2) DEFAULT 0,
+    assistant_tutor_subsidy_reason TEXT,
+    
+    created_at VARCHAR(100) NOT NULL,
+    created_by VARCHAR(100) NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS school_course_sessions (
+    id VARCHAR(100) PRIMARY KEY,
+    course_id VARCHAR(100) NOT NULL REFERENCES school_courses(id) ON DELETE CASCADE,
+    course_name VARCHAR(255) NOT NULL,
+    session_date VARCHAR(50) NOT NULL, -- YYYY-MM-DD
+    start_time VARCHAR(50) NOT NULL, -- HH:MM
+    end_time VARCHAR(50) NOT NULL, -- HH:MM
+    base_duration DECIMAL(10, 2) NOT NULL DEFAULT 1.0,
+    
+    main_tutor_id VARCHAR(100),
+    main_tutor_rate DECIMAL(10, 2) DEFAULT 0,
+    main_tutor_hour_subsidy DECIMAL(10, 2) DEFAULT 0,
+    main_tutor_rate_subsidy DECIMAL(10, 2) DEFAULT 0,
+    main_tutor_extra_subsidy DECIMAL(10, 2) DEFAULT 0,
+    main_tutor_subsidy_reason TEXT,
+    main_tutor_status VARCHAR(50) DEFAULT 'vacant', -- 'assigned' | 'leave_requested' | 'vacant'
+    
+    assistant_tutor_id VARCHAR(100),
+    assistant_tutor_rate DECIMAL(10, 2) DEFAULT 0,
+    assistant_tutor_hour_subsidy DECIMAL(10, 2) DEFAULT 0,
+    assistant_tutor_rate_subsidy DECIMAL(10, 2) DEFAULT 0,
+    assistant_tutor_extra_subsidy DECIMAL(10, 2) DEFAULT 0,
+    assistant_tutor_subsidy_reason TEXT,
+    assistant_tutor_status VARCHAR(50) DEFAULT 'vacant', -- 'assigned' | 'leave_requested' | 'vacant'
+    
+    is_public_pool BOOLEAN DEFAULT FALSE,
+    notes TEXT
+);
+
+-- Enable RLS
+ALTER TABLE school_courses ENABLE ROW LEVEL SECURITY;
+ALTER TABLE school_course_sessions ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "Enable public access for school_courses" ON school_courses;
+CREATE POLICY "Enable public access for school_courses" 
+ON school_courses FOR ALL USING (true) WITH CHECK (true);
+
+DROP POLICY IF EXISTS "Enable public access for school_course_sessions" ON school_course_sessions;
+CREATE POLICY "Enable public access for school_course_sessions" 
+ON school_course_sessions FOR ALL USING (true) WITH CHECK (true);
+
+
+
 

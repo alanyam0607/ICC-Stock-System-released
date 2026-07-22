@@ -1,0 +1,3408 @@
+import React, { useState, useEffect, useMemo } from 'react';
+import { 
+  Calendar as CalendarIcon, 
+  ChevronLeft, 
+  ChevronRight, 
+  Plus, 
+  Users, 
+  DollarSign, 
+  Clock, 
+  HelpCircle, 
+  Check, 
+  X, 
+  AlertTriangle, 
+  FileSpreadsheet, 
+  Download, 
+  UserPlus, 
+  RefreshCw, 
+  Info, 
+  CalendarRange, 
+  Layers, 
+  UserCheck, 
+  Send,
+  Sliders,
+  Trash2,
+  BookOpen,
+  CheckCircle2,
+  Camera,
+  FileText,
+  History,
+  AlertCircle,
+  Eye,
+  Upload
+} from 'lucide-react';
+import * as XLSX from 'xlsx';
+import { User, UserRole, Branch } from '../types';
+import { supabase, handleSupabaseError, getNowTimestamp } from '../supabase';
+
+interface SchoolCoursesProps {
+  user: User;
+  users: User[];
+  branches: Branch[];
+  notify: (msg: string, type: 'success' | 'error' | 'info' | 'warning') => void;
+  showModal: (config: any) => void;
+}
+
+export interface SchoolCourse {
+  id: string;
+  course_name: string;
+  start_date: string; // YYYY-MM-DD
+  end_date: string; // YYYY-MM-DD
+  recurrence: 'weekly' | 'single';
+  start_time: string; // HH:MM
+  end_time: string; // HH:MM
+  base_duration: number; // hours
+  
+  main_tutor_id?: string;
+  main_tutor_rate?: number;
+  main_tutor_hour_subsidy?: number;
+  main_tutor_rate_subsidy?: number;
+  main_tutor_extra_subsidy?: number;
+  main_tutor_subsidy_reason?: string;
+  
+  assistant_tutor_id?: string;
+  assistant_tutor_rate?: number;
+  assistant_tutor_hour_subsidy?: number;
+  assistant_tutor_rate_subsidy?: number;
+  assistant_tutor_extra_subsidy?: number;
+  assistant_tutor_subsidy_reason?: string;
+  assistant_tutor_status?: 'assigned' | 'leave_requested' | 'vacant' | 'not_needed';
+  
+  created_at: string;
+  created_by: string;
+}
+
+export interface SchoolCourseSession {
+  id: string;
+  course_id: string;
+  course_name: string;
+  session_date: string; // YYYY-MM-DD
+  start_time: string; // HH:MM
+  end_time: string; // HH:MM
+  base_duration: number;
+  
+  main_tutor_id?: string;
+  main_tutor_rate?: number;
+  main_tutor_hour_subsidy?: number;
+  main_tutor_rate_subsidy?: number;
+  main_tutor_extra_subsidy?: number;
+  main_tutor_subsidy_reason?: string;
+  main_tutor_status?: 'assigned' | 'leave_requested' | 'vacant';
+  
+  assistant_tutor_id?: string;
+  assistant_tutor_rate?: number;
+  assistant_tutor_hour_subsidy?: number;
+  assistant_tutor_rate_subsidy?: number;
+  assistant_tutor_extra_subsidy?: number;
+  assistant_tutor_subsidy_reason?: string;
+  assistant_tutor_status?: 'assigned' | 'leave_requested' | 'vacant' | 'not_needed';
+  
+  is_public_pool?: boolean;
+  notes?: string;
+
+  // Check-In & Lesson Progress Tracking
+  is_checked_in?: boolean;
+  check_in_time?: string;
+  check_in_tutor_id?: string;
+  check_in_tutor_name?: string;
+  progress_note?: string;
+  progress_photos?: string[];
+}
+
+const LOCAL_STORAGE_COURSES_KEY = 'ic_school_courses_v1';
+const LOCAL_STORAGE_SESSIONS_KEY = 'ic_school_course_sessions_v1';
+
+// Salary Calculation Helper
+export const calculateTutorPayment = (
+  duration: number,
+  rate: number,
+  hourSubsidy: number,
+  rateSubsidy: number,
+  extraSubsidy: number
+) => {
+  const finalRate = rateSubsidy > 0 ? rateSubsidy : rate;
+  const finalHours = duration + hourSubsidy;
+  const baseSalary = finalHours * finalRate;
+  const total = baseSalary + extraSubsidy;
+  return {
+    finalHours,
+    finalRate,
+    baseSalary,
+    total
+  };
+};
+
+export default function SchoolCourses({ user, users, branches, notify, showModal }: SchoolCoursesProps) {
+  const isMaster = user.role === UserRole.MASTER;
+
+  // Calendars / schedule dates state
+  const [currentDate, setCurrentDate] = useState<Date>(new Date());
+  const [viewMode, setViewMode] = useState<'month' | 'week' | 'agenda'>('month');
+
+  // DB / Offline State
+  const [courses, setCourses] = useState<SchoolCourse[]>([]);
+  const [sessions, setSessions] = useState<SchoolCourseSession[]>([]);
+  const [loading, setLoading] = useState<boolean>(false);
+  const [isUsingOffline, setIsUsingOffline] = useState<boolean>(false);
+
+  // Filter States
+  const [selectedTutorFilter, setSelectedTutorFilter] = useState<string>('all');
+
+  // Form State for new/editing courses
+  const [isFormOpen, setIsFormOpen] = useState<boolean>(false);
+  const [editingCourseId, setEditingCourseId] = useState<string | null>(null);
+  
+  // Form fields
+  const [courseName, setCourseName] = useState<string>('');
+  const [startDate, setStartDate] = useState<string>('');
+  const [endDate, setEndDate] = useState<string>('');
+  const [recurrence, setRecurrence] = useState<'weekly' | 'single'>('weekly');
+  const [startTime, setStartTime] = useState<string>('09:00');
+  const [endTime, setEndTime] = useState<string>('10:00');
+  const [baseDuration, setBaseDuration] = useState<number>(1.0);
+
+  // Main tutor fields
+  const [mainTutorId, setMainTutorId] = useState<string>('');
+  const [mainTutorRate, setMainTutorRate] = useState<number>(120);
+  const [mainTutorHourSubsidy, setMainTutorHourSubsidy] = useState<number>(0);
+  const [mainTutorRateSubsidy, setMainTutorRateSubsidy] = useState<number>(0);
+  const [mainTutorExtraSubsidy, setMainTutorExtraSubsidy] = useState<number>(0);
+  const [mainTutorSubsidyReason, setMainTutorSubsidyReason] = useState<string>('');
+
+  // Assistant tutor fields
+  const [assistantTutorId, setAssistantTutorId] = useState<string>('');
+  const [assistantTutorRate, setAssistantTutorRate] = useState<number>(80);
+  const [assistantTutorHourSubsidy, setAssistantTutorHourSubsidy] = useState<number>(0);
+  const [assistantTutorRateSubsidy, setAssistantTutorRateSubsidy] = useState<number>(0);
+  const [assistantTutorExtraSubsidy, setAssistantTutorExtraSubsidy] = useState<number>(0);
+  const [assistantTutorSubsidyReason, setAssistantTutorSubsidyReason] = useState<string>('');
+
+  // Selected session popup details
+  const [selectedSession, setSelectedSession] = useState<SchoolCourseSession | null>(null);
+  const [isRescheduleMode, setIsRescheduleMode] = useState<boolean>(false);
+  const [rescheduleDate, setRescheduleDate] = useState<string>('');
+  const [rescheduleStartTime, setRescheduleStartTime] = useState<string>('');
+  const [rescheduleEndTime, setRescheduleEndTime] = useState<string>('');
+  const [rescheduleDuration, setRescheduleDuration] = useState<number>(1);
+
+  // Payroll Statistics Modal State
+  const [isPayrollModalOpen, setIsPayrollModalOpen] = useState<boolean>(false);
+  const [payrollMonth, setPayrollMonth] = useState<string>(
+    `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, '0')}`
+  );
+  const [payrollActiveTab, setPayrollActiveTab] = useState<string>('all');
+
+  // Check-In & Lesson Progress Modal State
+  const [isCheckInModalOpen, setIsCheckInModalOpen] = useState<boolean>(false);
+  const [checkInSession, setCheckInSession] = useState<SchoolCourseSession | null>(null);
+  const [checkInNote, setCheckInNote] = useState<string>('');
+  const [checkInPhotos, setCheckInPhotos] = useState<string[]>([]);
+  const [checkInActiveTab, setCheckInActiveTab] = useState<'submit' | 'history'>('submit');
+  const [previewPhotoUrl, setPreviewPhotoUrl] = useState<string | null>(null);
+
+  // List of Tutors only (TUTOR, TRAINEE, or any with custom tutor fields)
+  const tutorUsers = useMemo(() => {
+    return users.filter(u => {
+      const isTutorRole = u.role === UserRole.TUTOR || u.role === UserRole.TRAINEE || u.role === UserRole.MASTER || u.role === UserRole.ADMIN;
+      // 僅限總校導師、以及 Master 或 Admin
+      const isMainBranch = u.branchId === 'main' || u.role === UserRole.MASTER || u.role === UserRole.ADMIN;
+      return isTutorRole && isMainBranch;
+    });
+  }, [users]);
+
+  // Active tutors with sessions in selected payroll month
+  const activeTutorsInPayrollMonth = useMemo(() => {
+    return tutorUsers.filter(tutor => {
+      return sessions.some(s => 
+        s.session_date?.startsWith(payrollMonth) && 
+        (s.main_tutor_id === tutor.id || s.assistant_tutor_id === tutor.id)
+      );
+    });
+  }, [tutorUsers, sessions, payrollMonth]);
+
+  // Reset active tab to 'all' for Master if selected tutor tab has no sessions in newly selected month
+  useEffect(() => {
+    if (isMaster && payrollActiveTab !== 'all') {
+      const hasSessions = activeTutorsInPayrollMonth.some(t => t.id === payrollActiveTab);
+      if (!hasSessions) {
+        setPayrollActiveTab('all');
+      }
+    }
+  }, [isMaster, payrollActiveTab, activeTutorsInPayrollMonth]);
+
+  // Load local storage fallbacks
+  const getLocalCourses = (): SchoolCourse[] => {
+    try {
+      const val = localStorage.getItem(LOCAL_STORAGE_COURSES_KEY);
+      return val ? JSON.parse(val) : [];
+    } catch {
+      return [];
+    }
+  };
+
+  const getLocalSessions = (): SchoolCourseSession[] => {
+    try {
+      const val = localStorage.getItem(LOCAL_STORAGE_SESSIONS_KEY);
+      return val ? JSON.parse(val) : [];
+    } catch {
+      return [];
+    }
+  };
+
+  const saveLocalCourses = (data: SchoolCourse[]) => {
+    try {
+      localStorage.setItem(LOCAL_STORAGE_COURSES_KEY, JSON.stringify(data));
+    } catch (e) {
+      console.error(e);
+    }
+  };
+
+  const saveLocalSessions = (data: SchoolCourseSession[]) => {
+    try {
+      localStorage.setItem(LOCAL_STORAGE_SESSIONS_KEY, JSON.stringify(data));
+    } catch (e) {
+      console.error(e);
+    }
+  };
+
+  // Main Fetch Logic
+  const loadData = async () => {
+    setLoading(true);
+    try {
+      // Fetch school courses
+      const { data: dbCourses, error: courseError } = await supabase
+        .from('school_courses')
+        .select('*');
+
+      // Fetch school course sessions
+      const { data: dbSessions, error: sessionError } = await supabase
+        .from('school_course_sessions')
+        .select('*');
+
+      if (courseError || sessionError) {
+        throw new Error(courseError?.message || sessionError?.message || 'Database tables missing or unreachable.');
+      }
+
+      const mappedSessions = (dbSessions || []).map(s => {
+        const isMainVacant = s.main_tutor_status === 'vacant' || !s.main_tutor_id;
+        const isAsstNotNeeded = s.assistant_tutor_status === 'not_needed' || s.assistant_tutor_id === 'none';
+        const isAsstVacant = !isAsstNotNeeded && (s.assistant_tutor_status === 'vacant' || !s.assistant_tutor_id);
+        return {
+          ...s,
+          main_tutor_status: isMainVacant ? 'vacant' : (s.main_tutor_status || 'assigned'),
+          assistant_tutor_status: isAsstNotNeeded ? 'not_needed' : (isAsstVacant ? 'vacant' : (s.assistant_tutor_status || 'assigned')),
+          is_public_pool: s.is_public_pool === true || isMainVacant || isAsstVacant
+        };
+      });
+
+      setCourses(dbCourses || []);
+      setSessions(mappedSessions);
+      setIsUsingOffline(false);
+    } catch (err: any) {
+      console.error(err.message || err);
+      notify('載入到校課程數據失敗，請確認資料庫狀態或重新整理頁面。', 'error');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadData();
+  }, []);
+
+  // Sync to local storage when in offline mode
+  useEffect(() => {
+    if (isUsingOffline) {
+      saveLocalCourses(courses);
+    }
+  }, [courses, isUsingOffline]);
+
+  useEffect(() => {
+    if (isUsingOffline) {
+      saveLocalSessions(sessions);
+    }
+  }, [sessions, isUsingOffline]);
+
+  // Recalculate duration when end_time or start_time changes
+  useEffect(() => {
+    if (startTime && endTime) {
+      const [sh, sm] = startTime.split(':').map(Number);
+      const [eh, em] = endTime.split(':').map(Number);
+      if (!isNaN(sh) && !isNaN(sm) && !isNaN(eh) && !isNaN(em)) {
+        const diffMins = (eh * 60 + em) - (sh * 60 + sm);
+        if (diffMins > 0) {
+          setBaseDuration(parseFloat((diffMins / 60).toFixed(2)));
+        }
+      }
+    }
+  }, [startTime, endTime]);
+
+  // Helper: Generates session dates based on start_date, end_date and recurrence
+  const generateSessionDates = (start: string, end: string, rec: 'weekly' | 'single'): string[] => {
+    const dates: string[] = [];
+    const startDateObj = new Date(start);
+    const endDateObj = new Date(end);
+
+    if (isNaN(startDateObj.getTime())) return [];
+    if (rec === 'single' || isNaN(endDateObj.getTime()) || endDateObj < startDateObj) {
+      return [start];
+    }
+
+    const current = new Date(startDateObj);
+    while (current <= endDateObj) {
+      dates.push(current.toISOString().split('T')[0]);
+      current.setDate(current.getDate() + 7); // Skip 7 days
+    }
+    return dates;
+  };
+
+  // Add / Save Course and Sessions
+  const handleSaveCourse = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!courseName.trim()) {
+      notify('請輸入課程名稱', 'error');
+      return;
+    }
+    if (!startDate) {
+      notify('請設定開始日期', 'error');
+      return;
+    }
+    const finalEndDate = recurrence === 'single' ? startDate : endDate;
+    if (recurrence === 'weekly' && !finalEndDate) {
+      notify('請設定結束日期', 'error');
+      return;
+    }
+
+    setLoading(true);
+
+    const generatedDates = generateSessionDates(startDate, finalEndDate, recurrence);
+    const courseId = editingCourseId || 'course_' + Math.random().toString(36).substr(2, 9);
+
+    const isAsstNotNeeded = assistantTutorId === 'none';
+    const asstTutorIdFinal = isAsstNotNeeded ? undefined : (assistantTutorId || undefined);
+    const asstStatusFinal = isAsstNotNeeded ? 'not_needed' : (assistantTutorId ? 'assigned' : 'vacant');
+
+    const courseObj: SchoolCourse = {
+      id: courseId,
+      course_name: courseName,
+      start_date: startDate,
+      end_date: finalEndDate,
+      recurrence,
+      start_time: startTime,
+      end_time: endTime,
+      base_duration: baseDuration,
+      main_tutor_id: mainTutorId || undefined,
+      main_tutor_rate: Number(mainTutorRate) || 0,
+      main_tutor_hour_subsidy: Number(mainTutorHourSubsidy) || 0,
+      main_tutor_rate_subsidy: Number(mainTutorRateSubsidy) || 0,
+      main_tutor_extra_subsidy: Number(mainTutorExtraSubsidy) || 0,
+      main_tutor_subsidy_reason: mainTutorSubsidyReason || undefined,
+      assistant_tutor_id: asstTutorIdFinal,
+      assistant_tutor_status: asstStatusFinal,
+      assistant_tutor_rate: isAsstNotNeeded ? 0 : (Number(assistantTutorRate) || 0),
+      assistant_tutor_hour_subsidy: isAsstNotNeeded ? 0 : (Number(assistantTutorHourSubsidy) || 0),
+      assistant_tutor_rate_subsidy: isAsstNotNeeded ? 0 : (Number(assistantTutorRateSubsidy) || 0),
+      assistant_tutor_extra_subsidy: isAsstNotNeeded ? 0 : (Number(assistantTutorExtraSubsidy) || 0),
+      assistant_tutor_subsidy_reason: isAsstNotNeeded ? undefined : (assistantTutorSubsidyReason || undefined),
+      created_at: getNowTimestamp(),
+      created_by: user.fullName || user.username
+    };
+
+    // Generate individual sessions
+    const sessionObjs: SchoolCourseSession[] = generatedDates.map((date, idx) => ({
+      id: `${courseId}_session_${idx}_${Date.now()}`,
+      course_id: courseId,
+      course_name: courseName,
+      session_date: date,
+      start_time: startTime,
+      end_time: endTime,
+      base_duration: baseDuration,
+      main_tutor_id: mainTutorId || undefined,
+      main_tutor_rate: Number(mainTutorRate) || 0,
+      main_tutor_hour_subsidy: Number(mainTutorHourSubsidy) || 0,
+      main_tutor_rate_subsidy: Number(mainTutorRateSubsidy) || 0,
+      main_tutor_extra_subsidy: Number(mainTutorExtraSubsidy) || 0,
+      main_tutor_subsidy_reason: mainTutorSubsidyReason || undefined,
+      main_tutor_status: mainTutorId ? 'assigned' : 'vacant',
+      assistant_tutor_id: asstTutorIdFinal,
+      assistant_tutor_status: asstStatusFinal,
+      assistant_tutor_rate: isAsstNotNeeded ? 0 : (Number(assistantTutorRate) || 0),
+      assistant_tutor_hour_subsidy: isAsstNotNeeded ? 0 : (Number(assistantTutorHourSubsidy) || 0),
+      assistant_tutor_rate_subsidy: isAsstNotNeeded ? 0 : (Number(assistantTutorRateSubsidy) || 0),
+      assistant_tutor_extra_subsidy: isAsstNotNeeded ? 0 : (Number(assistantTutorExtraSubsidy) || 0),
+      assistant_tutor_subsidy_reason: isAsstNotNeeded ? undefined : (assistantTutorSubsidyReason || undefined),
+      is_public_pool: (!mainTutorId) || (asstStatusFinal === 'vacant'),
+      notes: ''
+    }));
+
+    if (!isUsingOffline) {
+      try {
+        const { assistant_tutor_status, ...dbCoursePayload } = courseObj;
+
+        if (editingCourseId) {
+          // Delete old sessions first
+          await supabase.from('school_course_sessions').delete().eq('course_id', editingCourseId);
+          // Upsert course
+          const { error: err1 } = await supabase.from('school_courses').upsert(dbCoursePayload);
+          if (err1) throw err1;
+        } else {
+          // Insert course
+          const { error: err1 } = await supabase.from('school_courses').insert(dbCoursePayload);
+          if (err1) throw err1;
+        }
+
+        // Insert sessions
+        const { error: err2 } = await supabase.from('school_course_sessions').insert(sessionObjs);
+        if (err2) throw err2;
+
+        notify(editingCourseId ? '到校課程及日程修改成功！' : '成功建立新到校課程及生成每週日程！', 'success');
+        loadData();
+        closeForm();
+      } catch (err: any) {
+        console.error(err);
+        handleSupabaseError(err, notify);
+        // Fallback to local
+        saveLocalCourses([...courses.filter(c => c.id !== courseId), courseObj]);
+        saveLocalSessions([...sessions.filter(s => s.course_id !== courseId), ...sessionObjs]);
+        setCourses(getLocalCourses());
+        setSessions(getLocalSessions());
+        setIsUsingOffline(true);
+        notify('資料庫儲存異常，已自動切換並儲存至本地快取！', 'warning');
+        closeForm();
+      } finally {
+        setLoading(false);
+      }
+    } else {
+      // Offline local storage logic
+      const updatedCourses = [...courses.filter(c => c.id !== courseId), courseObj];
+      const updatedSessions = [...sessions.filter(s => s.course_id !== courseId), ...sessionObjs];
+      setCourses(updatedCourses);
+      setSessions(updatedSessions);
+      saveLocalCourses(updatedCourses);
+      saveLocalSessions(updatedSessions);
+      notify(editingCourseId ? '本地課程及日程修改成功！' : '成功在本地建立新課程並生成日程！', 'success');
+      closeForm();
+      setLoading(false);
+    }
+  };
+
+  // Close form resets fields
+  const closeForm = () => {
+    setIsFormOpen(false);
+    setEditingCourseId(null);
+    setCourseName('');
+    setStartDate('');
+    setEndDate('');
+    setRecurrence('weekly');
+    setStartTime('09:00');
+    setEndTime('10:00');
+    setBaseDuration(1.0);
+    setMainTutorId('');
+    setMainTutorRate(120);
+    setMainTutorHourSubsidy(0);
+    setMainTutorRateSubsidy(0);
+    setMainTutorExtraSubsidy(0);
+    setMainTutorSubsidyReason('');
+    setAssistantTutorId('none');
+    setAssistantTutorRate(80);
+    setAssistantTutorHourSubsidy(0);
+    setAssistantTutorRateSubsidy(0);
+    setAssistantTutorExtraSubsidy(0);
+    setAssistantTutorSubsidyReason('');
+  };
+
+  // Open Edit Form
+  const openEditCourse = (course: SchoolCourse) => {
+    setEditingCourseId(course.id);
+    setCourseName(course.course_name);
+    setStartDate(course.start_date);
+    setEndDate(course.end_date || '');
+    setRecurrence(course.recurrence);
+    setStartTime(course.start_time);
+    setEndTime(course.end_time);
+    setBaseDuration(course.base_duration);
+    setMainTutorId(course.main_tutor_id || '');
+    setMainTutorRate(course.main_tutor_rate || 120);
+    setMainTutorHourSubsidy(course.main_tutor_hour_subsidy || 0);
+    setMainTutorRateSubsidy(course.main_tutor_rate_subsidy || 0);
+    setMainTutorExtraSubsidy(course.main_tutor_extra_subsidy || 0);
+    setMainTutorSubsidyReason(course.main_tutor_subsidy_reason || '');
+    if (course.assistant_tutor_status === 'not_needed' || course.assistant_tutor_id === 'none') {
+      setAssistantTutorId('none');
+    } else {
+      setAssistantTutorId(course.assistant_tutor_id || '');
+    }
+    setAssistantTutorRate(course.assistant_tutor_rate || 80);
+    setAssistantTutorHourSubsidy(course.assistant_tutor_hour_subsidy || 0);
+    setAssistantTutorRateSubsidy(course.assistant_tutor_rate_subsidy || 0);
+    setAssistantTutorExtraSubsidy(course.assistant_tutor_extra_subsidy || 0);
+    setAssistantTutorSubsidyReason(course.assistant_tutor_subsidy_reason || '');
+    setIsFormOpen(true);
+  };
+
+  // Delete Course & Sessions
+  const handleDeleteCourse = (courseId: string) => {
+    showModal({
+      title: '確定刪除此到校課程？',
+      message: '這將會連帶刪除此課程生成的所有個別課堂日程，此操作無法復原。',
+      type: 'danger',
+      onConfirm: async () => {
+        setLoading(true);
+        if (!isUsingOffline) {
+          try {
+            await supabase.from('school_course_sessions').delete().eq('course_id', courseId);
+            const { error } = await supabase.from('school_courses').delete().eq('id', courseId);
+            if (error) throw error;
+            notify('課程及其所有課堂日程已刪除', 'success');
+            loadData();
+          } catch (err) {
+            handleSupabaseError(err, notify);
+          } finally {
+            setLoading(false);
+          }
+        } else {
+          const updatedCourses = courses.filter(c => c.id !== courseId);
+          const updatedSessions = sessions.filter(s => s.course_id !== courseId);
+          setCourses(updatedCourses);
+          setSessions(updatedSessions);
+          saveLocalCourses(updatedCourses);
+          saveLocalSessions(updatedSessions);
+          notify('本地課程及所有課堂日程已刪除', 'success');
+          setLoading(false);
+        }
+      }
+    });
+  };
+
+  // Tutor Action: Request Leave (請假)
+  const handleRequestLeave = async (session: SchoolCourseSession, isMainTutor: boolean) => {
+    const tutorName = isMainTutor 
+      ? users.find(u => u.id === session.main_tutor_id)?.fullName || session.main_tutor_id 
+      : users.find(u => u.id === session.assistant_tutor_id)?.fullName || session.assistant_tutor_id;
+
+    showModal({
+      title: '確定要申請請假/退堂？',
+      message: `您正在為「${session.course_name} (${session.session_date})」的【${isMainTutor ? '主教' : '助教'}】崗位申請請假。核准後，此課堂將從您的日程表中抽出，並移至校長的待處理清單中。`,
+      type: 'warning',
+      onConfirm: async () => {
+        setLoading(true);
+        const updatedSession = { ...session };
+        if (isMainTutor) {
+          updatedSession.main_tutor_status = 'leave_requested';
+        } else {
+          updatedSession.assistant_tutor_status = 'leave_requested';
+        }
+
+        if (!isUsingOffline) {
+          try {
+            const { error } = await supabase
+              .from('school_course_sessions')
+              .update(updatedSession)
+              .eq('id', session.id);
+            if (error) throw error;
+            notify('請假申請已提交至總校校長審核中！', 'success');
+            setSelectedSession(null);
+            loadData();
+          } catch (err) {
+            handleSupabaseError(err, notify);
+          } finally {
+            setLoading(false);
+          }
+        } else {
+          const updated = sessions.map(s => s.id === session.id ? updatedSession : s);
+          setSessions(updated);
+          saveLocalSessions(updated);
+          notify('本地請假狀態更新成功！', 'success');
+          setSelectedSession(null);
+          setLoading(false);
+        }
+      }
+    });
+  };
+
+  // Master Action: Re-assign / Approve Leave (核准請假並指派新導師)
+  const handleAssignTutorDirectly = async (session: SchoolCourseSession, roleType: 'main' | 'assistant', targetTutorId: string) => {
+    setLoading(true);
+    const updatedSession = { ...session };
+    const selectedTutor = tutorUsers.find(u => u.id === targetTutorId);
+    
+    if (roleType === 'main') {
+      updatedSession.main_tutor_id = targetTutorId || undefined;
+      updatedSession.main_tutor_status = targetTutorId ? 'assigned' : 'vacant';
+      // Auto inherit default course values or allow custom later
+      const parentCourse = courses.find(c => c.id === session.course_id);
+      if (parentCourse) {
+        updatedSession.main_tutor_rate = parentCourse.main_tutor_rate;
+        updatedSession.main_tutor_hour_subsidy = parentCourse.main_tutor_hour_subsidy;
+        updatedSession.main_tutor_rate_subsidy = parentCourse.main_tutor_rate_subsidy;
+        updatedSession.main_tutor_extra_subsidy = parentCourse.main_tutor_extra_subsidy;
+        updatedSession.main_tutor_subsidy_reason = parentCourse.main_tutor_subsidy_reason;
+      }
+    } else {
+      if (targetTutorId === 'none') {
+        updatedSession.assistant_tutor_id = undefined;
+        updatedSession.assistant_tutor_status = 'not_needed';
+      } else {
+        updatedSession.assistant_tutor_id = targetTutorId || undefined;
+        updatedSession.assistant_tutor_status = targetTutorId ? 'assigned' : 'vacant';
+        const parentCourse = courses.find(c => c.id === session.course_id);
+        if (parentCourse) {
+          updatedSession.assistant_tutor_rate = parentCourse.assistant_tutor_rate;
+          updatedSession.assistant_tutor_hour_subsidy = parentCourse.assistant_tutor_hour_subsidy;
+          updatedSession.assistant_tutor_rate_subsidy = parentCourse.assistant_tutor_rate_subsidy;
+          updatedSession.assistant_tutor_extra_subsidy = parentCourse.assistant_tutor_extra_subsidy;
+          updatedSession.assistant_tutor_subsidy_reason = parentCourse.assistant_tutor_subsidy_reason;
+        }
+      }
+    }
+
+    const mainVacant = updatedSession.main_tutor_status === 'vacant' || !updatedSession.main_tutor_id;
+    const asstVacant = (updatedSession.assistant_tutor_status === 'vacant' || !updatedSession.assistant_tutor_id) && updatedSession.assistant_tutor_status !== 'not_needed';
+    updatedSession.is_public_pool = mainVacant || asstVacant;
+
+    if (!isUsingOffline) {
+      try {
+        const { error } = await supabase
+          .from('school_course_sessions')
+          .update(updatedSession)
+          .eq('id', session.id);
+        if (error) throw error;
+        notify(`成功指派新導師: ${selectedTutor?.fullName || targetTutorId}`, 'success');
+        setSelectedSession(null);
+        loadData();
+      } catch (err) {
+        handleSupabaseError(err, notify);
+      } finally {
+        setLoading(false);
+      }
+    } else {
+      const updated = sessions.map(s => s.id === session.id ? updatedSession : s);
+      setSessions(updated);
+      saveLocalSessions(updated);
+      notify(`本地已指派新導師: ${selectedTutor?.fullName || targetTutorId}`, 'success');
+      setSelectedSession(null);
+      setLoading(false);
+    }
+  };
+
+  // Master Action: Push to Public Waiting List (放進補堂 Waiting list)
+  const handlePushToPublicPool = async (session: SchoolCourseSession, roleType: 'main' | 'assistant') => {
+    setLoading(true);
+    const updatedSession = { ...session };
+    
+    if (roleType === 'main') {
+      updatedSession.main_tutor_id = undefined;
+      updatedSession.main_tutor_status = 'vacant';
+    } else {
+      updatedSession.assistant_tutor_id = undefined;
+      updatedSession.assistant_tutor_status = 'vacant';
+    }
+    updatedSession.is_public_pool = true;
+
+    if (!isUsingOffline) {
+      try {
+        const { error } = await supabase
+          .from('school_course_sessions')
+          .update(updatedSession)
+          .eq('id', session.id);
+        if (error) throw error;
+        notify('課堂已成功放入公共補堂 waiting list，各導師均可自由補位！', 'success');
+        setSelectedSession(null);
+        loadData();
+      } catch (err) {
+        handleSupabaseError(err, notify);
+      } finally {
+        setLoading(false);
+      }
+    } else {
+      const updated = sessions.map(s => s.id === session.id ? updatedSession : s);
+      setSessions(updated);
+      saveLocalSessions(updated);
+      notify('本地：課堂已開放至補位 waiting list！', 'success');
+      setSelectedSession(null);
+      setLoading(false);
+    }
+  };
+
+  // Tutor Action: Claim Session / 補位
+  const handleClaimSession = async (session: SchoolCourseSession, roleType: 'main' | 'assistant') => {
+    const isMain = roleType === 'main';
+    const rate = isMain ? (session.main_tutor_rate || 0) : (session.assistant_tutor_rate || 0);
+    const hrSub = isMain ? (session.main_tutor_hour_subsidy || 0) : (session.assistant_tutor_hour_subsidy || 0);
+    const rateSub = isMain ? (session.main_tutor_rate_subsidy || 0) : (session.assistant_tutor_rate_subsidy || 0);
+    const extraSub = isMain ? (session.main_tutor_extra_subsidy || 0) : (session.assistant_tutor_extra_subsidy || 0);
+    const calc = calculateTutorPayment(session.base_duration || 1.0, rate, hrSub, rateSub, extraSub);
+
+    showModal({
+      title: '確認領取此補堂/代課課堂？',
+      message: `您即將領取「${session.course_name} (${session.session_date})」的【${roleType === 'main' ? '主教' : '助教'}】職務，該堂預計薪酬為 $${calc.total}。領取後此課堂將自動加入您的日程表中。`,
+      type: 'info',
+      onConfirm: async () => {
+        setLoading(true);
+        const updatedSession = { ...session };
+        if (roleType === 'main') {
+          updatedSession.main_tutor_id = user.id;
+          updatedSession.main_tutor_status = 'assigned';
+        } else {
+          updatedSession.assistant_tutor_id = user.id;
+          updatedSession.assistant_tutor_status = 'assigned';
+        }
+
+        // If both tutor spots are assigned or no longer vacant, close public pool status
+        const mainStillVacant = updatedSession.main_tutor_status === 'vacant';
+        const asstStillVacant = updatedSession.assistant_tutor_status === 'vacant';
+        if (!mainStillVacant && !asstStillVacant) {
+          updatedSession.is_public_pool = false;
+        }
+
+        if (!isUsingOffline) {
+          try {
+            const { error } = await supabase
+              .from('school_course_sessions')
+              .update(updatedSession)
+              .eq('id', session.id);
+            if (error) throw error;
+            notify('搶單成功！此堂代課已加入您的日程表中！', 'success');
+            setSelectedSession(null);
+            loadData();
+          } catch (err) {
+            handleSupabaseError(err, notify);
+          } finally {
+            setLoading(false);
+          }
+        } else {
+          const updated = sessions.map(s => s.id === session.id ? updatedSession : s);
+          setSessions(updated);
+          saveLocalSessions(updated);
+          notify('本地搶單補位成功！', 'success');
+          setSelectedSession(null);
+          setLoading(false);
+        }
+      }
+    });
+  };
+
+  // Master Action: Reschedule Single Session (獨立單堂調堂)
+  const handleRescheduleSession = async (
+    session: SchoolCourseSession,
+    newDate: string,
+    newStartTime: string,
+    newEndTime: string,
+    newDuration: number
+  ) => {
+    if (!newDate || !newStartTime || !newEndTime) {
+      notify('請填寫完整的新上課日期與時間！', 'warning');
+      return;
+    }
+    setLoading(true);
+    const updatedSession = {
+      ...session,
+      session_date: newDate,
+      start_time: newStartTime,
+      end_time: newEndTime,
+      base_duration: newDuration
+    };
+
+    if (!isUsingOffline) {
+      try {
+        const { error } = await supabase
+          .from('school_course_sessions')
+          .update(updatedSession)
+          .eq('id', session.id);
+        if (error) throw error;
+        notify(`單堂調堂成功！已更新至 ${newDate} (${newStartTime} - ${newEndTime})`, 'success');
+        setSelectedSession(null);
+        setIsRescheduleMode(false);
+        loadData();
+      } catch (err) {
+        handleSupabaseError(err, notify);
+      } finally {
+        setLoading(false);
+      }
+    } else {
+      const updated = sessions.map(s => s.id === session.id ? updatedSession : s);
+      setSessions(updated);
+      saveLocalSessions(updated);
+      notify(`本地單堂調堂成功！已更新至 ${newDate} (${newStartTime} - ${newEndTime})`, 'success');
+      setSelectedSession(null);
+      setIsRescheduleMode(false);
+      setLoading(false);
+    }
+  };
+
+  // Check-In & Lesson Progress Handlers
+  const openCheckInModal = (session: SchoolCourseSession, defaultTab: 'submit' | 'history' = 'submit') => {
+    setCheckInSession(session);
+    setCheckInNote(session.progress_note || '');
+    setCheckInPhotos(session.progress_photos || []);
+    setCheckInActiveTab(defaultTab);
+    setIsCheckInModalOpen(true);
+  };
+
+  const handlePhotoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = e.target.files;
+    if (!files || files.length === 0) return;
+
+    Array.from(files).forEach((file: File) => {
+      const reader = new FileReader();
+      reader.onload = (event) => {
+        if (event.target?.result) {
+          setCheckInPhotos(prev => [...prev, event.target!.result as string]);
+        }
+      };
+      reader.readAsDataURL(file);
+    });
+    e.target.value = '';
+  };
+
+  const handleRemovePhoto = (index: number) => {
+    setCheckInPhotos(prev => prev.filter((_, i) => i !== index));
+  };
+
+  const handleSaveCheckIn = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!checkInSession) return;
+
+    setLoading(true);
+    const nowStr = new Date().toLocaleString('zh-HK', { hour12: false });
+    const updatedSession: SchoolCourseSession = {
+      ...checkInSession,
+      is_checked_in: true,
+      check_in_time: checkInSession.check_in_time || nowStr,
+      check_in_tutor_id: user.id,
+      check_in_tutor_name: user.fullName || user.username,
+      progress_note: checkInNote,
+      progress_photos: checkInPhotos
+    };
+
+    if (!isUsingOffline) {
+      try {
+        const { error } = await supabase
+          .from('school_course_sessions')
+          .update({
+            is_checked_in: true,
+            check_in_time: updatedSession.check_in_time,
+            check_in_tutor_id: user.id,
+            check_in_tutor_name: user.fullName || user.username,
+            progress_note: checkInNote,
+            progress_photos: checkInPhotos
+          })
+          .eq('id', checkInSession.id);
+
+        if (error) {
+          // If column missing in db cache, notify and still preserve in local state
+          console.warn('Supabase update check-in warn:', error);
+        }
+
+        notify('課後簽到與教學進度已成功儲存！糧表已同步標註。', 'success');
+        const updated = sessions.map(s => s.id === checkInSession.id ? updatedSession : s);
+        setSessions(updated);
+        saveLocalSessions(updated);
+        if (selectedSession && selectedSession.id === checkInSession.id) {
+          setSelectedSession(updatedSession);
+        }
+        setIsCheckInModalOpen(false);
+      } catch (err) {
+        handleSupabaseError(err, notify);
+      } finally {
+        setLoading(false);
+      }
+    } else {
+      const updated = sessions.map(s => s.id === checkInSession.id ? updatedSession : s);
+      setSessions(updated);
+      saveLocalSessions(updated);
+      notify('本地：課後簽到與教學進度已成功儲存！', 'success');
+      if (selectedSession && selectedSession.id === checkInSession.id) {
+        setSelectedSession(updatedSession);
+      }
+      setIsCheckInModalOpen(false);
+      setLoading(false);
+    }
+  };
+
+  // Filter Sessions based on Role & Selections
+  const filteredSessions = useMemo(() => {
+    return sessions.filter(session => {
+      // If master, filter by chosen tutor dropdown
+      if (isMaster) {
+        if (selectedTutorFilter === 'all') return true;
+        return session.main_tutor_id === selectedTutorFilter || session.assistant_tutor_id === selectedTutorFilter;
+      }
+      // If tutor, ONLY see their own assigned sessions OR classes in the public pool
+      const isMyMainClass = session.main_tutor_id === user.id && session.main_tutor_status !== 'leave_requested';
+      const isMyAsstClass = session.assistant_tutor_id === user.id && session.assistant_tutor_status !== 'leave_requested';
+      const mainVacant = session.main_tutor_status === 'vacant' || !session.main_tutor_id;
+      const asstVacant = (session.assistant_tutor_status === 'vacant' || !session.assistant_tutor_id) && session.assistant_tutor_status !== 'not_needed';
+      const isPublicPoolClass = session.is_public_pool === true || mainVacant || asstVacant;
+
+      return isMyMainClass || isMyAsstClass || isPublicPoolClass;
+    });
+  }, [sessions, isMaster, selectedTutorFilter, user.id]);
+
+  // Master: Leave Request Sessions for Waiting List
+  const leaveRequestsSessions = useMemo(() => {
+    return sessions.filter(s => s.main_tutor_status === 'leave_requested' || s.assistant_tutor_status === 'leave_requested');
+  }, [sessions]);
+
+  // Public Pool Sessions for Tutors to browse
+  const publicPoolSessions = useMemo(() => {
+    return sessions.filter(s => {
+      const mainVacant = s.main_tutor_status === 'vacant' || !s.main_tutor_id;
+      const asstVacant = (s.assistant_tutor_status === 'vacant' || !s.assistant_tutor_id) && s.assistant_tutor_status !== 'not_needed';
+      return (s.is_public_pool === true || mainVacant || asstVacant) && (mainVacant || asstVacant);
+    });
+  }, [sessions]);
+
+  // Calendar Helpers (Month calculations)
+  const monthData = useMemo(() => {
+    const year = currentDate.getFullYear();
+    const month = currentDate.getMonth();
+
+    const firstDayIndex = new Date(year, month, 1).getDay(); // 0 to 6
+    const totalDays = new Date(year, month + 1, 0).getDate();
+    const prevMonthTotalDays = new Date(year, month, 0).getDate();
+
+    const cells: { dateStr: string; dayNum: number; isCurrentMonth: boolean }[] = [];
+
+    // Prev month days
+    for (let i = firstDayIndex - 1; i >= 0; i--) {
+      const day = prevMonthTotalDays - i;
+      const mStr = String(month === 0 ? 12 : month).padStart(2, '0');
+      const yStr = month === 0 ? year - 1 : year;
+      cells.push({
+        dateStr: `${yStr}-${mStr}-${String(day).padStart(2, '0')}`,
+        dayNum: day,
+        isCurrentMonth: false
+      });
+    }
+
+    // Current month days
+    for (let i = 1; i <= totalDays; i++) {
+      const mStr = String(month + 1).padStart(2, '0');
+      cells.push({
+        dateStr: `${year}-${mStr}-${String(i).padStart(2, '0')}`,
+        dayNum: i,
+        isCurrentMonth: true
+      });
+    }
+
+    // Next month padding to make 42 grid cells
+    const remaining = 42 - cells.length;
+    for (let i = 1; i <= remaining; i++) {
+      const mStr = String(month === 11 ? 1 : month + 2).padStart(2, '0');
+      const yStr = month === 11 ? year + 1 : year;
+      cells.push({
+        dateStr: `${yStr}-${mStr}-${String(i).padStart(2, '0')}`,
+        dayNum: i,
+        isCurrentMonth: false
+      });
+    }
+
+    return cells;
+  }, [currentDate]);
+
+  // Weekly Date Range Helper
+  const weekDays = useMemo(() => {
+    const current = new Date(currentDate);
+    const day = current.getDay();
+    const startOfWeek = new Date(current.setDate(current.getDate() - day)); // Sunday
+    
+    return Array.from({ length: 7 }).map((_, idx) => {
+      const d = new Date(startOfWeek);
+      d.setDate(d.getDate() + idx);
+      return {
+        dateStr: d.toISOString().split('T')[0],
+        dayNum: d.getDate(),
+        dayName: ['週日', '週一', '週二', '週三', '週四', '週五', '週六'][idx]
+      };
+    });
+  }, [currentDate]);
+
+  // Handle month/week navigations
+  const prevPeriod = () => {
+    const nextDate = new Date(currentDate);
+    if (viewMode === 'month') {
+      nextDate.setMonth(nextDate.getMonth() - 1);
+    } else {
+      nextDate.setDate(nextDate.getDate() - 7);
+    }
+    setCurrentDate(nextDate);
+  };
+
+  const nextPeriod = () => {
+    const nextDate = new Date(currentDate);
+    if (viewMode === 'month') {
+      nextDate.setMonth(nextDate.getMonth() + 1);
+    } else {
+      nextDate.setDate(nextDate.getDate() + 7);
+    }
+    setCurrentDate(nextDate);
+  };
+
+  const setToday = () => {
+    setCurrentDate(new Date());
+  };
+
+  // Helper to sanitize Excel Sheet names
+  const sanitizeSheetName = (rawName: string, existingNames: Set<string>): string => {
+    let clean = rawName.replace(/[\\/?*:[\]]/g, ' ').trim();
+    if (!clean) clean = 'Tutor';
+    if (clean.length > 28) clean = clean.substring(0, 28);
+    
+    let finalName = clean;
+    let counter = 1;
+    while (existingNames.has(finalName)) {
+      finalName = `${clean}_${counter}`;
+      counter++;
+    }
+    existingNames.add(finalName);
+    return finalName;
+  };
+
+  // Master: Export Salary Report to Excel (Total Summary Sheet + Individual Tutor Sheets with Monthly Salary Totals)
+  const handleExportPayrollExcel = (targetMonthStr?: string) => {
+    if (sessions.length === 0) {
+      notify('目前無任何課堂日程數據，無法匯出。', 'warning');
+      return;
+    }
+
+    const monthFilter = targetMonthStr || payrollMonth || `${currentDate.getFullYear()}-${String(currentDate.getMonth() + 1).padStart(2, '0')}`;
+    
+    // Filter sessions by selected month
+    let targetSessions = sessions.filter(s => s.session_date && s.session_date.startsWith(monthFilter));
+
+    if (targetSessions.length === 0) {
+      notify(`在指定月份 (${monthFilter}) 無任何課堂記錄，改為匯出全部歷史日程！`, 'info');
+      targetSessions = sessions;
+    } else {
+      notify(`正在準備 ${monthFilter} 出糧統計表 (含總表及個別導師分頁)...`, 'info');
+    }
+
+    const wb = XLSX.utils.book_new();
+    const sheetNames = new Set<string>();
+
+    // 1. Build Summary Sheet (總表)
+    const summaryRows: any[] = [];
+    let grandTotalBaseHours = 0;
+    let grandTotalCalcHours = 0;
+    let grandTotalSalary = 0;
+    let grandTotalCheckedInSalary = 0;
+    let grandTotalUncheckedSalary = 0;
+
+    tutorUsers.forEach(tutor => {
+      const tutorSessions = targetSessions.filter(s => s.main_tutor_id === tutor.id || s.assistant_tutor_id === tutor.id);
+      
+      tutorSessions.forEach(session => {
+        const isMain = session.main_tutor_id === tutor.id;
+        const duration = session.base_duration || 1.0;
+        const rate = isMain ? (session.main_tutor_rate || 0) : (session.assistant_tutor_rate || 0);
+        const hrSub = isMain ? (session.main_tutor_hour_subsidy || 0) : (session.assistant_tutor_hour_subsidy || 0);
+        const rateSub = isMain ? (session.main_tutor_rate_subsidy || 0) : (session.assistant_tutor_rate_subsidy || 0);
+        const extraSub = isMain ? (session.main_tutor_extra_subsidy || 0) : (session.assistant_tutor_extra_subsidy || 0);
+        const reason = isMain ? (session.main_tutor_subsidy_reason || '') : (session.assistant_tutor_subsidy_reason || '');
+
+        const calculation = calculateTutorPayment(duration, rate, hrSub, rateSub, extraSub);
+
+        grandTotalBaseHours += duration;
+        grandTotalCalcHours += calculation.finalHours;
+        grandTotalSalary += calculation.total;
+
+        if (session.is_checked_in) {
+          grandTotalCheckedInSalary += calculation.total;
+        } else {
+          grandTotalUncheckedSalary += calculation.total;
+        }
+
+        summaryRows.push({
+          '導師姓名 (Tutor)': tutor.fullName || tutor.username,
+          '導師帳號 (Login)': tutor.username,
+          '身分': isMain ? '主教 (Main)' : '助教 (Assistant)',
+          '課堂日期': session.session_date,
+          '課堂時間': `${session.start_time} - ${session.end_time}`,
+          '到校課程名稱': session.course_name,
+          '簽到狀態 (Check-In)': session.is_checked_in ? '✅ 已簽到' : '⚠️ 未簽到 (暫扣/待簽)',
+          '簽到時間': session.check_in_time || '未簽到',
+          '教學進度記錄': session.progress_note || '無記錄',
+          '基本鐘數 (Hrs)': duration,
+          '時薪 (Rate/Hr)': rate,
+          '補貼鐘數 (+Hrs)': hrSub,
+          '加成時薪 (Sub-Rate/Hr)': rateSub > 0 ? rateSub : '無',
+          '額外補貼 ($)': extraSub,
+          '補貼原因 / 備註': reason || '無',
+          '計薪總鐘數 (Total Hrs)': calculation.finalHours,
+          '實際計算時薪 ($/Hr)': calculation.finalRate,
+          '實收課堂薪酬 ($)': calculation.total
+        });
+      });
+    });
+
+    if (summaryRows.length > 0) {
+      summaryRows.push({
+        '導師姓名 (Tutor)': '【全校月度總計 (Grand Total)】',
+        '導師帳號 (Login)': '',
+        '身分': '',
+        '課堂日期': '-- 彙總 Summary --',
+        '課堂時間': '',
+        '到校課程名稱': `共 ${summaryRows.length} 堂課堂`,
+        '簽到狀態 (Check-In)': `已簽到: $${grandTotalCheckedInSalary}`,
+        '簽到時間': `未簽到暫扣: $${grandTotalUncheckedSalary}`,
+        '教學進度記錄': '',
+        '基本鐘數 (Hrs)': Number(grandTotalBaseHours.toFixed(1)),
+        '時薪 (Rate/Hr)': '',
+        '補貼鐘數 (+Hrs)': '',
+        '加成時薪 (Sub-Rate/Hr)': '',
+        '額外補貼 ($)': '',
+        '補貼原因 / 備註': `全校該月發放總糧: $${grandTotalSalary} (可發放: $${grandTotalCheckedInSalary}, 暫扣: $${grandTotalUncheckedSalary})`,
+        '計薪總鐘數 (Total Hrs)': Number(grandTotalCalcHours.toFixed(1)),
+        '實際計算時薪 ($/Hr)': '',
+        '實收課堂薪酬 ($)': grandTotalSalary
+      });
+    }
+
+    const summarySheetName = sanitizeSheetName('出糧總表', sheetNames);
+    const summaryWs = XLSX.utils.json_to_sheet(summaryRows);
+    XLSX.utils.book_append_sheet(wb, summaryWs, summarySheetName);
+
+    // 2. Build Individual Sheet for EACH Tutor
+    tutorUsers.forEach(tutor => {
+      const tutorSessions = targetSessions.filter(s => s.main_tutor_id === tutor.id || s.assistant_tutor_id === tutor.id);
+      
+      if (tutorSessions.length === 0) return;
+
+      const tutorRows: any[] = [];
+      let tutorBaseHours = 0;
+      let tutorCalcHours = 0;
+      let tutorTotalSalary = 0;
+      let tutorCheckedInSalary = 0;
+      let tutorUncheckedSalary = 0;
+
+      tutorSessions.forEach(session => {
+        const isMain = session.main_tutor_id === tutor.id;
+        const duration = session.base_duration || 1.0;
+        const rate = isMain ? (session.main_tutor_rate || 0) : (session.assistant_tutor_rate || 0);
+        const hrSub = isMain ? (session.main_tutor_hour_subsidy || 0) : (session.assistant_tutor_hour_subsidy || 0);
+        const rateSub = isMain ? (session.main_tutor_rate_subsidy || 0) : (session.assistant_tutor_rate_subsidy || 0);
+        const extraSub = isMain ? (session.main_tutor_extra_subsidy || 0) : (session.assistant_tutor_extra_subsidy || 0);
+        const reason = isMain ? (session.main_tutor_subsidy_reason || '') : (session.assistant_tutor_subsidy_reason || '');
+
+        const calculation = calculateTutorPayment(duration, rate, hrSub, rateSub, extraSub);
+
+        tutorBaseHours += duration;
+        tutorCalcHours += calculation.finalHours;
+        tutorTotalSalary += calculation.total;
+
+        if (session.is_checked_in) {
+          tutorCheckedInSalary += calculation.total;
+        } else {
+          tutorUncheckedSalary += calculation.total;
+        }
+
+        tutorRows.push({
+          '導師姓名 (Tutor)': tutor.fullName || tutor.username,
+          '導師帳號 (Login)': tutor.username,
+          '身分': isMain ? '主教 (Main)' : '助教 (Assistant)',
+          '課堂日期': session.session_date,
+          '課堂時間': `${session.start_time} - ${session.end_time}`,
+          '到校課程名稱': session.course_name,
+          '簽到狀態 (Check-In)': session.is_checked_in ? '✅ 已簽到' : '⚠️ 未簽到 (暫扣/待簽)',
+          '簽到時間': session.check_in_time || '未簽到',
+          '教學進度記錄': session.progress_note || '無記錄',
+          '基本鐘數 (Hrs)': duration,
+          '時薪 (Rate/Hr)': rate,
+          '補貼鐘數 (+Hrs)': hrSub,
+          '加成時薪 (Sub-Rate/Hr)': rateSub > 0 ? rateSub : '無',
+          '額外補貼 ($)': extraSub,
+          '補貼原因 / 備註': reason || '無',
+          '計薪總鐘數 (Total Hrs)': calculation.finalHours,
+          '實際計算時薪 ($/Hr)': calculation.finalRate,
+          '實收課堂薪酬 ($)': calculation.total
+        });
+      });
+
+      // Add summary row displaying monthly total salary for this tutor!
+      tutorRows.push({
+        '導師姓名 (Tutor)': tutor.fullName || tutor.username,
+        '導師帳號 (Login)': tutor.username,
+        '身分': '【該月總計】',
+        '課堂日期': '-- Monthly Total --',
+        '課堂時間': '',
+        '到校課程名稱': `共 ${tutorSessions.length} 堂課堂`,
+        '簽到狀態 (Check-In)': `已簽到: $${tutorCheckedInSalary}`,
+        '簽到時間': `未簽到暫扣: $${tutorUncheckedSalary}`,
+        '教學進度記錄': '',
+        '基本鐘數 (Hrs)': Number(tutorBaseHours.toFixed(1)),
+        '時薪 (Rate/Hr)': '',
+        '補貼鐘數 (+Hrs)': '',
+        '加成時薪 (Sub-Rate/Hr)': '',
+        '額外補貼 ($)': '',
+        '補貼原因 / 備註': `該月總糧: $${tutorTotalSalary} (已簽到發放: $${tutorCheckedInSalary}, 未簽到暫扣: $${tutorUncheckedSalary})`,
+        '計薪總鐘數 (Total Hrs)': Number(tutorCalcHours.toFixed(1)),
+        '實際計算時薪 ($/Hr)': '',
+        '實收課堂薪酬 ($)': tutorTotalSalary
+      });
+
+      const tutorSheetName = sanitizeSheetName(tutor.fullName || tutor.username, sheetNames);
+      const tutorWs = XLSX.utils.json_to_sheet(tutorRows);
+      XLSX.utils.book_append_sheet(wb, tutorWs, tutorSheetName);
+    });
+
+    try {
+      const fileName = `到校課程導師出糧統計表_${monthFilter}.xlsx`;
+      XLSX.writeFile(wb, fileName);
+      notify(`出糧計算明細 Excel 檔案已成功下載！(${fileName})，內含總表與各導師分頁。`, 'success');
+    } catch (err) {
+      console.error(err);
+      notify('Excel 匯出失敗，請重試。', 'error');
+    }
+  };
+
+  return (
+    <div className="flex-1 overflow-y-auto p-4 md:p-8 space-y-6 animate-in fade-in max-w-7xl mx-auto w-full" id="school-courses-module">
+      {/* Upper header */}
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-gray-100 dark:border-dark-border pb-6">
+        <div>
+          <div className="flex items-center gap-2 text-brand-blue text-xs font-black uppercase tracking-[0.2em] mb-1">
+            <CalendarRange className="w-4 h-4" />
+            <span>到校課程與派遣管理</span>
+          </div>
+          <h1 className="text-2xl md:text-3xl font-black text-gray-900 dark:text-white tracking-tight">
+            到校課程日程與薪酬主控
+          </h1>
+          <p className="text-sm text-gray-500 dark:text-gray-400 font-medium mt-1">
+            {isMaster ? '管理全部分校及到校課程、審核導師請假、派遣助教、匯出每月計薪出糧。' : '查看個人到校課程派遣時程表，確認時薪與各補貼明細，線上申請請假或補位。'}
+          </p>
+        </div>
+
+        {/* Action controls */}
+        <div className="flex flex-wrap items-center gap-2">
+          {isMaster ? (
+            <>
+              <button
+                onClick={() => setIsPayrollModalOpen(true)}
+                className="flex items-center gap-2 px-4 py-2.5 bg-green-600 hover:bg-green-700 text-white rounded-xl text-xs font-black tracking-wide shadow-sm transition-all"
+              >
+                <FileSpreadsheet className="w-4 h-4" />
+                <span>到校課程出糧統計表</span>
+              </button>
+              <button
+                onClick={() => setIsFormOpen(true)}
+                className="flex items-center gap-2 px-4 py-2.5 bg-brand-blue text-white hover:bg-brand-blue/90 rounded-xl text-xs font-black tracking-wide shadow-md shadow-brand-blue/10 transition-all"
+              >
+                <Plus className="w-4 h-4" />
+                <span>新增到校課程</span>
+              </button>
+            </>
+          ) : (
+            <button
+              onClick={() => {
+                setPayrollActiveTab(user.id);
+                setIsPayrollModalOpen(true);
+              }}
+              className="flex items-center gap-2 px-4 py-2.5 bg-green-600 hover:bg-green-700 text-white rounded-xl text-xs font-black tracking-wide shadow-sm transition-all"
+            >
+              <FileSpreadsheet className="w-4 h-4" />
+              <span>我的每月出糧統計</span>
+            </button>
+          )}
+
+          <button
+            onClick={loadData}
+            disabled={loading}
+            className="p-2.5 bg-white dark:bg-dark-card border border-gray-100 dark:border-dark-border text-gray-600 dark:text-gray-400 hover:bg-gray-50 rounded-xl transition-all shadow-sm"
+            title="重新整理數據"
+          >
+            <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+          </button>
+        </div>
+      </div>
+
+      {/* Main Grid: Calendar and waiting lists */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        
+        {/* Left Side: Dynamic Side Panels */}
+        <div className="lg:col-span-3 space-y-6">
+          {/* Calendar Controller & Quick info */}
+          <div className="bg-white dark:bg-dark-card border border-gray-100 dark:border-dark-border rounded-2xl p-5 shadow-sm space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-xs font-black text-gray-400 uppercase tracking-wider flex items-center gap-1.5">
+                <Sliders className="w-3.5 h-3.5" />
+                <span>日程顯示過濾</span>
+              </h3>
+            </div>
+
+            {/* View Mode */}
+            <div className="grid grid-cols-3 gap-1 bg-gray-50 dark:bg-dark-bg p-1 rounded-xl border border-gray-100 dark:border-dark-border">
+              <button
+                onClick={() => setViewMode('month')}
+                className={`py-1.5 px-2 rounded-lg text-[10px] font-black text-center transition-all ${
+                  viewMode === 'month'
+                    ? 'bg-white dark:bg-dark-card text-brand-blue shadow-sm'
+                    : 'text-gray-500 hover:text-gray-700'
+                }`}
+              >
+                月視圖
+              </button>
+              <button
+                onClick={() => setViewMode('week')}
+                className={`py-1.5 px-2 rounded-lg text-[10px] font-black text-center transition-all ${
+                  viewMode === 'week'
+                    ? 'bg-white dark:bg-dark-card text-brand-blue shadow-sm'
+                    : 'text-gray-500 hover:text-gray-700'
+                }`}
+              >
+                週視圖
+              </button>
+              <button
+                onClick={() => setViewMode('agenda')}
+                className={`py-1.5 px-2 rounded-lg text-[10px] font-black text-center transition-all ${
+                  viewMode === 'agenda'
+                    ? 'bg-white dark:bg-dark-card text-brand-blue shadow-sm'
+                    : 'text-gray-500 hover:text-gray-700'
+                }`}
+              >
+                列表
+              </button>
+            </div>
+
+            {/* Tutor Filter for Master */}
+            {isMaster && (
+              <div className="space-y-1.5">
+                <label className="text-[11px] font-bold text-gray-400">依導師過濾</label>
+                <select
+                  value={selectedTutorFilter}
+                  onChange={(e) => setSelectedTutorFilter(e.target.value)}
+                  className="w-full bg-gray-50 dark:bg-dark-bg border border-gray-150 dark:border-dark-border rounded-xl text-xs font-bold p-2 focus:ring-1 focus:ring-brand-blue focus:outline-none"
+                >
+                  <option value="all">全部導師 (Show All)</option>
+                  {tutorUsers.map(u => (
+                    <option key={u.id} value={u.id}>
+                      {u.fullName ? `${u.fullName} (${u.username})` : u.username}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            {/* Static Stats Card for Tutor */}
+            {!isMaster && (
+              <div className="bg-brand-blue/5 border border-brand-blue/10 rounded-xl p-4 text-xs space-y-2">
+                <div className="font-black text-brand-blue uppercase tracking-wider text-[10px]">我的本月指派統計</div>
+                <div className="grid grid-cols-2 gap-2 text-center pt-1">
+                  <div className="bg-white dark:bg-dark-card p-2 rounded-lg border border-gray-100 dark:border-dark-border shadow-2xs">
+                    <div className="text-[10px] text-gray-400 font-bold">已指派課堂</div>
+                    <div className="text-sm font-black text-gray-800 dark:text-gray-200">
+                      {sessions.filter(s => s.main_tutor_id === user.id || s.assistant_tutor_id === user.id).length} 堂
+                    </div>
+                  </div>
+                  <div className="bg-white dark:bg-dark-card p-2 rounded-lg border border-gray-100 dark:border-dark-border shadow-2xs">
+                    <div className="text-[10px] text-gray-400 font-bold">待代課補位</div>
+                    <div className="text-sm font-black text-green-600">
+                      {publicPoolSessions.length} 堂
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Master Panel: Tutor Leave Waiting List */}
+          {isMaster && (
+            <div className="bg-white dark:bg-dark-card border border-gray-100 dark:border-dark-border rounded-2xl p-5 shadow-sm space-y-4">
+              <div className="flex items-center justify-between border-b border-gray-50 pb-2">
+                <h3 className="text-xs font-black text-amber-500 uppercase tracking-wider flex items-center gap-1.5">
+                  <AlertTriangle className="w-3.5 h-3.5" />
+                  <span>請假審核與待派遣 ({leaveRequestsSessions.length})</span>
+                </h3>
+              </div>
+
+              {leaveRequestsSessions.length === 0 ? (
+                <p className="text-[10px] text-gray-400 font-medium text-center py-4">目前沒有任何導師提出請假申請。</p>
+              ) : (
+                <div className="space-y-3 max-h-[250px] overflow-y-auto pr-1">
+                  {leaveRequestsSessions.map(session => {
+                    const isMainLeave = session.main_tutor_status === 'leave_requested';
+                    const isAsstLeave = session.assistant_tutor_status === 'leave_requested';
+                    const applicantId = isMainLeave ? session.main_tutor_id : session.assistant_tutor_id;
+                    const applicant = tutorUsers.find(u => u.id === applicantId);
+
+                    return (
+                      <div key={session.id} className="bg-amber-500/5 border border-amber-500/10 rounded-xl p-3 text-xs space-y-2">
+                        <div className="flex justify-between items-start gap-1">
+                          <span className="font-black text-gray-800 dark:text-gray-200 break-words max-w-[70%]">
+                            {session.course_name}
+                          </span>
+                          <span className="bg-amber-500/10 text-amber-600 text-[9px] px-1.5 py-0.5 rounded-full font-black">
+                            {isMainLeave ? '主教請假' : '助教請假'}
+                          </span>
+                        </div>
+                        
+                        <div className="text-[10px] text-gray-500 space-y-0.5">
+                          <div>日期: {session.session_date} ({session.start_time}-{session.end_time})</div>
+                          <div className="font-bold text-amber-600">申請導師: {applicant?.fullName || applicantId}</div>
+                        </div>
+
+                        {/* Direct Assign action */}
+                        <div className="flex items-center gap-1 pt-1.5">
+                          <button
+                            onClick={() => setSelectedSession(session)}
+                            className="flex-1 py-1 px-2 bg-amber-500 hover:bg-amber-600 text-white rounded-lg text-[9px] font-black text-center transition-all"
+                          >
+                            調派導師/補堂
+                          </button>
+                          <button
+                            onClick={() => handlePushToPublicPool(session, isMainLeave ? 'main' : 'assistant')}
+                            className="py-1 px-2 bg-white dark:bg-dark-card border border-gray-200 dark:border-dark-border text-gray-600 dark:text-gray-300 hover:bg-gray-50 rounded-lg text-[9px] font-bold text-center transition-all"
+                            title="放至公共代課池"
+                          >
+                            開放補位
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Tutor Panel: Public Waiting list for claiming */}
+          {!isMaster && (
+            <div className="bg-white dark:bg-dark-card border border-gray-100 dark:border-dark-border rounded-2xl p-5 shadow-sm space-y-4">
+              <div className="flex items-center justify-between border-b border-gray-50 pb-2">
+                <h3 className="text-xs font-black text-green-500 uppercase tracking-wider flex items-center gap-1.5">
+                  <UserPlus className="w-3.5 h-3.5" />
+                  <span>公共代課/補堂專區 ({publicPoolSessions.length})</span>
+                </h3>
+              </div>
+
+              {publicPoolSessions.length === 0 ? (
+                <p className="text-[10px] text-gray-400 font-medium text-center py-4">目前代課池全數認領完畢，暫無空缺。</p>
+              ) : (
+                <div className="space-y-3 max-h-[300px] overflow-y-auto pr-1">
+                  {publicPoolSessions.map(session => {
+                    const mainVacant = session.main_tutor_status === 'vacant' || !session.main_tutor_id;
+                    const asstVacant = (session.assistant_tutor_status === 'vacant' || !session.assistant_tutor_id) && session.assistant_tutor_status !== 'not_needed';
+
+                    const mainCalc = calculateTutorPayment(
+                      session.base_duration || 1.0,
+                      session.main_tutor_rate || 0,
+                      session.main_tutor_hour_subsidy || 0,
+                      session.main_tutor_rate_subsidy || 0,
+                      session.main_tutor_extra_subsidy || 0
+                    );
+
+                    const asstCalc = calculateTutorPayment(
+                      session.base_duration || 1.0,
+                      session.assistant_tutor_rate || 0,
+                      session.assistant_tutor_hour_subsidy || 0,
+                      session.assistant_tutor_rate_subsidy || 0,
+                      session.assistant_tutor_extra_subsidy || 0
+                    );
+
+                    return (
+                      <div key={session.id} className="bg-green-500/5 border border-green-500/10 rounded-xl p-3 text-xs space-y-2.5">
+                        <div className="flex justify-between items-start gap-1">
+                          <span className="font-black text-gray-800 dark:text-gray-200">
+                            {session.course_name}
+                          </span>
+                          <span className="bg-green-500/10 text-green-600 text-[9px] px-1.5 py-0.5 rounded-full font-black">
+                            代課招募
+                          </span>
+                        </div>
+
+                        <div className="text-[10px] text-gray-500 space-y-2">
+                          <div className="font-medium">
+                            📅 {session.session_date} ({session.start_time}-{session.end_time}, {session.base_duration}h)
+                          </div>
+
+                          <div className="space-y-1.5 pt-1.5 border-t border-green-500/10">
+                            {mainVacant && (
+                              <div className="flex items-center justify-between bg-white dark:bg-dark-bg p-2 rounded-xl border border-gray-100 dark:border-dark-border shadow-2xs">
+                                <div className="space-y-0.5">
+                                  <div className="flex items-center gap-1.5">
+                                    <span className="px-1.5 py-0.5 bg-brand-blue/10 text-brand-blue font-black rounded text-[9px]">
+                                      主教空缺
+                                    </span>
+                                    <span className="font-black text-green-600 dark:text-green-400 text-xs">
+                                      ${mainCalc.total} HKD
+                                    </span>
+                                  </div>
+                                  <div className="text-[9px] text-gray-400 font-medium">
+                                    ${mainCalc.finalRate}/h × {mainCalc.finalHours}h
+                                    {session.main_tutor_extra_subsidy ? ` (+$${session.main_tutor_extra_subsidy})` : ''}
+                                  </div>
+                                </div>
+                                <button
+                                  onClick={() => handleClaimSession(session, 'main')}
+                                  className="bg-brand-blue text-white py-1.5 px-2.5 rounded-lg font-black text-[10px] hover:bg-brand-blue/90 shadow-2xs transition-all whitespace-nowrap"
+                                >
+                                  認領 ($${mainCalc.total})
+                                </button>
+                              </div>
+                            )}
+
+                            {asstVacant && (
+                              <div className="flex items-center justify-between bg-white dark:bg-dark-bg p-2 rounded-xl border border-gray-100 dark:border-dark-border shadow-2xs">
+                                <div className="space-y-0.5">
+                                  <div className="flex items-center gap-1.5">
+                                    <span className="px-1.5 py-0.5 bg-teal-500/10 text-teal-600 font-black rounded text-[9px]">
+                                      助教空缺
+                                    </span>
+                                    <span className="font-black text-teal-600 dark:text-teal-400 text-xs">
+                                      ${asstCalc.total} HKD
+                                    </span>
+                                  </div>
+                                  <div className="text-[9px] text-gray-400 font-medium">
+                                    ${asstCalc.finalRate}/h × {asstCalc.finalHours}h
+                                    {session.assistant_tutor_extra_subsidy ? ` (+$${session.assistant_tutor_extra_subsidy})` : ''}
+                                  </div>
+                                </div>
+                                <button
+                                  onClick={() => handleClaimSession(session, 'assistant')}
+                                  className="bg-teal-600 text-white py-1.5 px-2.5 rounded-lg font-black text-[10px] hover:bg-teal-700 shadow-2xs transition-all whitespace-nowrap"
+                                >
+                                  認領 ($${asstCalc.total})
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Right Side: Google Calendar Render Stage */}
+        <div className="lg:col-span-9 space-y-6">
+          <div className="bg-white dark:bg-dark-card border border-gray-100 dark:border-dark-border rounded-2xl shadow-sm overflow-hidden">
+            
+            {/* Calendar Controls (Header of Calendar) */}
+            <div className="flex flex-col sm:flex-row items-center justify-between p-4 border-b border-gray-100 dark:border-dark-border bg-gray-50/50 dark:bg-dark-bg/50 gap-4">
+              <div className="flex items-center gap-3">
+                <div className="flex bg-white dark:bg-dark-card border border-gray-200 dark:border-dark-border rounded-xl p-0.5 shadow-xs">
+                  <button
+                    onClick={prevPeriod}
+                    className="p-1.5 hover:bg-gray-50 rounded-lg text-gray-600 dark:text-gray-400 transition-colors"
+                  >
+                    <ChevronLeft className="w-4 h-4" />
+                  </button>
+                  <button
+                    onClick={setToday}
+                    className="px-3 py-1 text-xs font-black text-gray-700 dark:text-gray-300 hover:bg-gray-50 rounded-lg transition-colors border-x border-gray-100 dark:border-dark-border"
+                  >
+                    今天
+                  </button>
+                  <button
+                    onClick={nextPeriod}
+                    className="p-1.5 hover:bg-gray-50 rounded-lg text-gray-600 dark:text-gray-400 transition-colors"
+                  >
+                    <ChevronRight className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <h2 className="text-base md:text-lg font-black text-gray-900 dark:text-white tracking-tight">
+                  {currentDate.toLocaleString('zh-HK', { 
+                    year: 'numeric', 
+                    month: viewMode === 'month' ? 'long' : 'long',
+                    day: viewMode === 'week' ? 'numeric' : undefined
+                  })}
+                </h2>
+              </div>
+
+              <div className="flex items-center gap-1.5 text-xs text-gray-500 font-bold">
+                <span className="w-2.5 h-2.5 rounded-full bg-brand-blue inline-block"></span>
+                <span>主教課堂</span>
+                <span className="w-2.5 h-2.5 rounded-full bg-teal-500 inline-block ml-2"></span>
+                <span>助教課堂</span>
+              </div>
+            </div>
+
+            {/* Render MONTH VIEW */}
+            {viewMode === 'month' && (
+              <div className="p-4">
+                {/* Week name row */}
+                <div className="grid grid-cols-7 gap-1 text-center text-xs font-black text-gray-400 uppercase tracking-wider mb-2">
+                  <div>週日</div>
+                  <div>週一</div>
+                  <div>週二</div>
+                  <div>週三</div>
+                  <div>週四</div>
+                  <div>週五</div>
+                  <div>週六</div>
+                </div>
+
+                {/* Calendar Grid cells */}
+                <div className="grid grid-cols-7 gap-1 bg-gray-100 dark:bg-dark-border rounded-xl overflow-hidden border border-gray-100 dark:border-dark-border">
+                  {monthData.map((cell, index) => {
+                    const cellSessions = filteredSessions.filter(s => s.session_date === cell.dateStr);
+                    const isToday = cell.dateStr === new Date().toISOString().split('T')[0];
+
+                    return (
+                      <div
+                        key={index}
+                        className={`min-h-[100px] md:min-h-[120px] bg-white dark:bg-dark-card p-2 flex flex-col justify-between group transition-all hover:bg-gray-50/50 ${
+                          !cell.isCurrentMonth ? 'opacity-30' : ''
+                        }`}
+                      >
+                        <div className="flex justify-between items-center mb-1">
+                          <span className={`text-[11px] font-black w-6 h-6 rounded-full flex items-center justify-center ${
+                            isToday ? 'bg-brand-blue text-white shadow-xs' : 'text-gray-700 dark:text-gray-300'
+                          }`}>
+                            {cell.dayNum}
+                          </span>
+
+                          {isMaster && cell.isCurrentMonth && (
+                            <button
+                              onClick={() => {
+                                setStartDate(cell.dateStr);
+                                setEndDate(cell.dateStr);
+                                setIsFormOpen(true);
+                              }}
+                              className="opacity-0 group-hover:opacity-100 p-1 bg-brand-blue/10 hover:bg-brand-blue text-brand-blue hover:text-white rounded-lg transition-all"
+                              title="在此日期快速排課"
+                            >
+                              <Plus className="w-3 h-3" />
+                            </button>
+                          )}
+                        </div>
+
+                        {/* Cell sessions List */}
+                        <div className="flex-1 space-y-1 overflow-y-auto max-h-[80px] scrollbar-thin">
+                          {cellSessions.map(session => {
+                            const isMyMain = session.main_tutor_id === user.id;
+                            const isMyAsst = session.assistant_tutor_id === user.id;
+                            
+                            // Colors
+                            let itemColor = 'bg-brand-blue/10 border-brand-blue/30 text-brand-blue';
+                            if (isMyAsst || (!isMaster && session.assistant_tutor_id === user.id)) {
+                              itemColor = 'bg-teal-500/10 border-teal-500/30 text-teal-600 dark:text-teal-400';
+                            }
+                            if (session.is_public_pool) {
+                              itemColor = 'bg-green-500/10 border-green-500/30 text-green-600 dark:text-green-400 border-dashed';
+                            }
+                            if (session.main_tutor_status === 'leave_requested' || session.assistant_tutor_status === 'leave_requested') {
+                              itemColor = 'bg-amber-500/10 border-amber-500/30 text-amber-600 dark:text-amber-400';
+                            }
+
+                            return (
+                              <div
+                                key={session.id}
+                                onClick={() => setSelectedSession(session)}
+                                className={`p-1 rounded-lg border text-[10px] font-black leading-tight cursor-pointer truncate hover:scale-[1.02] transition-transform ${itemColor}`}
+                                title={`${session.course_name} (${session.start_time})`}
+                              >
+                                {session.start_time} {session.course_name}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* Render WEEK VIEW */}
+            {viewMode === 'week' && (
+              <div className="p-4">
+                <div className="grid grid-cols-7 gap-2">
+                  {weekDays.map((day, idx) => {
+                    const daySessions = filteredSessions.filter(s => s.session_date === day.dateStr);
+                    const isToday = day.dateStr === new Date().toISOString().split('T')[0];
+
+                    return (
+                      <div 
+                        key={idx} 
+                        className={`bg-gray-50/50 dark:bg-dark-bg/30 border border-gray-100 dark:border-dark-border rounded-xl p-3 min-h-[350px] space-y-3 ${
+                          isToday ? 'ring-2 ring-brand-blue ring-offset-2 dark:ring-offset-dark-card' : ''
+                        }`}
+                      >
+                        <div className="text-center border-b border-gray-100 dark:border-dark-border pb-2">
+                          <div className="text-[10px] text-gray-400 font-bold uppercase">{day.dayName}</div>
+                          <div className="text-base font-black text-gray-800 dark:text-gray-200 mt-0.5">{day.dayNum}</div>
+                        </div>
+
+                        <div className="space-y-2">
+                          {daySessions.length === 0 ? (
+                            <div className="text-center py-8 text-[10px] text-gray-400 font-medium">無課堂</div>
+                          ) : (
+                            daySessions.map(session => {
+                              const isMyMain = session.main_tutor_id === user.id;
+                              const isMyAsst = session.assistant_tutor_id === user.id;
+
+                              let cardColor = 'border-l-4 border-brand-blue bg-brand-blue/5 text-brand-blue';
+                              if (isMyAsst) {
+                                cardColor = 'border-l-4 border-teal-500 bg-teal-500/5 text-teal-600 dark:text-teal-400';
+                              }
+                              if (session.is_public_pool) {
+                                cardColor = 'border-l-4 border-green-500 bg-green-500/5 text-green-600 dark:text-green-400';
+                              }
+
+                              return (
+                                <div
+                                  key={session.id}
+                                  onClick={() => setSelectedSession(session)}
+                                  className={`p-2.5 rounded-xl border border-gray-150 dark:border-dark-border/50 text-[10px] font-black leading-tight cursor-pointer hover:scale-[1.02] transition-all ${cardColor}`}
+                                >
+                                  <div className="flex items-center gap-1 mb-1">
+                                    <Clock className="w-3 h-3 shrink-0" />
+                                    <span>{session.start_time} - {session.end_time}</span>
+                                  </div>
+                                  <div className="text-gray-900 dark:text-white font-bold leading-normal text-xs line-clamp-2">
+                                    {session.course_name}
+                                  </div>
+                                </div>
+                              );
+                            })
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* Render AGENDA VIEW */}
+            {viewMode === 'agenda' && (
+              <div className="p-4">
+                {filteredSessions.length === 0 ? (
+                  <div className="text-center py-12 text-gray-400 font-bold">
+                    目前選定的篩選條件下，無任何上課日程記錄。
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto border border-gray-100 dark:border-dark-border rounded-xl">
+                    <table className="w-full text-left border-collapse">
+                      <thead>
+                        <tr className="bg-gray-50 dark:bg-dark-bg border-b border-gray-100 dark:border-dark-border text-[11px] font-black uppercase text-gray-400 tracking-wider">
+                          <th className="px-6 py-3">日期</th>
+                          <th className="px-6 py-3">時間 (時數)</th>
+                          <th className="px-6 py-3">課程名稱</th>
+                          <th className="px-6 py-3">主教導師</th>
+                          <th className="px-6 py-3">助教導師</th>
+                          <th className="px-6 py-3 text-right">狀態 / 實收薪酬</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-gray-100 dark:divide-dark-border text-xs">
+                        {filteredSessions.sort((a,b) => a.session_date.localeCompare(b.session_date)).map(session => {
+                          const mainTutor = tutorUsers.find(u => u.id === session.main_tutor_id);
+                          const asstTutor = tutorUsers.find(u => u.id === session.assistant_tutor_id);
+                          
+                          // Salary calculations for current tutor
+                          const isMain = session.main_tutor_id === user.id;
+                          const rate = isMain ? (session.main_tutor_rate || 0) : (session.assistant_tutor_rate || 0);
+                          const hrSub = isMain ? (session.main_tutor_hour_subsidy || 0) : (session.assistant_tutor_hour_subsidy || 0);
+                          const rateSub = isMain ? (session.main_tutor_rate_subsidy || 0) : (session.assistant_tutor_rate_subsidy || 0);
+                          const extraSub = isMain ? (session.main_tutor_extra_subsidy || 0) : (session.assistant_tutor_extra_subsidy || 0);
+                          const calc = calculateTutorPayment(session.base_duration, rate, hrSub, rateSub, extraSub);
+
+                          return (
+                            <tr 
+                              key={session.id} 
+                              onClick={() => setSelectedSession(session)}
+                              className="hover:bg-gray-50/50 cursor-pointer text-gray-700 dark:text-gray-300 font-medium"
+                            >
+                              <td className="px-6 py-3 font-bold">{session.session_date}</td>
+                              <td className="px-6 py-3 font-mono">
+                                {session.start_time} - {session.end_time} ({session.base_duration}h)
+                              </td>
+                              <td className="px-6 py-3 font-bold text-gray-900 dark:text-white">{session.course_name}</td>
+                              <td className="px-6 py-3">
+                                {mainTutor?.fullName || session.main_tutor_id || <span className="text-gray-400">未指派</span>}
+                              </td>
+                              <td className="px-6 py-3">
+                                {session.assistant_tutor_status === 'not_needed' ? (
+                                  <span className="text-gray-400 font-normal">不需要助教</span>
+                                ) : (
+                                  asstTutor?.fullName || session.assistant_tutor_id || <span className="text-gray-400">未指派</span>
+                                )}
+                              </td>
+                              <td className="px-6 py-3 text-right">
+                                {isMaster ? (
+                                  <span className="text-gray-500 font-bold">點擊查看詳情</span>
+                                ) : (
+                                  <span className="font-black text-brand-blue">${calc.total} HKD</span>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* MODAL 1: ADD / EDIT COURSE FORM (Master Only) */}
+      {isFormOpen && isMaster && (
+        <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 z-50 animate-in fade-in">
+          <div className="bg-white dark:bg-dark-card border border-gray-100 dark:border-dark-border rounded-2xl w-full max-w-2xl max-h-[90vh] overflow-y-auto p-6 space-y-6 shadow-2xl animate-in zoom-in-95">
+            
+            <div className="flex items-center justify-between border-b border-gray-100 dark:border-dark-border pb-4">
+              <h2 className="text-lg font-black text-gray-900 dark:text-white flex items-center gap-2">
+                <CalendarIcon className="text-brand-blue" />
+                <span>{editingCourseId ? '修改到校課程設定' : '新增到校課程與排課日程'}</span>
+              </h2>
+              <button onClick={closeForm} className="p-1.5 hover:bg-gray-100 rounded-lg text-gray-400">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveCourse} className="space-y-6">
+              
+              {/* Course details */}
+              <div className="space-y-4">
+                <h3 className="text-xs font-black text-gray-400 uppercase tracking-wider">1. 基礎課程資訊</h3>
+                
+                <div className="space-y-1.5">
+                  <label className="text-xs font-bold text-gray-500 dark:text-gray-400">課程/學校班別名稱</label>
+                  <input
+                    type="text"
+                    value={courseName}
+                    onChange={(e) => setCourseName(e.target.value)}
+                    placeholder="例如: 聖保羅小學 智能機器人A班"
+                    className="w-full px-4 py-2 bg-gray-50 dark:bg-dark-bg border border-gray-100 dark:border-dark-border rounded-xl text-xs font-bold focus:outline-none focus:ring-2 focus:ring-brand-blue"
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-bold text-gray-500 dark:text-gray-400">開始日期</label>
+                    <input
+                      type="date"
+                      value={startDate}
+                      onChange={(e) => setStartDate(e.target.value)}
+                      className="w-full px-4 py-2 bg-gray-50 dark:bg-dark-bg border border-gray-100 dark:border-dark-border rounded-xl text-xs font-bold"
+                    />
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-bold text-gray-500 dark:text-gray-400">重複規則</label>
+                    <select
+                      value={recurrence}
+                      onChange={(e) => setRecurrence(e.target.value as any)}
+                      className="w-full px-4 py-2 bg-gray-50 dark:bg-dark-bg border border-gray-100 dark:border-dark-border rounded-xl text-xs font-bold"
+                    >
+                      <option value="weekly">每週重複 (Weekly)</option>
+                      <option value="single">單堂課程 (Single Date)</option>
+                    </select>
+                  </div>
+
+                  {recurrence === 'weekly' && (
+                    <div className="space-y-1.5">
+                      <label className="text-xs font-bold text-gray-500 dark:text-gray-400">完結日期</label>
+                      <input
+                        type="date"
+                        value={endDate}
+                        onChange={(e) => setEndDate(e.target.value)}
+                        className="w-full px-4 py-2 bg-gray-50 dark:bg-dark-bg border border-gray-100 dark:border-dark-border rounded-xl text-xs font-bold"
+                      />
+                    </div>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-bold text-gray-500 dark:text-gray-400">上課時間 (Start)</label>
+                    <input
+                      type="time"
+                      value={startTime}
+                      onChange={(e) => setStartTime(e.target.value)}
+                      className="w-full px-4 py-2 bg-gray-50 dark:bg-dark-bg border border-gray-100 dark:border-dark-border rounded-xl text-xs font-bold font-mono"
+                    />
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-bold text-gray-500 dark:text-gray-400">下課時間 (End)</label>
+                    <input
+                      type="time"
+                      value={endTime}
+                      onChange={(e) => setEndTime(e.target.value)}
+                      className="w-full px-4 py-2 bg-gray-50 dark:bg-dark-bg border border-gray-100 dark:border-dark-border rounded-xl text-xs font-bold font-mono"
+                    />
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-bold text-gray-500 dark:text-gray-400">計算課堂時數 (小時)</label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      value={baseDuration}
+                      disabled
+                      className="w-full px-4 py-2 bg-gray-100 dark:bg-dark-bg text-gray-500 border border-gray-100 dark:border-dark-border rounded-xl text-xs font-bold font-mono"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* Tutor派遣 and Wage Settings */}
+              <div className="space-y-4 border-t border-gray-100 dark:border-dark-border pt-4">
+                <h3 className="text-xs font-black text-brand-blue uppercase tracking-wider">2. 主教派遣與薪酬補貼設定</h3>
+                
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-bold text-gray-500 dark:text-gray-400">指派主教導師</label>
+                    <select
+                      value={mainTutorId}
+                      onChange={(e) => setMainTutorId(e.target.value)}
+                      className="w-full px-4 py-2 bg-gray-50 dark:bg-dark-bg border border-gray-100 dark:border-dark-border rounded-xl text-xs font-bold"
+                    >
+                      <option value="">-- 未指派 (放入公共代課池) --</option>
+                      {tutorUsers.map(u => (
+                        <option key={u.id} value={u.id}>
+                          {u.fullName ? `${u.fullName} (${u.username})` : u.username}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-bold text-gray-500 dark:text-gray-400">基礎時薪 ($/hr)</label>
+                    <input
+                      type="number"
+                      value={mainTutorRate}
+                      onChange={(e) => setMainTutorRate(Number(e.target.value))}
+                      className="w-full px-4 py-2 bg-gray-50 dark:bg-dark-bg border border-gray-100 dark:border-dark-border rounded-xl text-xs font-bold font-mono"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 bg-brand-blue/5 p-4 rounded-xl border border-brand-blue/10">
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-bold text-gray-500 dark:text-gray-400">鐘數補貼 (+個鐘)</label>
+                    <input
+                      type="number"
+                      value={mainTutorHourSubsidy}
+                      onChange={(e) => setMainTutorHourSubsidy(Number(e.target.value))}
+                      className="w-full px-3 py-1.5 bg-white dark:bg-dark-bg border border-gray-150 rounded-lg text-xs font-bold font-mono text-brand-blue"
+                      placeholder="如: 補1鐘則填 1"
+                    />
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-bold text-gray-500 dark:text-gray-400">時薪提升補貼 (提升至$)</label>
+                    <input
+                      type="number"
+                      value={mainTutorRateSubsidy}
+                      onChange={(e) => setMainTutorRateSubsidy(Number(e.target.value))}
+                      className="w-full px-3 py-1.5 bg-white dark:bg-dark-bg border border-gray-150 rounded-lg text-xs font-bold font-mono text-brand-blue"
+                      placeholder="如: 補至200則填 200"
+                    />
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-bold text-gray-500 dark:text-gray-400">額外補貼 ($)</label>
+                    <input
+                      type="number"
+                      value={mainTutorExtraSubsidy}
+                      onChange={(e) => setMainTutorExtraSubsidy(Number(e.target.value))}
+                      className="w-full px-3 py-1.5 bg-white dark:bg-dark-bg border border-gray-150 rounded-lg text-xs font-bold font-mono text-brand-blue"
+                      placeholder="如: 外加20元則填 20"
+                    />
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="text-xs font-bold text-gray-500 dark:text-gray-400">主教補貼原因說明</label>
+                  <input
+                    type="text"
+                    value={mainTutorSubsidyReason}
+                    onChange={(e) => setMainTutorSubsidyReason(e.target.value)}
+                    placeholder="例如: 偏遠校區交通補貼 + 上課準備補貼一個鐘"
+                    className="w-full px-4 py-2 bg-gray-50 dark:bg-dark-bg border border-gray-100 dark:border-dark-border rounded-xl text-xs font-bold"
+                  />
+                </div>
+              </div>
+
+              {/* Assistant Tutor Wage Settings */}
+              <div className="space-y-4 border-t border-gray-100 dark:border-dark-border pt-4">
+                <h3 className="text-xs font-black text-teal-600 uppercase tracking-wider">3. 助教派遣與薪酬補貼設定</h3>
+                
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-bold text-gray-500 dark:text-gray-400">指派助教導師</label>
+                    <select
+                      value={assistantTutorId}
+                      onChange={(e) => setAssistantTutorId(e.target.value)}
+                      className="w-full px-4 py-2 bg-gray-50 dark:bg-dark-bg border border-gray-100 dark:border-dark-border rounded-xl text-xs font-bold"
+                    >
+                      <option value="none">-- 不需要助教 (No Assistant Needed) --</option>
+                      <option value="">-- 未指派助教 (待指派/開放代課池認領) --</option>
+                      {tutorUsers.map(u => (
+                        <option key={u.id} value={u.id}>
+                          {u.fullName ? `${u.fullName} (${u.username})` : u.username}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  {assistantTutorId !== 'none' && (
+                    <div className="space-y-1.5">
+                      <label className="text-xs font-bold text-gray-500 dark:text-gray-400">助教時薪 ($/hr)</label>
+                      <input
+                        type="number"
+                        value={assistantTutorRate}
+                        onChange={(e) => setAssistantTutorRate(Number(e.target.value))}
+                        className="w-full px-4 py-2 bg-gray-50 dark:bg-dark-bg border border-gray-100 dark:border-dark-border rounded-xl text-xs font-bold font-mono"
+                      />
+                    </div>
+                  )}
+                </div>
+
+                {assistantTutorId === 'none' ? (
+                  <div className="p-3 bg-gray-50 dark:bg-dark-bg/50 rounded-xl border border-dashed border-gray-200 dark:border-dark-border text-xs text-gray-400 font-medium">
+                    此課程設定為「不需要助教」，將無需設定助教薪酬或開放認領助教崗位。
+                  </div>
+                ) : (
+                  <>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 bg-teal-500/5 p-4 rounded-xl border border-teal-500/10">
+                      <div className="space-y-1.5">
+                        <label className="text-xs font-bold text-gray-500 dark:text-gray-400">鐘數補貼 (+個鐘)</label>
+                        <input
+                          type="number"
+                          value={assistantTutorHourSubsidy}
+                          onChange={(e) => setAssistantTutorHourSubsidy(Number(e.target.value))}
+                          className="w-full px-3 py-1.5 bg-white dark:bg-dark-bg border border-gray-150 rounded-lg text-xs font-bold font-mono text-teal-600"
+                        />
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <label className="text-xs font-bold text-gray-500 dark:text-gray-400">時薪提升補貼 (提升至$)</label>
+                        <input
+                          type="number"
+                          value={assistantTutorRateSubsidy}
+                          onChange={(e) => setAssistantTutorRateSubsidy(Number(e.target.value))}
+                          className="w-full px-3 py-1.5 bg-white dark:bg-dark-bg border border-gray-150 rounded-lg text-xs font-bold font-mono text-teal-600"
+                        />
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <label className="text-xs font-bold text-gray-500 dark:text-gray-400">額外補貼 ($)</label>
+                        <input
+                          type="number"
+                          value={assistantTutorExtraSubsidy}
+                          onChange={(e) => setAssistantTutorExtraSubsidy(Number(e.target.value))}
+                          className="w-full px-3 py-1.5 bg-white dark:bg-dark-bg border border-gray-150 rounded-lg text-xs font-bold font-mono text-teal-600"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <label className="text-xs font-bold text-gray-500 dark:text-gray-400">助教補貼原因說明</label>
+                      <input
+                        type="text"
+                        value={assistantTutorSubsidyReason}
+                        onChange={(e) => setAssistantTutorSubsidyReason(e.target.value)}
+                        placeholder="例如: 上課教材教具運送及點收補貼"
+                        className="w-full px-4 py-2 bg-gray-50 dark:bg-dark-bg border border-gray-100 dark:border-dark-border rounded-xl text-xs font-bold"
+                      />
+                    </div>
+                  </>
+                )}
+              </div>
+
+              {/* Form buttons */}
+              <div className="flex items-center justify-end gap-2 border-t border-gray-100 dark:border-dark-border pt-4">
+                <button
+                  type="button"
+                  onClick={closeForm}
+                  className="px-4 py-2 rounded-xl border border-gray-200 dark:border-dark-border text-gray-500 hover:bg-gray-50 text-xs font-black"
+                >
+                  取消
+                </button>
+                <button
+                  type="submit"
+                  className="px-6 py-2 rounded-xl bg-brand-blue text-white hover:bg-brand-blue/90 text-xs font-black tracking-wider"
+                >
+                  儲存並生成日程表
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL 2: SESSION DETAILS POPUP (Interactive details & Leave Requests) */}
+      {selectedSession && (
+        <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 z-50 animate-in fade-in">
+          <div className="bg-white dark:bg-dark-card border border-gray-100 dark:border-dark-border rounded-2xl w-full max-w-lg p-6 space-y-6 shadow-2xl animate-in zoom-in-95">
+            
+            <div className="flex items-center justify-between border-b border-gray-100 dark:border-dark-border pb-4">
+              <div>
+                <span className="text-[10px] text-brand-blue font-black tracking-widest uppercase block mb-0.5">課堂派遣詳細資訊</span>
+                <h3 className="text-base font-black text-gray-900 dark:text-white leading-tight">
+                  {selectedSession.course_name}
+                </h3>
+              </div>
+              <button onClick={() => { setSelectedSession(null); setIsRescheduleMode(false); }} className="p-1.5 hover:bg-gray-100 dark:hover:bg-gray-800 rounded-lg text-gray-400">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Session content */}
+            <div className="space-y-4 text-xs">
+              
+              {/* Timing */}
+              {!isRescheduleMode ? (
+                <div className="bg-gray-50 dark:bg-dark-bg p-3.5 rounded-xl border border-gray-100 dark:border-dark-border font-bold space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] text-gray-400 font-black uppercase tracking-wider">上課時間安排</span>
+                    {isMaster && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsRescheduleMode(true);
+                          setRescheduleDate(selectedSession.session_date);
+                          setRescheduleStartTime(selectedSession.start_time);
+                          setRescheduleEndTime(selectedSession.end_time);
+                          setRescheduleDuration(selectedSession.base_duration);
+                        }}
+                        className="text-brand-blue hover:text-brand-blue/80 text-xs font-bold flex items-center gap-1 bg-brand-blue/10 px-2.5 py-1 rounded-lg transition-colors"
+                      >
+                        <CalendarIcon className="w-3.5 h-3.5" />
+                        <span>獨立單堂調堂</span>
+                      </button>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-2 gap-4 pt-1">
+                    <div className="space-y-1">
+                      <span className="text-gray-400 text-[10px] uppercase block">上課日期</span>
+                      <span className="text-gray-800 dark:text-gray-200">{selectedSession.session_date}</span>
+                    </div>
+                    <div className="space-y-1">
+                      <span className="text-gray-400 text-[10px] uppercase block">上課時間 (時數)</span>
+                      <span className="text-gray-800 dark:text-gray-200">
+                        {selectedSession.start_time} - {selectedSession.end_time} ({selectedSession.base_duration}h)
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <div className="bg-blue-50/70 dark:bg-brand-blue/10 p-4 rounded-xl border border-brand-blue/20 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-black text-brand-blue flex items-center gap-1">
+                      <CalendarIcon className="w-4 h-4" />
+                      <span>獨立單堂調堂設定</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setIsRescheduleMode(false)}
+                      className="text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 text-xs font-bold"
+                    >
+                      取消
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="space-y-1">
+                      <label className="text-[10px] font-bold text-gray-500 dark:text-gray-400 uppercase">新上課日期</label>
+                      <input
+                        type="date"
+                        value={rescheduleDate}
+                        onChange={(e) => setRescheduleDate(e.target.value)}
+                        className="w-full px-3 py-1.5 bg-white dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-lg text-xs font-bold"
+                      />
+                    </div>
+
+                    <div className="space-y-1">
+                      <label className="text-[10px] font-bold text-gray-500 dark:text-gray-400 uppercase">時數 (小時)</label>
+                      <input
+                        type="number"
+                        step="0.5"
+                        min="0.5"
+                        value={rescheduleDuration}
+                        onChange={(e) => setRescheduleDuration(Number(e.target.value))}
+                        className="w-full px-3 py-1.5 bg-white dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-lg text-xs font-bold font-mono"
+                      />
+                    </div>
+
+                    <div className="space-y-1">
+                      <label className="text-[10px] font-bold text-gray-500 dark:text-gray-400 uppercase">開始時間</label>
+                      <input
+                        type="time"
+                        value={rescheduleStartTime}
+                        onChange={(e) => {
+                          const newStart = e.target.value;
+                          setRescheduleStartTime(newStart);
+                          if (newStart && rescheduleDuration) {
+                            const [h, m] = newStart.split(':').map(Number);
+                            const totalMins = h * 60 + m + rescheduleDuration * 60;
+                            const endH = String(Math.floor(totalMins / 60) % 24).padStart(2, '0');
+                            const endM = String(totalMins % 60).padStart(2, '0');
+                            setRescheduleEndTime(`${endH}:${endM}`);
+                          }
+                        }}
+                        className="w-full px-3 py-1.5 bg-white dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-lg text-xs font-bold"
+                      />
+                    </div>
+
+                    <div className="space-y-1">
+                      <label className="text-[10px] font-bold text-gray-500 dark:text-gray-400 uppercase">結束時間</label>
+                      <input
+                        type="time"
+                        value={rescheduleEndTime}
+                        onChange={(e) => setRescheduleEndTime(e.target.value)}
+                        className="w-full px-3 py-1.5 bg-white dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-lg text-xs font-bold"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="flex justify-end gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setIsRescheduleMode(false)}
+                      className="px-3 py-1.5 bg-gray-100 hover:bg-gray-200 dark:bg-dark-card text-gray-600 dark:text-gray-300 text-xs font-bold rounded-lg transition-colors"
+                    >
+                      取消
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleRescheduleSession(selectedSession, rescheduleDate, rescheduleStartTime, rescheduleEndTime, rescheduleDuration)}
+                      className="px-4 py-1.5 bg-brand-blue hover:bg-brand-blue/90 text-white text-xs font-black rounded-lg shadow-sm transition-colors"
+                    >
+                      確認調堂
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Check-In & Lesson Progress Status Card */}
+              <div className="bg-emerald-50/60 dark:bg-emerald-950/20 p-3.5 rounded-xl border border-emerald-200/70 dark:border-emerald-800/40 space-y-2.5 shadow-2xs">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <CheckCircle2 className={`w-4 h-4 ${selectedSession.is_checked_in ? 'text-green-600' : 'text-amber-500'}`} />
+                    <span className="font-black text-gray-900 dark:text-white text-xs">
+                      課後簽到與進度
+                    </span>
+                    {selectedSession.is_checked_in ? (
+                      <span className="bg-green-500/10 text-green-600 font-bold px-2 py-0.5 rounded text-[10px]">
+                        已簽到 ({selectedSession.check_in_time})
+                      </span>
+                    ) : (
+                      <span className="bg-amber-500/10 text-amber-600 font-bold px-2 py-0.5 rounded text-[10px] flex items-center gap-1">
+                        <AlertCircle className="w-3 h-3" /> ⚠️ 未簽到 (影響出糧)
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => openCheckInModal(selectedSession, 'history')}
+                      className="text-[10px] font-black text-brand-blue bg-brand-blue/10 hover:bg-brand-blue/20 px-2.5 py-1 rounded-lg transition-colors flex items-center gap-1"
+                    >
+                      <History className="w-3 h-3" />
+                      <span>查看過往進度</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => openCheckInModal(selectedSession, 'submit')}
+                      className="text-[10px] font-black text-white bg-green-600 hover:bg-green-700 px-2.5 py-1 rounded-lg shadow-2xs transition-colors flex items-center gap-1"
+                    >
+                      <FileText className="w-3 h-3" />
+                      <span>{selectedSession.is_checked_in ? '修改簽到/進度' : '填寫簽到進度'}</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Progress note snippet */}
+                {selectedSession.progress_note ? (
+                  <div className="bg-white dark:bg-dark-bg p-2.5 rounded-lg border border-emerald-100 dark:border-dark-border text-[11px] text-gray-700 dark:text-gray-300">
+                    <div className="text-[10px] text-gray-400 font-bold mb-0.5">📝 教學進度備註：</div>
+                    <p className="whitespace-pre-wrap font-medium">{selectedSession.progress_note}</p>
+                  </div>
+                ) : (
+                  <div className="text-[10px] text-gray-400 font-medium italic">
+                    尚未填寫本堂教學進度或上傳課堂照片。
+                  </div>
+                )}
+
+                {/* Progress photos thumbnail row */}
+                {selectedSession.progress_photos && selectedSession.progress_photos.length > 0 && (
+                  <div className="space-y-1 pt-1">
+                    <div className="text-[10px] text-gray-400 font-bold">📷 課堂照片 ({selectedSession.progress_photos.length} 張)：</div>
+                    <div className="flex items-center gap-2 overflow-x-auto pb-1">
+                      {selectedSession.progress_photos.map((p, pIdx) => (
+                        <img
+                          key={pIdx}
+                          src={p}
+                          alt="Class photo"
+                          onClick={() => setPreviewPhotoUrl(p)}
+                          className="w-12 h-12 object-cover rounded-lg border border-gray-200 dark:border-dark-border cursor-pointer hover:opacity-80 transition-opacity shrink-0"
+                        />
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Roles Breakdown */}
+              <div className="space-y-4">
+                {/* 1. Main Tutor */}
+                <div className="p-4 border border-brand-blue/15 rounded-xl bg-brand-blue/[0.02] space-y-3">
+                  <div className="flex justify-between items-center">
+                    <span className="font-black text-brand-blue flex items-center gap-1">
+                      <UserCheck className="w-4 h-4" />
+                      <span>主教崗位 (Main Tutor)</span>
+                    </span>
+                    
+                    {selectedSession.main_tutor_status === 'leave_requested' && (
+                      <span className="bg-amber-500/10 text-amber-500 font-black text-[9px] px-2 py-0.5 rounded-full">
+                        導師請假審核中
+                      </span>
+                    )}
+                    {selectedSession.main_tutor_status === 'vacant' && (
+                      <span className="bg-green-500/10 text-green-500 font-black text-[9px] px-2 py-0.5 rounded-full">
+                        待認領/補位中
+                      </span>
+                    )}
+                  </div>
+
+                  {selectedSession.main_tutor_id ? (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-gray-600 dark:text-gray-400 font-medium">
+                      <div>派遣導師: <b className="text-gray-900 dark:text-white">{tutorUsers.find(u => u.id === selectedSession.main_tutor_id)?.fullName || selectedSession.main_tutor_id}</b></div>
+                      
+                      {/* Financial details ONLY visible to assigned tutor or master */}
+                      {(isMaster || selectedSession.main_tutor_id === user.id) && (
+                        <div className="bg-white dark:bg-dark-card/50 p-2.5 rounded-lg border border-gray-100 dark:border-dark-border/50 text-[11px] col-span-1 sm:col-span-2 space-y-1.5 mt-1">
+                          <div className="flex justify-between text-gray-400 font-bold uppercase text-[9px]">
+                            <span>薪資補貼計算細節</span>
+                            <span className="text-brand-blue">主教</span>
+                          </div>
+                          <div className="grid grid-cols-2 gap-x-4 gap-y-1">
+                            <div>設定時薪: <b>${selectedSession.main_tutor_rate}</b></div>
+                            <div>鐘數補貼: <b className="text-brand-blue">+{selectedSession.main_tutor_hour_subsidy}h</b></div>
+                            <div>時薪調升補貼: <b className="text-brand-blue">{selectedSession.main_tutor_rate_subsidy ? `$${selectedSession.main_tutor_rate_subsidy}` : '無'}</b></div>
+                            <div>額外加貼金: <b className="text-brand-blue">+${selectedSession.main_tutor_extra_subsidy}</b></div>
+                          </div>
+                          {selectedSession.main_tutor_subsidy_reason && (
+                            <div className="text-[10px] text-amber-500 bg-amber-500/5 p-1.5 rounded-md font-bold">
+                              補貼原因: {selectedSession.main_tutor_subsidy_reason}
+                            </div>
+                          )}
+                          <div className="border-t border-gray-100 pt-1.5 flex justify-between items-center text-xs">
+                            <span className="font-bold text-gray-700">實收該堂總薪酬:</span>
+                            <span className="font-black text-brand-blue text-sm">
+                              ${calculateTutorPayment(
+                                selectedSession.base_duration,
+                                selectedSession.main_tutor_rate || 0,
+                                selectedSession.main_tutor_hour_subsidy || 0,
+                                selectedSession.main_tutor_rate_subsidy || 0,
+                                selectedSession.main_tutor_extra_subsidy || 0
+                              ).total} HKD
+                            </span>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="text-gray-400 font-bold italic py-1">此崗位目前懸空 (尚未指派)。</div>
+                  )}
+
+                  {/* Context Actions for Main Tutor */}
+                  <div className="flex items-center gap-1.5">
+                    {/* Tutor Self Claim if vacant */}
+                    {!isMaster && (selectedSession.main_tutor_status === 'vacant' || !selectedSession.main_tutor_id) && (
+                      <button
+                        onClick={() => handleClaimSession(selectedSession, 'main')}
+                        className="py-1.5 px-3 bg-brand-blue hover:bg-brand-blue/90 text-white rounded-lg font-black tracking-wide text-[10px] shadow-xs"
+                      >
+                        認領主教 (該堂薪酬: ${calculateTutorPayment(
+                          selectedSession.base_duration,
+                          selectedSession.main_tutor_rate || 0,
+                          selectedSession.main_tutor_hour_subsidy || 0,
+                          selectedSession.main_tutor_rate_subsidy || 0,
+                          selectedSession.main_tutor_extra_subsidy || 0
+                        ).total} HKD)
+                      </button>
+                    )}
+
+                    {/* Tutor Self Leave request */}
+                    {!isMaster && selectedSession.main_tutor_id === user.id && selectedSession.main_tutor_status === 'assigned' && (
+                      <button
+                        onClick={() => handleRequestLeave(selectedSession, true)}
+                        className="py-1.5 px-3 bg-amber-500 hover:bg-amber-600 text-white rounded-lg font-black tracking-wide text-[10px]"
+                      >
+                        我要請假 / 退堂
+                      </button>
+                    )}
+
+                    {/* Master Direct Assign */}
+                    {isMaster && (
+                      <div className="flex items-center gap-1.5 w-full">
+                        <select
+                          onChange={(e) => handleAssignTutorDirectly(selectedSession, 'main', e.target.value)}
+                          className="flex-1 bg-white dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-lg text-[10px] p-1 font-bold"
+                          value={selectedSession.main_tutor_id || ''}
+                        >
+                          <option value="">-- 校長：指派/調派主教導師 --</option>
+                          {tutorUsers.map(u => (
+                            <option key={u.id} value={u.id}>
+                              {u.fullName ? `${u.fullName} (${u.username})` : u.username}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* 2. Assistant Tutor */}
+                <div className="p-4 border border-teal-500/15 rounded-xl bg-teal-500/[0.02] space-y-3">
+                  <div className="flex justify-between items-center">
+                    <span className="font-black text-teal-600 flex items-center gap-1">
+                      <Users className="w-4 h-4" />
+                      <span>助教崗位 (Assistant Tutor)</span>
+                    </span>
+
+                    {selectedSession.assistant_tutor_status === 'not_needed' && (
+                      <span className="bg-gray-100 dark:bg-gray-800 text-gray-500 font-black text-[9px] px-2 py-0.5 rounded-full">
+                        不需要助教
+                      </span>
+                    )}
+                    {selectedSession.assistant_tutor_status === 'leave_requested' && (
+                      <span className="bg-amber-500/10 text-amber-500 font-black text-[9px] px-2 py-0.5 rounded-full">
+                        導師請假審核中
+                      </span>
+                    )}
+                    {selectedSession.assistant_tutor_status === 'vacant' && (
+                      <span className="bg-green-500/10 text-green-500 font-black text-[9px] px-2 py-0.5 rounded-full">
+                        待認領/補位中
+                      </span>
+                    )}
+                  </div>
+
+                  {selectedSession.assistant_tutor_status === 'not_needed' ? (
+                    <div className="text-gray-400 font-bold italic py-1 text-xs">此課堂設定為無需派遣助教。</div>
+                  ) : selectedSession.assistant_tutor_id ? (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-gray-600 dark:text-gray-400 font-medium">
+                      <div>派遣導師: <b className="text-gray-900 dark:text-white">{tutorUsers.find(u => u.id === selectedSession.assistant_tutor_id)?.fullName || selectedSession.assistant_tutor_id}</b></div>
+                      
+                      {/* Financial details ONLY visible to assigned tutor or master */}
+                      {(isMaster || selectedSession.assistant_tutor_id === user.id) && (
+                        <div className="bg-white dark:bg-dark-card/50 p-2.5 rounded-lg border border-gray-100 dark:border-dark-border/50 text-[11px] col-span-1 sm:col-span-2 space-y-1.5 mt-1">
+                          <div className="flex justify-between text-gray-400 font-bold uppercase text-[9px]">
+                            <span>薪資補貼計算細節</span>
+                            <span className="text-teal-600">助教</span>
+                          </div>
+                          <div className="grid grid-cols-2 gap-x-4 gap-y-1">
+                            <div>設定時薪: <b>${selectedSession.assistant_tutor_rate}</b></div>
+                            <div>鐘數補貼: <b className="text-teal-600">+{selectedSession.assistant_tutor_hour_subsidy}h</b></div>
+                            <div>時薪調升補貼: <b className="text-teal-600">{selectedSession.assistant_tutor_rate_subsidy ? `$${selectedSession.assistant_tutor_rate_subsidy}` : '無'}</b></div>
+                            <div>額外加貼金: <b className="text-teal-600">+${selectedSession.assistant_tutor_extra_subsidy}</b></div>
+                          </div>
+                          {selectedSession.assistant_tutor_subsidy_reason && (
+                            <div className="text-[10px] text-amber-500 bg-amber-500/5 p-1.5 rounded-md font-bold">
+                              補貼原因: {selectedSession.assistant_tutor_subsidy_reason}
+                            </div>
+                          )}
+                          <div className="border-t border-gray-100 pt-1.5 flex justify-between items-center text-xs">
+                            <span className="font-bold text-gray-700">實收該堂總薪酬:</span>
+                            <span className="font-black text-teal-600 text-sm">
+                              ${calculateTutorPayment(
+                                selectedSession.base_duration,
+                                selectedSession.assistant_tutor_rate || 0,
+                                selectedSession.assistant_tutor_hour_subsidy || 0,
+                                selectedSession.assistant_tutor_rate_subsidy || 0,
+                                selectedSession.assistant_tutor_extra_subsidy || 0
+                              ).total} HKD
+                            </span>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="text-gray-400 font-bold italic py-1">此崗位目前懸空 (尚未指派)。</div>
+                  )}
+
+                  {/* Context Actions for Assistant Tutor */}
+                  <div className="flex items-center gap-1.5">
+                    {/* Tutor Self Claim if vacant */}
+                    {!isMaster && (selectedSession.assistant_tutor_status === 'vacant' || !selectedSession.assistant_tutor_id) && selectedSession.assistant_tutor_status !== 'not_needed' && (
+                      <button
+                        onClick={() => handleClaimSession(selectedSession, 'assistant')}
+                        className="py-1.5 px-3 bg-teal-600 hover:bg-teal-700 text-white rounded-lg font-black tracking-wide text-[10px] shadow-xs"
+                      >
+                        認領助教 (該堂薪酬: ${calculateTutorPayment(
+                          selectedSession.base_duration,
+                          selectedSession.assistant_tutor_rate || 0,
+                          selectedSession.assistant_tutor_hour_subsidy || 0,
+                          selectedSession.assistant_tutor_rate_subsidy || 0,
+                          selectedSession.assistant_tutor_extra_subsidy || 0
+                        ).total} HKD)
+                      </button>
+                    )}
+
+                    {/* Tutor Self Leave request */}
+                    {!isMaster && selectedSession.assistant_tutor_id === user.id && selectedSession.assistant_tutor_status === 'assigned' && (
+                      <button
+                        onClick={() => handleRequestLeave(selectedSession, false)}
+                        className="py-1.5 px-3 bg-amber-500 hover:bg-amber-600 text-white rounded-lg font-black tracking-wide text-[10px]"
+                      >
+                        我要請假 / 退堂
+                      </button>
+                    )}
+
+                    {/* Master Direct Assign */}
+                    {isMaster && (
+                      <div className="flex items-center gap-1.5 w-full">
+                        <select
+                          onChange={(e) => handleAssignTutorDirectly(selectedSession, 'assistant', e.target.value)}
+                          className="flex-1 bg-white dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-lg text-[10px] p-1 font-bold"
+                          value={selectedSession.assistant_tutor_status === 'not_needed' ? 'none' : (selectedSession.assistant_tutor_id || '')}
+                        >
+                          <option value="none">-- 不需要助教 --</option>
+                          <option value="">-- 校長：懸空 (放至補位專區) --</option>
+                          {tutorUsers.map(u => (
+                            <option key={u.id} value={u.id}>
+                              {u.fullName ? `${u.fullName} (${u.username})` : u.username}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Bottom Actions */}
+            <div className="flex items-center justify-between border-t border-gray-100 dark:border-dark-border pt-4">
+              {isMaster ? (
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={() => {
+                      const course = courses.find(c => c.id === selectedSession.course_id);
+                      if (course) {
+                        setSelectedSession(null);
+                        openEditCourse(course);
+                      }
+                    }}
+                    className="px-4 py-2 rounded-xl bg-gray-100 hover:bg-gray-200 text-gray-700 text-xs font-black transition-colors"
+                  >
+                    編輯原始課程設定
+                  </button>
+                  <button
+                    onClick={() => {
+                      setSelectedSession(null);
+                      handleDeleteCourse(selectedSession.course_id);
+                    }}
+                    className="p-2 border border-red-200 hover:bg-red-50 text-red-500 rounded-xl transition-colors"
+                    title="刪除此課程及所有日程"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
+              ) : (
+                <div></div>
+              )}
+
+              <button
+                onClick={() => { setSelectedSession(null); setIsRescheduleMode(false); }}
+                className="px-5 py-2 rounded-xl bg-brand-blue text-white text-xs font-black hover:bg-brand-blue/90 transition-colors"
+              >
+                關閉視窗
+              </button>
+            </div>
+
+          </div>
+        </div>
+      )}
+
+      {/* Payroll Statistics Modal (到校課程出糧統計表) */}
+      {isPayrollModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-in fade-in">
+          <div className="bg-white dark:bg-dark-card border border-gray-100 dark:border-dark-border rounded-2xl shadow-2xl max-w-5xl w-full max-h-[90vh] flex flex-col overflow-hidden">
+            
+            {/* Modal Header */}
+            <div className="p-5 border-b border-gray-100 dark:border-dark-border flex flex-wrap items-center justify-between gap-4 bg-gray-50/50 dark:bg-dark-bg/50">
+              <div className="flex items-center gap-3">
+                <div className="p-2.5 bg-green-500/10 text-green-600 rounded-xl">
+                  <FileSpreadsheet className="w-6 h-6" />
+                </div>
+                <div>
+                  <h2 className="text-lg font-black text-gray-900 dark:text-white flex items-center gap-2">
+                    <span>到校課程每月出糧統計表</span>
+                  </h2>
+                  <p className="text-xs text-gray-500 dark:text-gray-400 font-medium">
+                    查看月度全校及各導師出糧總額與發放明細 (包含總表與各導師獨立分頁)
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-3">
+                {/* Month Picker */}
+                <div className="flex items-center gap-2 bg-white dark:bg-dark-bg border border-gray-200 dark:border-dark-border px-3 py-1.5 rounded-xl">
+                  <span className="text-xs font-bold text-gray-400">月份:</span>
+                  <input
+                    type="month"
+                    value={payrollMonth}
+                    onChange={(e) => setPayrollMonth(e.target.value)}
+                    className="text-xs font-bold bg-transparent text-gray-800 dark:text-gray-200 outline-none"
+                  />
+                </div>
+
+                <button
+                  onClick={() => handleExportPayrollExcel(payrollMonth)}
+                  className="flex items-center gap-1.5 px-3.5 py-1.5 bg-green-600 hover:bg-green-700 text-white rounded-xl text-xs font-black transition-all shadow-sm"
+                  title="匯出含總表與導師個別分頁的 Excel 檔案"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>匯出 Excel 統計表</span>
+                </button>
+
+                <button
+                  onClick={() => setIsPayrollModalOpen(false)}
+                  className="p-1.5 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+            </div>
+
+            {/* Sub-Header / Tutor Tabs Navigation */}
+            <div className="border-b border-gray-100 dark:border-dark-border px-5 bg-gray-50/30 dark:bg-dark-bg/30 overflow-x-auto flex items-center gap-2 py-2.5 no-scrollbar">
+              {isMaster && (
+                <button
+                  onClick={() => setPayrollActiveTab('all')}
+                  className={`px-4 py-2 rounded-xl text-xs font-black whitespace-nowrap transition-all flex items-center gap-1.5 ${
+                    payrollActiveTab === 'all'
+                      ? 'bg-brand-blue text-white shadow-sm'
+                      : 'bg-white dark:bg-dark-bg text-gray-600 dark:text-gray-400 border border-gray-100 dark:border-dark-border hover:bg-gray-50'
+                  }`}
+                >
+                  <Layers className="w-3.5 h-3.5" />
+                  <span>📊 出糧總表 (全部導師)</span>
+                </button>
+              )}
+
+              {(isMaster ? activeTutorsInPayrollMonth : tutorUsers.filter(u => u.id === user.id)).map(tutor => {
+                // Compute month sessions for tab label
+                const tutorMonthSessions = sessions.filter(s => 
+                  s.session_date?.startsWith(payrollMonth) && 
+                  (s.main_tutor_id === tutor.id || s.assistant_tutor_id === tutor.id)
+                );
+                
+                let tutorMonthPay = 0;
+                tutorMonthSessions.forEach(s => {
+                  const isMain = s.main_tutor_id === tutor.id;
+                  const duration = s.base_duration || 1.0;
+                  const rate = isMain ? (s.main_tutor_rate || 0) : (s.assistant_tutor_rate || 0);
+                  const hrSub = isMain ? (s.main_tutor_hour_subsidy || 0) : (s.assistant_tutor_hour_subsidy || 0);
+                  const rateSub = isMain ? (s.main_tutor_rate_subsidy || 0) : (s.assistant_tutor_rate_subsidy || 0);
+                  const extraSub = isMain ? (s.main_tutor_extra_subsidy || 0) : (s.assistant_tutor_extra_subsidy || 0);
+                  const calc = calculateTutorPayment(duration, rate, hrSub, rateSub, extraSub);
+                  tutorMonthPay += calc.total;
+                });
+
+                const isActive = payrollActiveTab === tutor.id;
+
+                return (
+                  <button
+                    key={tutor.id}
+                    onClick={() => setPayrollActiveTab(tutor.id)}
+                    className={`px-3.5 py-2 rounded-xl text-xs font-black whitespace-nowrap transition-all flex items-center gap-2 border ${
+                      isActive
+                        ? 'bg-green-600 text-white border-green-600 shadow-sm'
+                        : 'bg-white dark:bg-dark-bg text-gray-700 dark:text-gray-300 border-gray-150 dark:border-dark-border hover:bg-gray-50'
+                    }`}
+                  >
+                    <span>👤 {tutor.fullName || tutor.username}</span>
+                    <span className={`px-2 py-0.5 rounded-full text-[10px] font-black ${
+                      isActive ? 'bg-white/20 text-white' : 'bg-green-500/10 text-green-600 dark:text-green-400'
+                    }`}>
+                      ${tutorMonthPay}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Modal Body */}
+            <div className="p-5 overflow-y-auto flex-1 space-y-5">
+              
+              {/* VIEW 1: Summary Table ('all') */}
+              {payrollActiveTab === 'all' && isMaster && (
+                <div className="space-y-5">
+                  {/* Summary Stat Cards */}
+                  {(() => {
+                    const monthSessions = sessions.filter(s => s.session_date?.startsWith(payrollMonth));
+                    let totalMonthSalary = 0;
+                    let checkedInSalary = 0;
+                    let pendingUncheckedSalary = 0;
+                    let totalCalcHrs = 0;
+                    let checkedInCount = 0;
+                    let uncheckedCount = 0;
+                    const activeTutorIds = new Set<string>();
+
+                    monthSessions.forEach(s => {
+                      if (s.main_tutor_id) {
+                        activeTutorIds.add(s.main_tutor_id);
+                        const calc = calculateTutorPayment(s.base_duration, s.main_tutor_rate || 0, s.main_tutor_hour_subsidy || 0, s.main_tutor_rate_subsidy || 0, s.main_tutor_extra_subsidy || 0);
+                        totalMonthSalary += calc.total;
+                        totalCalcHrs += calc.finalHours;
+                        if (s.is_checked_in) {
+                          checkedInSalary += calc.total;
+                          checkedInCount++;
+                        } else {
+                          pendingUncheckedSalary += calc.total;
+                          uncheckedCount++;
+                        }
+                      }
+                      if (s.assistant_tutor_id) {
+                        activeTutorIds.add(s.assistant_tutor_id);
+                        const calc = calculateTutorPayment(s.base_duration, s.assistant_tutor_rate || 0, s.assistant_tutor_hour_subsidy || 0, s.assistant_tutor_rate_subsidy || 0, s.assistant_tutor_extra_subsidy || 0);
+                        totalMonthSalary += calc.total;
+                        totalCalcHrs += calc.finalHours;
+                        if (s.is_checked_in) {
+                          checkedInSalary += calc.total;
+                          checkedInCount++;
+                        } else {
+                          pendingUncheckedSalary += calc.total;
+                          uncheckedCount++;
+                        }
+                      }
+                    });
+
+                    return (
+                      <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                        <div className="bg-green-50 dark:bg-green-900/20 border border-green-200 dark:border-green-800/40 p-4 rounded-xl space-y-1">
+                          <div className="text-[10px] font-black uppercase text-green-600 dark:text-green-400">
+                            {payrollMonth} 全校預估總糧
+                          </div>
+                          <div className="text-2xl font-black text-green-700 dark:text-green-300">
+                            ${totalMonthSalary}
+                          </div>
+                        </div>
+
+                        <div className="bg-emerald-50 dark:bg-emerald-900/20 border border-emerald-200 dark:border-emerald-800/40 p-4 rounded-xl space-y-1">
+                          <div className="text-[10px] font-black uppercase text-emerald-600 dark:text-emerald-400 flex items-center gap-1">
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            <span>已簽到可出糧總額</span>
+                          </div>
+                          <div className="text-xl font-black text-emerald-700 dark:text-emerald-300">
+                            ${checkedInSalary}
+                          </div>
+                        </div>
+
+                        <div className="bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800/40 p-4 rounded-xl space-y-1">
+                          <div className="text-[10px] font-black uppercase text-amber-600 dark:text-amber-400 flex items-center gap-1">
+                            <AlertCircle className="w-3.5 h-3.5" />
+                            <span>未簽到暫扣金額</span>
+                          </div>
+                          <div className="text-xl font-black text-amber-600 dark:text-amber-400">
+                            ${pendingUncheckedSalary}
+                          </div>
+                        </div>
+
+                        <div className="bg-purple-50 dark:bg-purple-900/20 border border-purple-200 dark:border-purple-800/40 p-4 rounded-xl space-y-1">
+                          <div className="text-[10px] font-black uppercase text-purple-600 dark:text-purple-300">
+                            簽到率 / 導師人數
+                          </div>
+                          <div className="text-sm font-black text-purple-900 dark:text-white mt-1">
+                            {checkedInCount} / {checkedInCount + uncheckedCount} 堂已簽到 ({activeTutorIds.size} 位導師)
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })()}
+
+                  {/* Tutor Monthly Payroll Overview Table */}
+                  <div className="border border-gray-100 dark:border-dark-border rounded-xl overflow-hidden shadow-xs">
+                    <div className="bg-gray-50 dark:bg-dark-bg px-4 py-2.5 border-b border-gray-100 dark:border-dark-border font-black text-xs text-gray-700 dark:text-gray-300 flex items-center justify-between">
+                      <span>各導師月度薪酬總覽 (Summary by Tutor)</span>
+                      <span className="text-[10px] text-amber-600 dark:text-amber-400 font-bold">
+                        ⚠️ 註：未簽到之課堂將暫不計入實際出糧
+                      </span>
+                    </div>
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left border-collapse text-xs">
+                        <thead>
+                          <tr className="bg-gray-50/50 dark:bg-dark-bg/50 border-b border-gray-100 dark:border-dark-border text-[10px] uppercase font-black text-gray-400">
+                            <th className="px-4 py-2.5">導師名稱</th>
+                            <th className="px-4 py-2.5">帳號</th>
+                            <th className="px-4 py-2.5 text-center">主教堂數</th>
+                            <th className="px-4 py-2.5 text-center">助教堂數</th>
+                            <th className="px-4 py-2.5 text-center">總堂數</th>
+                            <th className="px-4 py-2.5 text-center">簽到狀況</th>
+                            <th className="px-4 py-2.5 text-center">計薪總鐘數</th>
+                            <th className="px-4 py-2.5 text-right font-bold text-green-600">應發總糧 (Total)</th>
+                            <th className="px-4 py-2.5 text-center">操作</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-gray-100 dark:divide-dark-border">
+                          {(() => {
+                            let grandTotalSalary = 0;
+                            let grandTotalClasses = 0;
+
+                            const rows = tutorUsers.map(tutor => {
+                              const tSessions = sessions.filter(s => 
+                                s.session_date?.startsWith(payrollMonth) && 
+                                (s.main_tutor_id === tutor.id || s.assistant_tutor_id === tutor.id)
+                              );
+                              
+                              let mainCount = 0;
+                              let asstCount = 0;
+                              let calcHrs = 0;
+                              let totalPay = 0;
+                              let signedCount = 0;
+                              let unsignedCount = 0;
+
+                              tSessions.forEach(s => {
+                                if (s.main_tutor_id === tutor.id) {
+                                  mainCount++;
+                                  const calc = calculateTutorPayment(s.base_duration, s.main_tutor_rate || 0, s.main_tutor_hour_subsidy || 0, s.main_tutor_rate_subsidy || 0, s.main_tutor_extra_subsidy || 0);
+                                  calcHrs += calc.finalHours;
+                                  totalPay += calc.total;
+                                  if (s.is_checked_in) signedCount++; else unsignedCount++;
+                                }
+                                if (s.assistant_tutor_id === tutor.id) {
+                                  asstCount++;
+                                  const calc = calculateTutorPayment(s.base_duration, s.assistant_tutor_rate || 0, s.assistant_tutor_hour_subsidy || 0, s.assistant_tutor_rate_subsidy || 0, s.assistant_tutor_extra_subsidy || 0);
+                                  calcHrs += calc.finalHours;
+                                  totalPay += calc.total;
+                                  if (s.is_checked_in) signedCount++; else unsignedCount++;
+                                }
+                              });
+
+                              grandTotalSalary += totalPay;
+                              grandTotalClasses += tSessions.length;
+
+                              if (tSessions.length === 0) return null;
+
+                              return (
+                                <tr key={tutor.id} className="hover:bg-gray-50/50 dark:hover:bg-gray-800/30">
+                                  <td className="px-4 py-2.5 font-bold text-gray-900 dark:text-white">
+                                    {tutor.fullName || tutor.username}
+                                  </td>
+                                  <td className="px-4 py-2.5 text-gray-500 font-mono text-[11px]">{tutor.username}</td>
+                                  <td className="px-4 py-2.5 text-center font-bold text-blue-600">{mainCount} 堂</td>
+                                  <td className="px-4 py-2.5 text-center font-bold text-teal-600">{asstCount} 堂</td>
+                                  <td className="px-4 py-2.5 text-center font-black">{tSessions.length} 堂</td>
+                                  <td className="px-4 py-2.5 text-center font-bold">
+                                    {unsignedCount === 0 ? (
+                                      <span className="text-green-600 bg-green-50 dark:bg-green-950/20 px-2 py-0.5 rounded text-[10px]">
+                                        ✅ 全部已簽
+                                      </span>
+                                    ) : (
+                                      <span className="text-amber-600 bg-amber-50 dark:bg-amber-950/20 px-2 py-0.5 rounded text-[10px]">
+                                        ⚠️ {unsignedCount} 堂未簽到
+                                      </span>
+                                    )}
+                                  </td>
+                                  <td className="px-4 py-2.5 text-center font-mono">{calcHrs.toFixed(1)} h</td>
+                                  <td className="px-4 py-2.5 text-right font-black text-green-600 dark:text-green-400 text-sm">
+                                    ${totalPay}
+                                  </td>
+                                  <td className="px-4 py-2.5 text-center">
+                                    <button
+                                      onClick={() => setPayrollActiveTab(tutor.id)}
+                                      className="px-2.5 py-1 bg-brand-blue/10 hover:bg-brand-blue/20 text-brand-blue rounded-lg text-[10px] font-bold"
+                                    >
+                                      查看導師分頁
+                                    </button>
+                                  </td>
+                                </tr>
+                              );
+                            }).filter(Boolean);
+
+                            if (rows.length === 0) {
+                              return (
+                                <tr>
+                                  <td colSpan={9} className="px-4 py-8 text-center text-gray-400 font-medium">
+                                    {payrollMonth} 無任何導師的指派與出糧數據
+                                  </td>
+                                </tr>
+                              );
+                            }
+
+                            return (
+                              <>
+                                {rows}
+                                <tr className="bg-green-50/60 dark:bg-green-900/30 font-black text-gray-900 dark:text-white border-t-2 border-green-500/30">
+                                  <td colSpan={2} className="px-4 py-3">全校彙總 (Grand Total)</td>
+                                  <td colSpan={3} className="px-4 py-3 text-center">{grandTotalClasses} 堂</td>
+                                  <td className="px-4 py-3 text-center">--</td>
+                                  <td className="px-4 py-3 text-center">--</td>
+                                  <td className="px-4 py-3 text-right text-green-600 dark:text-green-300 text-base">
+                                    ${grandTotalSalary}
+                                  </td>
+                                  <td></td>
+                                </tr>
+                              </>
+                            );
+                          })()}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* VIEW 2: Individual Tutor Tab (按導師分頁) */}
+              {payrollActiveTab !== 'all' && (() => {
+                const targetTutor = tutorUsers.find(u => u.id === payrollActiveTab);
+                if (!targetTutor) return <div className="text-center text-gray-400 py-8">找不到該導師資訊</div>;
+
+                const tutorSessions = sessions.filter(s => 
+                  s.session_date?.startsWith(payrollMonth) && 
+                  (s.main_tutor_id === targetTutor.id || s.assistant_tutor_id === targetTutor.id)
+                );
+
+                let tutorMonthCalcHrs = 0;
+                let tutorMonthTotalPay = 0;
+                let tutorCheckedInPay = 0;
+                let tutorUncheckedPay = 0;
+                let mainCount = 0;
+                let asstCount = 0;
+
+                const sessionDetails = tutorSessions.map(session => {
+                  const isMain = session.main_tutor_id === targetTutor.id;
+                  if (isMain) mainCount++; else asstCount++;
+
+                  const duration = session.base_duration || 1.0;
+                  const rate = isMain ? (session.main_tutor_rate || 0) : (session.assistant_tutor_rate || 0);
+                  const hrSub = isMain ? (session.main_tutor_hour_subsidy || 0) : (session.assistant_tutor_hour_subsidy || 0);
+                  const rateSub = isMain ? (session.main_tutor_rate_subsidy || 0) : (session.assistant_tutor_rate_subsidy || 0);
+                  const extraSub = isMain ? (session.main_tutor_extra_subsidy || 0) : (session.assistant_tutor_extra_subsidy || 0);
+                  const reason = isMain ? (session.main_tutor_subsidy_reason || '') : (session.assistant_tutor_subsidy_reason || '');
+
+                  const calculation = calculateTutorPayment(duration, rate, hrSub, rateSub, extraSub);
+
+                  tutorMonthCalcHrs += calculation.finalHours;
+                  tutorMonthTotalPay += calculation.total;
+
+                  if (session.is_checked_in) {
+                    tutorCheckedInPay += calculation.total;
+                  } else {
+                    tutorUncheckedPay += calculation.total;
+                  }
+
+                  return {
+                    session,
+                    isMain,
+                    duration,
+                    rate,
+                    hrSub,
+                    rateSub,
+                    extraSub,
+                    reason,
+                    calculation
+                  };
+                });
+
+                return (
+                  <div className="space-y-4">
+                    {/* Tutor Month Highlight Card */}
+                    <div className="bg-gradient-to-r from-green-600 to-emerald-700 text-white p-5 rounded-2xl shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                      <div>
+                        <div className="text-xs font-bold text-green-100 uppercase tracking-wider">
+                          導師分頁明細 • {payrollMonth}
+                        </div>
+                        <h3 className="text-xl font-black mt-0.5">
+                          {targetTutor.fullName || targetTutor.username} ({targetTutor.username})
+                        </h3>
+                        <div className="flex flex-wrap gap-3 text-xs text-green-100 mt-2 font-medium">
+                          <span>到校總課堂: <b>{tutorSessions.length} 堂</b></span>
+                          <span>(主教 {mainCount} 堂 / 助教 {asstCount} 堂)</span>
+                          <span>計薪總鐘數: <b>{tutorMonthCalcHrs.toFixed(1)} 小時</b></span>
+                        </div>
+                      </div>
+
+                      <div className="bg-white/10 backdrop-blur-md px-5 py-3 rounded-xl border border-white/20 text-right space-y-1">
+                        <div className="text-[10px] uppercase font-bold text-green-100">該月應發總糧 (Monthly Pay)</div>
+                        <div className="text-3xl font-black text-white">${tutorMonthTotalPay}</div>
+                        <div className="text-[10px] text-green-100 font-bold">
+                          可發放: <b>${tutorCheckedInPay}</b>
+                          {tutorUncheckedPay > 0 && <span className="text-amber-200 ml-1.5">(未簽到暫扣: ${tutorUncheckedPay})</span>}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Detailed Session Table for Tutor */}
+                    <div className="border border-gray-100 dark:border-dark-border rounded-xl overflow-hidden shadow-xs">
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-left border-collapse text-xs">
+                          <thead>
+                            <tr className="bg-gray-50 dark:bg-dark-bg border-b border-gray-100 dark:border-dark-border text-[10px] uppercase font-black text-gray-400">
+                              <th className="px-4 py-2.5">日期</th>
+                              <th className="px-4 py-2.5">時間 (時數)</th>
+                              <th className="px-4 py-2.5">到校課程名稱</th>
+                              <th className="px-4 py-2.5">簽到狀態</th>
+                              <th className="px-4 py-2.5">身分</th>
+                              <th className="px-4 py-2.5">基本時薪</th>
+                              <th className="px-4 py-2.5">補貼細節</th>
+                              <th className="px-4 py-2.5">補貼原因</th>
+                              <th className="px-4 py-2.5 text-center">計薪鐘數</th>
+                              <th className="px-4 py-2.5 text-right font-bold text-green-600">實收單堂薪酬</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-gray-100 dark:divide-dark-border">
+                            {sessionDetails.length === 0 ? (
+                              <tr>
+                                <td colSpan={10} className="px-4 py-8 text-center text-gray-400 font-medium">
+                                  該導師在 {payrollMonth} 無任何安排課堂
+                                </td>
+                              </tr>
+                            ) : (
+                              <>
+                                {sessionDetails.map((item, idx) => (
+                                  <tr key={idx} className="hover:bg-gray-50/50 dark:hover:bg-gray-800/30">
+                                    <td className="px-4 py-2.5 font-bold text-gray-900 dark:text-white">
+                                      {item.session.session_date}
+                                    </td>
+                                    <td className="px-4 py-2.5 font-mono text-gray-600 dark:text-gray-400">
+                                      {item.session.start_time} - {item.session.end_time} ({item.duration}h)
+                                    </td>
+                                    <td className="px-4 py-2.5 font-bold text-gray-800 dark:text-gray-200">
+                                      {item.session.course_name}
+                                    </td>
+                                    <td className="px-4 py-2.5">
+                                      {item.session.is_checked_in ? (
+                                        <span className="text-green-600 font-bold bg-green-50 dark:bg-green-950/20 px-2 py-0.5 rounded text-[10px] inline-flex items-center gap-1">
+                                          <CheckCircle2 className="w-3 h-3" /> 已簽到
+                                        </span>
+                                      ) : (
+                                        <div className="flex items-center gap-1.5">
+                                          <span className="text-red-500 font-black bg-red-50 dark:bg-red-950/20 border border-red-200 dark:border-red-900/40 px-2 py-0.5 rounded text-[10px] inline-flex items-center gap-1">
+                                            <AlertCircle className="w-3 h-3" /> ⚠️ 未簽到 (暫扣)
+                                          </span>
+                                          <button
+                                            type="button"
+                                            onClick={() => openCheckInModal(item.session, 'submit')}
+                                            className="text-[9px] font-bold text-brand-blue underline hover:text-brand-blue/80"
+                                          >
+                                            補簽
+                                          </button>
+                                        </div>
+                                      )}
+                                    </td>
+                                    <td className="px-4 py-2.5">
+                                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-black ${
+                                        item.isMain ? 'bg-blue-500/10 text-brand-blue' : 'bg-teal-500/10 text-teal-600'
+                                      }`}>
+                                        {item.isMain ? '主教' : '助教'}
+                                      </span>
+                                    </td>
+                                    <td className="px-4 py-2.5 font-mono">${item.rate}/h</td>
+                                    <td className="px-4 py-2.5 text-[11px] text-gray-600 dark:text-gray-400 space-y-0.5">
+                                      {item.hrSub > 0 && <div>鐘數補貼: +{item.hrSub}h</div>}
+                                      {item.rateSub > 0 && <div>時薪補貼: +${item.rateSub}/h</div>}
+                                      {item.extraSub > 0 && <div>額外加貼: +${item.extraSub}</div>}
+                                      {item.hrSub === 0 && item.rateSub === 0 && item.extraSub === 0 && <span className="text-gray-400">無</span>}
+                                    </td>
+                                    <td className="px-4 py-2.5 text-[11px] text-gray-500 max-w-[150px] truncate" title={item.reason}>
+                                      {item.reason || '--'}
+                                    </td>
+                                    <td className="px-4 py-2.5 text-center font-mono font-bold">
+                                      {item.calculation.finalHours} h
+                                    </td>
+                                    <td className="px-4 py-2.5 text-right font-black text-green-600 dark:text-green-400">
+                                      ${item.calculation.total}
+                                    </td>
+                                  </tr>
+                                ))}
+                                <tr className="bg-green-50/70 dark:bg-green-900/30 font-black text-gray-900 dark:text-white border-t-2 border-green-500/40">
+                                  <td colSpan={4} className="px-4 py-3">【該月總計 Summary】</td>
+                                  <td colSpan={4} className="px-4 py-3 text-gray-600 dark:text-gray-300">
+                                    共 {tutorSessions.length} 堂 (已簽到: ${tutorCheckedInPay} / 未簽到暫扣: ${tutorUncheckedPay})
+                                  </td>
+                                  <td className="px-4 py-3 text-center font-mono">{tutorMonthCalcHrs.toFixed(1)} h</td>
+                                  <td className="px-4 py-3 text-right text-green-700 dark:text-green-300 text-base">
+                                    ${tutorMonthTotalPay}
+                                  </td>
+                                </tr>
+                              </>
+                            )}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
+
+            </div>
+
+            {/* Modal Footer */}
+            <div className="p-4 border-t border-gray-100 dark:border-dark-border bg-gray-50/50 dark:bg-dark-bg/50 flex items-center justify-between">
+              <div className="text-xs text-gray-400 font-medium">
+                若需匯出多分頁 Excel，請點擊右上角「匯出 Excel 統計表」
+              </div>
+              <button
+                onClick={() => setIsPayrollModalOpen(false)}
+                className="px-5 py-2 rounded-xl bg-gray-200 hover:bg-gray-300 dark:bg-dark-card dark:hover:bg-gray-800 text-gray-700 dark:text-gray-200 text-xs font-black transition-colors"
+              >
+                關閉統計表
+              </button>
+            </div>
+
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: TUTOR CHECK-IN & LESSON PROGRESS REPORTING */}
+      {isCheckInModalOpen && checkInSession && (
+        <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 z-50 animate-in fade-in">
+          <div className="bg-white dark:bg-dark-card border border-gray-100 dark:border-dark-border rounded-2xl w-full max-w-lg p-6 space-y-5 shadow-2xl animate-in zoom-in-95 max-h-[90vh] flex flex-col">
+            
+            {/* Header */}
+            <div className="flex items-center justify-between border-b border-gray-100 dark:border-dark-border pb-4 shrink-0">
+              <div>
+                <span className="text-[10px] text-green-600 font-black tracking-widest uppercase block mb-0.5">
+                  課後簽到與教學進度紀錄
+                </span>
+                <h3 className="text-base font-black text-gray-900 dark:text-white leading-tight">
+                  {checkInSession.course_name} ({checkInSession.session_date})
+                </h3>
+              </div>
+              <button 
+                onClick={() => setIsCheckInModalOpen(false)}
+                className="p-1.5 hover:bg-gray-100 dark:hover:bg-gray-800 rounded-lg text-gray-400"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Navigation Tabs (Submit Check-in vs Previous History) */}
+            <div className="flex border-b border-gray-100 dark:border-dark-border gap-2 shrink-0">
+              <button
+                onClick={() => setCheckInActiveTab('submit')}
+                className={`pb-2.5 text-xs font-black px-3 border-b-2 transition-all flex items-center gap-1.5 ${
+                  checkInActiveTab === 'submit'
+                    ? 'border-green-600 text-green-600'
+                    : 'border-transparent text-gray-400 hover:text-gray-600'
+                }`}
+              >
+                <FileText className="w-3.5 h-3.5" />
+                <span>課堂簽到與提交進度</span>
+              </button>
+              <button
+                onClick={() => setCheckInActiveTab('history')}
+                className={`pb-2.5 text-xs font-black px-3 border-b-2 transition-all flex items-center gap-1.5 ${
+                  checkInActiveTab === 'history'
+                    ? 'border-brand-blue text-brand-blue'
+                    : 'border-transparent text-gray-400 hover:text-gray-600'
+                }`}
+              >
+                <History className="w-3.5 h-3.5" />
+                <span>查看上幾堂進度紀錄</span>
+              </button>
+            </div>
+
+            {/* Modal Body */}
+            <div className="overflow-y-auto flex-1 space-y-4 pr-1 text-xs">
+              
+              {checkInActiveTab === 'submit' && (
+                <div className="space-y-4">
+                  {/* Status Banner */}
+                  <div className={`p-3 rounded-xl border flex items-center justify-between ${
+                    checkInSession.is_checked_in 
+                      ? 'bg-green-50 dark:bg-green-950/20 border-green-200 dark:border-green-800/40 text-green-800 dark:text-green-300'
+                      : 'bg-amber-50 dark:bg-amber-950/20 border-amber-200 dark:border-amber-800/40 text-amber-800 dark:text-amber-300'
+                  }`}>
+                    <div className="flex items-center gap-2">
+                      <CheckCircle2 className="w-4 h-4 shrink-0" />
+                      <div className="font-bold">
+                        {checkInSession.is_checked_in ? (
+                          <span>已作實簽到：{checkInSession.check_in_time} (由 {checkInSession.check_in_tutor_name || '導師'} 簽到)</span>
+                        ) : (
+                          <span>⚠️ 此課堂尚未簽到。簽到將作為課後驗收，確保糧表順利發放薪酬。</span>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Lesson Progress Notes */}
+                  <div className="space-y-1.5">
+                    <label className="font-bold text-gray-700 dark:text-gray-300 flex items-center justify-between">
+                      <span>教學進度與備註事項</span>
+                      <span className="text-[10px] text-gray-400 font-normal">記錄課堂授課單元、學生表現或特別狀況</span>
+                    </label>
+                    <textarea
+                      rows={4}
+                      value={checkInNote}
+                      onChange={(e) => setCheckInNote(e.target.value)}
+                      placeholder="請輸入本堂教學進度，例如：完成了 Level 2 機器人結構組裝，說明了齒輪傳動原理，學生小明表現良好..."
+                      className="w-full p-3 bg-gray-50 dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-xl text-xs font-medium focus:outline-none focus:border-green-600 transition-colors"
+                    />
+                  </div>
+
+                  {/* Photo Upload Section */}
+                  <div className="space-y-2">
+                    <label className="font-bold text-gray-700 dark:text-gray-300 flex items-center justify-between">
+                      <span className="flex items-center gap-1">
+                        <Camera className="w-3.5 h-3.5 text-gray-500" />
+                        <span>上傳課堂/作品照片 (最多 5 張)</span>
+                      </span>
+                      <span className="text-[10px] font-mono text-gray-400">{checkInPhotos.length} / 5</span>
+                    </label>
+
+                    {/* Photo Grid */}
+                    <div className="grid grid-cols-3 sm:grid-cols-5 gap-2">
+                      {checkInPhotos.map((photo, idx) => (
+                        <div key={idx} className="relative group aspect-square rounded-xl overflow-hidden border border-gray-200 dark:border-dark-border bg-gray-100">
+                          <img 
+                            src={photo} 
+                            alt={`Upload ${idx + 1}`} 
+                            className="w-full h-full object-cover cursor-pointer"
+                            onClick={() => setPreviewPhotoUrl(photo)}
+                          />
+                          <button
+                            type="button"
+                            onClick={() => handleRemovePhoto(idx)}
+                            className="absolute top-1 right-1 bg-red-600 text-white rounded-full p-1 opacity-90 hover:opacity-100 shadow-xs transition-opacity"
+                            title="刪除此照片"
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        </div>
+                      ))}
+
+                      {checkInPhotos.length < 5 && (
+                        <label className="aspect-square border-2 border-dashed border-gray-200 dark:border-dark-border hover:border-green-500 rounded-xl flex flex-col items-center justify-center cursor-pointer text-gray-400 hover:text-green-600 transition-colors p-2 text-center">
+                          <Upload className="w-5 h-5 mb-1" />
+                          <span className="text-[10px] font-bold">上傳照片</span>
+                          <input
+                            type="file"
+                            accept="image/*"
+                            multiple
+                            onChange={handlePhotoUpload}
+                            className="hidden"
+                          />
+                        </label>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {checkInActiveTab === 'history' && (
+                <div className="space-y-3">
+                  <div className="text-[11px] text-gray-500 font-medium">
+                    以下顯示《{checkInSession.course_name}》過往各堂的教學進度記錄與照片：
+                  </div>
+
+                  {(() => {
+                    const pastSessions = sessions
+                      .filter(s => s.course_id === checkInSession.course_id)
+                      .sort((a, b) => (a.session_date > b.session_date ? -1 : 1));
+
+                    if (pastSessions.length === 0) {
+                      return <div className="text-center text-gray-400 py-6">尚無過往課堂紀錄</div>;
+                    }
+
+                    return pastSessions.map(ps => (
+                      <div 
+                        key={ps.id} 
+                        className={`p-3.5 rounded-xl border space-y-2 ${
+                          ps.id === checkInSession.id 
+                            ? 'bg-green-50/50 dark:bg-green-950/20 border-green-300 dark:border-green-800' 
+                            : 'bg-gray-50/80 dark:bg-dark-bg/80 border-gray-150 dark:border-dark-border'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between">
+                          <div className="flex items-center gap-2">
+                            <span className="font-black text-gray-900 dark:text-white text-xs">{ps.session_date} ({ps.start_time}-{ps.end_time})</span>
+                            {ps.id === checkInSession.id && (
+                              <span className="bg-green-600 text-white text-[9px] font-black px-1.5 py-0.5 rounded">本堂</span>
+                            )}
+                          </div>
+                          {ps.is_checked_in ? (
+                            <span className="text-green-600 text-[10px] font-bold flex items-center gap-0.5">
+                              <CheckCircle2 className="w-3 h-3" /> 已簽到 ({ps.check_in_tutor_name || '導師'})
+                            </span>
+                          ) : (
+                            <span className="text-amber-500 text-[10px] font-bold">⚠️ 未簽到</span>
+                          )}
+                        </div>
+
+                        {ps.progress_note ? (
+                          <p className="text-xs text-gray-700 dark:text-gray-300 whitespace-pre-wrap font-medium bg-white dark:bg-dark-card p-2 rounded-lg border border-gray-100 dark:border-dark-border">
+                            {ps.progress_note}
+                          </p>
+                        ) : (
+                          <div className="text-[10px] text-gray-400 italic">未填寫進度備註</div>
+                        )}
+
+                        {ps.progress_photos && ps.progress_photos.length > 0 && (
+                          <div className="flex gap-2 overflow-x-auto pt-1">
+                            {ps.progress_photos.map((img, i) => (
+                              <img
+                                key={i}
+                                src={img}
+                                alt="Class photo"
+                                onClick={() => setPreviewPhotoUrl(img)}
+                                className="w-12 h-12 object-cover rounded-lg border border-gray-200 dark:border-dark-border cursor-pointer hover:opacity-80 transition-opacity shrink-0"
+                              />
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    ));
+                  })()}
+                </div>
+              )}
+
+            </div>
+
+            {/* Footer Buttons */}
+            <div className="flex items-center justify-end gap-2 border-t border-gray-100 dark:border-dark-border pt-4 shrink-0">
+              <button
+                type="button"
+                onClick={() => setIsCheckInModalOpen(false)}
+                className="px-4 py-2 rounded-xl border border-gray-200 dark:border-dark-border text-gray-500 hover:bg-gray-50 text-xs font-black"
+              >
+                關閉
+              </button>
+              {checkInActiveTab === 'submit' && (
+                <button
+                  type="button"
+                  onClick={handleSaveCheckIn}
+                  className="px-6 py-2 rounded-xl bg-green-600 hover:bg-green-700 text-white text-xs font-black tracking-wider shadow-sm flex items-center gap-1.5 transition-colors"
+                >
+                  <CheckCircle2 className="w-4 h-4" />
+                  <span>作實簽到並儲存紀錄</span>
+                </button>
+              )}
+            </div>
+
+          </div>
+        </div>
+      )}
+
+      {/* PHOTO PREVIEW LIGHTBOX */}
+      {previewPhotoUrl && (
+        <div 
+          className="fixed inset-0 bg-black/80 backdrop-blur-md z-[60] flex items-center justify-center p-4 animate-in fade-in"
+          onClick={() => setPreviewPhotoUrl(null)}
+        >
+          <div className="relative max-w-4xl max-h-[90vh]" onClick={(e) => e.stopPropagation()}>
+            <img 
+              src={previewPhotoUrl} 
+              alt="Preview" 
+              className="max-w-full max-h-[85vh] object-contain rounded-2xl shadow-2xl border border-white/20"
+            />
+            <button
+              onClick={() => setPreviewPhotoUrl(null)}
+              className="absolute -top-4 -right-4 bg-white text-gray-900 rounded-full p-2 shadow-lg hover:bg-gray-100 transition-colors"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
+        </div>
+      )}
+
+    </div>
+  );
+}
