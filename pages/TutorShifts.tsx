@@ -70,7 +70,9 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
   // Submit Availability Modal (Tutor / Admin)
   const [isSubmitModalOpen, setIsSubmitModalOpen] = useState<boolean>(false);
   const [submitDateMode, setSubmitDateMode] = useState<'single' | 'range'>('range');
-  const [submitDates, setSubmitDates] = useState<string[]>([new Date().toISOString().split('T')[0]]);
+  const [submitDateItems, setSubmitDateItems] = useState<Array<{ date: string; startTime: string; endTime: string }>>([
+    { date: new Date().toISOString().split('T')[0], startTime: '09:00', endTime: '18:00' }
+  ]);
   const [dateInputVal, setDateInputVal] = useState<string>(new Date().toISOString().split('T')[0]);
   
   // Date Range batch controls
@@ -84,8 +86,8 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
   const [selectedDaysOfWeek, setSelectedDaysOfWeek] = useState<number[]>([1, 2, 3, 4, 5, 6, 0]);
 
   const [submitBranchId, setSubmitBranchId] = useState<string>(user.branchId || branches[0]?.id || 'main');
-  const [submitStartTime, setSubmitStartTime] = useState<string>('09:00');
-  const [submitEndTime, setSubmitEndTime] = useState<string>('18:00');
+  const [defaultBatchStartTime, setDefaultBatchStartTime] = useState<string>('09:00');
+  const [defaultBatchEndTime, setDefaultBatchEndTime] = useState<string>('18:00');
   const [submitNote, setSubmitNote] = useState<string>('');
   const [selectedTutorForAdmin, setSelectedTutorForAdmin] = useState<string>(user.id);
 
@@ -379,20 +381,40 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
     return days;
   }, [focusedDate]);
 
-  // Submit Availability Handler (Support single & batch date range)
+  // Submit Availability Handlers (Support single & batch date range with per-date times)
   const handleAddSubmitDate = () => {
     if (!dateInputVal) return;
-    if (!submitDates.includes(dateInputVal)) {
-      setSubmitDates([...submitDates, dateInputVal].sort());
+    if (submitDateItems.some(item => item.date === dateInputVal)) {
+      notify('此日期已存在於清單中', 'warning');
+      return;
     }
+    const newItems = [
+      ...submitDateItems,
+      { date: dateInputVal, startTime: defaultBatchStartTime, endTime: defaultBatchEndTime }
+    ].sort((a, b) => a.date.localeCompare(b.date));
+    setSubmitDateItems(newItems);
   };
 
   const handleRemoveSubmitDate = (dStr: string) => {
-    if (submitDates.length <= 1) {
+    if (submitDateItems.length <= 1) {
       notify('最少需要保留一個報更日期', 'warning');
       return;
     }
-    setSubmitDates(submitDates.filter(d => d !== dStr));
+    setSubmitDateItems(submitDateItems.filter(item => item.date !== dStr));
+  };
+
+  const handleUpdateItemTime = (dateStr: string, field: 'startTime' | 'endTime', value: string) => {
+    setSubmitDateItems(prev => prev.map(item => item.date === dateStr ? { ...item, [field]: value } : item));
+  };
+
+  const handleApplyDefaultTimeToAll = () => {
+    if (submitDateItems.length === 0) return;
+    setSubmitDateItems(prev => prev.map(item => ({
+      ...item,
+      startTime: defaultBatchStartTime,
+      endTime: defaultBatchEndTime
+    })));
+    notify(`已將 ${defaultBatchStartTime} - ${defaultBatchEndTime} 統一套用到所有 ${submitDateItems.length} 個日期！`, 'info');
   };
 
   // Batch add dates from Start Date to End Date with Day-of-Week filter
@@ -412,7 +434,9 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
 
     const start = new Date(rangeStartDate);
     const end = new Date(rangeEndDate);
-    const newDatesSet = new Set(submitDates);
+    const existingMap = new Map<string, { date: string; startTime: string; endTime: string }>(
+      submitDateItems.map(item => [item.date, item])
+    );
 
     let addedCount = 0;
     const cur = new Date(start);
@@ -420,8 +444,12 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
       const dayOfWeek = cur.getDay(); // 0 - 6
       if (selectedDaysOfWeek.includes(dayOfWeek)) {
         const dStr = cur.toISOString().split('T')[0];
-        if (!newDatesSet.has(dStr)) {
-          newDatesSet.add(dStr);
+        if (!existingMap.has(dStr)) {
+          existingMap.set(dStr, {
+            date: dStr,
+            startTime: defaultBatchStartTime,
+            endTime: defaultBatchEndTime
+          });
           addedCount++;
         }
       }
@@ -431,7 +459,8 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
     if (addedCount === 0) {
       notify('沒有符合條件的新日期被加入 (可能已全部存在於清單中)', 'warning');
     } else {
-      setSubmitDates(Array.from(newDatesSet).sort());
+      const sortedList = Array.from(existingMap.values()).sort((a, b) => a.date.localeCompare(b.date));
+      setSubmitDateItems(sortedList);
       notify(`已成功一鍵生成並加入 ${addedCount} 個報更日期！`, 'success');
     }
   };
@@ -445,31 +474,35 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
   };
 
   const handleSubmitAvailability = async () => {
-    if (submitDates.length === 0) {
+    if (submitDateItems.length === 0) {
       notify('請選擇至少一個報更日期', 'error');
       return;
     }
-    if (!submitStartTime || !submitEndTime) {
-      notify('請設定報更開始與結束時間', 'error');
-      return;
-    }
-    if (submitStartTime >= submitEndTime) {
-      notify('結束時間必須晚於開始時間', 'error');
-      return;
+
+    // Validate times for each date
+    for (const item of submitDateItems) {
+      if (!item.startTime || !item.endTime) {
+        notify(`請設定 ${item.date} 的完整上班開始與結束時間`, 'error');
+        return;
+      }
+      if (item.startTime >= item.endTime) {
+        notify(`日期 ${item.date} 的最遲離崗時間必須晚於最早到崗時間`, 'error');
+        return;
+      }
     }
 
     const tutorUser = isMasterOrAdmin 
       ? users.find(u => u.id === selectedTutorForAdmin) || user 
       : user;
 
-    const newItems: TutorShift[] = submitDates.map(dStr => ({
+    const newItems: TutorShift[] = submitDateItems.map(item => ({
       id: 'SHIFT-' + Math.random().toString(36).substr(2, 9).toUpperCase(),
       tutorId: tutorUser.id,
       tutorName: tutorUser.fullName || tutorUser.username,
       branchId: submitBranchId,
-      shiftDate: dStr,
-      availableStartTime: submitStartTime,
-      availableEndTime: submitEndTime,
+      shiftDate: item.date,
+      availableStartTime: item.startTime,
+      availableEndTime: item.endTime,
       status: 'pending',
       tutorNote: submitNote,
       createdAt: getNowTimestamp(),
@@ -485,7 +518,7 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
       await syncShiftToSupabase(item);
     }
 
-    notify(`已成功提交 ${submitDates.length} 個日期的報更意向！`, 'success');
+    notify(`已成功提交 ${submitDateItems.length} 個日期的報更意向 (包含個別時段設定)！`, 'success');
     setIsSubmitModalOpen(false);
     setSubmitNote('');
   };
@@ -655,9 +688,10 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
         <div className="flex items-center gap-2.5 shrink-0 z-10 w-full md:w-auto">
           <button
             onClick={() => {
-              setSubmitDates([new Date().toISOString().split('T')[0]]);
-              setDateInputVal(new Date().toISOString().split('T')[0]);
-              setRangeStartDate(new Date().toISOString().split('T')[0]);
+              const todayStr = new Date().toISOString().split('T')[0];
+              setSubmitDateItems([{ date: todayStr, startTime: '09:00', endTime: '18:00' }]);
+              setDateInputVal(todayStr);
+              setRangeStartDate(todayStr);
               const d2 = new Date();
               d2.setDate(d2.getDate() + 14);
               setRangeEndDate(d2.toISOString().split('T')[0]);
@@ -666,7 +700,7 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
             className="flex-1 md:flex-initial bg-emerald-500 hover:bg-emerald-600 text-white px-4 py-2.5 rounded-xl font-black text-xs shadow-md transition-all flex items-center justify-center gap-1.5"
           >
             <Send className="w-4 h-4" />
-            <span>我要報更 (支援日期區間批量提交)</span>
+            <span>我要報更 (支援不同日期/時間提交)</span>
           </button>
 
           {isMasterOrAdmin && (
@@ -1096,7 +1130,7 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
                     {/* Quick Add Day Shift Button */}
                     <button
                       onClick={() => {
-                        setSubmitDates([wd.dateStr]);
+                        setSubmitDateItems([{ date: wd.dateStr, startTime: defaultBatchStartTime, endTime: defaultBatchEndTime }]);
                         setDateInputVal(wd.dateStr);
                         setIsSubmitModalOpen(true);
                       }}
@@ -1145,7 +1179,7 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
                   />
                   <button
                     onClick={() => {
-                      setSubmitDates([focusedDate]);
+                      setSubmitDateItems([{ date: focusedDate, startTime: defaultBatchStartTime, endTime: defaultBatchEndTime }]);
                       setDateInputVal(focusedDate);
                       setIsSubmitModalOpen(true);
                     }}
@@ -1465,10 +1499,10 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
         </div>
       )}
 
-      {/* MODAL 1: SUBMIT AVAILABILITY (TUTOR / ADMIN) WITH BATCH DATE RANGE */}
+      {/* MODAL 1: SUBMIT AVAILABILITY (TUTOR / ADMIN) WITH PER-DATE CUSTOM TIME */}
       {isSubmitModalOpen && (
         <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 z-50 animate-in fade-in">
-          <div className="bg-white dark:bg-dark-card border border-gray-150 dark:border-dark-border rounded-2xl w-full max-w-xl p-6 space-y-5 shadow-2xl animate-in zoom-in-95 max-h-[90vh] flex flex-col">
+          <div className="bg-white dark:bg-dark-card border border-gray-150 dark:border-dark-border rounded-2xl w-full max-w-2xl p-6 space-y-5 shadow-2xl animate-in zoom-in-95 max-h-[90vh] flex flex-col">
             
             {/* Header */}
             <div className="flex items-center justify-between border-b border-gray-100 dark:border-dark-border pb-3 shrink-0">
@@ -1476,8 +1510,9 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
                 <span className="text-[10px] text-emerald-600 font-black uppercase tracking-widest block">
                   Tutor Availability Declaration
                 </span>
-                <h3 className="text-base font-black text-gray-900 dark:text-white">
-                  提交導師報更 (支援單日/批量日期區間)
+                <h3 className="text-base font-black text-gray-900 dark:text-white flex items-center gap-2">
+                  <CalendarRange className="w-5 h-5 text-emerald-500" />
+                  <span>提交導師報更 (可選擇不同日子與個別時間)</span>
                 </h3>
               </div>
               <button onClick={() => setIsSubmitModalOpen(false)} className="p-1 text-gray-400 hover:text-gray-600">
@@ -1517,12 +1552,52 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
                 </select>
               </div>
 
+              {/* Default / Batch Time Template controls */}
+              <div className="bg-emerald-50/50 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-800/40 p-3.5 rounded-2xl space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="font-black text-emerald-900 dark:text-emerald-200 text-xs flex items-center gap-1.5">
+                    <Clock className="w-4 h-4 text-emerald-600" />
+                    <span>預設/批次時段範本 (加入新日期時自動帶入)：</span>
+                  </span>
+                  {submitDateItems.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={handleApplyDefaultTimeToAll}
+                      className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300 hover:underline bg-emerald-100 dark:bg-emerald-900/40 px-2.5 py-1 rounded-lg"
+                    >
+                      ⚡ 統一套用到下方所有已選日期
+                    </button>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-2 gap-2.5 pt-1">
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-bold text-gray-600 dark:text-gray-300">預設最早到崗時間：</label>
+                    <input
+                      type="time"
+                      value={defaultBatchStartTime}
+                      onChange={(e) => setDefaultBatchStartTime(e.target.value)}
+                      className="w-full p-2 bg-white dark:bg-dark-card border border-gray-200 dark:border-dark-border rounded-xl font-bold"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-bold text-gray-600 dark:text-gray-300">預設最遲離崗時間：</label>
+                    <input
+                      type="time"
+                      value={defaultBatchEndTime}
+                      onChange={(e) => setDefaultBatchEndTime(e.target.value)}
+                      className="w-full p-2 bg-white dark:bg-dark-card border border-gray-200 dark:border-dark-border rounded-xl font-bold"
+                    />
+                  </div>
+                </div>
+              </div>
+
               {/* Date Mode Switcher: Range vs Single/Manual */}
-              <div className="space-y-2 bg-gray-50 dark:bg-dark-bg p-3.5 rounded-2xl border border-gray-200 dark:border-dark-border">
+              <div className="space-y-3 bg-gray-50 dark:bg-dark-bg p-3.5 rounded-2xl border border-gray-200 dark:border-dark-border">
                 <div className="flex items-center justify-between pb-2 border-b border-gray-200 dark:border-dark-border">
                   <span className="font-black text-gray-800 dark:text-gray-200 text-xs flex items-center gap-1.5">
-                    <CalendarRange className="w-4 h-4 text-emerald-600" />
-                    <span>選擇報更日期模式：</span>
+                    <CalendarRange className="w-4 h-4 text-brand-blue" />
+                    <span>選擇新增日期模式：</span>
                   </span>
 
                   <div className="flex items-center gap-1 bg-gray-200 dark:bg-gray-800 p-0.5 rounded-lg text-[11px]">
@@ -1531,22 +1606,22 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
                       onClick={() => setSubmitDateMode('range')}
                       className={`px-2.5 py-1 rounded-md font-black transition-all ${
                         submitDateMode === 'range'
-                          ? 'bg-emerald-600 text-white shadow-2xs'
+                          ? 'bg-brand-blue text-white shadow-2xs'
                           : 'text-gray-600 dark:text-gray-400'
                       }`}
                     >
-                      由幾號至幾號 (日期區間)
+                      日期區間批量生成
                     </button>
                     <button
                       type="button"
                       onClick={() => setSubmitDateMode('single')}
                       className={`px-2.5 py-1 rounded-md font-black transition-all ${
                         submitDateMode === 'single'
-                          ? 'bg-emerald-600 text-white shadow-2xs'
+                          ? 'bg-brand-blue text-white shadow-2xs'
                           : 'text-gray-600 dark:text-gray-400'
                       }`}
                     >
-                      逐日/手動點選
+                      單日手動新增
                     </button>
                   </div>
                 </div>
@@ -1623,7 +1698,7 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
                               onClick={() => toggleDayOfWeek(d.num)}
                               className={`py-1.5 rounded-lg font-black text-xs border transition-all text-center ${
                                 isSelected
-                                  ? 'bg-emerald-500 text-white border-emerald-600 shadow-2xs'
+                                  ? 'bg-brand-blue text-white border-blue-600 shadow-2xs'
                                   : 'bg-white dark:bg-dark-card border-gray-200 dark:border-dark-border text-gray-400'
                               }`}
                             >
@@ -1637,10 +1712,10 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
                     <button
                       type="button"
                       onClick={handleBatchAddDateRange}
-                      className="w-full py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-black text-xs transition-colors shadow-xs flex items-center justify-center gap-1.5"
+                      className="w-full py-2 bg-brand-blue hover:bg-blue-600 text-white rounded-xl font-black text-xs transition-colors shadow-xs flex items-center justify-center gap-1.5"
                     >
                       <Plus className="w-4 h-4" />
-                      <span>一鍵生成此區間之報更日期</span>
+                      <span>一鍵生成並加入此區間之日期</span>
                     </button>
                   </div>
                 )}
@@ -1657,69 +1732,102 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
                     <button
                       type="button"
                       onClick={handleAddSubmitDate}
-                      className="bg-brand-blue text-white px-3 py-2 rounded-xl font-bold hover:bg-blue-600 transition-colors shrink-0"
+                      className="bg-brand-blue text-white px-3.5 py-2 rounded-xl font-bold hover:bg-blue-600 transition-colors shrink-0 flex items-center gap-1"
                     >
-                      新增此單日
+                      <Plus className="w-4 h-4" />
+                      <span>新增此單日</span>
                     </button>
                   </div>
                 )}
+              </div>
 
-                {/* Selected Dates List Preview */}
-                <div className="space-y-1.5 pt-2 border-t border-gray-200 dark:border-dark-border">
-                  <div className="flex items-center justify-between text-[11px] font-bold text-gray-600 dark:text-gray-300">
-                    <span>已選擇報更日期清單 (共 {submitDates.length} 天)：</span>
+              {/* Selected Dates and Times List (Customizable per date) */}
+              <div className="space-y-2 bg-white dark:bg-dark-card p-3.5 rounded-2xl border border-gray-200 dark:border-dark-border">
+                <div className="flex items-center justify-between border-b border-gray-150 dark:border-dark-border pb-2">
+                  <div>
+                    <span className="font-black text-gray-900 dark:text-white text-xs">
+                      已選擇報更日期與時間清單 (共 {submitDateItems.length} 天)
+                    </span>
+                    <p className="text-[10px] text-gray-400 font-normal">
+                      💡 您可以在下方為不同的日子單獨調整其上班與離崗時間：
+                    </p>
+                  </div>
+
+                  {submitDateItems.length > 0 && (
                     <button
                       type="button"
-                      onClick={() => setSubmitDates([])}
-                      className="text-red-500 hover:underline text-[10px]"
+                      onClick={() => setSubmitDateItems([])}
+                      className="text-red-500 hover:underline text-[10px] font-bold"
                     >
                       清空列表
                     </button>
-                  </div>
+                  )}
+                </div>
 
-                  <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto p-1 bg-white dark:bg-dark-card rounded-xl border border-gray-200 dark:border-dark-border">
-                    {submitDates.map((dStr) => (
-                      <span key={dStr} className="bg-emerald-500/10 text-emerald-600 font-bold px-2 py-0.5 rounded-lg border border-emerald-500/20 text-[10px] flex items-center gap-1">
-                        <span>{dStr}</span>
-                        <button
-                          type="button"
-                          onClick={() => handleRemoveSubmitDate(dStr)}
-                          className="hover:text-red-600 p-0.5"
-                        >
-                          <X className="w-3 h-3" />
-                        </button>
-                      </span>
-                    ))}
+                <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
+                  {submitDateItems.map((item, idx) => {
+                    const dateObj = new Date(item.date);
+                    const dayNames = ['日', '一', '二', '三', '四', '五', '六'];
+                    const dayName = !isNaN(dateObj.getTime()) ? dayNames[dateObj.getDay()] : '';
 
-                    {submitDates.length === 0 && (
-                      <div className="text-[10px] text-gray-400 p-2 text-center w-full italic">
-                        尚無選擇任何日期，請設定日期區間後按「一鍵生成」
+                    return (
+                      <div
+                        key={item.date}
+                        className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 p-2.5 bg-gray-50 dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-xl hover:border-blue-300 dark:hover:border-blue-800 transition-colors"
+                      >
+                        {/* Date badge */}
+                        <div className="flex items-center gap-2 shrink-0">
+                          <span className="bg-emerald-500 text-white text-[10px] font-black px-2 py-0.5 rounded-md">
+                            #{idx + 1}
+                          </span>
+                          <span className="font-black text-xs text-gray-800 dark:text-gray-200 flex items-center gap-1">
+                            <Calendar className="w-3.5 h-3.5 text-brand-blue" />
+                            {item.date} {dayName && <span className="text-gray-500 font-bold text-[11px]">(週{dayName})</span>}
+                          </span>
+                        </div>
+
+                        {/* Start & End Time Inputs */}
+                        <div className="flex items-center gap-1.5 w-full sm:w-auto">
+                          <div className="flex items-center gap-1 bg-white dark:bg-dark-card border border-gray-200 dark:border-dark-border px-2 py-1 rounded-lg text-xs">
+                            <span className="text-[10px] text-gray-400 font-bold">到崗:</span>
+                            <input
+                              type="time"
+                              value={item.startTime}
+                              onChange={(e) => handleUpdateItemTime(item.date, 'startTime', e.target.value)}
+                              className="font-mono font-bold bg-transparent text-gray-900 dark:text-white focus:outline-none"
+                            />
+                          </div>
+
+                          <span className="text-gray-400 font-bold text-xs">-</span>
+
+                          <div className="flex items-center gap-1 bg-white dark:bg-dark-card border border-gray-200 dark:border-dark-border px-2 py-1 rounded-lg text-xs">
+                            <span className="text-[10px] text-gray-400 font-bold">離崗:</span>
+                            <input
+                              type="time"
+                              value={item.endTime}
+                              onChange={(e) => handleUpdateItemTime(item.date, 'endTime', e.target.value)}
+                              className="font-mono font-bold bg-transparent text-gray-900 dark:text-white focus:outline-none"
+                            />
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveSubmitDate(item.date)}
+                            className="p-1 text-gray-400 hover:text-red-600 rounded-lg hover:bg-red-50 dark:hover:bg-red-950/40 transition-colors ml-1"
+                            title="移除此日期"
+                          >
+                            <X className="w-4 h-4" />
+                          </button>
+                        </div>
                       </div>
-                    )}
-                  </div>
-                </div>
+                    );
+                  })}
 
-              </div>
-
-              {/* Time Window */}
-              <div className="grid grid-cols-2 gap-3">
-                <div className="space-y-1">
-                  <label className="font-bold text-gray-700 dark:text-gray-300">最早可到崗時間：</label>
-                  <input
-                    type="time"
-                    value={submitStartTime}
-                    onChange={(e) => setSubmitStartTime(e.target.value)}
-                    className="w-full p-2.5 bg-gray-50 dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-xl font-bold"
-                  />
-                </div>
-                <div className="space-y-1">
-                  <label className="font-bold text-gray-700 dark:text-gray-300">最遲可離崗時間：</label>
-                  <input
-                    type="time"
-                    value={submitEndTime}
-                    onChange={(e) => setSubmitEndTime(e.target.value)}
-                    className="w-full p-2.5 bg-gray-50 dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-xl font-bold"
-                  />
+                  {submitDateItems.length === 0 && (
+                    <div className="text-[11px] text-gray-400 p-4 text-center italic">
+                      尚無選擇任何日期，請設定日期區間或單日新增。
+                    </div>
+                  )}
                 </div>
               </div>
 
@@ -1730,8 +1838,8 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
                   rows={2}
                   value={submitNote}
                   onChange={(e) => setSubmitNote(e.target.value)}
-                  placeholder="例如：可跨分校支援，主要有空翻全日..."
-                  className="w-full p-2.5 bg-gray-50 dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-xl font-medium focus:outline-none"
+                  placeholder="例如：可跨分校支援，部分日子可早退或提早到崗..."
+                  className="w-full p-2.5 bg-gray-50 dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-xl font-medium focus:outline-none text-xs"
                 />
               </div>
 
@@ -1756,7 +1864,7 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
                 className="px-5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-black shadow-md flex items-center gap-1"
               >
                 <Send className="w-3.5 h-3.5" />
-                <span>確認提交 {submitDates.length} 個日期的報更</span>
+                <span>確認提交 {submitDateItems.length} 個日期的報更</span>
               </button>
             </div>
 

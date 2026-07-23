@@ -43,6 +43,12 @@ interface SchoolCoursesProps {
   showModal: (config: any) => void;
 }
 
+export interface RateTier {
+  hours: number;
+  rate: number;
+  label?: string;
+}
+
 export interface SchoolCourse {
   id: string;
   course_name: string;
@@ -52,6 +58,7 @@ export interface SchoolCourse {
   start_time: string; // HH:MM
   end_time: string; // HH:MM
   base_duration: number; // hours
+  meal_break_duration?: number; // meal/break duration to deduct (hours)
   
   main_tutor_id?: string;
   main_tutor_rate?: number;
@@ -59,6 +66,7 @@ export interface SchoolCourse {
   main_tutor_rate_subsidy?: number;
   main_tutor_extra_subsidy?: number;
   main_tutor_subsidy_reason?: string;
+  main_tutor_rate_tiers?: RateTier[]; // 特別分段時薪
   
   assistant_tutor_id?: string;
   assistant_tutor_rate?: number;
@@ -67,6 +75,7 @@ export interface SchoolCourse {
   assistant_tutor_extra_subsidy?: number;
   assistant_tutor_subsidy_reason?: string;
   assistant_tutor_status?: 'assigned' | 'leave_requested' | 'vacant' | 'not_needed';
+  assistant_tutor_rate_tiers?: RateTier[]; // 特別分段時薪
   
   created_at: string;
   created_by: string;
@@ -80,6 +89,7 @@ export interface SchoolCourseSession {
   start_time: string; // HH:MM
   end_time: string; // HH:MM
   base_duration: number;
+  meal_break_duration?: number;
   
   main_tutor_id?: string;
   main_tutor_rate?: number;
@@ -88,6 +98,7 @@ export interface SchoolCourseSession {
   main_tutor_extra_subsidy?: number;
   main_tutor_subsidy_reason?: string;
   main_tutor_status?: 'assigned' | 'leave_requested' | 'vacant';
+  main_tutor_rate_tiers?: RateTier[];
   
   assistant_tutor_id?: string;
   assistant_tutor_rate?: number;
@@ -96,6 +107,7 @@ export interface SchoolCourseSession {
   assistant_tutor_extra_subsidy?: number;
   assistant_tutor_subsidy_reason?: string;
   assistant_tutor_status?: 'assigned' | 'leave_requested' | 'vacant' | 'not_needed';
+  assistant_tutor_rate_tiers?: RateTier[];
   
   is_public_pool?: boolean;
   notes?: string;
@@ -112,23 +124,51 @@ export interface SchoolCourseSession {
 const LOCAL_STORAGE_COURSES_KEY = 'ic_school_courses_v1';
 const LOCAL_STORAGE_SESSIONS_KEY = 'ic_school_course_sessions_v1';
 
-// Salary Calculation Helper
+// Salary Calculation Helper with Meal Break & Special Tiered Rates Support
 export const calculateTutorPayment = (
   duration: number,
   rate: number,
-  hourSubsidy: number,
-  rateSubsidy: number,
-  extraSubsidy: number
+  hourSubsidy: number = 0,
+  rateSubsidy: number = 0,
+  extraSubsidy: number = 0,
+  mealBreakDuration: number = 0,
+  rateTiers?: RateTier[]
 ) => {
-  const finalRate = rateSubsidy > 0 ? rateSubsidy : rate;
-  const finalHours = duration + hourSubsidy;
+  const netDuration = Math.max(0, (duration || 0) - (mealBreakDuration || 0));
+
+  if (rateTiers && rateTiers.length > 0) {
+    let tieredBaseSalary = 0;
+    let tieredHours = 0;
+    rateTiers.forEach(t => {
+      const h = Number(t.hours) || 0;
+      const r = Number(t.rate) || 0;
+      tieredBaseSalary += h * r;
+      tieredHours += h;
+    });
+    const finalHours = (tieredHours > 0 ? tieredHours : netDuration) + (hourSubsidy || 0);
+    const total = tieredBaseSalary + (extraSubsidy || 0);
+    return {
+      netDuration,
+      finalHours,
+      finalRate: 0,
+      baseSalary: tieredBaseSalary,
+      total,
+      isTiered: true,
+      rateTiers
+    };
+  }
+
+  const finalRate = (rateSubsidy && rateSubsidy > 0) ? rateSubsidy : rate;
+  const finalHours = netDuration + (hourSubsidy || 0);
   const baseSalary = finalHours * finalRate;
-  const total = baseSalary + extraSubsidy;
+  const total = baseSalary + (extraSubsidy || 0);
   return {
+    netDuration,
     finalHours,
     finalRate,
     baseSalary,
-    total
+    total,
+    isTiered: false
   };
 };
 
@@ -160,6 +200,7 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
   const [startTime, setStartTime] = useState<string>('09:00');
   const [endTime, setEndTime] = useState<string>('10:00');
   const [baseDuration, setBaseDuration] = useState<number>(1.0);
+  const [mealBreakDuration, setMealBreakDuration] = useState<number>(0);
 
   // Main tutor fields
   const [mainTutorId, setMainTutorId] = useState<string>('');
@@ -168,6 +209,8 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
   const [mainTutorRateSubsidy, setMainTutorRateSubsidy] = useState<number>(0);
   const [mainTutorExtraSubsidy, setMainTutorExtraSubsidy] = useState<number>(0);
   const [mainTutorSubsidyReason, setMainTutorSubsidyReason] = useState<string>('');
+  const [useMainTieredRate, setUseMainTieredRate] = useState<boolean>(false);
+  const [mainRateTiers, setMainRateTiers] = useState<RateTier[]>([]);
 
   // Assistant tutor fields
   const [assistantTutorId, setAssistantTutorId] = useState<string>('');
@@ -176,6 +219,29 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
   const [assistantTutorRateSubsidy, setAssistantTutorRateSubsidy] = useState<number>(0);
   const [assistantTutorExtraSubsidy, setAssistantTutorExtraSubsidy] = useState<number>(0);
   const [assistantTutorSubsidyReason, setAssistantTutorSubsidyReason] = useState<string>('');
+  const [useAssistantTieredRate, setUseAssistantTieredRate] = useState<boolean>(false);
+  const [assistantRateTiers, setAssistantRateTiers] = useState<RateTier[]>([]);
+
+  // Helpers for managing special rate tiers
+  const handleAddMainRateTier = () => {
+    setMainRateTiers(prev => [...prev, { hours: 1, rate: 150 }]);
+  };
+  const handleUpdateMainRateTier = (index: number, field: keyof RateTier, value: any) => {
+    setMainRateTiers(prev => prev.map((item, idx) => idx === index ? { ...item, [field]: value } : item));
+  };
+  const handleRemoveMainRateTier = (index: number) => {
+    setMainRateTiers(prev => prev.filter((_, idx) => idx !== index));
+  };
+
+  const handleAddAssistantRateTier = () => {
+    setAssistantRateTiers(prev => [...prev, { hours: 1, rate: 100 }]);
+  };
+  const handleUpdateAssistantRateTier = (index: number, field: keyof RateTier, value: any) => {
+    setAssistantRateTiers(prev => prev.map((item, idx) => idx === index ? { ...item, [field]: value } : item));
+  };
+  const handleRemoveAssistantRateTier = (index: number) => {
+    setAssistantRateTiers(prev => prev.filter((_, idx) => idx !== index));
+  };
 
   // Selected session popup details
   const [selectedSession, setSelectedSession] = useState<SchoolCourseSession | null>(null);
@@ -184,6 +250,7 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
   const [rescheduleStartTime, setRescheduleStartTime] = useState<string>('');
   const [rescheduleEndTime, setRescheduleEndTime] = useState<string>('');
   const [rescheduleDuration, setRescheduleDuration] = useState<number>(1);
+  const [rescheduleMealBreak, setRescheduleMealBreak] = useState<number>(0);
 
   // Payroll Statistics Modal State
   const [isPayrollModalOpen, setIsPayrollModalOpen] = useState<boolean>(false);
@@ -391,12 +458,14 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
       start_time: startTime,
       end_time: endTime,
       base_duration: baseDuration,
+      meal_break_duration: Number(mealBreakDuration) || 0,
       main_tutor_id: mainTutorId || undefined,
       main_tutor_rate: Number(mainTutorRate) || 0,
       main_tutor_hour_subsidy: Number(mainTutorHourSubsidy) || 0,
       main_tutor_rate_subsidy: Number(mainTutorRateSubsidy) || 0,
       main_tutor_extra_subsidy: Number(mainTutorExtraSubsidy) || 0,
       main_tutor_subsidy_reason: mainTutorSubsidyReason || undefined,
+      main_tutor_rate_tiers: useMainTieredRate ? mainRateTiers : undefined,
       assistant_tutor_id: asstTutorIdFinal,
       assistant_tutor_status: asstStatusFinal,
       assistant_tutor_rate: isAsstNotNeeded ? 0 : (Number(assistantTutorRate) || 0),
@@ -404,6 +473,7 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
       assistant_tutor_rate_subsidy: isAsstNotNeeded ? 0 : (Number(assistantTutorRateSubsidy) || 0),
       assistant_tutor_extra_subsidy: isAsstNotNeeded ? 0 : (Number(assistantTutorExtraSubsidy) || 0),
       assistant_tutor_subsidy_reason: isAsstNotNeeded ? undefined : (assistantTutorSubsidyReason || undefined),
+      assistant_tutor_rate_tiers: (!isAsstNotNeeded && useAssistantTieredRate) ? assistantRateTiers : undefined,
       created_at: getNowTimestamp(),
       created_by: user.fullName || user.username
     };
@@ -417,6 +487,7 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
       start_time: startTime,
       end_time: endTime,
       base_duration: baseDuration,
+      meal_break_duration: Number(mealBreakDuration) || 0,
       main_tutor_id: mainTutorId || undefined,
       main_tutor_rate: Number(mainTutorRate) || 0,
       main_tutor_hour_subsidy: Number(mainTutorHourSubsidy) || 0,
@@ -424,6 +495,7 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
       main_tutor_extra_subsidy: Number(mainTutorExtraSubsidy) || 0,
       main_tutor_subsidy_reason: mainTutorSubsidyReason || undefined,
       main_tutor_status: mainTutorId ? 'assigned' : 'vacant',
+      main_tutor_rate_tiers: useMainTieredRate ? mainRateTiers : undefined,
       assistant_tutor_id: asstTutorIdFinal,
       assistant_tutor_status: asstStatusFinal,
       assistant_tutor_rate: isAsstNotNeeded ? 0 : (Number(assistantTutorRate) || 0),
@@ -431,6 +503,7 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
       assistant_tutor_rate_subsidy: isAsstNotNeeded ? 0 : (Number(assistantTutorRateSubsidy) || 0),
       assistant_tutor_extra_subsidy: isAsstNotNeeded ? 0 : (Number(assistantTutorExtraSubsidy) || 0),
       assistant_tutor_subsidy_reason: isAsstNotNeeded ? undefined : (assistantTutorSubsidyReason || undefined),
+      assistant_tutor_rate_tiers: (!isAsstNotNeeded && useAssistantTieredRate) ? assistantRateTiers : undefined,
       is_public_pool: (!mainTutorId) || (asstStatusFinal === 'vacant'),
       notes: ''
     }));
@@ -497,18 +570,23 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
     setStartTime('09:00');
     setEndTime('10:00');
     setBaseDuration(1.0);
+    setMealBreakDuration(0);
     setMainTutorId('');
     setMainTutorRate(120);
     setMainTutorHourSubsidy(0);
     setMainTutorRateSubsidy(0);
     setMainTutorExtraSubsidy(0);
     setMainTutorSubsidyReason('');
+    setUseMainTieredRate(false);
+    setMainRateTiers([]);
     setAssistantTutorId('none');
     setAssistantTutorRate(80);
     setAssistantTutorHourSubsidy(0);
     setAssistantTutorRateSubsidy(0);
     setAssistantTutorExtraSubsidy(0);
     setAssistantTutorSubsidyReason('');
+    setUseAssistantTieredRate(false);
+    setAssistantRateTiers([]);
   };
 
   // Open Edit Form
@@ -521,12 +599,21 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
     setStartTime(course.start_time);
     setEndTime(course.end_time);
     setBaseDuration(course.base_duration);
+    setMealBreakDuration(course.meal_break_duration || 0);
     setMainTutorId(course.main_tutor_id || '');
     setMainTutorRate(course.main_tutor_rate || 120);
     setMainTutorHourSubsidy(course.main_tutor_hour_subsidy || 0);
     setMainTutorRateSubsidy(course.main_tutor_rate_subsidy || 0);
     setMainTutorExtraSubsidy(course.main_tutor_extra_subsidy || 0);
     setMainTutorSubsidyReason(course.main_tutor_subsidy_reason || '');
+    if (course.main_tutor_rate_tiers && course.main_tutor_rate_tiers.length > 0) {
+      setUseMainTieredRate(true);
+      setMainRateTiers(course.main_tutor_rate_tiers);
+    } else {
+      setUseMainTieredRate(false);
+      setMainRateTiers([]);
+    }
+
     if (course.assistant_tutor_status === 'not_needed' || course.assistant_tutor_id === 'none') {
       setAssistantTutorId('none');
     } else {
@@ -537,6 +624,14 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
     setAssistantTutorRateSubsidy(course.assistant_tutor_rate_subsidy || 0);
     setAssistantTutorExtraSubsidy(course.assistant_tutor_extra_subsidy || 0);
     setAssistantTutorSubsidyReason(course.assistant_tutor_subsidy_reason || '');
+    if (course.assistant_tutor_rate_tiers && course.assistant_tutor_rate_tiers.length > 0) {
+      setUseAssistantTieredRate(true);
+      setAssistantRateTiers(course.assistant_tutor_rate_tiers);
+    } else {
+      setUseAssistantTieredRate(false);
+      setAssistantRateTiers([]);
+    }
+
     setIsFormOpen(true);
   };
 
@@ -788,7 +883,8 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
     newDate: string,
     newStartTime: string,
     newEndTime: string,
-    newDuration: number
+    newDuration: number,
+    newMealBreak: number = 0
   ) => {
     if (!newDate || !newStartTime || !newEndTime) {
       notify('請填寫完整的新上課日期與時間！', 'warning');
@@ -800,7 +896,8 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
       session_date: newDate,
       start_time: newStartTime,
       end_time: newEndTime,
-      base_duration: newDuration
+      base_duration: newDuration,
+      meal_break_duration: newMealBreak
     };
 
     if (!isUsingOffline) {
@@ -1095,13 +1192,15 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
       tutorSessions.forEach(session => {
         const isMain = session.main_tutor_id === tutor.id;
         const duration = session.base_duration || 1.0;
+        const mealBreak = session.meal_break_duration || 0;
         const rate = isMain ? (session.main_tutor_rate || 0) : (session.assistant_tutor_rate || 0);
         const hrSub = isMain ? (session.main_tutor_hour_subsidy || 0) : (session.assistant_tutor_hour_subsidy || 0);
         const rateSub = isMain ? (session.main_tutor_rate_subsidy || 0) : (session.assistant_tutor_rate_subsidy || 0);
         const extraSub = isMain ? (session.main_tutor_extra_subsidy || 0) : (session.assistant_tutor_extra_subsidy || 0);
         const reason = isMain ? (session.main_tutor_subsidy_reason || '') : (session.assistant_tutor_subsidy_reason || '');
+        const rateTiers = isMain ? session.main_tutor_rate_tiers : session.assistant_tutor_rate_tiers;
 
-        const calculation = calculateTutorPayment(duration, rate, hrSub, rateSub, extraSub);
+        const calculation = calculateTutorPayment(duration, rate, hrSub, rateSub, extraSub, mealBreak, rateTiers);
 
         grandTotalBaseHours += duration;
         grandTotalCalcHours += calculation.finalHours;
@@ -1113,6 +1212,10 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
           grandTotalUncheckedSalary += calculation.total;
         }
 
+        const tierText = calculation.isTiered 
+          ? calculation.rateTiers?.map(t => `${t.hours}h@$${t.rate}`).join(' + ')
+          : rateSub > 0 ? rateSub : rate;
+
         summaryRows.push({
           '導師姓名 (Tutor)': tutor.fullName || tutor.username,
           '導師帳號 (Login)': tutor.username,
@@ -1123,14 +1226,16 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
           '簽到狀態 (Check-In)': session.is_checked_in ? '✅ 已簽到' : '⚠️ 未簽到 (暫扣/待簽)',
           '簽到時間': session.check_in_time || '未簽到',
           '教學進度記錄': session.progress_note || '無記錄',
-          '基本鐘數 (Hrs)': duration,
-          '時薪 (Rate/Hr)': rate,
+          '基本總鐘數 (Hrs)': duration,
+          '飯鐘扣減 (Hrs)': mealBreak,
+          '淨課堂時數 (Net Hrs)': calculation.netDuration,
+          '時薪 (Rate/Hr)': tierText,
           '補貼鐘數 (+Hrs)': hrSub,
           '加成時薪 (Sub-Rate/Hr)': rateSub > 0 ? rateSub : '無',
           '額外補貼 ($)': extraSub,
           '補貼原因 / 備註': reason || '無',
           '計薪總鐘數 (Total Hrs)': calculation.finalHours,
-          '實際計算時薪 ($/Hr)': calculation.finalRate,
+          '實際計算時薪 ($/Hr)': calculation.isTiered ? '特別分段時薪' : calculation.finalRate,
           '實收課堂薪酬 ($)': calculation.total
         });
       });
@@ -1179,13 +1284,15 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
       tutorSessions.forEach(session => {
         const isMain = session.main_tutor_id === tutor.id;
         const duration = session.base_duration || 1.0;
+        const mealBreak = session.meal_break_duration || 0;
         const rate = isMain ? (session.main_tutor_rate || 0) : (session.assistant_tutor_rate || 0);
         const hrSub = isMain ? (session.main_tutor_hour_subsidy || 0) : (session.assistant_tutor_hour_subsidy || 0);
         const rateSub = isMain ? (session.main_tutor_rate_subsidy || 0) : (session.assistant_tutor_rate_subsidy || 0);
         const extraSub = isMain ? (session.main_tutor_extra_subsidy || 0) : (session.assistant_tutor_extra_subsidy || 0);
         const reason = isMain ? (session.main_tutor_subsidy_reason || '') : (session.assistant_tutor_subsidy_reason || '');
+        const rateTiers = isMain ? session.main_tutor_rate_tiers : session.assistant_tutor_rate_tiers;
 
-        const calculation = calculateTutorPayment(duration, rate, hrSub, rateSub, extraSub);
+        const calculation = calculateTutorPayment(duration, rate, hrSub, rateSub, extraSub, mealBreak, rateTiers);
 
         tutorBaseHours += duration;
         tutorCalcHours += calculation.finalHours;
@@ -1197,6 +1304,10 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
           tutorUncheckedSalary += calculation.total;
         }
 
+        const tierText = calculation.isTiered 
+          ? calculation.rateTiers?.map(t => `${t.hours}h@$${t.rate}`).join(' + ')
+          : rateSub > 0 ? rateSub : rate;
+
         tutorRows.push({
           '導師姓名 (Tutor)': tutor.fullName || tutor.username,
           '導師帳號 (Login)': tutor.username,
@@ -1207,14 +1318,16 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
           '簽到狀態 (Check-In)': session.is_checked_in ? '✅ 已簽到' : '⚠️ 未簽到 (暫扣/待簽)',
           '簽到時間': session.check_in_time || '未簽到',
           '教學進度記錄': session.progress_note || '無記錄',
-          '基本鐘數 (Hrs)': duration,
-          '時薪 (Rate/Hr)': rate,
+          '基本總鐘數 (Hrs)': duration,
+          '飯鐘扣減 (Hrs)': mealBreak,
+          '淨課堂時數 (Net Hrs)': calculation.netDuration,
+          '時薪 (Rate/Hr)': tierText,
           '補貼鐘數 (+Hrs)': hrSub,
           '加成時薪 (Sub-Rate/Hr)': rateSub > 0 ? rateSub : '無',
           '額外補貼 ($)': extraSub,
           '補貼原因 / 備註': reason || '無',
           '計薪總鐘數 (Total Hrs)': calculation.finalHours,
-          '實際計算時薪 ($/Hr)': calculation.finalRate,
+          '實際計算時薪 ($/Hr)': calculation.isTiered ? '特別分段時薪' : calculation.finalRate,
           '實收課堂薪酬 ($)': calculation.total
         });
       });
@@ -1488,7 +1601,9 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
                       session.main_tutor_rate || 0,
                       session.main_tutor_hour_subsidy || 0,
                       session.main_tutor_rate_subsidy || 0,
-                      session.main_tutor_extra_subsidy || 0
+                      session.main_tutor_extra_subsidy || 0,
+                      session.meal_break_duration || 0,
+                      session.main_tutor_rate_tiers
                     );
 
                     const asstCalc = calculateTutorPayment(
@@ -1496,7 +1611,9 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
                       session.assistant_tutor_rate || 0,
                       session.assistant_tutor_hour_subsidy || 0,
                       session.assistant_tutor_rate_subsidy || 0,
-                      session.assistant_tutor_extra_subsidy || 0
+                      session.assistant_tutor_extra_subsidy || 0,
+                      session.meal_break_duration || 0,
+                      session.assistant_tutor_rate_tiers
                     );
 
                     return (
@@ -1799,7 +1916,8 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
                           const hrSub = isMain ? (session.main_tutor_hour_subsidy || 0) : (session.assistant_tutor_hour_subsidy || 0);
                           const rateSub = isMain ? (session.main_tutor_rate_subsidy || 0) : (session.assistant_tutor_rate_subsidy || 0);
                           const extraSub = isMain ? (session.main_tutor_extra_subsidy || 0) : (session.assistant_tutor_extra_subsidy || 0);
-                          const calc = calculateTutorPayment(session.base_duration, rate, hrSub, rateSub, extraSub);
+                          const rateTiers = isMain ? session.main_tutor_rate_tiers : session.assistant_tutor_rate_tiers;
+                          const calc = calculateTutorPayment(session.base_duration, rate, hrSub, rateSub, extraSub, session.meal_break_duration || 0, rateTiers);
 
                           return (
                             <tr 
@@ -1910,7 +2028,7 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
                   )}
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
                   <div className="space-y-1.5">
                     <label className="text-xs font-bold text-gray-500 dark:text-gray-400">上課時間 (Start)</label>
                     <input
@@ -1932,7 +2050,7 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
                   </div>
 
                   <div className="space-y-1.5">
-                    <label className="text-xs font-bold text-gray-500 dark:text-gray-400">計算課堂時數 (小時)</label>
+                    <label className="text-xs font-bold text-gray-500 dark:text-gray-400">總課堂時數 (小時)</label>
                     <input
                       type="number"
                       step="0.01"
@@ -1941,12 +2059,55 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
                       className="w-full px-4 py-2 bg-gray-100 dark:bg-dark-bg text-gray-500 border border-gray-100 dark:border-dark-border rounded-xl text-xs font-bold font-mono"
                     />
                   </div>
+
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-black text-amber-600 dark:text-amber-400 flex items-center gap-1">
+                      <span>飯鐘扣減 (小時)</span>
+                    </label>
+                    <input
+                      type="number"
+                      step="0.25"
+                      min="0"
+                      value={mealBreakDuration}
+                      onChange={(e) => setMealBreakDuration(Math.max(0, Number(e.target.value)))}
+                      className="w-full px-4 py-2 bg-amber-50/50 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-900/40 rounded-xl text-xs font-bold font-mono text-amber-700 dark:text-amber-300"
+                      placeholder="如 1 小時"
+                    />
+                  </div>
                 </div>
+
+                {mealBreakDuration > 0 && (
+                  <div className="text-[11px] font-bold text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/30 p-2.5 rounded-xl border border-amber-200 dark:border-amber-900/40 flex items-center justify-between">
+                    <span>💡 飯鐘扣除計算：淨上課計薪時數為 <b>{Math.max(0, baseDuration - mealBreakDuration)} 小時</b> (總時數 {baseDuration}h - 飯鐘 {mealBreakDuration}h)</span>
+                  </div>
+                )}
               </div>
 
               {/* Tutor派遣 and Wage Settings */}
               <div className="space-y-4 border-t border-gray-100 dark:border-dark-border pt-4">
-                <h3 className="text-xs font-black text-brand-blue uppercase tracking-wider">2. 主教派遣與薪酬補貼設定</h3>
+                <div className="flex items-center justify-between">
+                  <h3 className="text-xs font-black text-brand-blue uppercase tracking-wider">2. 主教派遣與薪酬補貼設定</h3>
+                  
+                  {/* Tiered Rate Toggle for Main Tutor */}
+                  <label className="flex items-center gap-2 cursor-pointer text-xs font-bold text-brand-blue bg-brand-blue/10 hover:bg-brand-blue/15 px-3 py-1 rounded-lg transition-colors">
+                    <input
+                      type="checkbox"
+                      checked={useMainTieredRate}
+                      onChange={(e) => {
+                        const checked = e.target.checked;
+                        setUseMainTieredRate(checked);
+                        if (checked && mainRateTiers.length === 0) {
+                          setMainRateTiers([
+                            { hours: 4, rate: 200, label: '首4小時' },
+                            { hours: 2, rate: 100, label: '後2小時' }
+                          ]);
+                        }
+                      }}
+                      className="rounded text-brand-blue focus:ring-brand-blue"
+                    />
+                    <span>特別分段計算時薪 (例如 6鐘內 4鐘$200 / 2鐘$100)</span>
+                  </label>
+                </div>
                 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div className="space-y-1.5">
@@ -1965,16 +2126,103 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
                     </select>
                   </div>
 
-                  <div className="space-y-1.5">
-                    <label className="text-xs font-bold text-gray-500 dark:text-gray-400">基礎時薪 ($/hr)</label>
-                    <input
-                      type="number"
-                      value={mainTutorRate}
-                      onChange={(e) => setMainTutorRate(Number(e.target.value))}
-                      className="w-full px-4 py-2 bg-gray-50 dark:bg-dark-bg border border-gray-100 dark:border-dark-border rounded-xl text-xs font-bold font-mono"
-                    />
-                  </div>
+                  {!useMainTieredRate ? (
+                    <div className="space-y-1.5">
+                      <label className="text-xs font-bold text-gray-500 dark:text-gray-400">基礎單一時薪 ($/hr)</label>
+                      <input
+                        type="number"
+                        value={mainTutorRate}
+                        onChange={(e) => setMainTutorRate(Number(e.target.value))}
+                        className="w-full px-4 py-2 bg-gray-50 dark:bg-dark-bg border border-gray-100 dark:border-dark-border rounded-xl text-xs font-bold font-mono"
+                      />
+                    </div>
+                  ) : (
+                    <div className="space-y-1.5 flex flex-col justify-end">
+                      <div className="text-[11px] font-bold text-brand-blue bg-brand-blue/5 p-2 rounded-lg border border-brand-blue/10">
+                        已啟用「分段時薪」計算，標準單一時薪將被分段列表取代。
+                      </div>
+                    </div>
+                  )}
                 </div>
+
+                {/* Main Tutor Tiered Rates Config block */}
+                {useMainTieredRate && (
+                  <div className="bg-brand-blue/5 p-3.5 rounded-xl border border-brand-blue/15 space-y-3">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-black text-brand-blue uppercase">主教分段時薪設定 (Rate Tiers)</span>
+                      <button
+                        type="button"
+                        onClick={() => setMainRateTiers([...mainRateTiers, { hours: 1, rate: 100, label: `段落 ${mainRateTiers.length + 1}` }])}
+                        className="text-[10px] font-bold text-brand-blue bg-brand-blue/10 hover:bg-brand-blue/20 px-2 py-1 rounded-md"
+                      >
+                        + 新增分段
+                      </button>
+                    </div>
+
+                    <div className="space-y-2">
+                      {mainRateTiers.map((tier, idx) => (
+                        <div key={idx} className="flex items-center gap-2 bg-white dark:bg-dark-bg p-2 rounded-lg border border-gray-200 dark:border-dark-border">
+                          <input
+                            type="text"
+                            value={tier.label || ''}
+                            onChange={(e) => {
+                              const updated = [...mainRateTiers];
+                              updated[idx].label = e.target.value;
+                              setMainRateTiers(updated);
+                            }}
+                            placeholder="段落備註 (例: 首4鐘)"
+                            className="w-28 px-2 py-1 bg-gray-50 dark:bg-dark-card border border-gray-200 rounded text-xs font-bold"
+                          />
+                          <div className="flex items-center gap-1 text-xs font-mono">
+                            <input
+                              type="number"
+                              step="0.5"
+                              min="0"
+                              value={tier.hours}
+                              onChange={(e) => {
+                                const updated = [...mainRateTiers];
+                                updated[idx].hours = Number(e.target.value);
+                                setMainRateTiers(updated);
+                              }}
+                              className="w-16 px-2 py-1 bg-gray-50 dark:bg-dark-card border border-gray-200 rounded text-center font-bold"
+                            />
+                            <span>小時</span>
+                          </div>
+                          <span className="text-xs text-gray-400">×</span>
+                          <div className="flex items-center gap-1 text-xs font-mono">
+                            <span>$</span>
+                            <input
+                              type="number"
+                              value={tier.rate}
+                              onChange={(e) => {
+                                const updated = [...mainRateTiers];
+                                updated[idx].rate = Number(e.target.value);
+                                setMainRateTiers(updated);
+                              }}
+                              className="w-20 px-2 py-1 bg-gray-50 dark:bg-dark-card border border-gray-200 rounded font-bold"
+                            />
+                            <span>/hr</span>
+                          </div>
+                          <span className="text-xs font-black text-brand-blue ml-auto">
+                            = ${tier.hours * tier.rate}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setMainRateTiers(mainRateTiers.filter((_, i) => i !== idx))}
+                            className="text-red-500 hover:text-red-700 text-xs font-bold px-1.5"
+                          >
+                            ✕
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+
+                    <div className="text-[11px] font-bold text-brand-blue pt-1 flex justify-between border-t border-brand-blue/10">
+                      <span>分段總時數: <b>{mainRateTiers.reduce((acc, t) => acc + (t.hours || 0), 0)} 小時</b></span>
+                      <span>分段底薪小計: <b>${mainRateTiers.reduce((acc, t) => acc + (t.hours * t.rate || 0), 0)} HKD</b></span>
+                    </div>
+                  </div>
+                )}
 
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 bg-brand-blue/5 p-4 rounded-xl border border-brand-blue/10">
                   <div className="space-y-1.5">
@@ -2025,7 +2273,30 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
 
               {/* Assistant Tutor Wage Settings */}
               <div className="space-y-4 border-t border-gray-100 dark:border-dark-border pt-4">
-                <h3 className="text-xs font-black text-teal-600 uppercase tracking-wider">3. 助教派遣與薪酬補貼設定</h3>
+                <div className="flex items-center justify-between">
+                  <h3 className="text-xs font-black text-teal-600 uppercase tracking-wider">3. 助教派遣與薪酬補貼設定</h3>
+                  
+                  {assistantTutorId !== 'none' && (
+                    <label className="flex items-center gap-2 cursor-pointer text-xs font-bold text-teal-600 bg-teal-500/10 hover:bg-teal-500/15 px-3 py-1 rounded-lg transition-colors">
+                      <input
+                        type="checkbox"
+                        checked={useAssistantTieredRate}
+                        onChange={(e) => {
+                          const checked = e.target.checked;
+                          setUseAssistantTieredRate(checked);
+                          if (checked && assistantRateTiers.length === 0) {
+                            setAssistantRateTiers([
+                              { hours: 4, rate: 120, label: '首4小時' },
+                              { hours: 2, rate: 80, label: '後2小時' }
+                            ]);
+                          }
+                        }}
+                        className="rounded text-teal-600 focus:ring-teal-500"
+                      />
+                      <span>助教特別分段時薪</span>
+                    </label>
+                  )}
+                </div>
                 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div className="space-y-1.5">
@@ -2045,7 +2316,7 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
                     </select>
                   </div>
 
-                  {assistantTutorId !== 'none' && (
+                  {assistantTutorId !== 'none' && (!useAssistantTieredRate ? (
                     <div className="space-y-1.5">
                       <label className="text-xs font-bold text-gray-500 dark:text-gray-400">助教時薪 ($/hr)</label>
                       <input
@@ -2055,8 +2326,93 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
                         className="w-full px-4 py-2 bg-gray-50 dark:bg-dark-bg border border-gray-100 dark:border-dark-border rounded-xl text-xs font-bold font-mono"
                       />
                     </div>
-                  )}
+                  ) : (
+                    <div className="space-y-1.5 flex flex-col justify-end">
+                      <div className="text-[11px] font-bold text-teal-600 bg-teal-500/5 p-2 rounded-lg border border-teal-500/10">
+                        已啟用助教「分段時薪」計算。
+                      </div>
+                    </div>
+                  ))}
                 </div>
+
+                {/* Assistant Tiered Rate Block */}
+                {assistantTutorId !== 'none' && useAssistantTieredRate && (
+                  <div className="bg-teal-500/5 p-3.5 rounded-xl border border-teal-500/15 space-y-3">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-black text-teal-600 uppercase">助教分段時薪設定 (Rate Tiers)</span>
+                      <button
+                        type="button"
+                        onClick={() => setAssistantRateTiers([...assistantRateTiers, { hours: 1, rate: 80, label: `段落 ${assistantRateTiers.length + 1}` }])}
+                        className="text-[10px] font-bold text-teal-600 bg-teal-500/10 hover:bg-teal-500/20 px-2 py-1 rounded-md"
+                      >
+                        + 新增分段
+                      </button>
+                    </div>
+
+                    <div className="space-y-2">
+                      {assistantRateTiers.map((tier, idx) => (
+                        <div key={idx} className="flex items-center gap-2 bg-white dark:bg-dark-bg p-2 rounded-lg border border-gray-200 dark:border-dark-border">
+                          <input
+                            type="text"
+                            value={tier.label || ''}
+                            onChange={(e) => {
+                              const updated = [...assistantRateTiers];
+                              updated[idx].label = e.target.value;
+                              setAssistantRateTiers(updated);
+                            }}
+                            placeholder="段落備註"
+                            className="w-28 px-2 py-1 bg-gray-50 dark:bg-dark-card border border-gray-200 rounded text-xs font-bold"
+                          />
+                          <div className="flex items-center gap-1 text-xs font-mono">
+                            <input
+                              type="number"
+                              step="0.5"
+                              min="0"
+                              value={tier.hours}
+                              onChange={(e) => {
+                                const updated = [...assistantRateTiers];
+                                updated[idx].hours = Number(e.target.value);
+                                setAssistantRateTiers(updated);
+                              }}
+                              className="w-16 px-2 py-1 bg-gray-50 dark:bg-dark-card border border-gray-200 rounded text-center font-bold"
+                            />
+                            <span>小時</span>
+                          </div>
+                          <span className="text-xs text-gray-400">×</span>
+                          <div className="flex items-center gap-1 text-xs font-mono">
+                            <span>$</span>
+                            <input
+                              type="number"
+                              value={tier.rate}
+                              onChange={(e) => {
+                                const updated = [...assistantRateTiers];
+                                updated[idx].rate = Number(e.target.value);
+                                setAssistantRateTiers(updated);
+                              }}
+                              className="w-20 px-2 py-1 bg-gray-50 dark:bg-dark-card border border-gray-200 rounded font-bold"
+                            />
+                            <span>/hr</span>
+                          </div>
+                          <span className="text-xs font-black text-teal-600 ml-auto">
+                            = ${tier.hours * tier.rate}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setAssistantRateTiers(assistantRateTiers.filter((_, i) => i !== idx))}
+                            className="text-red-500 hover:text-red-700 text-xs font-bold px-1.5"
+                          >
+                            ✕
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+
+                    <div className="text-[11px] font-bold text-teal-600 pt-1 flex justify-between border-t border-teal-500/10">
+                      <span>助教分段總時數: <b>{assistantRateTiers.reduce((acc, t) => acc + (t.hours || 0), 0)} 小時</b></span>
+                      <span>助教分段底薪小計: <b>${assistantRateTiers.reduce((acc, t) => acc + (t.hours * t.rate || 0), 0)} HKD</b></span>
+                    </div>
+                  </div>
+                )}
 
                 {assistantTutorId === 'none' ? (
                   <div className="p-3 bg-gray-50 dark:bg-dark-bg/50 rounded-xl border border-dashed border-gray-200 dark:border-dark-border text-xs text-gray-400 font-medium">
@@ -2165,6 +2521,7 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
                           setRescheduleStartTime(selectedSession.start_time);
                           setRescheduleEndTime(selectedSession.end_time);
                           setRescheduleDuration(selectedSession.base_duration);
+                          setRescheduleMealBreak(selectedSession.meal_break_duration || 0);
                         }}
                         className="text-brand-blue hover:text-brand-blue/80 text-xs font-bold flex items-center gap-1 bg-brand-blue/10 px-2.5 py-1 rounded-lg transition-colors"
                       >
@@ -2182,6 +2539,11 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
                       <span className="text-gray-400 text-[10px] uppercase block">上課時間 (時數)</span>
                       <span className="text-gray-800 dark:text-gray-200">
                         {selectedSession.start_time} - {selectedSession.end_time} ({selectedSession.base_duration}h)
+                        {selectedSession.meal_break_duration ? (
+                          <span className="block text-[10px] text-amber-600 font-bold">
+                            (扣減飯鐘 {selectedSession.meal_break_duration}h，淨計薪時數 {Math.max(0, selectedSession.base_duration - selectedSession.meal_break_duration)}h)
+                          </span>
+                        ) : null}
                       </span>
                     </div>
                   </div>
@@ -2214,7 +2576,7 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
                     </div>
 
                     <div className="space-y-1">
-                      <label className="text-[10px] font-bold text-gray-500 dark:text-gray-400 uppercase">時數 (小時)</label>
+                      <label className="text-[10px] font-bold text-gray-500 dark:text-gray-400 uppercase">總時數 (小時)</label>
                       <input
                         type="number"
                         step="0.5"
@@ -2246,12 +2608,14 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
                     </div>
 
                     <div className="space-y-1">
-                      <label className="text-[10px] font-bold text-gray-500 dark:text-gray-400 uppercase">結束時間</label>
+                      <label className="text-[10px] font-bold text-amber-600 dark:text-amber-400 uppercase">飯鐘扣減 (小時)</label>
                       <input
-                        type="time"
-                        value={rescheduleEndTime}
-                        onChange={(e) => setRescheduleEndTime(e.target.value)}
-                        className="w-full px-3 py-1.5 bg-white dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-lg text-xs font-bold"
+                        type="number"
+                        step="0.25"
+                        min="0"
+                        value={rescheduleMealBreak}
+                        onChange={(e) => setRescheduleMealBreak(Math.max(0, Number(e.target.value)))}
+                        className="w-full px-3 py-1.5 bg-amber-50/50 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-900/40 rounded-lg text-xs font-bold font-mono text-amber-700 dark:text-amber-300"
                       />
                     </div>
                   </div>
@@ -2266,7 +2630,7 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
                     </button>
                     <button
                       type="button"
-                      onClick={() => handleRescheduleSession(selectedSession, rescheduleDate, rescheduleStartTime, rescheduleEndTime, rescheduleDuration)}
+                      onClick={() => handleRescheduleSession(selectedSession, rescheduleDate, rescheduleStartTime, rescheduleEndTime, rescheduleDuration, rescheduleMealBreak)}
                       className="px-4 py-1.5 bg-brand-blue hover:bg-brand-blue/90 text-white text-xs font-black rounded-lg shadow-sm transition-colors"
                     >
                       確認調堂
@@ -2398,7 +2762,9 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
                                 selectedSession.main_tutor_rate || 0,
                                 selectedSession.main_tutor_hour_subsidy || 0,
                                 selectedSession.main_tutor_rate_subsidy || 0,
-                                selectedSession.main_tutor_extra_subsidy || 0
+                                selectedSession.main_tutor_extra_subsidy || 0,
+                                selectedSession.meal_break_duration || 0,
+                                selectedSession.main_tutor_rate_tiers
                               ).total} HKD
                             </span>
                           </div>
@@ -2422,7 +2788,9 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
                           selectedSession.main_tutor_rate || 0,
                           selectedSession.main_tutor_hour_subsidy || 0,
                           selectedSession.main_tutor_rate_subsidy || 0,
-                          selectedSession.main_tutor_extra_subsidy || 0
+                          selectedSession.main_tutor_extra_subsidy || 0,
+                          selectedSession.meal_break_duration || 0,
+                          selectedSession.main_tutor_rate_tiers
                         ).total} HKD)
                       </button>
                     )}
@@ -2514,7 +2882,9 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
                                 selectedSession.assistant_tutor_rate || 0,
                                 selectedSession.assistant_tutor_hour_subsidy || 0,
                                 selectedSession.assistant_tutor_rate_subsidy || 0,
-                                selectedSession.assistant_tutor_extra_subsidy || 0
+                                selectedSession.assistant_tutor_extra_subsidy || 0,
+                                selectedSession.meal_break_duration || 0,
+                                selectedSession.assistant_tutor_rate_tiers
                               ).total} HKD
                             </span>
                           </div>
@@ -2538,7 +2908,9 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
                           selectedSession.assistant_tutor_rate || 0,
                           selectedSession.assistant_tutor_hour_subsidy || 0,
                           selectedSession.assistant_tutor_rate_subsidy || 0,
-                          selectedSession.assistant_tutor_extra_subsidy || 0
+                          selectedSession.assistant_tutor_extra_subsidy || 0,
+                          selectedSession.meal_break_duration || 0,
+                          selectedSession.assistant_tutor_rate_tiers
                         ).total} HKD)
                       </button>
                     )}
@@ -2697,11 +3069,13 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
                 tutorMonthSessions.forEach(s => {
                   const isMain = s.main_tutor_id === tutor.id;
                   const duration = s.base_duration || 1.0;
+                  const mealBreak = s.meal_break_duration || 0;
                   const rate = isMain ? (s.main_tutor_rate || 0) : (s.assistant_tutor_rate || 0);
                   const hrSub = isMain ? (s.main_tutor_hour_subsidy || 0) : (s.assistant_tutor_hour_subsidy || 0);
                   const rateSub = isMain ? (s.main_tutor_rate_subsidy || 0) : (s.assistant_tutor_rate_subsidy || 0);
                   const extraSub = isMain ? (s.main_tutor_extra_subsidy || 0) : (s.assistant_tutor_extra_subsidy || 0);
-                  const calc = calculateTutorPayment(duration, rate, hrSub, rateSub, extraSub);
+                  const rateTiers = isMain ? s.main_tutor_rate_tiers : s.assistant_tutor_rate_tiers;
+                  const calc = calculateTutorPayment(duration, rate, hrSub, rateSub, extraSub, mealBreak, rateTiers);
                   tutorMonthPay += calc.total;
                 });
 
@@ -2748,7 +3122,15 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
                     monthSessions.forEach(s => {
                       if (s.main_tutor_id) {
                         activeTutorIds.add(s.main_tutor_id);
-                        const calc = calculateTutorPayment(s.base_duration, s.main_tutor_rate || 0, s.main_tutor_hour_subsidy || 0, s.main_tutor_rate_subsidy || 0, s.main_tutor_extra_subsidy || 0);
+                        const calc = calculateTutorPayment(
+                          s.base_duration,
+                          s.main_tutor_rate || 0,
+                          s.main_tutor_hour_subsidy || 0,
+                          s.main_tutor_rate_subsidy || 0,
+                          s.main_tutor_extra_subsidy || 0,
+                          s.meal_break_duration || 0,
+                          s.main_tutor_rate_tiers
+                        );
                         totalMonthSalary += calc.total;
                         totalCalcHrs += calc.finalHours;
                         if (s.is_checked_in) {
@@ -2761,7 +3143,15 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
                       }
                       if (s.assistant_tutor_id) {
                         activeTutorIds.add(s.assistant_tutor_id);
-                        const calc = calculateTutorPayment(s.base_duration, s.assistant_tutor_rate || 0, s.assistant_tutor_hour_subsidy || 0, s.assistant_tutor_rate_subsidy || 0, s.assistant_tutor_extra_subsidy || 0);
+                        const calc = calculateTutorPayment(
+                          s.base_duration,
+                          s.assistant_tutor_rate || 0,
+                          s.assistant_tutor_hour_subsidy || 0,
+                          s.assistant_tutor_rate_subsidy || 0,
+                          s.assistant_tutor_extra_subsidy || 0,
+                          s.meal_break_duration || 0,
+                          s.assistant_tutor_rate_tiers
+                        );
                         totalMonthSalary += calc.total;
                         totalCalcHrs += calc.finalHours;
                         if (s.is_checked_in) {
@@ -2861,14 +3251,30 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
                               tSessions.forEach(s => {
                                 if (s.main_tutor_id === tutor.id) {
                                   mainCount++;
-                                  const calc = calculateTutorPayment(s.base_duration, s.main_tutor_rate || 0, s.main_tutor_hour_subsidy || 0, s.main_tutor_rate_subsidy || 0, s.main_tutor_extra_subsidy || 0);
+                                  const calc = calculateTutorPayment(
+                                    s.base_duration,
+                                    s.main_tutor_rate || 0,
+                                    s.main_tutor_hour_subsidy || 0,
+                                    s.main_tutor_rate_subsidy || 0,
+                                    s.main_tutor_extra_subsidy || 0,
+                                    s.meal_break_duration || 0,
+                                    s.main_tutor_rate_tiers
+                                  );
                                   calcHrs += calc.finalHours;
                                   totalPay += calc.total;
                                   if (s.is_checked_in) signedCount++; else unsignedCount++;
                                 }
                                 if (s.assistant_tutor_id === tutor.id) {
                                   asstCount++;
-                                  const calc = calculateTutorPayment(s.base_duration, s.assistant_tutor_rate || 0, s.assistant_tutor_hour_subsidy || 0, s.assistant_tutor_rate_subsidy || 0, s.assistant_tutor_extra_subsidy || 0);
+                                  const calc = calculateTutorPayment(
+                                    s.base_duration,
+                                    s.assistant_tutor_rate || 0,
+                                    s.assistant_tutor_hour_subsidy || 0,
+                                    s.assistant_tutor_rate_subsidy || 0,
+                                    s.assistant_tutor_extra_subsidy || 0,
+                                    s.meal_break_duration || 0,
+                                    s.assistant_tutor_rate_tiers
+                                  );
                                   calcHrs += calc.finalHours;
                                   totalPay += calc.total;
                                   if (s.is_checked_in) signedCount++; else unsignedCount++;
@@ -2977,7 +3383,10 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
                   const extraSub = isMain ? (session.main_tutor_extra_subsidy || 0) : (session.assistant_tutor_extra_subsidy || 0);
                   const reason = isMain ? (session.main_tutor_subsidy_reason || '') : (session.assistant_tutor_subsidy_reason || '');
 
-                  const calculation = calculateTutorPayment(duration, rate, hrSub, rateSub, extraSub);
+                  const mealBreak = session.meal_break_duration || 0;
+                  const rateTiers = isMain ? session.main_tutor_rate_tiers : session.assistant_tutor_rate_tiers;
+
+                  const calculation = calculateTutorPayment(duration, rate, hrSub, rateSub, extraSub, mealBreak, rateTiers);
 
                   tutorMonthCalcHrs += calculation.finalHours;
                   tutorMonthTotalPay += calculation.total;
