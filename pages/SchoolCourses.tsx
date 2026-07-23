@@ -55,6 +55,7 @@ export interface SchoolCourse {
   start_date: string; // YYYY-MM-DD
   end_date: string; // YYYY-MM-DD
   recurrence: 'weekly' | 'single';
+  weekdays?: number[]; // Selected weekdays (0=Sun, 1=Mon, ..., 6=Sat) e.g. [1, 3] for Mon & Wed
   start_time: string; // HH:MM
   end_time: string; // HH:MM
   base_duration: number; // hours
@@ -145,13 +146,26 @@ export const calculateTutorPayment = (
       tieredBaseSalary += h * r;
       tieredHours += h;
     });
+
+    const lastTierRate = rateTiers[rateTiers.length - 1]?.rate || 0;
+    const effectiveSubsidyRate = (rateSubsidy && rateSubsidy > 0) ? rateSubsidy : (rate > 0 ? rate : lastTierRate);
+    const hourSubsidyAmount = (hourSubsidy || 0) * effectiveSubsidyRate;
+
+    const baseSalary = tieredBaseSalary;
+    const totalSubsidy = hourSubsidyAmount + (extraSubsidy || 0);
+    const total = baseSalary + totalSubsidy;
     const finalHours = (tieredHours > 0 ? tieredHours : netDuration) + (hourSubsidy || 0);
-    const total = tieredBaseSalary + (extraSubsidy || 0);
+
     return {
       netDuration,
       finalHours,
-      finalRate: 0,
+      finalRate: effectiveSubsidyRate,
       baseSalary: tieredBaseSalary,
+      hourSubsidy: hourSubsidy || 0,
+      hourSubsidyAmount,
+      rateSubsidy: rateSubsidy || 0,
+      effectiveSubsidyRate,
+      extraSubsidy: extraSubsidy || 0,
       total,
       isTiered: true,
       rateTiers
@@ -161,12 +175,18 @@ export const calculateTutorPayment = (
   const finalRate = (rateSubsidy && rateSubsidy > 0) ? rateSubsidy : rate;
   const finalHours = netDuration + (hourSubsidy || 0);
   const baseSalary = finalHours * finalRate;
+  const hourSubsidyAmount = (hourSubsidy || 0) * finalRate;
   const total = baseSalary + (extraSubsidy || 0);
   return {
     netDuration,
     finalHours,
     finalRate,
     baseSalary,
+    hourSubsidy: hourSubsidy || 0,
+    hourSubsidyAmount,
+    rateSubsidy: rateSubsidy || 0,
+    effectiveSubsidyRate: finalRate,
+    extraSubsidy: extraSubsidy || 0,
     total,
     isTiered: false
   };
@@ -197,7 +217,29 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
   const [startDate, setStartDate] = useState<string>('');
   const [endDate, setEndDate] = useState<string>('');
   const [recurrence, setRecurrence] = useState<'weekly' | 'single'>('weekly');
+  const [selectedWeekdays, setSelectedWeekdays] = useState<number[]>([1]); // Default Monday
   const [startTime, setStartTime] = useState<string>('09:00');
+
+  const WEEKDAY_OPTIONS = [
+    { label: '一', value: 1 },
+    { label: '二', value: 2 },
+    { label: '三', value: 3 },
+    { label: '四', value: 4 },
+    { label: '五', value: 5 },
+    { label: '六', value: 6 },
+    { label: '日', value: 0 },
+  ];
+
+  const toggleWeekday = (day: number) => {
+    setSelectedWeekdays(prev => {
+      if (prev.includes(day)) {
+        if (prev.length <= 1) return prev; // Keep at least one day selected
+        return prev.filter(d => d !== day);
+      } else {
+        return [...prev, day].sort((a, b) => (a === 0 ? 7 : a) - (b === 0 ? 7 : b));
+      }
+    });
+  };
   const [endTime, setEndTime] = useState<string>('10:00');
   const [baseDuration, setBaseDuration] = useState<number>(1.0);
   const [mealBreakDuration, setMealBreakDuration] = useState<number>(0);
@@ -404,8 +446,8 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
     }
   }, [startTime, endTime]);
 
-  // Helper: Generates session dates based on start_date, end_date and recurrence
-  const generateSessionDates = (start: string, end: string, rec: 'weekly' | 'single'): string[] => {
+  // Helper: Generates session dates based on start_date, end_date, recurrence and selected weekdays
+  const generateSessionDates = (start: string, end: string, rec: 'weekly' | 'single', days: number[] = []): string[] => {
     const dates: string[] = [];
     const startDateObj = new Date(start);
     const endDateObj = new Date(end);
@@ -415,10 +457,18 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
       return [start];
     }
 
+    const targetDays = days.length > 0 ? days : [startDateObj.getDay()];
+
     const current = new Date(startDateObj);
     while (current <= endDateObj) {
-      dates.push(current.toISOString().split('T')[0]);
-      current.setDate(current.getDate() + 7); // Skip 7 days
+      const dayOfWeek = current.getDay();
+      if (targetDays.includes(dayOfWeek)) {
+        const year = current.getFullYear();
+        const month = String(current.getMonth() + 1).padStart(2, '0');
+        const date = String(current.getDate()).padStart(2, '0');
+        dates.push(`${year}-${month}-${date}`);
+      }
+      current.setDate(current.getDate() + 1);
     }
     return dates;
   };
@@ -442,7 +492,7 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
 
     setLoading(true);
 
-    const generatedDates = generateSessionDates(startDate, finalEndDate, recurrence);
+    const generatedDates = generateSessionDates(startDate, finalEndDate, recurrence, selectedWeekdays);
     const courseId = editingCourseId || 'course_' + Math.random().toString(36).substr(2, 9);
 
     const isAsstNotNeeded = assistantTutorId === 'none';
@@ -455,6 +505,7 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
       start_date: startDate,
       end_date: finalEndDate,
       recurrence,
+      weekdays: recurrence === 'weekly' ? selectedWeekdays : undefined,
       start_time: startTime,
       end_time: endTime,
       base_duration: baseDuration,
@@ -567,6 +618,7 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
     setStartDate('');
     setEndDate('');
     setRecurrence('weekly');
+    setSelectedWeekdays([1]);
     setStartTime('09:00');
     setEndTime('10:00');
     setBaseDuration(1.0);
@@ -596,6 +648,18 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
     setStartDate(course.start_date);
     setEndDate(course.end_date || '');
     setRecurrence(course.recurrence);
+    if (course.weekdays && course.weekdays.length > 0) {
+      setSelectedWeekdays(course.weekdays);
+    } else if (course.start_date) {
+      const d = new Date(course.start_date);
+      if (!isNaN(d.getTime())) {
+        setSelectedWeekdays([d.getDay()]);
+      } else {
+        setSelectedWeekdays([1]);
+      }
+    } else {
+      setSelectedWeekdays([1]);
+    }
     setStartTime(course.start_time);
     setEndTime(course.end_time);
     setBaseDuration(course.base_duration);
@@ -1998,7 +2062,18 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
                     <input
                       type="date"
                       value={startDate}
-                      onChange={(e) => setStartDate(e.target.value)}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setStartDate(val);
+                        if (val) {
+                          const d = new Date(val);
+                          if (!isNaN(d.getTime())) {
+                            if (selectedWeekdays.length <= 1) {
+                              setSelectedWeekdays([d.getDay()]);
+                            }
+                          }
+                        }
+                      }}
                       className="w-full px-4 py-2 bg-gray-50 dark:bg-dark-bg border border-gray-100 dark:border-dark-border rounded-xl text-xs font-bold"
                     />
                   </div>
@@ -2010,7 +2085,7 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
                       onChange={(e) => setRecurrence(e.target.value as any)}
                       className="w-full px-4 py-2 bg-gray-50 dark:bg-dark-bg border border-gray-100 dark:border-dark-border rounded-xl text-xs font-bold"
                     >
-                      <option value="weekly">每週重複 (Weekly)</option>
+                      <option value="weekly">每週重複 (Weekly / 可多選星期日子)</option>
                       <option value="single">單堂課程 (Single Date)</option>
                     </select>
                   </div>
@@ -2027,6 +2102,43 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
                     </div>
                   )}
                 </div>
+
+                {recurrence === 'weekly' && (
+                  <div className="space-y-2 bg-brand-blue/5 dark:bg-brand-blue/10 p-3.5 rounded-2xl border border-brand-blue/20">
+                    <div className="flex items-center justify-between">
+                      <label className="text-xs font-black text-brand-blue dark:text-blue-300 flex items-center gap-1.5">
+                        <CalendarRange className="w-4 h-4" />
+                        <span>每週上課日子 (可多選，例如逢星期一、三)</span>
+                      </label>
+                      <span className="text-[10px] bg-brand-blue text-white font-bold px-2 py-0.5 rounded-full">
+                        已選 {selectedWeekdays.length} 天/週
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap gap-2 pt-1">
+                      {WEEKDAY_OPTIONS.map((opt) => {
+                        const isSelected = selectedWeekdays.includes(opt.value);
+                        return (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            onClick={() => toggleWeekday(opt.value)}
+                            className={`px-3 py-1.5 rounded-xl text-xs font-black transition-all flex items-center gap-1 ${
+                              isSelected
+                                ? 'bg-brand-blue text-white shadow-md shadow-brand-blue/20 scale-105'
+                                : 'bg-white dark:bg-dark-card text-gray-600 dark:text-gray-300 border border-gray-200 dark:border-dark-border hover:bg-gray-100 dark:hover:bg-dark-border/40'
+                            }`}
+                          >
+                            <span>周{opt.label}</span>
+                            {isSelected && <Check className="w-3.5 h-3.5 stroke-[3]" />}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <p className="text-[10px] text-gray-500 dark:text-gray-400 font-medium">
+                      💡 系統會在「開始日期」至「完結日期」期間，自動為每個選定之星期日子 (如逢星期一、三) 生成對應的課堂日程。
+                    </p>
+                  </div>
+                )}
 
                 <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
                   <div className="space-y-1.5">
@@ -2237,13 +2349,15 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
                   </div>
 
                   <div className="space-y-1.5">
-                    <label className="text-xs font-bold text-gray-500 dark:text-gray-400">時薪提升補貼 (提升至$)</label>
+                    <label className="text-xs font-bold text-gray-500 dark:text-gray-400">
+                      {useMainTieredRate ? '特別設定補貼時薪 ($/hr)' : '時薪提升補貼 (提升至$)'}
+                    </label>
                     <input
                       type="number"
                       value={mainTutorRateSubsidy}
                       onChange={(e) => setMainTutorRateSubsidy(Number(e.target.value))}
                       className="w-full px-3 py-1.5 bg-white dark:bg-dark-bg border border-gray-150 rounded-lg text-xs font-bold font-mono text-brand-blue"
-                      placeholder="如: 補至200則填 200"
+                      placeholder={useMainTieredRate ? "如: 補貼鐘數用 $150 算" : "如: 補至200則填 200"}
                     />
                   </div>
 
@@ -2257,6 +2371,12 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
                       placeholder="如: 外加20元則填 20"
                     />
                   </div>
+
+                  {useMainTieredRate && (
+                    <div className="col-span-1 sm:col-span-3 text-[10px] text-brand-blue font-medium bg-brand-blue/5 p-2 rounded-lg border border-brand-blue/10">
+                      💡 分段計薪模式下：鐘數補貼 (+個鐘) 會以此「特別設定補貼時薪」計算薪酬；若未填則預設採用基礎/最後分段時薪。
+                    </div>
+                  )}
                 </div>
 
                 <div className="space-y-1.5">
@@ -2428,16 +2548,20 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
                           value={assistantTutorHourSubsidy}
                           onChange={(e) => setAssistantTutorHourSubsidy(Number(e.target.value))}
                           className="w-full px-3 py-1.5 bg-white dark:bg-dark-bg border border-gray-150 rounded-lg text-xs font-bold font-mono text-teal-600"
+                          placeholder="如: 補1鐘則填 1"
                         />
                       </div>
 
                       <div className="space-y-1.5">
-                        <label className="text-xs font-bold text-gray-500 dark:text-gray-400">時薪提升補貼 (提升至$)</label>
+                        <label className="text-xs font-bold text-gray-500 dark:text-gray-400">
+                          {useAssistantTieredRate ? '特別設定補貼時薪 ($/hr)' : '時薪提升補貼 (提升至$)'}
+                        </label>
                         <input
                           type="number"
                           value={assistantTutorRateSubsidy}
                           onChange={(e) => setAssistantTutorRateSubsidy(Number(e.target.value))}
                           className="w-full px-3 py-1.5 bg-white dark:bg-dark-bg border border-gray-150 rounded-lg text-xs font-bold font-mono text-teal-600"
+                          placeholder={useAssistantTieredRate ? "如: 補貼鐘數用 $120 算" : "如: 補至150則填 150"}
                         />
                       </div>
 
@@ -2448,8 +2572,15 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
                           value={assistantTutorExtraSubsidy}
                           onChange={(e) => setAssistantTutorExtraSubsidy(Number(e.target.value))}
                           className="w-full px-3 py-1.5 bg-white dark:bg-dark-bg border border-gray-150 rounded-lg text-xs font-bold font-mono text-teal-600"
+                          placeholder="如: 外加20元則填 20"
                         />
                       </div>
+
+                      {useAssistantTieredRate && (
+                        <div className="col-span-1 sm:col-span-3 text-[10px] text-teal-600 font-medium bg-teal-500/5 p-2 rounded-lg border border-teal-500/10">
+                          💡 分段計薪模式下：鐘數補貼 (+個鐘) 會以此「特別設定補貼時薪」計算薪酬；若未填則預設採用基礎/最後分段時薪。
+                        </div>
+                      )}
                     </div>
 
                     <div className="space-y-1.5">
@@ -2737,39 +2868,99 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
                       <div>派遣導師: <b className="text-gray-900 dark:text-white">{tutorUsers.find(u => u.id === selectedSession.main_tutor_id)?.fullName || selectedSession.main_tutor_id}</b></div>
                       
                       {/* Financial details ONLY visible to assigned tutor or master */}
-                      {(isMaster || selectedSession.main_tutor_id === user.id) && (
-                        <div className="bg-white dark:bg-dark-card/50 p-2.5 rounded-lg border border-gray-100 dark:border-dark-border/50 text-[11px] col-span-1 sm:col-span-2 space-y-1.5 mt-1">
-                          <div className="flex justify-between text-gray-400 font-bold uppercase text-[9px]">
-                            <span>薪資補貼計算細節</span>
-                            <span className="text-brand-blue">主教</span>
-                          </div>
-                          <div className="grid grid-cols-2 gap-x-4 gap-y-1">
-                            <div>設定時薪: <b>${selectedSession.main_tutor_rate}</b></div>
-                            <div>鐘數補貼: <b className="text-brand-blue">+{selectedSession.main_tutor_hour_subsidy}h</b></div>
-                            <div>時薪調升補貼: <b className="text-brand-blue">{selectedSession.main_tutor_rate_subsidy ? `$${selectedSession.main_tutor_rate_subsidy}` : '無'}</b></div>
-                            <div>額外加貼金: <b className="text-brand-blue">+${selectedSession.main_tutor_extra_subsidy}</b></div>
-                          </div>
-                          {selectedSession.main_tutor_subsidy_reason && (
-                            <div className="text-[10px] text-amber-500 bg-amber-500/5 p-1.5 rounded-md font-bold">
-                              補貼原因: {selectedSession.main_tutor_subsidy_reason}
+                      {(isMaster || selectedSession.main_tutor_id === user.id) && (() => {
+                        const calc = calculateTutorPayment(
+                          selectedSession.base_duration,
+                          selectedSession.main_tutor_rate || 0,
+                          selectedSession.main_tutor_hour_subsidy || 0,
+                          selectedSession.main_tutor_rate_subsidy || 0,
+                          selectedSession.main_tutor_extra_subsidy || 0,
+                          selectedSession.meal_break_duration || 0,
+                          selectedSession.main_tutor_rate_tiers
+                        );
+
+                        return (
+                          <div className="bg-white dark:bg-dark-card/50 p-3 rounded-lg border border-gray-100 dark:border-dark-border/50 text-[11px] col-span-1 sm:col-span-2 space-y-2 mt-1">
+                            <div className="flex justify-between text-gray-400 font-bold uppercase text-[9px]">
+                              <span>薪資補貼計算細節</span>
+                              <span className="text-brand-blue">主教</span>
                             </div>
-                          )}
-                          <div className="border-t border-gray-100 pt-1.5 flex justify-between items-center text-xs">
-                            <span className="font-bold text-gray-700">實收該堂總薪酬:</span>
-                            <span className="font-black text-brand-blue text-sm">
-                              ${calculateTutorPayment(
-                                selectedSession.base_duration,
-                                selectedSession.main_tutor_rate || 0,
-                                selectedSession.main_tutor_hour_subsidy || 0,
-                                selectedSession.main_tutor_rate_subsidy || 0,
-                                selectedSession.main_tutor_extra_subsidy || 0,
-                                selectedSession.meal_break_duration || 0,
-                                selectedSession.main_tutor_rate_tiers
-                              ).total} HKD
-                            </span>
+
+                            {calc.isTiered && calc.rateTiers ? (
+                              <div className="bg-brand-blue/5 p-2.5 rounded-lg border border-brand-blue/15 space-y-1.5">
+                                <div className="text-[10px] font-black text-brand-blue uppercase flex items-center justify-between">
+                                  <span>⚡ 特別分段時薪計算 (Tiered Rates)</span>
+                                  <span>分段底薪: ${calc.baseSalary} HKD</span>
+                                </div>
+                                <div className="space-y-1 font-mono text-[10px] text-gray-700 dark:text-gray-300 bg-white/60 dark:bg-dark-bg/60 p-2 rounded border border-brand-blue/10">
+                                  {calc.rateTiers.map((t, idx) => (
+                                    <div key={idx} className="flex justify-between items-center">
+                                      <span>• {t.label ? `${t.label}: ` : `段落 ${idx+1}: `}<b>{t.hours}</b> 小時 × <b>${t.rate}</b>/hr</span>
+                                      <span className="font-bold text-brand-blue">${t.hours * t.rate}</span>
+                                    </div>
+                                  ))}
+                                </div>
+
+                                {((selectedSession.main_tutor_hour_subsidy || 0) > 0 || (selectedSession.main_tutor_rate_subsidy || 0) > 0 || (selectedSession.main_tutor_extra_subsidy || 0) > 0) && (
+                                  <div className="bg-white/80 dark:bg-dark-bg/80 p-2 rounded border border-brand-blue/10 space-y-1 text-[10px]">
+                                    <div className="font-bold text-brand-blue">🎁 薪金補貼 / 貼金細節:</div>
+                                    {(selectedSession.main_tutor_hour_subsidy || 0) > 0 && (
+                                      <div className="flex justify-between">
+                                        <span>• 鐘數補貼: +{selectedSession.main_tutor_hour_subsidy}h (以 <b>${calc.effectiveSubsidyRate}/h</b> 計算)</span>
+                                        <span className="font-bold text-brand-blue">+${calc.hourSubsidyAmount}</span>
+                                      </div>
+                                    )}
+                                    {(selectedSession.main_tutor_rate_subsidy || 0) > 0 && (
+                                      <div className="text-gray-500 dark:text-gray-400">
+                                        • 特別設定補貼時薪: ${selectedSession.main_tutor_rate_subsidy}/h
+                                      </div>
+                                    )}
+                                    {(selectedSession.main_tutor_extra_subsidy || 0) > 0 && (
+                                      <div className="flex justify-between">
+                                        <span>• 額外加貼金</span>
+                                        <span className="font-bold text-brand-blue">+${selectedSession.main_tutor_extra_subsidy}</span>
+                                      </div>
+                                    )}
+                                  </div>
+                                )}
+
+                                {selectedSession.meal_break_duration ? (
+                                  <div className="text-[10px] text-amber-700 dark:text-amber-300 font-bold pt-0.5">
+                                    🍱 已扣減飯鐘時間: <b>{selectedSession.meal_break_duration} 小時</b> (課堂總時間 {selectedSession.base_duration}h)
+                                  </div>
+                                ) : null}
+                              </div>
+                            ) : (
+                              <div className="grid grid-cols-2 gap-x-4 gap-y-1">
+                                <div>設定時薪: <b>${selectedSession.main_tutor_rate}/h</b></div>
+                                <div>鐘數補貼: <b className="text-brand-blue">+{selectedSession.main_tutor_hour_subsidy}h</b></div>
+                                <div>時薪調升補貼: <b className="text-brand-blue">{selectedSession.main_tutor_rate_subsidy ? `$${selectedSession.main_tutor_rate_subsidy}` : '無'}</b></div>
+                                <div>額外加貼金: <b className="text-brand-blue">+${selectedSession.main_tutor_extra_subsidy}</b></div>
+                                {selectedSession.meal_break_duration ? (
+                                  <div className="col-span-2 text-amber-700 dark:text-amber-300 font-bold bg-amber-50 dark:bg-amber-950/20 p-1.5 rounded border border-amber-200">
+                                    🍱 飯鐘扣減: -{selectedSession.meal_break_duration}h (淨計薪課堂時數: {calc.netDuration}h)
+                                  </div>
+                                ) : null}
+                              </div>
+                            )}
+
+                            {selectedSession.main_tutor_subsidy_reason && (
+                              <div className="text-[10px] text-amber-500 bg-amber-500/5 p-1.5 rounded-md font-bold">
+                                補貼原因: {selectedSession.main_tutor_subsidy_reason}
+                              </div>
+                            )}
+
+                            <div className="border-t border-gray-100 dark:border-dark-border pt-1.5 flex justify-between items-center text-xs">
+                              <span className="font-bold text-gray-700 dark:text-gray-300">
+                                實收該堂總薪酬 {calc.isTiered ? `(底薪 $${calc.baseSalary} + 貼金 $${selectedSession.main_tutor_extra_subsidy || 0})` : ''}:
+                              </span>
+                              <span className="font-black text-brand-blue text-sm">
+                                ${calc.total} HKD
+                              </span>
+                            </div>
                           </div>
-                        </div>
-                      )}
+                        );
+                      })()}
                     </div>
                   ) : (
                     <div className="text-gray-400 font-bold italic py-1">此崗位目前懸空 (尚未指派)。</div>
@@ -2857,39 +3048,99 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
                       <div>派遣導師: <b className="text-gray-900 dark:text-white">{tutorUsers.find(u => u.id === selectedSession.assistant_tutor_id)?.fullName || selectedSession.assistant_tutor_id}</b></div>
                       
                       {/* Financial details ONLY visible to assigned tutor or master */}
-                      {(isMaster || selectedSession.assistant_tutor_id === user.id) && (
-                        <div className="bg-white dark:bg-dark-card/50 p-2.5 rounded-lg border border-gray-100 dark:border-dark-border/50 text-[11px] col-span-1 sm:col-span-2 space-y-1.5 mt-1">
-                          <div className="flex justify-between text-gray-400 font-bold uppercase text-[9px]">
-                            <span>薪資補貼計算細節</span>
-                            <span className="text-teal-600">助教</span>
-                          </div>
-                          <div className="grid grid-cols-2 gap-x-4 gap-y-1">
-                            <div>設定時薪: <b>${selectedSession.assistant_tutor_rate}</b></div>
-                            <div>鐘數補貼: <b className="text-teal-600">+{selectedSession.assistant_tutor_hour_subsidy}h</b></div>
-                            <div>時薪調升補貼: <b className="text-teal-600">{selectedSession.assistant_tutor_rate_subsidy ? `$${selectedSession.assistant_tutor_rate_subsidy}` : '無'}</b></div>
-                            <div>額外加貼金: <b className="text-teal-600">+${selectedSession.assistant_tutor_extra_subsidy}</b></div>
-                          </div>
-                          {selectedSession.assistant_tutor_subsidy_reason && (
-                            <div className="text-[10px] text-amber-500 bg-amber-500/5 p-1.5 rounded-md font-bold">
-                              補貼原因: {selectedSession.assistant_tutor_subsidy_reason}
+                      {(isMaster || selectedSession.assistant_tutor_id === user.id) && (() => {
+                        const calc = calculateTutorPayment(
+                          selectedSession.base_duration,
+                          selectedSession.assistant_tutor_rate || 0,
+                          selectedSession.assistant_tutor_hour_subsidy || 0,
+                          selectedSession.assistant_tutor_rate_subsidy || 0,
+                          selectedSession.assistant_tutor_extra_subsidy || 0,
+                          selectedSession.meal_break_duration || 0,
+                          selectedSession.assistant_tutor_rate_tiers
+                        );
+
+                        return (
+                          <div className="bg-white dark:bg-dark-card/50 p-3 rounded-lg border border-gray-100 dark:border-dark-border/50 text-[11px] col-span-1 sm:col-span-2 space-y-2 mt-1">
+                            <div className="flex justify-between text-gray-400 font-bold uppercase text-[9px]">
+                              <span>薪資補貼計算細節</span>
+                              <span className="text-teal-600">助教</span>
                             </div>
-                          )}
-                          <div className="border-t border-gray-100 pt-1.5 flex justify-between items-center text-xs">
-                            <span className="font-bold text-gray-700">實收該堂總薪酬:</span>
-                            <span className="font-black text-teal-600 text-sm">
-                              ${calculateTutorPayment(
-                                selectedSession.base_duration,
-                                selectedSession.assistant_tutor_rate || 0,
-                                selectedSession.assistant_tutor_hour_subsidy || 0,
-                                selectedSession.assistant_tutor_rate_subsidy || 0,
-                                selectedSession.assistant_tutor_extra_subsidy || 0,
-                                selectedSession.meal_break_duration || 0,
-                                selectedSession.assistant_tutor_rate_tiers
-                              ).total} HKD
-                            </span>
+
+                            {calc.isTiered && calc.rateTiers ? (
+                              <div className="bg-teal-500/5 p-2.5 rounded-lg border border-teal-500/15 space-y-1.5">
+                                <div className="text-[10px] font-black text-teal-600 uppercase flex items-center justify-between">
+                                  <span>⚡ 特別分段時薪計算 (Tiered Rates)</span>
+                                  <span>分段底薪: ${calc.baseSalary} HKD</span>
+                                </div>
+                                <div className="space-y-1 font-mono text-[10px] text-gray-700 dark:text-gray-300 bg-white/60 dark:bg-dark-bg/60 p-2 rounded border border-teal-500/10">
+                                  {calc.rateTiers.map((t, idx) => (
+                                    <div key={idx} className="flex justify-between items-center">
+                                      <span>• {t.label ? `${t.label}: ` : `段落 ${idx+1}: `}<b>{t.hours}</b> 小時 × <b>${t.rate}</b>/hr</span>
+                                      <span className="font-bold text-teal-600">${t.hours * t.rate}</span>
+                                    </div>
+                                  ))}
+                                </div>
+
+                                {((selectedSession.assistant_tutor_hour_subsidy || 0) > 0 || (selectedSession.assistant_tutor_rate_subsidy || 0) > 0 || (selectedSession.assistant_tutor_extra_subsidy || 0) > 0) && (
+                                  <div className="bg-white/80 dark:bg-dark-bg/80 p-2 rounded border border-teal-500/10 space-y-1 text-[10px]">
+                                    <div className="font-bold text-teal-600">🎁 薪金補貼 / 貼金細節:</div>
+                                    {(selectedSession.assistant_tutor_hour_subsidy || 0) > 0 && (
+                                      <div className="flex justify-between">
+                                        <span>• 鐘數補貼: +{selectedSession.assistant_tutor_hour_subsidy}h (以 <b>${calc.effectiveSubsidyRate}/h</b> 計算)</span>
+                                        <span className="font-bold text-teal-600">+${calc.hourSubsidyAmount}</span>
+                                      </div>
+                                    )}
+                                    {(selectedSession.assistant_tutor_rate_subsidy || 0) > 0 && (
+                                      <div className="text-gray-500 dark:text-gray-400">
+                                        • 特別設定補貼時薪: ${selectedSession.assistant_tutor_rate_subsidy}/h
+                                      </div>
+                                    )}
+                                    {(selectedSession.assistant_tutor_extra_subsidy || 0) > 0 && (
+                                      <div className="flex justify-between">
+                                        <span>• 額外加貼金</span>
+                                        <span className="font-bold text-teal-600">+${selectedSession.assistant_tutor_extra_subsidy}</span>
+                                      </div>
+                                    )}
+                                  </div>
+                                )}
+
+                                {selectedSession.meal_break_duration ? (
+                                  <div className="text-[10px] text-amber-700 dark:text-amber-300 font-bold pt-0.5">
+                                    🍱 已扣減飯鐘時間: <b>{selectedSession.meal_break_duration} 小時</b> (課堂總時間 {selectedSession.base_duration}h)
+                                  </div>
+                                ) : null}
+                              </div>
+                            ) : (
+                              <div className="grid grid-cols-2 gap-x-4 gap-y-1">
+                                <div>設定時薪: <b>${selectedSession.assistant_tutor_rate}/h</b></div>
+                                <div>鐘數補貼: <b className="text-teal-600">+{selectedSession.assistant_tutor_hour_subsidy}h</b></div>
+                                <div>時薪調升補貼: <b className="text-teal-600">{selectedSession.assistant_tutor_rate_subsidy ? `$${selectedSession.assistant_tutor_rate_subsidy}` : '無'}</b></div>
+                                <div>額外加貼金: <b className="text-teal-600">+${selectedSession.assistant_tutor_extra_subsidy}</b></div>
+                                {selectedSession.meal_break_duration ? (
+                                  <div className="col-span-2 text-amber-700 dark:text-amber-300 font-bold bg-amber-50 dark:bg-amber-950/20 p-1.5 rounded border border-amber-200">
+                                    🍱 飯鐘扣減: -{selectedSession.meal_break_duration}h (淨計薪課堂時數: {calc.netDuration}h)
+                                  </div>
+                                ) : null}
+                              </div>
+                            )}
+
+                            {selectedSession.assistant_tutor_subsidy_reason && (
+                              <div className="text-[10px] text-amber-500 bg-amber-500/5 p-1.5 rounded-md font-bold">
+                                補貼原因: {selectedSession.assistant_tutor_subsidy_reason}
+                              </div>
+                            )}
+
+                            <div className="border-t border-gray-100 dark:border-dark-border pt-1.5 flex justify-between items-center text-xs">
+                              <span className="font-bold text-gray-700 dark:text-gray-300">
+                                實收該堂總薪酬 {calc.isTiered ? `(底薪 $${calc.baseSalary} + 貼金 $${selectedSession.assistant_tutor_extra_subsidy || 0})` : ''}:
+                              </span>
+                              <span className="font-black text-teal-600 text-sm">
+                                ${calc.total} HKD
+                              </span>
+                            </div>
                           </div>
-                        </div>
-                      )}
+                        );
+                      })()}
                     </div>
                   ) : (
                     <div className="text-gray-400 font-bold italic py-1">此崗位目前懸空 (尚未指派)。</div>
@@ -3503,12 +3754,27 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
                                         {item.isMain ? '主教' : '助教'}
                                       </span>
                                     </td>
-                                    <td className="px-4 py-2.5 font-mono">${item.rate}/h</td>
+                                    <td className="px-4 py-2.5 font-mono">
+                                      {item.calculation.isTiered && item.calculation.rateTiers ? (
+                                        <div>
+                                          <span className="px-1.5 py-0.5 rounded text-[9px] font-black bg-purple-500/10 text-purple-600 dark:text-purple-400 inline-block mb-1">⚡ 特別分段時薪</span>
+                                          <div className="text-[10px] text-gray-600 dark:text-gray-300 space-y-0.5">
+                                            {item.calculation.rateTiers.map((t, tIdx) => (
+                                              <div key={tIdx}>{t.label ? t.label : `段落${tIdx+1}`}: {t.hours}h × ${t.rate}</div>
+                                            ))}
+                                          </div>
+                                        </div>
+                                      ) : (
+                                        <span>${item.rate}/h</span>
+                                      )}
+                                    </td>
                                     <td className="px-4 py-2.5 text-[11px] text-gray-600 dark:text-gray-400 space-y-0.5">
-                                      {item.hrSub > 0 && <div>鐘數補貼: +{item.hrSub}h</div>}
-                                      {item.rateSub > 0 && <div>時薪補貼: +${item.rateSub}/h</div>}
+                                      {item.session.meal_break_duration ? <div className="text-amber-600 dark:text-amber-400 font-bold">🍱 扣飯鐘: -{item.session.meal_break_duration}h</div> : null}
+                                      {item.calculation.isTiered ? <div className="font-bold text-gray-800 dark:text-gray-200">分段底薪: ${item.calculation.baseSalary}</div> : null}
+                                      {item.hrSub > 0 && <div>鐘數補貼: +{item.hrSub}h {item.calculation.isTiered ? `(@$${item.calculation.effectiveSubsidyRate} = +$${item.calculation.hourSubsidyAmount})` : ''}</div>}
+                                      {item.rateSub > 0 && <div>補貼特別時薪: ${item.rateSub}/h</div>}
                                       {item.extraSub > 0 && <div>額外加貼: +${item.extraSub}</div>}
-                                      {item.hrSub === 0 && item.rateSub === 0 && item.extraSub === 0 && <span className="text-gray-400">無</span>}
+                                      {!item.session.meal_break_duration && !item.calculation.isTiered && item.hrSub === 0 && item.rateSub === 0 && item.extraSub === 0 && <span className="text-gray-400">無</span>}
                                     </td>
                                     <td className="px-4 py-2.5 text-[11px] text-gray-500 max-w-[150px] truncate" title={item.reason}>
                                       {item.reason || '--'}
