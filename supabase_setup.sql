@@ -263,7 +263,12 @@ CREATE TABLE IF NOT EXISTS school_courses (
     assistant_tutor_subsidy_reason TEXT,
     
     created_at VARCHAR(100) NOT NULL,
-    created_by VARCHAR(100) NOT NULL
+    created_by VARCHAR(100) NOT NULL,
+    weekdays JSONB,
+    meal_break_duration DECIMAL(10, 2) DEFAULT 0,
+    main_tutor_rate_tiers JSONB,
+    assistant_tutors JSONB,
+    assistant_tutor_rate_tiers JSONB
 );
 
 CREATE TABLE IF NOT EXISTS school_course_sessions (
@@ -274,6 +279,7 @@ CREATE TABLE IF NOT EXISTS school_course_sessions (
     start_time VARCHAR(50) NOT NULL, -- HH:MM
     end_time VARCHAR(50) NOT NULL, -- HH:MM
     base_duration DECIMAL(10, 2) NOT NULL DEFAULT 1.0,
+    meal_break_duration DECIMAL(10, 2) DEFAULT 0,
     
     main_tutor_id VARCHAR(100),
     main_tutor_rate DECIMAL(10, 2) DEFAULT 0,
@@ -282,6 +288,7 @@ CREATE TABLE IF NOT EXISTS school_course_sessions (
     main_tutor_extra_subsidy DECIMAL(10, 2) DEFAULT 0,
     main_tutor_subsidy_reason TEXT,
     main_tutor_status VARCHAR(50) DEFAULT 'vacant', -- 'assigned' | 'leave_requested' | 'vacant'
+    main_tutor_rate_tiers JSONB,
     
     assistant_tutor_id VARCHAR(100),
     assistant_tutor_rate DECIMAL(10, 2) DEFAULT 0,
@@ -290,10 +297,24 @@ CREATE TABLE IF NOT EXISTS school_course_sessions (
     assistant_tutor_extra_subsidy DECIMAL(10, 2) DEFAULT 0,
     assistant_tutor_subsidy_reason TEXT,
     assistant_tutor_status VARCHAR(50) DEFAULT 'vacant', -- 'assigned' | 'leave_requested' | 'vacant'
+    assistant_tutors JSONB,
+    assistant_tutor_rate_tiers JSONB,
     
     is_public_pool BOOLEAN DEFAULT FALSE,
     notes TEXT
 );
+
+-- Migrations for existing tables
+ALTER TABLE school_courses ADD COLUMN IF NOT EXISTS weekdays JSONB;
+ALTER TABLE school_courses ADD COLUMN IF NOT EXISTS meal_break_duration DECIMAL(10, 2) DEFAULT 0;
+ALTER TABLE school_courses ADD COLUMN IF NOT EXISTS main_tutor_rate_tiers JSONB;
+ALTER TABLE school_courses ADD COLUMN IF NOT EXISTS assistant_tutors JSONB;
+ALTER TABLE school_courses ADD COLUMN IF NOT EXISTS assistant_tutor_rate_tiers JSONB;
+
+ALTER TABLE school_course_sessions ADD COLUMN IF NOT EXISTS meal_break_duration DECIMAL(10, 2) DEFAULT 0;
+ALTER TABLE school_course_sessions ADD COLUMN IF NOT EXISTS main_tutor_rate_tiers JSONB;
+ALTER TABLE school_course_sessions ADD COLUMN IF NOT EXISTS assistant_tutors JSONB;
+ALTER TABLE school_course_sessions ADD COLUMN IF NOT EXISTS assistant_tutor_rate_tiers JSONB;
 
 -- Enable RLS
 ALTER TABLE school_courses ENABLE ROW LEVEL SECURITY;

@@ -47,6 +47,8 @@ export const handleSupabaseError = (error: any, notify: (msg: string, type: any)
       friendlyMsg = `資料庫缺少「已離職 (resigned)」身份組權限。請在 Supabase SQL Editor 執行以下 SQL 修正：\n\nALTER TABLE users DROP CONSTRAINT IF EXISTS users_role_check;\nALTER TABLE users ADD CONSTRAINT users_role_check CHECK (role IN ('master', 'admin', 'tutor', 'terminal', 'trainee', 'resigned'));`;
     } else if (errorDetail.includes('violates unique constraint')) {
       friendlyMsg = `資料重複：此欄位內容已在資料庫中存在，不允許重複新增！`;
+    } else if (errorDetail.includes("Could not find the '")) {
+      friendlyMsg = `資料庫尚未建立對應欄位 (${errorDetail})。系統已自動相容處理。`;
     }
 
     const errMsg = `系統提示: ${friendlyMsg}`;
@@ -57,6 +59,108 @@ export const handleSupabaseError = (error: any, notify: (msg: string, type: any)
   }
   return false;
 };
+
+/**
+ * 安全寫入工具：當 Supabase 資料庫尚未執行最新的 SQL 遷移時，
+ * 若 PostgREST 報錯「Could not find the '...' column of '...' in the schema cache」，
+ * 自動剝離該未知欄位並重試，避免整個寫入失敗。
+ */
+export async function safeSupabaseInsert(tableName: string, payload: any | any[], maxRetries = 10): Promise<{ data: any; error: any }> {
+  let currentPayload = Array.isArray(payload) 
+    ? payload.map(item => ({ ...item }))
+    : { ...payload };
+
+  for (let attempt = 0; attempt < maxRetries; attempt++) {
+    const { data, error } = await supabase.from(tableName).insert(currentPayload);
+    if (!error) {
+      return { data, error: null };
+    }
+
+    const errorMsg = error.message || error.details || (typeof error === 'string' ? error : JSON.stringify(error));
+    const match = errorMsg.match(/Could not find the '([^']+)' column/) ||
+                  errorMsg.match(/column "([^"]+)" of relation/);
+
+    if (match && match[1]) {
+      const missingCol = match[1];
+      console.warn(`[Supabase Schema Fallback] Stripping missing column '${missingCol}' from '${tableName}' insert payload and retrying...`);
+
+      if (Array.isArray(currentPayload)) {
+        currentPayload = currentPayload.map(item => {
+          const newItem = { ...item };
+          delete newItem[missingCol];
+          return newItem;
+        });
+      } else {
+        delete currentPayload[missingCol];
+      }
+    } else {
+      return { data: null, error };
+    }
+  }
+
+  return await supabase.from(tableName).insert(currentPayload);
+}
+
+export async function safeSupabaseUpsert(tableName: string, payload: any | any[], maxRetries = 10): Promise<{ data: any; error: any }> {
+  let currentPayload = Array.isArray(payload) 
+    ? payload.map(item => ({ ...item }))
+    : { ...payload };
+
+  for (let attempt = 0; attempt < maxRetries; attempt++) {
+    const { data, error } = await supabase.from(tableName).upsert(currentPayload);
+    if (!error) {
+      return { data, error: null };
+    }
+
+    const errorMsg = error.message || error.details || (typeof error === 'string' ? error : JSON.stringify(error));
+    const match = errorMsg.match(/Could not find the '([^']+)' column/) ||
+                  errorMsg.match(/column "([^"]+)" of relation/);
+
+    if (match && match[1]) {
+      const missingCol = match[1];
+      console.warn(`[Supabase Schema Fallback] Stripping missing column '${missingCol}' from '${tableName}' upsert payload and retrying...`);
+
+      if (Array.isArray(currentPayload)) {
+        currentPayload = currentPayload.map(item => {
+          const newItem = { ...item };
+          delete newItem[missingCol];
+          return newItem;
+        });
+      } else {
+        delete currentPayload[missingCol];
+      }
+    } else {
+      return { data: null, error };
+    }
+  }
+
+  return await supabase.from(tableName).upsert(currentPayload);
+}
+
+export async function safeSupabaseUpdate(tableName: string, payload: any, matchCol: string, matchVal: any, maxRetries = 10): Promise<{ data: any; error: any }> {
+  let currentPayload = { ...payload };
+
+  for (let attempt = 0; attempt < maxRetries; attempt++) {
+    const { data, error } = await supabase.from(tableName).update(currentPayload).eq(matchCol, matchVal);
+    if (!error) {
+      return { data, error: null };
+    }
+
+    const errorMsg = error.message || error.details || (typeof error === 'string' ? error : JSON.stringify(error));
+    const match = errorMsg.match(/Could not find the '([^']+)' column/) ||
+                  errorMsg.match(/column "([^"]+)" of relation/);
+
+    if (match && match[1]) {
+      const missingCol = match[1];
+      console.warn(`[Supabase Schema Fallback] Stripping missing column '${missingCol}' from '${tableName}' update payload and retrying...`);
+      delete currentPayload[missingCol];
+    } else {
+      return { data: null, error };
+    }
+  }
+
+  return await supabase.from(tableName).update(currentPayload).eq(matchCol, matchVal);
+}
 
 /**
  * 輔助函數：獲取當前時間的 ISO 字串 (用於資料庫)

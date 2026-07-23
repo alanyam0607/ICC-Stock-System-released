@@ -33,7 +33,7 @@ import {
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { User, UserRole, Branch } from '../types';
-import { supabase, handleSupabaseError, getNowTimestamp } from '../supabase';
+import { supabase, handleSupabaseError, getNowTimestamp, safeSupabaseInsert, safeSupabaseUpsert, safeSupabaseUpdate } from '../supabase';
 
 interface SchoolCoursesProps {
   user: User;
@@ -47,6 +47,53 @@ export interface RateTier {
   hours: number;
   rate: number;
   label?: string;
+}
+
+export interface AssistantTutorConfig {
+  id?: string;
+  tutor_id?: string;
+  rate?: number;
+  hour_subsidy?: number;
+  rate_subsidy?: number;
+  extra_subsidy?: number;
+  subsidy_reason?: string;
+  status?: 'assigned' | 'leave_requested' | 'vacant' | 'not_needed';
+  rate_tiers?: RateTier[];
+  use_tiered_rate?: boolean;
+}
+
+export function getAssistantTutors(item: {
+  assistant_tutors?: AssistantTutorConfig[];
+  assistant_tutor_id?: string;
+  assistant_tutor_rate?: number;
+  assistant_tutor_hour_subsidy?: number;
+  assistant_tutor_rate_subsidy?: number;
+  assistant_tutor_extra_subsidy?: number;
+  assistant_tutor_subsidy_reason?: string;
+  assistant_tutor_status?: 'assigned' | 'leave_requested' | 'vacant' | 'not_needed';
+  assistant_tutor_rate_tiers?: RateTier[];
+}): AssistantTutorConfig[] {
+  if (item.assistant_tutors && item.assistant_tutors.length > 0) {
+    return item.assistant_tutors;
+  }
+  if (item.assistant_tutor_status === 'not_needed') {
+    return [];
+  }
+  if (item.assistant_tutor_id || item.assistant_tutor_rate || item.assistant_tutor_status) {
+    return [{
+      id: 'asst_1',
+      tutor_id: item.assistant_tutor_id,
+      rate: item.assistant_tutor_rate || 0,
+      hour_subsidy: item.assistant_tutor_hour_subsidy || 0,
+      rate_subsidy: item.assistant_tutor_rate_subsidy || 0,
+      extra_subsidy: item.assistant_tutor_extra_subsidy || 0,
+      subsidy_reason: item.assistant_tutor_subsidy_reason || '',
+      status: item.assistant_tutor_status || (item.assistant_tutor_id ? 'assigned' : 'vacant'),
+      rate_tiers: item.assistant_tutor_rate_tiers,
+      use_tiered_rate: !!(item.assistant_tutor_rate_tiers && item.assistant_tutor_rate_tiers.length > 0)
+    }];
+  }
+  return [];
 }
 
 export interface SchoolCourse {
@@ -69,6 +116,7 @@ export interface SchoolCourse {
   main_tutor_subsidy_reason?: string;
   main_tutor_rate_tiers?: RateTier[]; // 特別分段時薪
   
+  assistant_tutors?: AssistantTutorConfig[];
   assistant_tutor_id?: string;
   assistant_tutor_rate?: number;
   assistant_tutor_hour_subsidy?: number;
@@ -101,6 +149,7 @@ export interface SchoolCourseSession {
   main_tutor_status?: 'assigned' | 'leave_requested' | 'vacant';
   main_tutor_rate_tiers?: RateTier[];
   
+  assistant_tutors?: AssistantTutorConfig[];
   assistant_tutor_id?: string;
   assistant_tutor_rate?: number;
   assistant_tutor_hour_subsidy?: number;
@@ -254,7 +303,10 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
   const [useMainTieredRate, setUseMainTieredRate] = useState<boolean>(false);
   const [mainRateTiers, setMainRateTiers] = useState<RateTier[]>([]);
 
-  // Assistant tutor fields
+  // Assistant tutor fields (Supports multiple assistant tutors)
+  const [assistantTutorsList, setAssistantTutorsList] = useState<AssistantTutorConfig[]>([]);
+
+  // Legacy fallback states
   const [assistantTutorId, setAssistantTutorId] = useState<string>('');
   const [assistantTutorRate, setAssistantTutorRate] = useState<number>(80);
   const [assistantTutorHourSubsidy, setAssistantTutorHourSubsidy] = useState<number>(0);
@@ -263,6 +315,33 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
   const [assistantTutorSubsidyReason, setAssistantTutorSubsidyReason] = useState<string>('');
   const [useAssistantTieredRate, setUseAssistantTieredRate] = useState<boolean>(false);
   const [assistantRateTiers, setAssistantRateTiers] = useState<RateTier[]>([]);
+
+  // Helpers for managing multiple assistant tutors in course form
+  const handleAddAssistantTutorSlot = () => {
+    setAssistantTutorsList(prev => [
+      ...prev,
+      {
+        id: 'asst_' + Date.now() + '_' + Math.random().toString(36).substr(2, 4),
+        tutor_id: '',
+        rate: 80,
+        hour_subsidy: 0,
+        rate_subsidy: 0,
+        extra_subsidy: 0,
+        subsidy_reason: '',
+        status: 'vacant',
+        rate_tiers: [],
+        use_tiered_rate: false
+      }
+    ]);
+  };
+
+  const handleUpdateAssistantTutorSlot = (index: number, updates: Partial<AssistantTutorConfig>) => {
+    setAssistantTutorsList(prev => prev.map((item, idx) => idx === index ? { ...item, ...updates } : item));
+  };
+
+  const handleRemoveAssistantTutorSlot = (index: number) => {
+    setAssistantTutorsList(prev => prev.filter((_, idx) => idx !== index));
+  };
 
   // Helpers for managing special rate tiers
   const handleAddMainRateTier = () => {
@@ -294,6 +373,23 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
   const [rescheduleDuration, setRescheduleDuration] = useState<number>(1);
   const [rescheduleMealBreak, setRescheduleMealBreak] = useState<number>(0);
 
+  // Single Session Salary Override State
+  const [editingSessionSalaryRole, setEditingSessionSalaryRole] = useState<'main' | 'assistant' | null>(null);
+  const [editingSessionSalaryAsstIndex, setEditingSessionSalaryAsstIndex] = useState<number>(0);
+  const [sessionSalaryForm, setSessionSalaryForm] = useState<{
+    rate: number;
+    hour_subsidy: number;
+    rate_subsidy: number;
+    extra_subsidy: number;
+    subsidy_reason: string;
+  }>({
+    rate: 0,
+    hour_subsidy: 0,
+    rate_subsidy: 0,
+    extra_subsidy: 0,
+    subsidy_reason: ''
+  });
+
   // Payroll Statistics Modal State
   const [isPayrollModalOpen, setIsPayrollModalOpen] = useState<boolean>(false);
   const [payrollMonth, setPayrollMonth] = useState<string>(
@@ -324,7 +420,7 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
     return tutorUsers.filter(tutor => {
       return sessions.some(s => 
         s.session_date?.startsWith(payrollMonth) && 
-        (s.main_tutor_id === tutor.id || s.assistant_tutor_id === tutor.id)
+        (s.main_tutor_id === tutor.id || getAssistantTutors(s).some(a => a.tutor_id === tutor.id))
       );
     });
   }, [tutorUsers, sessions, payrollMonth]);
@@ -495,9 +591,13 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
     const generatedDates = generateSessionDates(startDate, finalEndDate, recurrence, selectedWeekdays);
     const courseId = editingCourseId || 'course_' + Math.random().toString(36).substr(2, 9);
 
-    const isAsstNotNeeded = assistantTutorId === 'none';
-    const asstTutorIdFinal = isAsstNotNeeded ? undefined : (assistantTutorId || undefined);
-    const asstStatusFinal = isAsstNotNeeded ? 'not_needed' : (assistantTutorId ? 'assigned' : 'vacant');
+    const finalAssistantTutors: AssistantTutorConfig[] = assistantTutorsList.map((a, i) => ({
+      ...a,
+      id: a.id || `asst_${i}_${Date.now()}`
+    }));
+
+    const primaryAsst = finalAssistantTutors[0];
+    const isAsstNotNeeded = finalAssistantTutors.length === 0;
 
     const courseObj: SchoolCourse = {
       id: courseId,
@@ -517,47 +617,63 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
       main_tutor_extra_subsidy: Number(mainTutorExtraSubsidy) || 0,
       main_tutor_subsidy_reason: mainTutorSubsidyReason || undefined,
       main_tutor_rate_tiers: useMainTieredRate ? mainRateTiers : undefined,
-      assistant_tutor_id: asstTutorIdFinal,
-      assistant_tutor_status: asstStatusFinal,
-      assistant_tutor_rate: isAsstNotNeeded ? 0 : (Number(assistantTutorRate) || 0),
-      assistant_tutor_hour_subsidy: isAsstNotNeeded ? 0 : (Number(assistantTutorHourSubsidy) || 0),
-      assistant_tutor_rate_subsidy: isAsstNotNeeded ? 0 : (Number(assistantTutorRateSubsidy) || 0),
-      assistant_tutor_extra_subsidy: isAsstNotNeeded ? 0 : (Number(assistantTutorExtraSubsidy) || 0),
-      assistant_tutor_subsidy_reason: isAsstNotNeeded ? undefined : (assistantTutorSubsidyReason || undefined),
-      assistant_tutor_rate_tiers: (!isAsstNotNeeded && useAssistantTieredRate) ? assistantRateTiers : undefined,
+      
+      assistant_tutors: finalAssistantTutors,
+      assistant_tutor_id: isAsstNotNeeded ? undefined : (primaryAsst?.tutor_id || undefined),
+      assistant_tutor_status: isAsstNotNeeded ? 'not_needed' : (primaryAsst?.tutor_id ? 'assigned' : 'vacant'),
+      assistant_tutor_rate: isAsstNotNeeded ? 0 : (Number(primaryAsst?.rate) || 0),
+      assistant_tutor_hour_subsidy: isAsstNotNeeded ? 0 : (Number(primaryAsst?.hour_subsidy) || 0),
+      assistant_tutor_rate_subsidy: isAsstNotNeeded ? 0 : (Number(primaryAsst?.rate_subsidy) || 0),
+      assistant_tutor_extra_subsidy: isAsstNotNeeded ? 0 : (Number(primaryAsst?.extra_subsidy) || 0),
+      assistant_tutor_subsidy_reason: isAsstNotNeeded ? undefined : (primaryAsst?.subsidy_reason || undefined),
+      assistant_tutor_rate_tiers: (!isAsstNotNeeded && primaryAsst?.use_tiered_rate) ? primaryAsst?.rate_tiers : undefined,
+      
       created_at: getNowTimestamp(),
       created_by: user.fullName || user.username
     };
 
     // Generate individual sessions
-    const sessionObjs: SchoolCourseSession[] = generatedDates.map((date, idx) => ({
-      id: `${courseId}_session_${idx}_${Date.now()}`,
-      course_id: courseId,
-      course_name: courseName,
-      session_date: date,
-      start_time: startTime,
-      end_time: endTime,
-      base_duration: baseDuration,
-      meal_break_duration: Number(mealBreakDuration) || 0,
-      main_tutor_id: mainTutorId || undefined,
-      main_tutor_rate: Number(mainTutorRate) || 0,
-      main_tutor_hour_subsidy: Number(mainTutorHourSubsidy) || 0,
-      main_tutor_rate_subsidy: Number(mainTutorRateSubsidy) || 0,
-      main_tutor_extra_subsidy: Number(mainTutorExtraSubsidy) || 0,
-      main_tutor_subsidy_reason: mainTutorSubsidyReason || undefined,
-      main_tutor_status: mainTutorId ? 'assigned' : 'vacant',
-      main_tutor_rate_tiers: useMainTieredRate ? mainRateTiers : undefined,
-      assistant_tutor_id: asstTutorIdFinal,
-      assistant_tutor_status: asstStatusFinal,
-      assistant_tutor_rate: isAsstNotNeeded ? 0 : (Number(assistantTutorRate) || 0),
-      assistant_tutor_hour_subsidy: isAsstNotNeeded ? 0 : (Number(assistantTutorHourSubsidy) || 0),
-      assistant_tutor_rate_subsidy: isAsstNotNeeded ? 0 : (Number(assistantTutorRateSubsidy) || 0),
-      assistant_tutor_extra_subsidy: isAsstNotNeeded ? 0 : (Number(assistantTutorExtraSubsidy) || 0),
-      assistant_tutor_subsidy_reason: isAsstNotNeeded ? undefined : (assistantTutorSubsidyReason || undefined),
-      assistant_tutor_rate_tiers: (!isAsstNotNeeded && useAssistantTieredRate) ? assistantRateTiers : undefined,
-      is_public_pool: (!mainTutorId) || (asstStatusFinal === 'vacant'),
-      notes: ''
-    }));
+    const sessionObjs: SchoolCourseSession[] = generatedDates.map((date, idx) => {
+      const sessionAssts: AssistantTutorConfig[] = finalAssistantTutors.map((a, aIdx) => ({
+        ...a,
+        id: `${courseId}_session_${idx}_asst_${aIdx}_${Date.now()}`,
+        status: a.tutor_id ? 'assigned' : 'vacant'
+      }));
+      const primarySessAsst = sessionAssts[0];
+      const asstVacant = sessionAssts.some(a => (a.status === 'vacant' || !a.tutor_id) && a.status !== 'not_needed');
+
+      return {
+        id: `${courseId}_session_${idx}_${Date.now()}`,
+        course_id: courseId,
+        course_name: courseName,
+        session_date: date,
+        start_time: startTime,
+        end_time: endTime,
+        base_duration: baseDuration,
+        meal_break_duration: Number(mealBreakDuration) || 0,
+        main_tutor_id: mainTutorId || undefined,
+        main_tutor_rate: Number(mainTutorRate) || 0,
+        main_tutor_hour_subsidy: Number(mainTutorHourSubsidy) || 0,
+        main_tutor_rate_subsidy: Number(mainTutorRateSubsidy) || 0,
+        main_tutor_extra_subsidy: Number(mainTutorExtraSubsidy) || 0,
+        main_tutor_subsidy_reason: mainTutorSubsidyReason || undefined,
+        main_tutor_status: mainTutorId ? 'assigned' : 'vacant',
+        main_tutor_rate_tiers: useMainTieredRate ? mainRateTiers : undefined,
+        
+        assistant_tutors: sessionAssts,
+        assistant_tutor_id: primarySessAsst?.tutor_id,
+        assistant_tutor_status: isAsstNotNeeded ? 'not_needed' : (primarySessAsst?.tutor_id ? 'assigned' : 'vacant'),
+        assistant_tutor_rate: primarySessAsst?.rate || 0,
+        assistant_tutor_hour_subsidy: primarySessAsst?.hour_subsidy || 0,
+        assistant_tutor_rate_subsidy: primarySessAsst?.rate_subsidy || 0,
+        assistant_tutor_extra_subsidy: primarySessAsst?.extra_subsidy || 0,
+        assistant_tutor_subsidy_reason: primarySessAsst?.subsidy_reason,
+        assistant_tutor_rate_tiers: primarySessAsst?.use_tiered_rate ? primarySessAsst?.rate_tiers : undefined,
+
+        is_public_pool: (!mainTutorId) || asstVacant,
+        notes: ''
+      };
+    });
 
     if (!isUsingOffline) {
       try {
@@ -567,16 +683,16 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
           // Delete old sessions first
           await supabase.from('school_course_sessions').delete().eq('course_id', editingCourseId);
           // Upsert course
-          const { error: err1 } = await supabase.from('school_courses').upsert(dbCoursePayload);
+          const { error: err1 } = await safeSupabaseUpsert('school_courses', dbCoursePayload);
           if (err1) throw err1;
         } else {
           // Insert course
-          const { error: err1 } = await supabase.from('school_courses').insert(dbCoursePayload);
+          const { error: err1 } = await safeSupabaseInsert('school_courses', dbCoursePayload);
           if (err1) throw err1;
         }
 
         // Insert sessions
-        const { error: err2 } = await supabase.from('school_course_sessions').insert(sessionObjs);
+        const { error: err2 } = await safeSupabaseInsert('school_course_sessions', sessionObjs);
         if (err2) throw err2;
 
         notify(editingCourseId ? '到校課程及日程修改成功！' : '成功建立新到校課程及生成每週日程！', 'success');
@@ -631,6 +747,7 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
     setMainTutorSubsidyReason('');
     setUseMainTieredRate(false);
     setMainRateTiers([]);
+    setAssistantTutorsList([]);
     setAssistantTutorId('none');
     setAssistantTutorRate(80);
     setAssistantTutorHourSubsidy(0);
@@ -678,19 +795,22 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
       setMainRateTiers([]);
     }
 
-    if (course.assistant_tutor_status === 'not_needed' || course.assistant_tutor_id === 'none') {
+    const assts = getAssistantTutors(course);
+    setAssistantTutorsList(assts);
+
+    if (assts.length === 0) {
       setAssistantTutorId('none');
     } else {
-      setAssistantTutorId(course.assistant_tutor_id || '');
+      setAssistantTutorId(assts[0]?.tutor_id || '');
     }
-    setAssistantTutorRate(course.assistant_tutor_rate || 80);
-    setAssistantTutorHourSubsidy(course.assistant_tutor_hour_subsidy || 0);
-    setAssistantTutorRateSubsidy(course.assistant_tutor_rate_subsidy || 0);
-    setAssistantTutorExtraSubsidy(course.assistant_tutor_extra_subsidy || 0);
-    setAssistantTutorSubsidyReason(course.assistant_tutor_subsidy_reason || '');
-    if (course.assistant_tutor_rate_tiers && course.assistant_tutor_rate_tiers.length > 0) {
+    setAssistantTutorRate(assts[0]?.rate || 80);
+    setAssistantTutorHourSubsidy(assts[0]?.hour_subsidy || 0);
+    setAssistantTutorRateSubsidy(assts[0]?.rate_subsidy || 0);
+    setAssistantTutorExtraSubsidy(assts[0]?.extra_subsidy || 0);
+    setAssistantTutorSubsidyReason(assts[0]?.subsidy_reason || '');
+    if (assts[0]?.rate_tiers && assts[0]?.rate_tiers.length > 0) {
       setUseAssistantTieredRate(true);
-      setAssistantRateTiers(course.assistant_tutor_rate_tiers);
+      setAssistantRateTiers(assts[0]?.rate_tiers);
     } else {
       setUseAssistantTieredRate(false);
       setAssistantRateTiers([]);
@@ -734,14 +854,10 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
   };
 
   // Tutor Action: Request Leave (請假)
-  const handleRequestLeave = async (session: SchoolCourseSession, isMainTutor: boolean) => {
-    const tutorName = isMainTutor 
-      ? users.find(u => u.id === session.main_tutor_id)?.fullName || session.main_tutor_id 
-      : users.find(u => u.id === session.assistant_tutor_id)?.fullName || session.assistant_tutor_id;
-
+  const handleRequestLeave = async (session: SchoolCourseSession, isMainTutor: boolean, asstIndex: number = 0) => {
     showModal({
       title: '確定要申請請假/退堂？',
-      message: `您正在為「${session.course_name} (${session.session_date})」的【${isMainTutor ? '主教' : '助教'}】崗位申請請假。核准後，此課堂將從您的日程表中抽出，並移至校長的待處理清單中。`,
+      message: `您正在為「${session.course_name} (${session.session_date})」的【${isMainTutor ? '主教' : '助教'}】崗位申請請假。核准後，此課堂將從您的日程表中抽出，並移至校長審核清單。`,
       type: 'warning',
       onConfirm: async () => {
         setLoading(true);
@@ -749,15 +865,19 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
         if (isMainTutor) {
           updatedSession.main_tutor_status = 'leave_requested';
         } else {
-          updatedSession.assistant_tutor_status = 'leave_requested';
+          let assts = [...getAssistantTutors(session)];
+          if (asstIndex < assts.length) {
+            assts[asstIndex].status = 'leave_requested';
+          }
+          updatedSession.assistant_tutors = assts;
+          if (assts[0]) {
+            updatedSession.assistant_tutor_status = assts[0].status;
+          }
         }
 
         if (!isUsingOffline) {
           try {
-            const { error } = await supabase
-              .from('school_course_sessions')
-              .update(updatedSession)
-              .eq('id', session.id);
+            const { error } = await safeSupabaseUpdate('school_course_sessions', updatedSession, 'id', session.id);
             if (error) throw error;
             notify('請假申請已提交至總校校長審核中！', 'success');
             setSelectedSession(null);
@@ -780,7 +900,12 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
   };
 
   // Master Action: Re-assign / Approve Leave (核准請假並指派新導師)
-  const handleAssignTutorDirectly = async (session: SchoolCourseSession, roleType: 'main' | 'assistant', targetTutorId: string) => {
+  const handleAssignTutorDirectly = async (
+    session: SchoolCourseSession,
+    roleType: 'main' | 'assistant',
+    targetTutorId: string,
+    asstIndex: number = 0
+  ) => {
     setLoading(true);
     const updatedSession = { ...session };
     const selectedTutor = tutorUsers.find(u => u.id === targetTutorId);
@@ -788,7 +913,6 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
     if (roleType === 'main') {
       updatedSession.main_tutor_id = targetTutorId || undefined;
       updatedSession.main_tutor_status = targetTutorId ? 'assigned' : 'vacant';
-      // Auto inherit default course values or allow custom later
       const parentCourse = courses.find(c => c.id === session.course_id);
       if (parentCourse) {
         updatedSession.main_tutor_rate = parentCourse.main_tutor_rate;
@@ -798,33 +922,54 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
         updatedSession.main_tutor_subsidy_reason = parentCourse.main_tutor_subsidy_reason;
       }
     } else {
+      let assts = [...getAssistantTutors(session)];
+      if (assts.length === 0 && targetTutorId !== 'none') {
+        assts = [{ id: 'asst_0', status: 'vacant', rate: 80 }];
+      }
       if (targetTutorId === 'none') {
-        updatedSession.assistant_tutor_id = undefined;
-        updatedSession.assistant_tutor_status = 'not_needed';
-      } else {
-        updatedSession.assistant_tutor_id = targetTutorId || undefined;
-        updatedSession.assistant_tutor_status = targetTutorId ? 'assigned' : 'vacant';
-        const parentCourse = courses.find(c => c.id === session.course_id);
-        if (parentCourse) {
-          updatedSession.assistant_tutor_rate = parentCourse.assistant_tutor_rate;
-          updatedSession.assistant_tutor_hour_subsidy = parentCourse.assistant_tutor_hour_subsidy;
-          updatedSession.assistant_tutor_rate_subsidy = parentCourse.assistant_tutor_rate_subsidy;
-          updatedSession.assistant_tutor_extra_subsidy = parentCourse.assistant_tutor_extra_subsidy;
-          updatedSession.assistant_tutor_subsidy_reason = parentCourse.assistant_tutor_subsidy_reason;
+        if (asstIndex < assts.length) {
+          assts[asstIndex].tutor_id = undefined;
+          assts[asstIndex].status = 'not_needed';
         }
+      } else {
+        if (asstIndex < assts.length) {
+          assts[asstIndex].tutor_id = targetTutorId || undefined;
+          assts[asstIndex].status = targetTutorId ? 'assigned' : 'vacant';
+          const parentCourse = courses.find(c => c.id === session.course_id);
+          if (parentCourse) {
+            const parentAsst = getAssistantTutors(parentCourse)[asstIndex] || getAssistantTutors(parentCourse)[0];
+            if (parentAsst) {
+              assts[asstIndex].rate = parentAsst.rate;
+              assts[asstIndex].hour_subsidy = parentAsst.hour_subsidy;
+              assts[asstIndex].rate_subsidy = parentAsst.rate_subsidy;
+              assts[asstIndex].extra_subsidy = parentAsst.extra_subsidy;
+              assts[asstIndex].subsidy_reason = parentAsst.subsidy_reason;
+              assts[asstIndex].rate_tiers = parentAsst.rate_tiers;
+            }
+          }
+        }
+      }
+      updatedSession.assistant_tutors = assts;
+      if (assts[0]) {
+        updatedSession.assistant_tutor_id = assts[0].tutor_id;
+        updatedSession.assistant_tutor_status = assts[0].status;
+        updatedSession.assistant_tutor_rate = assts[0].rate;
+        updatedSession.assistant_tutor_hour_subsidy = assts[0].hour_subsidy;
+        updatedSession.assistant_tutor_rate_subsidy = assts[0].rate_subsidy;
+        updatedSession.assistant_tutor_extra_subsidy = assts[0].extra_subsidy;
+        updatedSession.assistant_tutor_subsidy_reason = assts[0].subsidy_reason;
+        updatedSession.assistant_tutor_rate_tiers = assts[0].rate_tiers;
       }
     }
 
     const mainVacant = updatedSession.main_tutor_status === 'vacant' || !updatedSession.main_tutor_id;
-    const asstVacant = (updatedSession.assistant_tutor_status === 'vacant' || !updatedSession.assistant_tutor_id) && updatedSession.assistant_tutor_status !== 'not_needed';
+    const currentAssts = getAssistantTutors(updatedSession);
+    const asstVacant = currentAssts.some(a => (a.status === 'vacant' || !a.tutor_id) && a.status !== 'not_needed');
     updatedSession.is_public_pool = mainVacant || asstVacant;
 
     if (!isUsingOffline) {
       try {
-        const { error } = await supabase
-          .from('school_course_sessions')
-          .update(updatedSession)
-          .eq('id', session.id);
+        const { error } = await safeSupabaseUpdate('school_course_sessions', updatedSession, 'id', session.id);
         if (error) throw error;
         notify(`成功指派新導師: ${selectedTutor?.fullName || targetTutorId}`, 'success');
         setSelectedSession(null);
@@ -845,7 +990,7 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
   };
 
   // Master Action: Push to Public Waiting List (放進補堂 Waiting list)
-  const handlePushToPublicPool = async (session: SchoolCourseSession, roleType: 'main' | 'assistant') => {
+  const handlePushToPublicPool = async (session: SchoolCourseSession, roleType: 'main' | 'assistant', asstIndex: number = 0) => {
     setLoading(true);
     const updatedSession = { ...session };
     
@@ -853,17 +998,22 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
       updatedSession.main_tutor_id = undefined;
       updatedSession.main_tutor_status = 'vacant';
     } else {
-      updatedSession.assistant_tutor_id = undefined;
-      updatedSession.assistant_tutor_status = 'vacant';
+      let assts = [...getAssistantTutors(session)];
+      if (asstIndex < assts.length) {
+        assts[asstIndex].tutor_id = undefined;
+        assts[asstIndex].status = 'vacant';
+      }
+      updatedSession.assistant_tutors = assts;
+      if (assts[0]) {
+        updatedSession.assistant_tutor_id = undefined;
+        updatedSession.assistant_tutor_status = 'vacant';
+      }
     }
     updatedSession.is_public_pool = true;
 
     if (!isUsingOffline) {
       try {
-        const { error } = await supabase
-          .from('school_course_sessions')
-          .update(updatedSession)
-          .eq('id', session.id);
+        const { error } = await safeSupabaseUpdate('school_course_sessions', updatedSession, 'id', session.id);
         if (error) throw error;
         notify('課堂已成功放入公共補堂 waiting list，各導師均可自由補位！', 'success');
         setSelectedSession(null);
@@ -884,17 +1034,20 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
   };
 
   // Tutor Action: Claim Session / 補位
-  const handleClaimSession = async (session: SchoolCourseSession, roleType: 'main' | 'assistant') => {
+  const handleClaimSession = async (session: SchoolCourseSession, roleType: 'main' | 'assistant', asstIndex: number = 0) => {
     const isMain = roleType === 'main';
-    const rate = isMain ? (session.main_tutor_rate || 0) : (session.assistant_tutor_rate || 0);
-    const hrSub = isMain ? (session.main_tutor_hour_subsidy || 0) : (session.assistant_tutor_hour_subsidy || 0);
-    const rateSub = isMain ? (session.main_tutor_rate_subsidy || 0) : (session.assistant_tutor_rate_subsidy || 0);
-    const extraSub = isMain ? (session.main_tutor_extra_subsidy || 0) : (session.assistant_tutor_extra_subsidy || 0);
-    const calc = calculateTutorPayment(session.base_duration || 1.0, rate, hrSub, rateSub, extraSub);
+    const assts = getAssistantTutors(session);
+    const targetAsst = assts[asstIndex] || assts[0];
+    const rate = isMain ? (session.main_tutor_rate || 0) : (targetAsst?.rate || 0);
+    const hrSub = isMain ? (session.main_tutor_hour_subsidy || 0) : (targetAsst?.hour_subsidy || 0);
+    const rateSub = isMain ? (session.main_tutor_rate_subsidy || 0) : (targetAsst?.rate_subsidy || 0);
+    const extraSub = isMain ? (session.main_tutor_extra_subsidy || 0) : (targetAsst?.extra_subsidy || 0);
+    const rateTiers = isMain ? session.main_tutor_rate_tiers : targetAsst?.rate_tiers;
+    const calc = calculateTutorPayment(session.base_duration || 1.0, rate, hrSub, rateSub, extraSub, session.meal_break_duration || 0, rateTiers);
 
     showModal({
       title: '確認領取此補堂/代課課堂？',
-      message: `您即將領取「${session.course_name} (${session.session_date})」的【${roleType === 'main' ? '主教' : '助教'}】職務，該堂預計薪酬為 $${calc.total}。領取後此課堂將自動加入您的日程表中。`,
+      message: `您即將領取「${session.course_name} (${session.session_date})」的【${roleType === 'main' ? '主教' : '助教'}】職務，該堂預計薪酬為 $${calc.total} HKD。領取後此課堂將自動加入您的日程表中。`,
       type: 'info',
       onConfirm: async () => {
         setLoading(true);
@@ -903,23 +1056,26 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
           updatedSession.main_tutor_id = user.id;
           updatedSession.main_tutor_status = 'assigned';
         } else {
-          updatedSession.assistant_tutor_id = user.id;
-          updatedSession.assistant_tutor_status = 'assigned';
+          let currentAssts = [...getAssistantTutors(session)];
+          if (asstIndex < currentAssts.length) {
+            currentAssts[asstIndex].tutor_id = user.id;
+            currentAssts[asstIndex].status = 'assigned';
+          }
+          updatedSession.assistant_tutors = currentAssts;
+          if (currentAssts[0]) {
+            updatedSession.assistant_tutor_id = currentAssts[0].tutor_id;
+            updatedSession.assistant_tutor_status = currentAssts[0].status;
+          }
         }
 
-        // If both tutor spots are assigned or no longer vacant, close public pool status
-        const mainStillVacant = updatedSession.main_tutor_status === 'vacant';
-        const asstStillVacant = updatedSession.assistant_tutor_status === 'vacant';
-        if (!mainStillVacant && !asstStillVacant) {
-          updatedSession.is_public_pool = false;
-        }
+        const mainStillVacant = updatedSession.main_tutor_status === 'vacant' || !updatedSession.main_tutor_id;
+        const currentAssts = getAssistantTutors(updatedSession);
+        const asstStillVacant = currentAssts.some(a => (a.status === 'vacant' || !a.tutor_id) && a.status !== 'not_needed');
+        updatedSession.is_public_pool = mainStillVacant || asstStillVacant;
 
         if (!isUsingOffline) {
           try {
-            const { error } = await supabase
-              .from('school_course_sessions')
-              .update(updatedSession)
-              .eq('id', session.id);
+            const { error } = await safeSupabaseUpdate('school_course_sessions', updatedSession, 'id', session.id);
             if (error) throw error;
             notify('搶單成功！此堂代課已加入您的日程表中！', 'success');
             setSelectedSession(null);
@@ -939,6 +1095,148 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
         }
       }
     });
+  };
+
+  // Master Action: Add Assistant Tutor Slot directly to a single session
+  const handleAddSessionAssistantSlot = async (session: SchoolCourseSession) => {
+    setLoading(true);
+    const updatedSession = { ...session };
+    const currentAssts = [...getAssistantTutors(session)];
+    currentAssts.push({
+      id: `asst_${Date.now()}_${Math.random().toString(36).substr(2, 4)}`,
+      tutor_id: undefined,
+      rate: 80,
+      hour_subsidy: 0,
+      rate_subsidy: 0,
+      extra_subsidy: 0,
+      subsidy_reason: '',
+      status: 'vacant',
+      rate_tiers: []
+    });
+    updatedSession.assistant_tutors = currentAssts;
+    updatedSession.is_public_pool = true;
+
+    if (!isUsingOffline) {
+      try {
+        const { error } = await safeSupabaseUpdate('school_course_sessions', updatedSession, 'id', session.id);
+        if (error) throw error;
+        notify('已成功為此堂新增一個助教名額！', 'success');
+        setSelectedSession(updatedSession);
+        loadData();
+      } catch (err) {
+        handleSupabaseError(err, notify);
+      } finally {
+        setLoading(false);
+      }
+    } else {
+      const updated = sessions.map(s => s.id === session.id ? updatedSession : s);
+      setSessions(updated);
+      saveLocalSessions(updated);
+      notify('本地：已成功為此堂新增助教名額！', 'success');
+      setSelectedSession(updatedSession);
+      setLoading(false);
+    }
+  };
+
+  // Master Action: Remove Assistant Tutor Slot directly from a single session
+  const handleRemoveSessionAssistantSlot = async (session: SchoolCourseSession, asstIndex: number) => {
+    setLoading(true);
+    const updatedSession = { ...session };
+    const currentAssts = [...getAssistantTutors(session)];
+    if (asstIndex < currentAssts.length) {
+      currentAssts.splice(asstIndex, 1);
+    }
+    updatedSession.assistant_tutors = currentAssts;
+    if (currentAssts.length > 0) {
+      updatedSession.assistant_tutor_id = currentAssts[0].tutor_id;
+      updatedSession.assistant_tutor_status = currentAssts[0].status;
+    } else {
+      updatedSession.assistant_tutor_id = undefined;
+      updatedSession.assistant_tutor_status = 'not_needed';
+    }
+
+    if (!isUsingOffline) {
+      try {
+        const { error } = await safeSupabaseUpdate('school_course_sessions', updatedSession, 'id', session.id);
+        if (error) throw error;
+        notify('已成功移除該助教名額！', 'success');
+        setSelectedSession(updatedSession);
+        loadData();
+      } catch (err) {
+        handleSupabaseError(err, notify);
+      } finally {
+        setLoading(false);
+      }
+    } else {
+      const updated = sessions.map(s => s.id === session.id ? updatedSession : s);
+      setSessions(updated);
+      saveLocalSessions(updated);
+      notify('本地：已成功移除該助教名額！', 'success');
+      setSelectedSession(updatedSession);
+      setLoading(false);
+    }
+  };
+
+  // Master Action: Update Single Session Salary Override (特例調整指定單堂薪酬/貼金)
+  const handleUpdateSessionSalary = async (
+    session: SchoolCourseSession,
+    roleType: 'main' | 'assistant',
+    asstIndex: number = 0,
+    salaryData: {
+      rate?: number;
+      hour_subsidy?: number;
+      rate_subsidy?: number;
+      extra_subsidy?: number;
+      subsidy_reason?: string;
+    }
+  ) => {
+    setLoading(true);
+    const updatedSession = { ...session };
+    if (roleType === 'main') {
+      updatedSession.main_tutor_rate = salaryData.rate ?? updatedSession.main_tutor_rate;
+      updatedSession.main_tutor_hour_subsidy = salaryData.hour_subsidy ?? updatedSession.main_tutor_hour_subsidy;
+      updatedSession.main_tutor_rate_subsidy = salaryData.rate_subsidy ?? updatedSession.main_tutor_rate_subsidy;
+      updatedSession.main_tutor_extra_subsidy = salaryData.extra_subsidy ?? updatedSession.main_tutor_extra_subsidy;
+      updatedSession.main_tutor_subsidy_reason = salaryData.subsidy_reason ?? updatedSession.main_tutor_subsidy_reason;
+    } else {
+      let assts = [...getAssistantTutors(session)];
+      if (asstIndex < assts.length) {
+        assts[asstIndex].rate = salaryData.rate ?? assts[asstIndex].rate;
+        assts[asstIndex].hour_subsidy = salaryData.hour_subsidy ?? assts[asstIndex].hour_subsidy;
+        assts[asstIndex].rate_subsidy = salaryData.rate_subsidy ?? assts[asstIndex].rate_subsidy;
+        assts[asstIndex].extra_subsidy = salaryData.extra_subsidy ?? assts[asstIndex].extra_subsidy;
+        assts[asstIndex].subsidy_reason = salaryData.subsidy_reason ?? assts[asstIndex].subsidy_reason;
+      }
+      updatedSession.assistant_tutors = assts;
+      if (assts[0]) {
+        updatedSession.assistant_tutor_rate = assts[0].rate;
+        updatedSession.assistant_tutor_hour_subsidy = assts[0].hour_subsidy;
+        updatedSession.assistant_tutor_rate_subsidy = assts[0].rate_subsidy;
+        updatedSession.assistant_tutor_extra_subsidy = assts[0].extra_subsidy;
+        updatedSession.assistant_tutor_subsidy_reason = assts[0].subsidy_reason;
+      }
+    }
+
+    if (!isUsingOffline) {
+      try {
+        const { error } = await safeSupabaseUpdate('school_course_sessions', updatedSession, 'id', session.id);
+        if (error) throw error;
+        notify('已成功獨立更新此堂課薪酬與貼金設定！', 'success');
+        setSelectedSession(updatedSession);
+        loadData();
+      } catch (err) {
+        handleSupabaseError(err, notify);
+      } finally {
+        setLoading(false);
+      }
+    } else {
+      const updated = sessions.map(s => s.id === session.id ? updatedSession : s);
+      setSessions(updated);
+      saveLocalSessions(updated);
+      notify('本地：已成功獨立更新此堂課薪酬與貼金設定！', 'success');
+      setSelectedSession(updatedSession);
+      setLoading(false);
+    }
   };
 
   // Master Action: Reschedule Single Session (獨立單堂調堂)
@@ -966,10 +1264,7 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
 
     if (!isUsingOffline) {
       try {
-        const { error } = await supabase
-          .from('school_course_sessions')
-          .update(updatedSession)
-          .eq('id', session.id);
+        const { error } = await safeSupabaseUpdate('school_course_sessions', updatedSession, 'id', session.id);
         if (error) throw error;
         notify(`單堂調堂成功！已更新至 ${newDate} (${newStartTime} - ${newEndTime})`, 'success');
         setSelectedSession(null);
@@ -1038,17 +1333,14 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
 
     if (!isUsingOffline) {
       try {
-        const { error } = await supabase
-          .from('school_course_sessions')
-          .update({
-            is_checked_in: true,
-            check_in_time: updatedSession.check_in_time,
-            check_in_tutor_id: user.id,
-            check_in_tutor_name: user.fullName || user.username,
-            progress_note: checkInNote,
-            progress_photos: checkInPhotos
-          })
-          .eq('id', checkInSession.id);
+        const { error } = await safeSupabaseUpdate('school_course_sessions', {
+          is_checked_in: true,
+          check_in_time: updatedSession.check_in_time,
+          check_in_tutor_id: user.id,
+          check_in_tutor_name: user.fullName || user.username,
+          progress_note: checkInNote,
+          progress_photos: checkInPhotos
+        }, 'id', checkInSession.id);
 
         if (error) {
           // If column missing in db cache, notify and still preserve in local state
@@ -2134,6 +2426,38 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
                         );
                       })}
                     </div>
+                    
+                    <div className="flex flex-wrap items-center gap-1.5 pt-1 text-[11px]">
+                      <span className="font-bold text-gray-500 dark:text-gray-400">快速組合:</span>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedWeekdays([1, 3])}
+                        className="text-[10px] font-bold text-brand-blue bg-brand-blue/10 hover:bg-brand-blue/20 px-2 py-0.5 rounded-md transition-colors"
+                      >
+                        逢星期一、三
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedWeekdays([2, 4])}
+                        className="text-[10px] font-bold text-brand-blue bg-brand-blue/10 hover:bg-brand-blue/20 px-2 py-0.5 rounded-md transition-colors"
+                      >
+                        逢星期二、四
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedWeekdays([1, 3, 5])}
+                        className="text-[10px] font-bold text-brand-blue bg-brand-blue/10 hover:bg-brand-blue/20 px-2 py-0.5 rounded-md transition-colors"
+                      >
+                        逢星期一、三、五
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedWeekdays([1, 2, 3, 4, 5])}
+                        className="text-[10px] font-bold text-brand-blue bg-brand-blue/10 hover:bg-brand-blue/20 px-2 py-0.5 rounded-md transition-colors"
+                      >
+                        逢星期一至五
+                      </button>
+                    </div>
                     <p className="text-[10px] text-gray-500 dark:text-gray-400 font-medium">
                       💡 系統會在「開始日期」至「完結日期」期間，自動為每個選定之星期日子 (如逢星期一、三) 生成對應的課堂日程。
                     </p>
@@ -2393,207 +2717,247 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
 
               {/* Assistant Tutor Wage Settings */}
               <div className="space-y-4 border-t border-gray-100 dark:border-dark-border pt-4">
-                <div className="flex items-center justify-between">
-                  <h3 className="text-xs font-black text-teal-600 uppercase tracking-wider">3. 助教派遣與薪酬補貼設定</h3>
+                <div className="flex items-center justify-between border-b border-gray-100 dark:border-dark-border pb-2">
+                  <h3 className="text-xs font-black text-teal-600 uppercase tracking-wider flex items-center gap-1.5">
+                    <Users className="w-4 h-4" />
+                    <span>3. 助教團隊與薪酬補貼設定 ({assistantTutorsList.length} 個名額)</span>
+                  </h3>
                   
-                  {assistantTutorId !== 'none' && (
-                    <label className="flex items-center gap-2 cursor-pointer text-xs font-bold text-teal-600 bg-teal-500/10 hover:bg-teal-500/15 px-3 py-1 rounded-lg transition-colors">
-                      <input
-                        type="checkbox"
-                        checked={useAssistantTieredRate}
-                        onChange={(e) => {
-                          const checked = e.target.checked;
-                          setUseAssistantTieredRate(checked);
-                          if (checked && assistantRateTiers.length === 0) {
-                            setAssistantRateTiers([
-                              { hours: 4, rate: 120, label: '首4小時' },
-                              { hours: 2, rate: 80, label: '後2小時' }
-                            ]);
-                          }
-                        }}
-                        className="rounded text-teal-600 focus:ring-teal-500"
-                      />
-                      <span>助教特別分段時薪</span>
-                    </label>
-                  )}
-                </div>
-                
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div className="space-y-1.5">
-                    <label className="text-xs font-bold text-gray-500 dark:text-gray-400">指派助教導師</label>
-                    <select
-                      value={assistantTutorId}
-                      onChange={(e) => setAssistantTutorId(e.target.value)}
-                      className="w-full px-4 py-2 bg-gray-50 dark:bg-dark-bg border border-gray-100 dark:border-dark-border rounded-xl text-xs font-bold"
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleAddAssistantTutorSlot}
+                      className="px-3 py-1 bg-teal-600 hover:bg-teal-700 text-white rounded-lg text-xs font-black transition-all shadow-xs flex items-center gap-1"
                     >
-                      <option value="none">-- 不需要助教 (No Assistant Needed) --</option>
-                      <option value="">-- 未指派助教 (待指派/開放代課池認領) --</option>
-                      {tutorUsers.map(u => (
-                        <option key={u.id} value={u.id}>
-                          {u.fullName ? `${u.fullName} (${u.username})` : u.username}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  {assistantTutorId !== 'none' && (!useAssistantTieredRate ? (
-                    <div className="space-y-1.5">
-                      <label className="text-xs font-bold text-gray-500 dark:text-gray-400">助教時薪 ($/hr)</label>
-                      <input
-                        type="number"
-                        value={assistantTutorRate}
-                        onChange={(e) => setAssistantTutorRate(Number(e.target.value))}
-                        className="w-full px-4 py-2 bg-gray-50 dark:bg-dark-bg border border-gray-100 dark:border-dark-border rounded-xl text-xs font-bold font-mono"
-                      />
-                    </div>
-                  ) : (
-                    <div className="space-y-1.5 flex flex-col justify-end">
-                      <div className="text-[11px] font-bold text-teal-600 bg-teal-500/5 p-2 rounded-lg border border-teal-500/10">
-                        已啟用助教「分段時薪」計算。
-                      </div>
-                    </div>
-                  ))}
-                </div>
-
-                {/* Assistant Tiered Rate Block */}
-                {assistantTutorId !== 'none' && useAssistantTieredRate && (
-                  <div className="bg-teal-500/5 p-3.5 rounded-xl border border-teal-500/15 space-y-3">
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-black text-teal-600 uppercase">助教分段時薪設定 (Rate Tiers)</span>
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>+ 新增助教名額</span>
+                    </button>
+                    {assistantTutorsList.length > 0 && (
                       <button
                         type="button"
-                        onClick={() => setAssistantRateTiers([...assistantRateTiers, { hours: 1, rate: 80, label: `段落 ${assistantRateTiers.length + 1}` }])}
-                        className="text-[10px] font-bold text-teal-600 bg-teal-500/10 hover:bg-teal-500/20 px-2 py-1 rounded-md"
+                        onClick={() => setAssistantTutorsList([])}
+                        className="px-2.5 py-1 bg-gray-100 dark:bg-dark-bg text-gray-500 hover:text-gray-700 text-[11px] font-bold rounded-lg transition-colors"
                       >
-                        + 新增分段
+                        清空/無需助教
                       </button>
-                    </div>
-
-                    <div className="space-y-2">
-                      {assistantRateTiers.map((tier, idx) => (
-                        <div key={idx} className="flex items-center gap-2 bg-white dark:bg-dark-bg p-2 rounded-lg border border-gray-200 dark:border-dark-border">
-                          <input
-                            type="text"
-                            value={tier.label || ''}
-                            onChange={(e) => {
-                              const updated = [...assistantRateTiers];
-                              updated[idx].label = e.target.value;
-                              setAssistantRateTiers(updated);
-                            }}
-                            placeholder="段落備註"
-                            className="w-28 px-2 py-1 bg-gray-50 dark:bg-dark-card border border-gray-200 rounded text-xs font-bold"
-                          />
-                          <div className="flex items-center gap-1 text-xs font-mono">
-                            <input
-                              type="number"
-                              step="0.5"
-                              min="0"
-                              value={tier.hours}
-                              onChange={(e) => {
-                                const updated = [...assistantRateTiers];
-                                updated[idx].hours = Number(e.target.value);
-                                setAssistantRateTiers(updated);
-                              }}
-                              className="w-16 px-2 py-1 bg-gray-50 dark:bg-dark-card border border-gray-200 rounded text-center font-bold"
-                            />
-                            <span>小時</span>
-                          </div>
-                          <span className="text-xs text-gray-400">×</span>
-                          <div className="flex items-center gap-1 text-xs font-mono">
-                            <span>$</span>
-                            <input
-                              type="number"
-                              value={tier.rate}
-                              onChange={(e) => {
-                                const updated = [...assistantRateTiers];
-                                updated[idx].rate = Number(e.target.value);
-                                setAssistantRateTiers(updated);
-                              }}
-                              className="w-20 px-2 py-1 bg-gray-50 dark:bg-dark-card border border-gray-200 rounded font-bold"
-                            />
-                            <span>/hr</span>
-                          </div>
-                          <span className="text-xs font-black text-teal-600 ml-auto">
-                            = ${tier.hours * tier.rate}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => setAssistantRateTiers(assistantRateTiers.filter((_, i) => i !== idx))}
-                            className="text-red-500 hover:text-red-700 text-xs font-bold px-1.5"
-                          >
-                            ✕
-                          </button>
-                        </div>
-                      ))}
-                    </div>
-
-                    <div className="text-[11px] font-bold text-teal-600 pt-1 flex justify-between border-t border-teal-500/10">
-                      <span>助教分段總時數: <b>{assistantRateTiers.reduce((acc, t) => acc + (t.hours || 0), 0)} 小時</b></span>
-                      <span>助教分段底薪小計: <b>${assistantRateTiers.reduce((acc, t) => acc + (t.hours * t.rate || 0), 0)} HKD</b></span>
-                    </div>
+                    )}
                   </div>
-                )}
+                </div>
 
-                {assistantTutorId === 'none' ? (
-                  <div className="p-3 bg-gray-50 dark:bg-dark-bg/50 rounded-xl border border-dashed border-gray-200 dark:border-dark-border text-xs text-gray-400 font-medium">
-                    此課程設定為「不需要助教」，將無需設定助教薪酬或開放認領助教崗位。
+                {assistantTutorsList.length === 0 ? (
+                  <div className="p-4 bg-gray-50 dark:bg-dark-bg/50 rounded-2xl border border-dashed border-gray-200 dark:border-dark-border text-center text-xs text-gray-400 space-y-1">
+                    <p className="font-bold text-gray-500 dark:text-gray-400">此課程目前設定為「不需要助教」</p>
+                    <p className="text-[11px]">若此課程需要 1 位或多位助教，請點擊上方「+ 新增助教名額」進行設定。</p>
                   </div>
                 ) : (
-                  <>
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 bg-teal-500/5 p-4 rounded-xl border border-teal-500/10">
-                      <div className="space-y-1.5">
-                        <label className="text-xs font-bold text-gray-500 dark:text-gray-400">鐘數補貼 (+個鐘)</label>
-                        <input
-                          type="number"
-                          value={assistantTutorHourSubsidy}
-                          onChange={(e) => setAssistantTutorHourSubsidy(Number(e.target.value))}
-                          className="w-full px-3 py-1.5 bg-white dark:bg-dark-bg border border-gray-150 rounded-lg text-xs font-bold font-mono text-teal-600"
-                          placeholder="如: 補1鐘則填 1"
-                        />
-                      </div>
+                  <div className="space-y-4">
+                    {assistantTutorsList.map((asst, idx) => {
+                      const isTiered = !!asst.use_tiered_rate;
+                      const rateTiers = asst.rate_tiers || [];
 
-                      <div className="space-y-1.5">
-                        <label className="text-xs font-bold text-gray-500 dark:text-gray-400">
-                          {useAssistantTieredRate ? '特別設定補貼時薪 ($/hr)' : '時薪提升補貼 (提升至$)'}
-                        </label>
-                        <input
-                          type="number"
-                          value={assistantTutorRateSubsidy}
-                          onChange={(e) => setAssistantTutorRateSubsidy(Number(e.target.value))}
-                          className="w-full px-3 py-1.5 bg-white dark:bg-dark-bg border border-gray-150 rounded-lg text-xs font-bold font-mono text-teal-600"
-                          placeholder={useAssistantTieredRate ? "如: 補貼鐘數用 $120 算" : "如: 補至150則填 150"}
-                        />
-                      </div>
+                      return (
+                        <div key={asst.id || idx} className="p-4 bg-teal-500/5 dark:bg-teal-500/10 rounded-2xl border border-teal-500/20 space-y-3">
+                          <div className="flex items-center justify-between pb-2 border-b border-teal-500/15">
+                            <span className="text-xs font-black text-teal-700 dark:text-teal-300 flex items-center gap-1.5">
+                              <Users className="w-4 h-4 text-teal-600" />
+                              <span>助教名額 #{idx + 1}</span>
+                            </span>
 
-                      <div className="space-y-1.5">
-                        <label className="text-xs font-bold text-gray-500 dark:text-gray-400">額外補貼 ($)</label>
-                        <input
-                          type="number"
-                          value={assistantTutorExtraSubsidy}
-                          onChange={(e) => setAssistantTutorExtraSubsidy(Number(e.target.value))}
-                          className="w-full px-3 py-1.5 bg-white dark:bg-dark-bg border border-gray-150 rounded-lg text-xs font-bold font-mono text-teal-600"
-                          placeholder="如: 外加20元則填 20"
-                        />
-                      </div>
+                            <div className="flex items-center gap-3">
+                              <label className="flex items-center gap-1.5 cursor-pointer text-xs font-bold text-teal-700 dark:text-teal-300">
+                                <input
+                                  type="checkbox"
+                                  checked={isTiered}
+                                  onChange={(e) => {
+                                    const checked = e.target.checked;
+                                    handleUpdateAssistantTutorSlot(idx, {
+                                      use_tiered_rate: checked,
+                                      rate_tiers: checked ? (rateTiers.length > 0 ? rateTiers : [{ hours: 4, rate: 120, label: '首4小時' }, { hours: 2, rate: 80, label: '後2小時' }]) : []
+                                    });
+                                  }}
+                                  className="rounded text-teal-600 focus:ring-teal-500"
+                                />
+                                <span>啟用特別分段時薪</span>
+                              </label>
 
-                      {useAssistantTieredRate && (
-                        <div className="col-span-1 sm:col-span-3 text-[10px] text-teal-600 font-medium bg-teal-500/5 p-2 rounded-lg border border-teal-500/10">
-                          💡 分段計薪模式下：鐘數補貼 (+個鐘) 會以此「特別設定補貼時薪」計算薪酬；若未填則預設採用基礎/最後分段時薪。
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveAssistantTutorSlot(idx)}
+                                className="text-red-500 hover:text-red-700 text-xs font-bold flex items-center gap-1 bg-red-500/10 hover:bg-red-500/20 px-2 py-1 rounded-lg transition-colors"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                                <span>刪除名額</span>
+                              </button>
+                            </div>
+                          </div>
+
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                            <div className="space-y-1">
+                              <label className="text-[11px] font-bold text-gray-500">指派助教導師</label>
+                              <select
+                                value={asst.tutor_id || ''}
+                                onChange={(e) => handleUpdateAssistantTutorSlot(idx, { tutor_id: e.target.value, status: e.target.value ? 'assigned' : 'vacant' })}
+                                className="w-full px-3 py-1.5 bg-white dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-xl text-xs font-bold"
+                              >
+                                <option value="">-- 未指派 (開放補位專區/代課池) --</option>
+                                {tutorUsers.map(u => (
+                                  <option key={u.id} value={u.id}>
+                                    {u.fullName ? `${u.fullName} (${u.username})` : u.username}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+
+                            {!isTiered ? (
+                              <div className="space-y-1">
+                                <label className="text-[11px] font-bold text-gray-500">助教基礎時薪 ($/hr)</label>
+                                <input
+                                  type="number"
+                                  value={asst.rate ?? 80}
+                                  onChange={(e) => handleUpdateAssistantTutorSlot(idx, { rate: Number(e.target.value) })}
+                                  className="w-full px-3 py-1.5 bg-white dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-xl text-xs font-bold font-mono"
+                                />
+                              </div>
+                            ) : (
+                              <div className="space-y-1 flex flex-col justify-end">
+                                <div className="text-[10px] font-bold text-teal-600 bg-teal-500/10 p-1.5 rounded-lg border border-teal-500/20">
+                                  ⚡ 已啟用此助教的分段時薪計算
+                                </div>
+                              </div>
+                            )}
+                          </div>
+
+                          {/* Tiered rate builder for this assistant tutor */}
+                          {isTiered && (
+                            <div className="bg-white/80 dark:bg-dark-bg/80 p-3 rounded-xl border border-teal-500/20 space-y-2">
+                              <div className="flex items-center justify-between">
+                                <span className="text-[11px] font-black text-teal-600 uppercase">分段時薪列表 (Rate Tiers)</span>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const newTiers = [...rateTiers, { hours: 1, rate: 80, label: `段落 ${rateTiers.length + 1}` }];
+                                    handleUpdateAssistantTutorSlot(idx, { rate_tiers: newTiers });
+                                  }}
+                                  className="text-[10px] font-bold text-teal-600 bg-teal-500/10 hover:bg-teal-500/20 px-2 py-0.5 rounded-md"
+                                >
+                                  + 新增分段
+                                </button>
+                              </div>
+
+                              <div className="space-y-1.5">
+                                {rateTiers.map((tier, tIdx) => (
+                                  <div key={tIdx} className="flex items-center gap-2 bg-gray-50 dark:bg-dark-card p-1.5 rounded-lg border border-gray-200 dark:border-dark-border">
+                                    <input
+                                      type="text"
+                                      value={tier.label || ''}
+                                      onChange={(e) => {
+                                        const updatedTiers = [...rateTiers];
+                                        updatedTiers[tIdx].label = e.target.value;
+                                        handleUpdateAssistantTutorSlot(idx, { rate_tiers: updatedTiers });
+                                      }}
+                                      placeholder="備註 (如:首4鐘)"
+                                      className="w-24 px-2 py-1 bg-white dark:bg-dark-bg border border-gray-200 rounded text-[11px] font-bold"
+                                    />
+                                    <div className="flex items-center gap-1 text-[11px] font-mono">
+                                      <input
+                                        type="number"
+                                        step="0.5"
+                                        min="0"
+                                        value={tier.hours}
+                                        onChange={(e) => {
+                                          const updatedTiers = [...rateTiers];
+                                          updatedTiers[tIdx].hours = Number(e.target.value);
+                                          handleUpdateAssistantTutorSlot(idx, { rate_tiers: updatedTiers });
+                                        }}
+                                        className="w-14 px-1.5 py-1 bg-white dark:bg-dark-bg border border-gray-200 rounded text-center font-bold"
+                                      />
+                                      <span>小時</span>
+                                    </div>
+                                    <span className="text-xs text-gray-400">×</span>
+                                    <div className="flex items-center gap-1 text-[11px] font-mono">
+                                      <span>$</span>
+                                      <input
+                                        type="number"
+                                        value={tier.rate}
+                                        onChange={(e) => {
+                                          const updatedTiers = [...rateTiers];
+                                          updatedTiers[tIdx].rate = Number(e.target.value);
+                                          handleUpdateAssistantTutorSlot(idx, { rate_tiers: updatedTiers });
+                                        }}
+                                        className="w-16 px-1.5 py-1 bg-white dark:bg-dark-bg border border-gray-200 rounded font-bold"
+                                      />
+                                      <span>/hr</span>
+                                    </div>
+                                    <span className="text-[11px] font-black text-teal-600 ml-auto">
+                                      = ${tier.hours * tier.rate}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        const updatedTiers = rateTiers.filter((_, i) => i !== tIdx);
+                                        handleUpdateAssistantTutorSlot(idx, { rate_tiers: updatedTiers });
+                                      }}
+                                      className="text-red-500 hover:text-red-700 text-xs font-bold px-1"
+                                    >
+                                      ✕
+                                    </button>
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+
+                          {/* Subsidies for this assistant tutor */}
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
+                            <div className="space-y-1">
+                              <label className="text-[11px] font-bold text-gray-500">鐘數補貼 (+個鐘)</label>
+                              <input
+                                type="number"
+                                value={asst.hour_subsidy || 0}
+                                onChange={(e) => handleUpdateAssistantTutorSlot(idx, { hour_subsidy: Number(e.target.value) })}
+                                className="w-full px-2.5 py-1 bg-white dark:bg-dark-bg border border-gray-200 rounded-lg text-xs font-bold font-mono text-teal-600"
+                                placeholder="如: 1"
+                              />
+                            </div>
+
+                            <div className="space-y-1">
+                              <label className="text-[11px] font-bold text-gray-500">
+                                {isTiered ? '特別設定補貼時薪 ($/hr)' : '時薪提升補貼 ($)'}
+                              </label>
+                              <input
+                                type="number"
+                                value={asst.rate_subsidy || 0}
+                                onChange={(e) => handleUpdateAssistantTutorSlot(idx, { rate_subsidy: Number(e.target.value) })}
+                                className="w-full px-2.5 py-1 bg-white dark:bg-dark-bg border border-gray-200 rounded-lg text-xs font-bold font-mono text-teal-600"
+                                placeholder={isTiered ? "例: 120" : "例: 100"}
+                              />
+                            </div>
+
+                            <div className="space-y-1">
+                              <label className="text-[11px] font-bold text-gray-500">額外補貼 ($)</label>
+                              <input
+                                type="number"
+                                value={asst.extra_subsidy || 0}
+                                onChange={(e) => handleUpdateAssistantTutorSlot(idx, { extra_subsidy: Number(e.target.value) })}
+                                className="w-full px-2.5 py-1 bg-white dark:bg-dark-bg border border-gray-200 rounded-lg text-xs font-bold font-mono text-teal-600"
+                                placeholder="例: 20"
+                              />
+                            </div>
+                          </div>
+
+                          <div className="space-y-1">
+                            <input
+                              type="text"
+                              value={asst.subsidy_reason || ''}
+                              onChange={(e) => handleUpdateAssistantTutorSlot(idx, { subsidy_reason: e.target.value })}
+                              placeholder="助教補貼原因說明 (例: 教具箱搬運補貼)"
+                              className="w-full px-3 py-1 bg-white dark:bg-dark-bg border border-gray-200 rounded-lg text-[11px] font-bold"
+                            />
+                          </div>
                         </div>
-                      )}
-                    </div>
-
-                    <div className="space-y-1.5">
-                      <label className="text-xs font-bold text-gray-500 dark:text-gray-400">助教補貼原因說明</label>
-                      <input
-                        type="text"
-                        value={assistantTutorSubsidyReason}
-                        onChange={(e) => setAssistantTutorSubsidyReason(e.target.value)}
-                        placeholder="例如: 上課教材教具運送及點收補貼"
-                        className="w-full px-4 py-2 bg-gray-50 dark:bg-dark-bg border border-gray-100 dark:border-dark-border rounded-xl text-xs font-bold"
-                      />
-                    </div>
-                  </>
+                      );
+                    })}
+                  </div>
                 )}
               </div>
 
@@ -2996,205 +3360,482 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
                       </button>
                     )}
 
-                    {/* Master Direct Assign */}
+                    {/* Master Direct Assign & Salary Override */}
                     {isMaster && (
-                      <div className="flex items-center gap-1.5 w-full">
-                        <select
-                          onChange={(e) => handleAssignTutorDirectly(selectedSession, 'main', e.target.value)}
-                          className="flex-1 bg-white dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-lg text-[10px] p-1 font-bold"
-                          value={selectedSession.main_tutor_id || ''}
-                        >
-                          <option value="">-- 校長：指派/調派主教導師 --</option>
-                          {tutorUsers.map(u => (
-                            <option key={u.id} value={u.id}>
-                              {u.fullName ? `${u.fullName} (${u.username})` : u.username}
-                            </option>
-                          ))}
-                        </select>
+                      <div className="flex flex-col gap-1.5 w-full">
+                        <div className="flex items-center gap-1.5 w-full">
+                          <select
+                            onChange={(e) => handleAssignTutorDirectly(selectedSession, 'main', e.target.value)}
+                            className="flex-1 bg-white dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-lg text-[10px] p-1.5 font-bold"
+                            value={selectedSession.main_tutor_id || ''}
+                          >
+                            <option value="">-- 校長：指派/調派主教導師 --</option>
+                            {tutorUsers.map(u => (
+                              <option key={u.id} value={u.id}>
+                                {u.fullName ? `${u.fullName} (${u.username})` : u.username}
+                              </option>
+                            ))}
+                          </select>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (editingSessionSalaryRole === 'main') {
+                                setEditingSessionSalaryRole(null);
+                              } else {
+                                setEditingSessionSalaryRole('main');
+                                setSessionSalaryForm({
+                                  rate: selectedSession.main_tutor_rate || 0,
+                                  hour_subsidy: selectedSession.main_tutor_hour_subsidy || 0,
+                                  rate_subsidy: selectedSession.main_tutor_rate_subsidy || 0,
+                                  extra_subsidy: selectedSession.main_tutor_extra_subsidy || 0,
+                                  subsidy_reason: selectedSession.main_tutor_subsidy_reason || ''
+                                });
+                              }
+                            }}
+                            className="px-2.5 py-1.5 bg-amber-500/10 hover:bg-amber-500/20 text-amber-700 dark:text-amber-300 border border-amber-500/30 rounded-lg text-[10px] font-black transition-colors shrink-0 shadow-xs"
+                          >
+                            💰 調整此堂薪酬/貼金
+                          </button>
+                        </div>
+
+                        {editingSessionSalaryRole === 'main' && (
+                          <div className="p-3 bg-amber-500/5 border border-amber-500/20 rounded-xl space-y-2 mt-1">
+                            <div className="flex justify-between items-center text-xs font-black text-amber-700 dark:text-amber-300">
+                              <span>💰 主教 - 特例調整此堂課薪酬 (月薪/特別代課)</span>
+                              <button
+                                type="button"
+                                onClick={() => setEditingSessionSalaryRole(null)}
+                                className="text-[10px] text-gray-400 hover:text-gray-600 font-bold"
+                              >
+                                關閉
+                              </button>
+                            </div>
+
+                            <div className="flex flex-wrap gap-1.5 pb-0.5">
+                              <button
+                                type="button"
+                                onClick={() => setSessionSalaryForm(f => ({ ...f, rate: 0, subsidy_reason: '月薪同事代課' }))}
+                                className="text-[10px] bg-amber-500/10 hover:bg-amber-500/20 text-amber-800 dark:text-amber-200 font-bold px-2 py-0.5 rounded-md border border-amber-500/20"
+                              >
+                                ⚡ 月薪同事 (時薪設為 $0)
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setSessionSalaryForm(f => ({ ...f, extra_subsidy: (f.extra_subsidy || 0) + 100, subsidy_reason: f.subsidy_reason || '特別代課貼金' }))}
+                                className="text-[10px] bg-amber-500/10 hover:bg-amber-500/20 text-amber-800 dark:text-amber-200 font-bold px-2 py-0.5 rounded-md border border-amber-500/20"
+                              >
+                                ⚡ 加貼金 +$100
+                              </button>
+                            </div>
+
+                            <div className="grid grid-cols-2 gap-2 text-xs">
+                              <div>
+                                <label className="block text-[10px] font-bold text-gray-500 dark:text-gray-400 mb-0.5">底薪/時薪 ($/h)</label>
+                                <input
+                                  type="number"
+                                  value={sessionSalaryForm.rate}
+                                  onChange={e => setSessionSalaryForm({ ...sessionSalaryForm, rate: parseFloat(e.target.value) || 0 })}
+                                  className="w-full bg-white dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-lg p-1.5 text-xs font-bold"
+                                />
+                              </div>
+                              <div>
+                                <label className="block text-[10px] font-bold text-gray-500 dark:text-gray-400 mb-0.5">額外貼金 ($)</label>
+                                <input
+                                  type="number"
+                                  value={sessionSalaryForm.extra_subsidy}
+                                  onChange={e => setSessionSalaryForm({ ...sessionSalaryForm, extra_subsidy: parseFloat(e.target.value) || 0 })}
+                                  className="w-full bg-white dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-lg p-1.5 text-xs font-bold"
+                                />
+                              </div>
+                              <div>
+                                <label className="block text-[10px] font-bold text-gray-500 dark:text-gray-400 mb-0.5">鐘數補貼 (h)</label>
+                                <input
+                                  type="number"
+                                  step="0.5"
+                                  value={sessionSalaryForm.hour_subsidy}
+                                  onChange={e => setSessionSalaryForm({ ...sessionSalaryForm, hour_subsidy: parseFloat(e.target.value) || 0 })}
+                                  className="w-full bg-white dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-lg p-1.5 text-xs font-bold"
+                                />
+                              </div>
+                              <div>
+                                <label className="block text-[10px] font-bold text-gray-500 dark:text-gray-400 mb-0.5">時薪提升 ($/h)</label>
+                                <input
+                                  type="number"
+                                  value={sessionSalaryForm.rate_subsidy}
+                                  onChange={e => setSessionSalaryForm({ ...sessionSalaryForm, rate_subsidy: parseFloat(e.target.value) || 0 })}
+                                  className="w-full bg-white dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-lg p-1.5 text-xs font-bold"
+                                />
+                              </div>
+                              <div className="col-span-2">
+                                <label className="block text-[10px] font-bold text-gray-500 dark:text-gray-400 mb-0.5">特例 / 補貼原因</label>
+                                <input
+                                  type="text"
+                                  placeholder="例如：月薪同事代課、緊急調派補貼..."
+                                  value={sessionSalaryForm.subsidy_reason}
+                                  onChange={e => setSessionSalaryForm({ ...sessionSalaryForm, subsidy_reason: e.target.value })}
+                                  className="w-full bg-white dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-lg p-1.5 text-xs font-bold"
+                                />
+                              </div>
+                            </div>
+
+                            <div className="pt-1 flex justify-end gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => setEditingSessionSalaryRole(null)}
+                                className="px-2.5 py-1 bg-gray-200 dark:bg-gray-700 text-gray-700 dark:text-gray-200 rounded-lg text-[10px] font-bold"
+                              >
+                                取消
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  handleUpdateSessionSalary(selectedSession, 'main', 0, sessionSalaryForm);
+                                  setEditingSessionSalaryRole(null);
+                                }}
+                                className="px-3 py-1 bg-amber-500 hover:bg-amber-600 text-white rounded-lg text-[10px] font-black shadow-xs"
+                              >
+                                💾 儲存單堂薪酬設定
+                              </button>
+                            </div>
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>
                 </div>
 
-                {/* 2. Assistant Tutor */}
+                {/* 2. Assistant Tutors */}
                 <div className="p-4 border border-teal-500/15 rounded-xl bg-teal-500/[0.02] space-y-3">
-                  <div className="flex justify-between items-center">
-                    <span className="font-black text-teal-600 flex items-center gap-1">
+                  <div className="flex justify-between items-center pb-2 border-b border-teal-500/10">
+                    <span className="font-black text-teal-600 flex items-center gap-1.5 text-xs uppercase tracking-wider">
                       <Users className="w-4 h-4" />
-                      <span>助教崗位 (Assistant Tutor)</span>
+                      <span>助教團隊名額 ({getAssistantTutors(selectedSession).length} 個)</span>
                     </span>
 
-                    {selectedSession.assistant_tutor_status === 'not_needed' && (
-                      <span className="bg-gray-100 dark:bg-gray-800 text-gray-500 font-black text-[9px] px-2 py-0.5 rounded-full">
-                        不需要助教
-                      </span>
-                    )}
-                    {selectedSession.assistant_tutor_status === 'leave_requested' && (
-                      <span className="bg-amber-500/10 text-amber-500 font-black text-[9px] px-2 py-0.5 rounded-full">
-                        導師請假審核中
-                      </span>
-                    )}
-                    {selectedSession.assistant_tutor_status === 'vacant' && (
-                      <span className="bg-green-500/10 text-green-500 font-black text-[9px] px-2 py-0.5 rounded-full">
-                        待認領/補位中
-                      </span>
+                    {isMaster && (
+                      <button
+                        type="button"
+                        onClick={() => handleAddSessionAssistantSlot(selectedSession)}
+                        className="px-2.5 py-1 bg-teal-600 hover:bg-teal-700 text-white rounded-lg text-[10px] font-black transition-colors flex items-center gap-1 shadow-xs"
+                      >
+                        <Plus className="w-3 h-3" />
+                        <span>+ 增加此堂助教名額</span>
+                      </button>
                     )}
                   </div>
 
-                  {selectedSession.assistant_tutor_status === 'not_needed' ? (
-                    <div className="text-gray-400 font-bold italic py-1 text-xs">此課堂設定為無需派遣助教。</div>
-                  ) : selectedSession.assistant_tutor_id ? (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-gray-600 dark:text-gray-400 font-medium">
-                      <div>派遣導師: <b className="text-gray-900 dark:text-white">{tutorUsers.find(u => u.id === selectedSession.assistant_tutor_id)?.fullName || selectedSession.assistant_tutor_id}</b></div>
-                      
-                      {/* Financial details ONLY visible to assigned tutor or master */}
-                      {(isMaster || selectedSession.assistant_tutor_id === user.id) && (() => {
+                  {getAssistantTutors(selectedSession).length === 0 ? (
+                    <div className="text-gray-400 font-bold italic py-2 text-xs text-center bg-gray-50 dark:bg-dark-bg/40 rounded-xl border border-dashed border-gray-200 dark:border-dark-border">
+                      此課堂目前設定為無需派遣助教。{isMaster && ' (點擊右上方按鈕可隨時新增助教名額)'}
+                    </div>
+                  ) : (
+                    <div className="space-y-3">
+                      {getAssistantTutors(selectedSession).map((asst, asstIdx) => {
+                        const isAsstNotNeeded = asst.status === 'not_needed';
+                        const isLeaveReq = asst.status === 'leave_requested';
+                        const isVacant = asst.status === 'vacant' || !asst.tutor_id;
+
                         const calc = calculateTutorPayment(
                           selectedSession.base_duration,
-                          selectedSession.assistant_tutor_rate || 0,
-                          selectedSession.assistant_tutor_hour_subsidy || 0,
-                          selectedSession.assistant_tutor_rate_subsidy || 0,
-                          selectedSession.assistant_tutor_extra_subsidy || 0,
+                          asst.rate || 0,
+                          asst.hour_subsidy || 0,
+                          asst.rate_subsidy || 0,
+                          asst.extra_subsidy || 0,
                           selectedSession.meal_break_duration || 0,
-                          selectedSession.assistant_tutor_rate_tiers
+                          asst.rate_tiers
                         );
 
                         return (
-                          <div className="bg-white dark:bg-dark-card/50 p-3 rounded-lg border border-gray-100 dark:border-dark-border/50 text-[11px] col-span-1 sm:col-span-2 space-y-2 mt-1">
-                            <div className="flex justify-between text-gray-400 font-bold uppercase text-[9px]">
-                              <span>薪資補貼計算細節</span>
-                              <span className="text-teal-600">助教</span>
-                            </div>
+                          <div key={asst.id || asstIdx} className="p-3 bg-white dark:bg-dark-card rounded-xl border border-teal-500/20 space-y-2">
+                            <div className="flex justify-between items-center">
+                              <span className="text-xs font-black text-teal-700 dark:text-teal-300 flex items-center gap-1">
+                                <Users className="w-3.5 h-3.5 text-teal-600" />
+                                <span>助教名額 #{asstIdx + 1}</span>
+                              </span>
 
-                            {calc.isTiered && calc.rateTiers ? (
-                              <div className="bg-teal-500/5 p-2.5 rounded-lg border border-teal-500/15 space-y-1.5">
-                                <div className="text-[10px] font-black text-teal-600 uppercase flex items-center justify-between">
-                                  <span>⚡ 特別分段時薪計算 (Tiered Rates)</span>
-                                  <span>分段底薪: ${calc.baseSalary} HKD</span>
-                                </div>
-                                <div className="space-y-1 font-mono text-[10px] text-gray-700 dark:text-gray-300 bg-white/60 dark:bg-dark-bg/60 p-2 rounded border border-teal-500/10">
-                                  {calc.rateTiers.map((t, idx) => (
-                                    <div key={idx} className="flex justify-between items-center">
-                                      <span>• {t.label ? `${t.label}: ` : `段落 ${idx+1}: `}<b>{t.hours}</b> 小時 × <b>${t.rate}</b>/hr</span>
-                                      <span className="font-bold text-teal-600">${t.hours * t.rate}</span>
-                                    </div>
-                                  ))}
-                                </div>
-
-                                {((selectedSession.assistant_tutor_hour_subsidy || 0) > 0 || (selectedSession.assistant_tutor_rate_subsidy || 0) > 0 || (selectedSession.assistant_tutor_extra_subsidy || 0) > 0) && (
-                                  <div className="bg-white/80 dark:bg-dark-bg/80 p-2 rounded border border-teal-500/10 space-y-1 text-[10px]">
-                                    <div className="font-bold text-teal-600">🎁 薪金補貼 / 貼金細節:</div>
-                                    {(selectedSession.assistant_tutor_hour_subsidy || 0) > 0 && (
-                                      <div className="flex justify-between">
-                                        <span>• 鐘數補貼: +{selectedSession.assistant_tutor_hour_subsidy}h (以 <b>${calc.effectiveSubsidyRate}/h</b> 計算)</span>
-                                        <span className="font-bold text-teal-600">+${calc.hourSubsidyAmount}</span>
-                                      </div>
-                                    )}
-                                    {(selectedSession.assistant_tutor_rate_subsidy || 0) > 0 && (
-                                      <div className="text-gray-500 dark:text-gray-400">
-                                        • 特別設定補貼時薪: ${selectedSession.assistant_tutor_rate_subsidy}/h
-                                      </div>
-                                    )}
-                                    {(selectedSession.assistant_tutor_extra_subsidy || 0) > 0 && (
-                                      <div className="flex justify-between">
-                                        <span>• 額外加貼金</span>
-                                        <span className="font-bold text-teal-600">+${selectedSession.assistant_tutor_extra_subsidy}</span>
-                                      </div>
-                                    )}
-                                  </div>
+                              <div className="flex items-center gap-1.5">
+                                {isAsstNotNeeded && (
+                                  <span className="bg-gray-100 dark:bg-gray-800 text-gray-500 font-black text-[9px] px-2 py-0.5 rounded-full">
+                                    不需要助教
+                                  </span>
+                                )}
+                                {isLeaveReq && (
+                                  <span className="bg-amber-500/10 text-amber-500 font-black text-[9px] px-2 py-0.5 rounded-full">
+                                    導師請假審核中
+                                  </span>
+                                )}
+                                {isVacant && !isAsstNotNeeded && (
+                                  <span className="bg-green-500/10 text-green-500 font-black text-[9px] px-2 py-0.5 rounded-full">
+                                    待認領/補位中
+                                  </span>
                                 )}
 
-                                {selectedSession.meal_break_duration ? (
-                                  <div className="text-[10px] text-amber-700 dark:text-amber-300 font-bold pt-0.5">
-                                    🍱 已扣減飯鐘時間: <b>{selectedSession.meal_break_duration} 小時</b> (課堂總時間 {selectedSession.base_duration}h)
+                                {isMaster && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleRemoveSessionAssistantSlot(selectedSession, asstIdx)}
+                                    className="text-red-500 hover:text-red-700 text-[10px] font-bold px-1.5 py-0.5 bg-red-50 dark:bg-red-950/20 rounded hover:bg-red-100 transition-colors"
+                                    title="刪除此助教名額"
+                                  >
+                                    刪除名額
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+
+                            {isAsstNotNeeded ? (
+                              <div className="text-gray-400 font-bold italic py-0.5 text-[11px]">此崗位設定為無需派遣。</div>
+                            ) : asst.tutor_id ? (
+                              <div className="space-y-1.5 text-xs text-gray-600 dark:text-gray-400 font-medium">
+                                <div>派遣導師: <b className="text-gray-900 dark:text-white">{tutorUsers.find(u => u.id === asst.tutor_id)?.fullName || asst.tutor_id}</b></div>
+
+                                {/* Financial details ONLY visible to assigned tutor or master */}
+                                {(isMaster || asst.tutor_id === user.id) && (
+                                  <div className="bg-teal-500/5 dark:bg-teal-500/10 p-2.5 rounded-lg border border-teal-500/15 text-[11px] space-y-1.5 mt-1">
+                                    <div className="flex justify-between text-gray-400 font-bold uppercase text-[9px]">
+                                      <span>薪資補貼計算細節</span>
+                                      <span className="text-teal-600">助教 #{asstIdx + 1}</span>
+                                    </div>
+
+                                    {calc.isTiered && calc.rateTiers ? (
+                                      <div className="space-y-1">
+                                        <div className="text-[10px] font-black text-teal-600 uppercase flex items-center justify-between">
+                                          <span>⚡ 特別分段時薪 (Tiered Rates)</span>
+                                          <span>底薪: ${calc.baseSalary} HKD</span>
+                                        </div>
+                                        <div className="space-y-0.5 font-mono text-[10px] text-gray-700 dark:text-gray-300 bg-white/70 dark:bg-dark-bg/70 p-1.5 rounded border border-teal-500/10">
+                                          {calc.rateTiers.map((t, idx) => (
+                                            <div key={idx} className="flex justify-between items-center">
+                                              <span>• {t.label ? `${t.label}: ` : `段落 ${idx+1}: `}<b>{t.hours}</b>h × <b>${t.rate}</b>/hr</span>
+                                              <span className="font-bold text-teal-600">${t.hours * t.rate}</span>
+                                            </div>
+                                          ))}
+                                        </div>
+
+                                        {((asst.hour_subsidy || 0) > 0 || (asst.rate_subsidy || 0) > 0 || (asst.extra_subsidy || 0) > 0) && (
+                                          <div className="bg-white/80 dark:bg-dark-bg/80 p-1.5 rounded border border-teal-500/10 space-y-0.5 text-[10px]">
+                                            <div className="font-bold text-teal-600">🎁 薪金補貼 / 貼金細節:</div>
+                                            {(asst.hour_subsidy || 0) > 0 && (
+                                              <div className="flex justify-between">
+                                                <span>• 鐘數補貼: +{asst.hour_subsidy}h (以 <b>${calc.effectiveSubsidyRate}/h</b> 計算)</span>
+                                                <span className="font-bold text-teal-600">+${calc.hourSubsidyAmount}</span>
+                                              </div>
+                                            )}
+                                            {(asst.rate_subsidy || 0) > 0 && (
+                                              <div className="text-gray-500 dark:text-gray-400">
+                                                • 特別設定補貼時薪: ${asst.rate_subsidy}/h
+                                              </div>
+                                            )}
+                                            {(asst.extra_subsidy || 0) > 0 && (
+                                              <div className="flex justify-between">
+                                                <span>• 額外加貼金</span>
+                                                <span className="font-bold text-teal-600">+${asst.extra_subsidy}</span>
+                                              </div>
+                                            )}
+                                          </div>
+                                        )}
+                                      </div>
+                                    ) : (
+                                      <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-[10px]">
+                                        <div>時薪: <b>${asst.rate}/h</b></div>
+                                        <div>鐘數補貼: <b className="text-teal-600">+{asst.hour_subsidy || 0}h</b></div>
+                                        <div>時薪提升補貼: <b className="text-teal-600">{asst.rate_subsidy ? `$${asst.rate_subsidy}` : '無'}</b></div>
+                                        <div>額外貼金: <b className="text-teal-600">+${asst.extra_subsidy || 0}</b></div>
+                                      </div>
+                                    )}
+
+                                    {asst.subsidy_reason && (
+                                      <div className="text-[10px] text-amber-600 bg-amber-50 dark:bg-amber-950/20 p-1 rounded font-bold">
+                                        原因: {asst.subsidy_reason}
+                                      </div>
+                                    )}
+
+                                    <div className="border-t border-teal-500/15 pt-1 flex justify-between items-center text-xs">
+                                      <span className="font-bold text-gray-700 dark:text-gray-300">
+                                        實收該堂薪酬:
+                                      </span>
+                                      <span className="font-black text-teal-600 text-xs">
+                                        ${calc.total} HKD
+                                      </span>
+                                    </div>
                                   </div>
-                                ) : null}
+                                )}
                               </div>
                             ) : (
-                              <div className="grid grid-cols-2 gap-x-4 gap-y-1">
-                                <div>設定時薪: <b>${selectedSession.assistant_tutor_rate}/h</b></div>
-                                <div>鐘數補貼: <b className="text-teal-600">+{selectedSession.assistant_tutor_hour_subsidy}h</b></div>
-                                <div>時薪調升補貼: <b className="text-teal-600">{selectedSession.assistant_tutor_rate_subsidy ? `$${selectedSession.assistant_tutor_rate_subsidy}` : '無'}</b></div>
-                                <div>額外加貼金: <b className="text-teal-600">+${selectedSession.assistant_tutor_extra_subsidy}</b></div>
-                                {selectedSession.meal_break_duration ? (
-                                  <div className="col-span-2 text-amber-700 dark:text-amber-300 font-bold bg-amber-50 dark:bg-amber-950/20 p-1.5 rounded border border-amber-200">
-                                    🍱 飯鐘扣減: -{selectedSession.meal_break_duration}h (淨計薪課堂時數: {calc.netDuration}h)
+                              <div className="text-gray-400 font-bold italic py-0.5 text-[11px]">此崗位目前懸空 (尚未指派)。</div>
+                            )}
+
+                            {/* Context Actions for this Assistant Tutor Slot */}
+                            <div className="flex items-center gap-1.5 pt-1">
+                              {/* Tutor Self Claim if vacant */}
+                              {!isMaster && isVacant && !isAsstNotNeeded && (
+                                <button
+                                  onClick={() => handleClaimSession(selectedSession, 'assistant', asstIdx)}
+                                  className="py-1 px-2.5 bg-teal-600 hover:bg-teal-700 text-white rounded-lg font-black tracking-wide text-[10px] shadow-xs"
+                                >
+                                  認領此助教名額 (薪酬: ${calc.total} HKD)
+                                </button>
+                              )}
+
+                              {/* Tutor Self Leave request */}
+                              {!isMaster && asst.tutor_id === user.id && asst.status === 'assigned' && (
+                                <button
+                                  onClick={() => handleRequestLeave(selectedSession, false, asstIdx)}
+                                  className="py-1 px-2.5 bg-amber-500 hover:bg-amber-600 text-white rounded-lg font-black tracking-wide text-[10px]"
+                                >
+                                  我要請假 / 退堂
+                                </button>
+                              )}
+
+                              {/* Master Direct Assign & Salary Override */}
+                              {isMaster && (
+                                <div className="flex flex-col gap-1.5 w-full">
+                                  <div className="flex items-center gap-1.5 w-full">
+                                    <select
+                                      onChange={(e) => handleAssignTutorDirectly(selectedSession, 'assistant', e.target.value, asstIdx)}
+                                      className="flex-1 bg-gray-50 dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-lg text-[10px] p-1.5 font-bold"
+                                      value={asst.status === 'not_needed' ? 'none' : (asst.tutor_id || '')}
+                                    >
+                                      <option value="none">-- 不需要助教 --</option>
+                                      <option value="">-- 校長：懸空 (放至補位專區) --</option>
+                                      {tutorUsers.map(u => (
+                                        <option key={u.id} value={u.id}>
+                                          {u.fullName ? `${u.fullName} (${u.username})` : u.username}
+                                        </option>
+                                      ))}
+                                    </select>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        if (editingSessionSalaryRole === 'assistant' && editingSessionSalaryAsstIndex === asstIdx) {
+                                          setEditingSessionSalaryRole(null);
+                                        } else {
+                                          setEditingSessionSalaryRole('assistant');
+                                          setEditingSessionSalaryAsstIndex(asstIdx);
+                                          setSessionSalaryForm({
+                                            rate: asst.rate || 0,
+                                            hour_subsidy: asst.hour_subsidy || 0,
+                                            rate_subsidy: asst.rate_subsidy || 0,
+                                            extra_subsidy: asst.extra_subsidy || 0,
+                                            subsidy_reason: asst.subsidy_reason || ''
+                                          });
+                                        }
+                                      }}
+                                      className="px-2 py-1.5 bg-teal-500/10 hover:bg-teal-500/20 text-teal-700 dark:text-teal-300 border border-teal-500/30 rounded-lg text-[10px] font-black transition-colors shrink-0 shadow-xs"
+                                    >
+                                      💰 調整此堂薪酬
+                                    </button>
                                   </div>
-                                ) : null}
-                              </div>
-                            )}
 
-                            {selectedSession.assistant_tutor_subsidy_reason && (
-                              <div className="text-[10px] text-amber-500 bg-amber-500/5 p-1.5 rounded-md font-bold">
-                                補貼原因: {selectedSession.assistant_tutor_subsidy_reason}
-                              </div>
-                            )}
+                                  {editingSessionSalaryRole === 'assistant' && editingSessionSalaryAsstIndex === asstIdx && (
+                                    <div className="p-3 bg-teal-500/5 border border-teal-500/20 rounded-xl space-y-2 mt-1">
+                                      <div className="flex justify-between items-center text-xs font-black text-teal-700 dark:text-teal-300">
+                                        <span>💰 助教名額 #{asstIdx + 1} - 獨立調整此堂薪酬</span>
+                                        <button
+                                          type="button"
+                                          onClick={() => setEditingSessionSalaryRole(null)}
+                                          className="text-[10px] text-gray-400 hover:text-gray-600 font-bold"
+                                        >
+                                          關閉
+                                        </button>
+                                      </div>
 
-                            <div className="border-t border-gray-100 dark:border-dark-border pt-1.5 flex justify-between items-center text-xs">
-                              <span className="font-bold text-gray-700 dark:text-gray-300">
-                                實收該堂總薪酬 {calc.isTiered ? `(底薪 $${calc.baseSalary} + 貼金 $${selectedSession.assistant_tutor_extra_subsidy || 0})` : ''}:
-                              </span>
-                              <span className="font-black text-teal-600 text-sm">
-                                ${calc.total} HKD
-                              </span>
+                                      <div className="flex flex-wrap gap-1.5 pb-0.5">
+                                        <button
+                                          type="button"
+                                          onClick={() => setSessionSalaryForm(f => ({ ...f, rate: 0, subsidy_reason: '月薪同事代課' }))}
+                                          className="text-[10px] bg-teal-500/10 hover:bg-teal-500/20 text-teal-800 dark:text-teal-200 font-bold px-2 py-0.5 rounded-md border border-teal-500/20"
+                                        >
+                                          ⚡ 月薪同事 (時薪設為 $0)
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => setSessionSalaryForm(f => ({ ...f, extra_subsidy: (f.extra_subsidy || 0) + 100, subsidy_reason: f.subsidy_reason || '特別代課貼金' }))}
+                                          className="text-[10px] bg-teal-500/10 hover:bg-teal-500/20 text-teal-800 dark:text-teal-200 font-bold px-2 py-0.5 rounded-md border border-teal-500/20"
+                                        >
+                                          ⚡ 加貼金 +$100
+                                        </button>
+                                      </div>
+
+                                      <div className="grid grid-cols-2 gap-2 text-xs">
+                                        <div>
+                                          <label className="block text-[10px] font-bold text-gray-500 dark:text-gray-400 mb-0.5">時薪 ($/h)</label>
+                                          <input
+                                            type="number"
+                                            value={sessionSalaryForm.rate}
+                                            onChange={e => setSessionSalaryForm({ ...sessionSalaryForm, rate: parseFloat(e.target.value) || 0 })}
+                                            className="w-full bg-white dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-lg p-1.5 text-xs font-bold"
+                                          />
+                                        </div>
+                                        <div>
+                                          <label className="block text-[10px] font-bold text-gray-500 dark:text-gray-400 mb-0.5">額外貼金 ($)</label>
+                                          <input
+                                            type="number"
+                                            value={sessionSalaryForm.extra_subsidy}
+                                            onChange={e => setSessionSalaryForm({ ...sessionSalaryForm, extra_subsidy: parseFloat(e.target.value) || 0 })}
+                                            className="w-full bg-white dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-lg p-1.5 text-xs font-bold"
+                                          />
+                                        </div>
+                                        <div>
+                                          <label className="block text-[10px] font-bold text-gray-500 dark:text-gray-400 mb-0.5">鐘數補貼 (h)</label>
+                                          <input
+                                            type="number"
+                                            step="0.5"
+                                            value={sessionSalaryForm.hour_subsidy}
+                                            onChange={e => setSessionSalaryForm({ ...sessionSalaryForm, hour_subsidy: parseFloat(e.target.value) || 0 })}
+                                            className="w-full bg-white dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-lg p-1.5 text-xs font-bold"
+                                          />
+                                        </div>
+                                        <div>
+                                          <label className="block text-[10px] font-bold text-gray-500 dark:text-gray-400 mb-0.5">時薪提升 ($/h)</label>
+                                          <input
+                                            type="number"
+                                            value={sessionSalaryForm.rate_subsidy}
+                                            onChange={e => setSessionSalaryForm({ ...sessionSalaryForm, rate_subsidy: parseFloat(e.target.value) || 0 })}
+                                            className="w-full bg-white dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-lg p-1.5 text-xs font-bold"
+                                          />
+                                        </div>
+                                        <div className="col-span-2">
+                                          <label className="block text-[10px] font-bold text-gray-500 dark:text-gray-400 mb-0.5">特例 / 補貼原因</label>
+                                          <input
+                                            type="text"
+                                            placeholder="例如：月薪同事代課、緊急調派補貼..."
+                                            value={sessionSalaryForm.subsidy_reason}
+                                            onChange={e => setSessionSalaryForm({ ...sessionSalaryForm, subsidy_reason: e.target.value })}
+                                            className="w-full bg-white dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-lg p-1.5 text-xs font-bold"
+                                          />
+                                        </div>
+                                      </div>
+
+                                      <div className="pt-1 flex justify-end gap-1.5">
+                                        <button
+                                          type="button"
+                                          onClick={() => setEditingSessionSalaryRole(null)}
+                                          className="px-2.5 py-1 bg-gray-200 dark:bg-gray-700 text-gray-700 dark:text-gray-200 rounded-lg text-[10px] font-bold"
+                                        >
+                                          取消
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            handleUpdateSessionSalary(selectedSession, 'assistant', asstIdx, sessionSalaryForm);
+                                            setEditingSessionSalaryRole(null);
+                                          }}
+                                          className="px-3 py-1 bg-teal-600 hover:bg-teal-700 text-white rounded-lg text-[10px] font-black shadow-xs"
+                                        >
+                                          💾 儲存單堂薪酬設定
+                                        </button>
+                                      </div>
+                                    </div>
+                                  )}
+                                </div>
+                              )}
                             </div>
                           </div>
                         );
-                      })()}
+                      })}
                     </div>
-                  ) : (
-                    <div className="text-gray-400 font-bold italic py-1">此崗位目前懸空 (尚未指派)。</div>
                   )}
-
-                  {/* Context Actions for Assistant Tutor */}
-                  <div className="flex items-center gap-1.5">
-                    {/* Tutor Self Claim if vacant */}
-                    {!isMaster && (selectedSession.assistant_tutor_status === 'vacant' || !selectedSession.assistant_tutor_id) && selectedSession.assistant_tutor_status !== 'not_needed' && (
-                      <button
-                        onClick={() => handleClaimSession(selectedSession, 'assistant')}
-                        className="py-1.5 px-3 bg-teal-600 hover:bg-teal-700 text-white rounded-lg font-black tracking-wide text-[10px] shadow-xs"
-                      >
-                        認領助教 (該堂薪酬: ${calculateTutorPayment(
-                          selectedSession.base_duration,
-                          selectedSession.assistant_tutor_rate || 0,
-                          selectedSession.assistant_tutor_hour_subsidy || 0,
-                          selectedSession.assistant_tutor_rate_subsidy || 0,
-                          selectedSession.assistant_tutor_extra_subsidy || 0,
-                          selectedSession.meal_break_duration || 0,
-                          selectedSession.assistant_tutor_rate_tiers
-                        ).total} HKD)
-                      </button>
-                    )}
-
-                    {/* Tutor Self Leave request */}
-                    {!isMaster && selectedSession.assistant_tutor_id === user.id && selectedSession.assistant_tutor_status === 'assigned' && (
-                      <button
-                        onClick={() => handleRequestLeave(selectedSession, false)}
-                        className="py-1.5 px-3 bg-amber-500 hover:bg-amber-600 text-white rounded-lg font-black tracking-wide text-[10px]"
-                      >
-                        我要請假 / 退堂
-                      </button>
-                    )}
-
-                    {/* Master Direct Assign */}
-                    {isMaster && (
-                      <div className="flex items-center gap-1.5 w-full">
-                        <select
-                          onChange={(e) => handleAssignTutorDirectly(selectedSession, 'assistant', e.target.value)}
-                          className="flex-1 bg-white dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-lg text-[10px] p-1 font-bold"
-                          value={selectedSession.assistant_tutor_status === 'not_needed' ? 'none' : (selectedSession.assistant_tutor_id || '')}
-                        >
-                          <option value="none">-- 不需要助教 --</option>
-                          <option value="">-- 校長：懸空 (放至補位專區) --</option>
-                          {tutorUsers.map(u => (
-                            <option key={u.id} value={u.id}>
-                              {u.fullName ? `${u.fullName} (${u.username})` : u.username}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                    )}
-                  </div>
                 </div>
               </div>
             </div>
