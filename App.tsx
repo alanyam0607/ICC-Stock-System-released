@@ -1059,7 +1059,7 @@ const App: React.FC = () => {
         { name: '教學資源庫', id: 'resourceLibrary', icon: Library, roles: [UserRole.MASTER, UserRole.ADMIN, UserRole.TUTOR, UserRole.TERMINAL] },
         { name: '導師培訓中心', id: 'tutorTraining', icon: BookOpen, roles: [UserRole.MASTER, UserRole.ADMIN, UserRole.TUTOR, UserRole.TRAINEE] },
         { name: '導師報更與排班', id: 'tutorShifts', icon: CalendarDays, roles: [UserRole.MASTER, UserRole.ADMIN, UserRole.TUTOR, UserRole.TRAINEE] },
-        { name: '到校課程管理', id: 'schoolCourses', icon: Calendar, roles: [UserRole.MASTER, UserRole.ADMIN, UserRole.TUTOR, UserRole.TRAINEE] },
+        { name: '到校課程管理', id: 'schoolCourses', icon: Calendar, roles: [UserRole.MASTER, UserRole.ADMIN, UserRole.TUTOR, UserRole.TRAINEE], allowedBranchTypes: [BranchType.MAIN], allowedBranchIds: ['main'] },
       ]
     },
     {
@@ -1112,9 +1112,9 @@ const App: React.FC = () => {
         
         let itemAllowed = hasRole && (isTypeAllowed || isIdAllowed) && !isTypeExcluded;
         if (item.id === 'schoolCourses') {
-          const isMasterOrAdmin = currentUser.role === UserRole.MASTER || currentUser.role === UserRole.ADMIN;
-          const isMainTutorOrTrainee = (currentUser.role === UserRole.TUTOR || currentUser.role === UserRole.TRAINEE) && currentUser.branchId === 'main';
-          itemAllowed = isMasterOrAdmin || isMainTutorOrTrainee;
+          const isMaster = currentUser.role === UserRole.MASTER;
+          const isHQUser = isMaster || currentUser.branchId === 'main' || currentBranchType === BranchType.MAIN;
+          itemAllowed = isHQUser;
         }
         if (itemAllowed) {
           if (!fallbackTab) {
@@ -1199,9 +1199,9 @@ const App: React.FC = () => {
                   const isTypeExcluded = item.excludeBranchTypes && item.excludeBranchTypes.includes(currentBranch?.type || BranchType.BRANCH);
                   let allowed = hasRole && (isTypeAllowed || isIdAllowed) && !isTypeExcluded;
                   if (item.id === 'schoolCourses') {
-                    const isMasterOrAdmin = currentUser.role === UserRole.MASTER || currentUser.role === UserRole.ADMIN;
-                    const isMainTutorOrTrainee = (currentUser.role === UserRole.TUTOR || currentUser.role === UserRole.TRAINEE) && currentUser.branchId === 'main';
-                    allowed = isMasterOrAdmin || isMainTutorOrTrainee;
+                    const isMaster = currentUser.role === UserRole.MASTER;
+                    const isHQUser = isMaster || currentUser.branchId === 'main' || currentBranch?.type === BranchType.MAIN;
+                    allowed = isHQUser;
                   }
                   return allowed;
                 });

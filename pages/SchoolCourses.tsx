@@ -29,10 +29,11 @@ import {
   History,
   AlertCircle,
   Eye,
-  Upload
+  Upload,
+  Lock
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
-import { User, UserRole, Branch } from '../types';
+import { User, UserRole, Branch, BranchType } from '../types';
 import { supabase, handleSupabaseError, getNowTimestamp, safeSupabaseInsert, safeSupabaseUpsert, safeSupabaseUpdate } from '../supabase';
 
 interface SchoolCoursesProps {
@@ -244,6 +245,14 @@ export const calculateTutorPayment = (
 export default function SchoolCourses({ user, users, branches, notify, showModal }: SchoolCoursesProps) {
   const isMaster = user.role === UserRole.MASTER;
 
+  // 檢查目前使用者是否屬於總校人員 (MASTER 或 branchId === 'main' / BranchType.MAIN)
+  const isHQUser = useMemo(() => {
+    if (user.role === UserRole.MASTER) return true;
+    if (user.branchId === 'main') return true;
+    const userBranch = branches.find(b => b.id === user.branchId);
+    return userBranch?.type === BranchType.MAIN;
+  }, [user, branches]);
+
   // Calendars / schedule dates state
   const [currentDate, setCurrentDate] = useState<Date>(new Date());
   const [viewMode, setViewMode] = useState<'month' | 'week' | 'agenda'>('month');
@@ -405,15 +414,16 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
   const [checkInActiveTab, setCheckInActiveTab] = useState<'submit' | 'history'>('submit');
   const [previewPhotoUrl, setPreviewPhotoUrl] = useState<string | null>(null);
 
-  // List of Tutors only (TUTOR, TRAINEE, or any with custom tutor fields)
+  // 導師選單：僅限總校導師 (總校分校成員或系統 Master)
   const tutorUsers = useMemo(() => {
     return users.filter(u => {
+      if (u.role === UserRole.RESIGNED) return false;
       const isTutorRole = u.role === UserRole.TUTOR || u.role === UserRole.TRAINEE || u.role === UserRole.MASTER || u.role === UserRole.ADMIN;
-      // 僅限總校導師、以及 Master 或 Admin
-      const isMainBranch = u.branchId === 'main' || u.role === UserRole.MASTER || u.role === UserRole.ADMIN;
-      return isTutorRole && isMainBranch;
+      const userBranch = branches.find(b => b.id === u.branchId);
+      const isHQBranch = u.branchId === 'main' || userBranch?.type === BranchType.MAIN || u.role === UserRole.MASTER;
+      return isTutorRole && isHQBranch;
     });
-  }, [users]);
+  }, [users, branches]);
 
   // Active tutors with sessions in selected payroll month
   const activeTutorsInPayrollMonth = useMemo(() => {
@@ -489,9 +499,10 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
       }
 
       const mappedSessions = (dbSessions || []).map(s => {
+        const assts = getAssistantTutors(s);
         const isMainVacant = s.main_tutor_status === 'vacant' || !s.main_tutor_id;
-        const isAsstNotNeeded = s.assistant_tutor_status === 'not_needed' || s.assistant_tutor_id === 'none';
-        const isAsstVacant = !isAsstNotNeeded && (s.assistant_tutor_status === 'vacant' || !s.assistant_tutor_id);
+        const isAsstNotNeeded = s.assistant_tutor_status === 'not_needed' || s.assistant_tutor_id === 'none' || (assts.length > 0 && assts.every(a => a.status === 'not_needed'));
+        const isAsstVacant = !isAsstNotNeeded && assts.some(a => (a.status === 'vacant' || !a.tutor_id) && a.status !== 'not_needed');
         return {
           ...s,
           main_tutor_status: isMainVacant ? 'vacant' : (s.main_tutor_status || 'assigned'),
@@ -1379,13 +1390,14 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
       // If master, filter by chosen tutor dropdown
       if (isMaster) {
         if (selectedTutorFilter === 'all') return true;
-        return session.main_tutor_id === selectedTutorFilter || session.assistant_tutor_id === selectedTutorFilter;
+        return session.main_tutor_id === selectedTutorFilter || getAssistantTutors(session).some(a => a.tutor_id === selectedTutorFilter);
       }
       // If tutor, ONLY see their own assigned sessions OR classes in the public pool
       const isMyMainClass = session.main_tutor_id === user.id && session.main_tutor_status !== 'leave_requested';
-      const isMyAsstClass = session.assistant_tutor_id === user.id && session.assistant_tutor_status !== 'leave_requested';
+      const assts = getAssistantTutors(session);
+      const isMyAsstClass = assts.some(a => a.tutor_id === user.id && a.status !== 'leave_requested');
       const mainVacant = session.main_tutor_status === 'vacant' || !session.main_tutor_id;
-      const asstVacant = (session.assistant_tutor_status === 'vacant' || !session.assistant_tutor_id) && session.assistant_tutor_status !== 'not_needed';
+      const asstVacant = assts.some(a => (a.status === 'vacant' || !a.tutor_id) && a.status !== 'not_needed');
       const isPublicPoolClass = session.is_public_pool === true || mainVacant || asstVacant;
 
       return isMyMainClass || isMyAsstClass || isPublicPoolClass;
@@ -1394,14 +1406,18 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
 
   // Master: Leave Request Sessions for Waiting List
   const leaveRequestsSessions = useMemo(() => {
-    return sessions.filter(s => s.main_tutor_status === 'leave_requested' || s.assistant_tutor_status === 'leave_requested');
+    return sessions.filter(s => 
+      s.main_tutor_status === 'leave_requested' || 
+      getAssistantTutors(s).some(a => a.status === 'leave_requested')
+    );
   }, [sessions]);
 
   // Public Pool Sessions for Tutors to browse
   const publicPoolSessions = useMemo(() => {
     return sessions.filter(s => {
+      const assts = getAssistantTutors(s);
       const mainVacant = s.main_tutor_status === 'vacant' || !s.main_tutor_id;
-      const asstVacant = (s.assistant_tutor_status === 'vacant' || !s.assistant_tutor_id) && s.assistant_tutor_status !== 'not_needed';
+      const asstVacant = assts.some(a => (a.status === 'vacant' || !a.tutor_id) && a.status !== 'not_needed');
       return (s.is_public_pool === true || mainVacant || asstVacant) && (mainVacant || asstVacant);
     });
   }, [sessions]);
@@ -1725,6 +1741,20 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
     }
   };
 
+  if (!isHQUser) {
+    return (
+      <div className="flex-1 flex flex-col items-center justify-center p-8 text-center space-y-4 max-w-xl mx-auto my-12">
+        <div className="w-16 h-16 bg-red-500/10 text-red-500 rounded-2xl flex items-center justify-center border border-red-500/20 shadow-sm">
+          <Lock className="w-8 h-8" />
+        </div>
+        <h2 className="text-xl font-black text-gray-900 dark:text-gray-100">權限受限：無法檢視到校課程管理</h2>
+        <p className="text-sm font-bold text-gray-500 dark:text-gray-400">
+          到校課程管理僅供總校人員檢視與操作。非總校人員無權讀取或指派到校課程。
+        </p>
+      </div>
+    );
+  }
+
   return (
     <div className="flex-1 overflow-y-auto p-4 md:p-8 space-y-6 animate-in fade-in max-w-7xl mx-auto w-full" id="school-courses-module">
       {/* Upper header */}
@@ -1890,9 +1920,9 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
                 <div className="space-y-3 max-h-[250px] overflow-y-auto pr-1">
                   {leaveRequestsSessions.map(session => {
                     const isMainLeave = session.main_tutor_status === 'leave_requested';
-                    const isAsstLeave = session.assistant_tutor_status === 'leave_requested';
-                    const applicantId = isMainLeave ? session.main_tutor_id : session.assistant_tutor_id;
-                    const applicant = tutorUsers.find(u => u.id === applicantId);
+                    const mainApplicant = isMainLeave ? tutorUsers.find(u => u.id === session.main_tutor_id) : null;
+                    const assts = getAssistantTutors(session);
+                    const asstLeaves = assts.map((a, idx) => ({ ...a, idx })).filter(a => a.status === 'leave_requested');
 
                     return (
                       <div key={session.id} className="bg-amber-500/5 border border-amber-500/10 rounded-xl p-3 text-xs space-y-2">
@@ -1901,31 +1931,72 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
                             {session.course_name}
                           </span>
                           <span className="bg-amber-500/10 text-amber-600 text-[9px] px-1.5 py-0.5 rounded-full font-black">
-                            {isMainLeave ? '主教請假' : '助教請假'}
+                            請假審核
                           </span>
                         </div>
                         
                         <div className="text-[10px] text-gray-500 space-y-0.5">
                           <div>日期: {session.session_date} ({session.start_time}-{session.end_time})</div>
-                          <div className="font-bold text-amber-600">申請導師: {applicant?.fullName || applicantId}</div>
                         </div>
 
-                        {/* Direct Assign action */}
-                        <div className="flex items-center gap-1 pt-1.5">
-                          <button
-                            onClick={() => setSelectedSession(session)}
-                            className="flex-1 py-1 px-2 bg-amber-500 hover:bg-amber-600 text-white rounded-lg text-[9px] font-black text-center transition-all"
-                          >
-                            調派導師/補堂
-                          </button>
-                          <button
-                            onClick={() => handlePushToPublicPool(session, isMainLeave ? 'main' : 'assistant')}
-                            className="py-1 px-2 bg-white dark:bg-dark-card border border-gray-200 dark:border-dark-border text-gray-600 dark:text-gray-300 hover:bg-gray-50 rounded-lg text-[9px] font-bold text-center transition-all"
-                            title="放至公共代課池"
-                          >
-                            開放補位
-                          </button>
-                        </div>
+                        {/* Main Tutor Leave Request */}
+                        {isMainLeave && (
+                          <div className="bg-white dark:bg-dark-bg p-2 rounded-lg border border-amber-500/20 space-y-1">
+                            <div className="flex items-center justify-between text-[10px]">
+                              <span className="font-black text-amber-700 dark:text-amber-300">主教請假</span>
+                              <span className="font-bold text-gray-600 dark:text-gray-300">
+                                導師: {mainApplicant?.fullName || session.main_tutor_id}
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-1 pt-0.5">
+                              <button
+                                onClick={() => setSelectedSession(session)}
+                                className="flex-1 py-1 px-2 bg-amber-500 hover:bg-amber-600 text-white rounded-md text-[9px] font-black text-center transition-all"
+                              >
+                                調派導師
+                              </button>
+                              <button
+                                onClick={() => handlePushToPublicPool(session, 'main')}
+                                className="py-1 px-2 bg-white dark:bg-dark-card border border-gray-200 dark:border-dark-border text-gray-600 dark:text-gray-300 hover:bg-gray-50 rounded-md text-[9px] font-bold text-center transition-all"
+                                title="放至公共代課池"
+                              >
+                                開放補位
+                              </button>
+                            </div>
+                          </div>
+                        )}
+
+                        {/* Assistant Tutor Leave Requests */}
+                        {asstLeaves.map(al => {
+                          const applicant = tutorUsers.find(u => u.id === al.tutor_id);
+                          return (
+                            <div key={al.idx} className="bg-white dark:bg-dark-bg p-2 rounded-lg border border-amber-500/20 space-y-1">
+                              <div className="flex items-center justify-between text-[10px]">
+                                <span className="font-black text-amber-700 dark:text-amber-300">
+                                  助教名額 #{al.idx + 1} 請假
+                                </span>
+                                <span className="font-bold text-gray-600 dark:text-gray-300">
+                                  導師: {applicant?.fullName || al.tutor_id}
+                                </span>
+                              </div>
+                              <div className="flex items-center gap-1 pt-0.5">
+                                <button
+                                  onClick={() => setSelectedSession(session)}
+                                  className="flex-1 py-1 px-2 bg-amber-500 hover:bg-amber-600 text-white rounded-md text-[9px] font-black text-center transition-all"
+                                >
+                                  調派導師
+                                </button>
+                                <button
+                                  onClick={() => handlePushToPublicPool(session, 'assistant', al.idx)}
+                                  className="py-1 px-2 bg-white dark:bg-dark-card border border-gray-200 dark:border-dark-border text-gray-600 dark:text-gray-300 hover:bg-gray-50 rounded-md text-[9px] font-bold text-center transition-all"
+                                  title="放至公共代課池"
+                                >
+                                  開放補位
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
                       </div>
                     );
                   })}
@@ -1950,7 +2021,7 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
                 <div className="space-y-3 max-h-[300px] overflow-y-auto pr-1">
                   {publicPoolSessions.map(session => {
                     const mainVacant = session.main_tutor_status === 'vacant' || !session.main_tutor_id;
-                    const asstVacant = (session.assistant_tutor_status === 'vacant' || !session.assistant_tutor_id) && session.assistant_tutor_status !== 'not_needed';
+                    const assts = getAssistantTutors(session);
 
                     const mainCalc = calculateTutorPayment(
                       session.base_duration || 1.0,
@@ -1960,16 +2031,6 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
                       session.main_tutor_extra_subsidy || 0,
                       session.meal_break_duration || 0,
                       session.main_tutor_rate_tiers
-                    );
-
-                    const asstCalc = calculateTutorPayment(
-                      session.base_duration || 1.0,
-                      session.assistant_tutor_rate || 0,
-                      session.assistant_tutor_hour_subsidy || 0,
-                      session.assistant_tutor_rate_subsidy || 0,
-                      session.assistant_tutor_extra_subsidy || 0,
-                      session.meal_break_duration || 0,
-                      session.assistant_tutor_rate_tiers
                     );
 
                     return (
@@ -2014,30 +2075,45 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
                               </div>
                             )}
 
-                            {asstVacant && (
-                              <div className="flex items-center justify-between bg-white dark:bg-dark-bg p-2 rounded-xl border border-gray-100 dark:border-dark-border shadow-2xs">
-                                <div className="space-y-0.5">
-                                  <div className="flex items-center gap-1.5">
-                                    <span className="px-1.5 py-0.5 bg-teal-500/10 text-teal-600 font-black rounded text-[9px]">
-                                      助教空缺
-                                    </span>
-                                    <span className="font-black text-teal-600 dark:text-teal-400 text-xs">
-                                      ${asstCalc.total} HKD
-                                    </span>
+                            {assts.map((asst, asstIdx) => {
+                              const isVacant = (asst.status === 'vacant' || !asst.tutor_id) && asst.status !== 'not_needed';
+                              if (!isVacant) return null;
+
+                              const asstCalc = calculateTutorPayment(
+                                session.base_duration || 1.0,
+                                asst.rate || 0,
+                                asst.hour_subsidy || 0,
+                                asst.rate_subsidy || 0,
+                                asst.extra_subsidy || 0,
+                                session.meal_break_duration || 0,
+                                asst.rate_tiers
+                              );
+
+                              return (
+                                <div key={asstIdx} className="flex items-center justify-between bg-white dark:bg-dark-bg p-2 rounded-xl border border-gray-100 dark:border-dark-border shadow-2xs">
+                                  <div className="space-y-0.5">
+                                    <div className="flex items-center gap-1.5">
+                                      <span className="px-1.5 py-0.5 bg-teal-500/10 text-teal-600 font-black rounded text-[9px]">
+                                        助教名額 #{asstIdx + 1} 空缺
+                                      </span>
+                                      <span className="font-black text-teal-600 dark:text-teal-400 text-xs">
+                                        ${asstCalc.total} HKD
+                                      </span>
+                                    </div>
+                                    <div className="text-[9px] text-gray-400 font-medium">
+                                      ${asstCalc.finalRate}/h × {asstCalc.finalHours}h
+                                      {asst.extra_subsidy ? ` (+$${asst.extra_subsidy})` : ''}
+                                    </div>
                                   </div>
-                                  <div className="text-[9px] text-gray-400 font-medium">
-                                    ${asstCalc.finalRate}/h × {asstCalc.finalHours}h
-                                    {session.assistant_tutor_extra_subsidy ? ` (+$${session.assistant_tutor_extra_subsidy})` : ''}
-                                  </div>
+                                  <button
+                                    onClick={() => handleClaimSession(session, 'assistant', asstIdx)}
+                                    className="bg-teal-600 text-white py-1.5 px-2.5 rounded-lg font-black text-[10px] hover:bg-teal-700 shadow-2xs transition-all whitespace-nowrap"
+                                  >
+                                    認領 ($${asstCalc.total})
+                                  </button>
                                 </div>
-                                <button
-                                  onClick={() => handleClaimSession(session, 'assistant')}
-                                  className="bg-teal-600 text-white py-1.5 px-2.5 rounded-lg font-black text-[10px] hover:bg-teal-700 shadow-2xs transition-all whitespace-nowrap"
-                                >
-                                  認領 ($${asstCalc.total})
-                                </button>
-                              </div>
-                            )}
+                              );
+                            })}
                           </div>
                         </div>
                       </div>
@@ -2318,8 +2394,8 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
 
       {/* MODAL 1: ADD / EDIT COURSE FORM (Master Only) */}
       {isFormOpen && isMaster && (
-        <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 z-50 animate-in fade-in">
-          <div className="bg-white dark:bg-dark-card border border-gray-100 dark:border-dark-border rounded-2xl w-full max-w-2xl max-h-[90vh] overflow-y-auto p-6 space-y-6 shadow-2xl animate-in zoom-in-95">
+        <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 z-50 animate-in fade-in overflow-y-auto">
+          <div className="bg-white dark:bg-dark-card border border-gray-100 dark:border-dark-border rounded-2xl w-full max-w-2xl max-h-[90vh] overflow-y-auto p-6 space-y-6 shadow-2xl animate-in zoom-in-95 my-auto">
             
             <div className="flex items-center justify-between border-b border-gray-100 dark:border-dark-border pb-4">
               <h2 className="text-lg font-black text-gray-900 dark:text-white flex items-center gap-2">
@@ -2984,8 +3060,8 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
 
       {/* MODAL 2: SESSION DETAILS POPUP (Interactive details & Leave Requests) */}
       {selectedSession && (
-        <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 z-50 animate-in fade-in">
-          <div className="bg-white dark:bg-dark-card border border-gray-100 dark:border-dark-border rounded-2xl w-full max-w-lg p-6 space-y-6 shadow-2xl animate-in zoom-in-95">
+        <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 z-50 animate-in fade-in overflow-y-auto">
+          <div className="bg-white dark:bg-dark-card border border-gray-100 dark:border-dark-border rounded-2xl w-full max-w-lg max-h-[90vh] overflow-y-auto p-6 space-y-6 shadow-2xl animate-in zoom-in-95 my-auto">
             
             <div className="flex items-center justify-between border-b border-gray-100 dark:border-dark-border pb-4">
               <div>
@@ -3885,8 +3961,8 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
 
       {/* Payroll Statistics Modal (到校課程出糧統計表) */}
       {isPayrollModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-in fade-in">
-          <div className="bg-white dark:bg-dark-card border border-gray-100 dark:border-dark-border rounded-2xl shadow-2xl max-w-5xl w-full max-h-[90vh] flex flex-col overflow-hidden">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-in fade-in overflow-y-auto">
+          <div className="bg-white dark:bg-dark-card border border-gray-100 dark:border-dark-border rounded-2xl shadow-2xl max-w-5xl w-full max-h-[90vh] flex flex-col overflow-hidden my-auto">
             
             {/* Modal Header */}
             <div className="p-5 border-b border-gray-100 dark:border-dark-border flex flex-wrap items-center justify-between gap-4 bg-gray-50/50 dark:bg-dark-bg/50">
@@ -4469,8 +4545,8 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
 
       {/* MODAL: TUTOR CHECK-IN & LESSON PROGRESS REPORTING */}
       {isCheckInModalOpen && checkInSession && (
-        <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 z-50 animate-in fade-in">
-          <div className="bg-white dark:bg-dark-card border border-gray-100 dark:border-dark-border rounded-2xl w-full max-w-lg p-6 space-y-5 shadow-2xl animate-in zoom-in-95 max-h-[90vh] flex flex-col">
+        <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 z-50 animate-in fade-in overflow-y-auto">
+          <div className="bg-white dark:bg-dark-card border border-gray-100 dark:border-dark-border rounded-2xl w-full max-w-lg p-6 space-y-5 shadow-2xl animate-in zoom-in-95 max-h-[90vh] flex flex-col my-auto">
             
             {/* Header */}
             <div className="flex items-center justify-between border-b border-gray-100 dark:border-dark-border pb-4 shrink-0">

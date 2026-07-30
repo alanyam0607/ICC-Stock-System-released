@@ -310,7 +310,7 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
           const updatedApp = { ...app, fromBranchId: targetBranchId };
           const { error } = await supabase
             .from('applications')
-            .update({ from_branch_id: targetBranchId })
+            .update(toDBApplication({ fromBranchId: targetBranchId }))
             .eq('id', appId);
 
           if (!handleSupabaseError(error, notify)) {
