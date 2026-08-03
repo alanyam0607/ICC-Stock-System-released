@@ -742,6 +742,23 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
     });
 
     const worksheet = XLSX.utils.json_to_sheet(rows);
+    if (rows.length > 0) {
+      const colKeys = Object.keys(rows[0]);
+      worksheet['!cols'] = colKeys.map(key => {
+        let maxLen = 0;
+        for (let i = 0; i < key.length; i++) maxLen += key.charCodeAt(i) > 255 ? 2.1 : 1.15;
+        rows.forEach(r => {
+          const val = r[key];
+          if (val !== undefined && val !== null) {
+            const str = String(val);
+            let len = 0;
+            for (let i = 0; i < str.length; i++) len += str.charCodeAt(i) > 255 ? 2.1 : 1.15;
+            if (len > maxLen) maxLen = len;
+          }
+        });
+        return { wch: Math.max(Math.ceil(maxLen) + 4, 12) };
+      });
+    }
     const workbook = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(workbook, worksheet, "導師排班總表");
     XLSX.writeFile(workbook, `Tutor_Shifts_${selectedMonth || 'Report'}.xlsx`);

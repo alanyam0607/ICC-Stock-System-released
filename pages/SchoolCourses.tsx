@@ -1705,9 +1705,9 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
 
     const exportTutors = users.filter(u => assignedTutorIds.has(u.id) || tutorUsers.some(tu => tu.id === u.id));
 
-    // 1. Build Summary Sheet (總表)
+    // 1. Build Summary Sheet (總表 - 僅顯示每位導師該月總計)
     const summaryRows: any[] = [];
-    let grandTotalBaseHours = 0;
+    let grandTotalSessions = 0;
     let grandTotalCalcHours = 0;
     let grandTotalSalary = 0;
     let grandTotalCheckedInSalary = 0;
@@ -1719,7 +1719,14 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
         s.assistant_tutor_id === tutor.id || 
         getAssistantTutors(s).some(a => a.tutor_id === tutor.id)
       );
-      
+
+      if (tutorSessions.length === 0) return;
+
+      let tutorCalcHours = 0;
+      let tutorTotalSalary = 0;
+      let tutorCheckedInSalary = 0;
+      let tutorUncheckedSalary = 0;
+
       tutorSessions.forEach(session => {
         const isMain = session.main_tutor_id === tutor.id;
         const targetAsst = !isMain ? getAssistantTutors(session).find(a => a.tutor_id === tutor.id) : null;
@@ -1729,75 +1736,79 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
         const hrSub = isMain ? (session.main_tutor_hour_subsidy || 0) : (targetAsst?.hour_subsidy || session.assistant_tutor_hour_subsidy || 0);
         const rateSub = isMain ? (session.main_tutor_rate_subsidy || 0) : (targetAsst?.rate_subsidy || session.assistant_tutor_rate_subsidy || 0);
         const extraSub = isMain ? (session.main_tutor_extra_subsidy || 0) : (targetAsst?.extra_subsidy || session.assistant_tutor_extra_subsidy || 0);
-        const reason = isMain ? (session.main_tutor_subsidy_reason || '') : (targetAsst?.subsidy_reason || session.assistant_tutor_subsidy_reason || '');
         const rateTiers = isMain ? session.main_tutor_rate_tiers : (targetAsst?.rate_tiers || session.assistant_tutor_rate_tiers);
 
         const calculation = calculateTutorPayment(duration, rate, hrSub, rateSub, extraSub, mealBreak, rateTiers);
 
-        grandTotalBaseHours += duration;
-        grandTotalCalcHours += calculation.finalHours;
-        grandTotalSalary += calculation.total;
+        tutorCalcHours += calculation.finalHours;
+        tutorTotalSalary += calculation.total;
 
         if (session.is_checked_in) {
-          grandTotalCheckedInSalary += calculation.total;
+          tutorCheckedInSalary += calculation.total;
         } else {
-          grandTotalUncheckedSalary += calculation.total;
+          tutorUncheckedSalary += calculation.total;
         }
+      });
 
-        const tierText = calculation.isTiered 
-          ? calculation.rateTiers?.map(t => `${t.hours}h@$${t.rate}`).join(' + ')
-          : rateSub > 0 ? rateSub : rate;
+      grandTotalSessions += tutorSessions.length;
+      grandTotalCalcHours += tutorCalcHours;
+      grandTotalSalary += tutorTotalSalary;
+      grandTotalCheckedInSalary += tutorCheckedInSalary;
+      grandTotalUncheckedSalary += tutorUncheckedSalary;
 
-        summaryRows.push({
-          '導師姓名 (Tutor)': tutor.fullName || tutor.username,
-          '導師帳號 (Login)': tutor.username,
-          '身分': isMain ? '主教 (Main)' : '助教 (Assistant)',
-          '課堂日期': session.session_date,
-          '課堂時間': `${session.start_time} - ${session.end_time}`,
-          '到校課程名稱': session.course_name,
-          '簽到狀態 (Check-In)': session.is_checked_in ? '✅ 已簽到' : '⚠️ 未簽到 (暫扣/待簽)',
-          '簽到時間': session.check_in_time || '未簽到',
-          '教學進度記錄': session.progress_note || '無記錄',
-          '基本總鐘數 (Hrs)': duration,
-          '飯鐘扣減 (Hrs)': mealBreak,
-          '淨課堂時數 (Net Hrs)': calculation.netDuration,
-          '時薪 (Rate/Hr)': tierText,
-          '補貼鐘數 (+Hrs)': hrSub,
-          '加成時薪 (Sub-Rate/Hr)': rateSub > 0 ? rateSub : '無',
-          '額外補貼 ($)': extraSub,
-          '補貼原因 / 備註': reason || '無',
-          '計薪總鐘數 (Total Hrs)': calculation.finalHours,
-          '實際計算時薪 ($/Hr)': calculation.isTiered ? '特別分段時薪' : calculation.finalRate,
-          '實收課堂薪酬 ($)': calculation.total
-        });
+      summaryRows.push({
+        '導師姓名 (Tutor)': tutor.fullName || tutor.username,
+        'Staff ID': tutor.tutorId || tutor.username || tutor.id,
+        '導師帳號 (Login)': tutor.username,
+        '課堂堂數 (Sessions)': `${tutorSessions.length} 堂`,
+        '計薪總時數 (Total Hrs)': Number(tutorCalcHours.toFixed(1)),
+        '已簽到應發薪酬 ($)': tutorCheckedInSalary,
+        '未簽到暫扣薪酬 ($)': tutorUncheckedSalary,
+        '該月總薪酬 ($)': tutorTotalSalary
       });
     });
+
+    // Helper to calculate auto column widths so every cell displays full content
+    const applyAutoColumnWidths = (ws: XLSX.WorkSheet, rows: any[]) => {
+      if (!rows || rows.length === 0) return;
+      const colKeys = Object.keys(rows[0]);
+      const cols = colKeys.map(key => {
+        let maxLen = 0;
+        for (let i = 0; i < key.length; i++) {
+          maxLen += key.charCodeAt(i) > 255 ? 2.1 : 1.15;
+        }
+        rows.forEach(row => {
+          const val = row[key];
+          if (val !== undefined && val !== null) {
+            const str = String(val);
+            let len = 0;
+            for (let i = 0; i < str.length; i++) {
+              len += str.charCodeAt(i) > 255 ? 2.1 : 1.15;
+            }
+            if (len > maxLen) maxLen = len;
+          }
+        });
+        return { wch: Math.max(Math.ceil(maxLen) + 4, 12) };
+      });
+      ws['!cols'] = cols;
+    };
 
     if (summaryRows.length > 0) {
       summaryRows.push({
         '導師姓名 (Tutor)': '【全校月度總計 (Grand Total)】',
+        'Staff ID': '',
         '導師帳號 (Login)': '',
-        '身分': '',
-        '課堂日期': '-- 彙總 Summary --',
-        '課堂時間': '',
-        '到校課程名稱': `共 ${summaryRows.length} 堂課堂`,
-        '簽到狀態 (Check-In)': `已簽到: $${grandTotalCheckedInSalary}`,
-        '簽到時間': `未簽到暫扣: $${grandTotalUncheckedSalary}`,
-        '教學進度記錄': '',
-        '基本鐘數 (Hrs)': Number(grandTotalBaseHours.toFixed(1)),
-        '時薪 (Rate/Hr)': '',
-        '補貼鐘數 (+Hrs)': '',
-        '加成時薪 (Sub-Rate/Hr)': '',
-        '額外補貼 ($)': '',
-        '補貼原因 / 備註': `全校該月發放總糧: $${grandTotalSalary} (可發放: $${grandTotalCheckedInSalary}, 暫扣: $${grandTotalUncheckedSalary})`,
-        '計薪總鐘數 (Total Hrs)': Number(grandTotalCalcHours.toFixed(1)),
-        '實際計算時薪 ($/Hr)': '',
-        '實收課堂薪酬 ($)': grandTotalSalary
+        '課堂堂數 (Sessions)': `共 ${grandTotalSessions} 堂`,
+        '計薪總時數 (Total Hrs)': Number(grandTotalCalcHours.toFixed(1)),
+        '已簽到應發薪酬 ($)': grandTotalCheckedInSalary,
+        '未簽到暫扣薪酬 ($)': grandTotalUncheckedSalary,
+        '該月總薪酬 ($)': grandTotalSalary
       });
     }
 
     const summarySheetName = sanitizeSheetName('出糧總表', sheetNames);
     const summaryWs = XLSX.utils.json_to_sheet(summaryRows);
+    applyAutoColumnWidths(summaryWs, summaryRows);
     XLSX.utils.book_append_sheet(wb, summaryWs, summarySheetName);
 
     // 2. Build Individual Sheet for EACH Tutor
@@ -1847,17 +1858,12 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
 
         tutorRows.push({
           '導師姓名 (Tutor)': tutor.fullName || tutor.username,
+          'Staff ID': tutor.tutorId || tutor.username || tutor.id,
           '導師帳號 (Login)': tutor.username,
           '身分': isMain ? '主教 (Main)' : '助教 (Assistant)',
           '課堂日期': session.session_date,
           '課堂時間': `${session.start_time} - ${session.end_time}`,
           '到校課程名稱': session.course_name,
-          '簽到狀態 (Check-In)': session.is_checked_in ? '✅ 已簽到' : '⚠️ 未簽到 (暫扣/待簽)',
-          '簽到時間': session.check_in_time || '未簽到',
-          '教學進度記錄': session.progress_note || '無記錄',
-          '基本總鐘數 (Hrs)': duration,
-          '飯鐘扣減 (Hrs)': mealBreak,
-          '淨課堂時數 (Net Hrs)': calculation.netDuration,
           '時薪 (Rate/Hr)': tierText,
           '補貼鐘數 (+Hrs)': hrSub,
           '加成時薪 (Sub-Rate/Hr)': rateSub > 0 ? rateSub : '無',
@@ -1872,15 +1878,12 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
       // Add summary row displaying monthly total salary for this tutor!
       tutorRows.push({
         '導師姓名 (Tutor)': tutor.fullName || tutor.username,
+        'Staff ID': tutor.tutorId || tutor.username || tutor.id,
         '導師帳號 (Login)': tutor.username,
         '身分': '【該月總計】',
         '課堂日期': '-- Monthly Total --',
         '課堂時間': '',
         '到校課程名稱': `共 ${tutorSessions.length} 堂課堂`,
-        '簽到狀態 (Check-In)': `已簽到: $${tutorCheckedInSalary}`,
-        '簽到時間': `未簽到暫扣: $${tutorUncheckedSalary}`,
-        '教學進度記錄': '',
-        '基本鐘數 (Hrs)': Number(tutorBaseHours.toFixed(1)),
         '時薪 (Rate/Hr)': '',
         '補貼鐘數 (+Hrs)': '',
         '加成時薪 (Sub-Rate/Hr)': '',
@@ -1893,6 +1896,7 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
 
       const tutorSheetName = sanitizeSheetName(tutor.fullName || tutor.username, sheetNames);
       const tutorWs = XLSX.utils.json_to_sheet(tutorRows);
+      applyAutoColumnWidths(tutorWs, tutorRows);
       XLSX.utils.book_append_sheet(wb, tutorWs, tutorSheetName);
     });
 

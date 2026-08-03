@@ -933,7 +933,27 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
         t.incompleteCount.toString(), 
         formatDuration(t.totalMinutes)
       ]);
+      const applyAutoColumnWidthsAOA = (ws: XLSX.WorkSheet, matrix: any[][]) => {
+        if (!matrix || matrix.length === 0) return;
+        const maxCols = Math.max(...matrix.map(row => row.length));
+        const cols = Array.from({ length: maxCols }, (_, colIdx) => {
+          let maxLen = 0;
+          matrix.forEach(row => {
+            const val = row[colIdx];
+            if (val !== undefined && val !== null) {
+              const str = String(val);
+              let len = 0;
+              for (let i = 0; i < str.length; i++) len += str.charCodeAt(i) > 255 ? 2.1 : 1.15;
+              if (len > maxLen) maxLen = len;
+            }
+          });
+          return { wch: Math.max(Math.ceil(maxLen) + 4, 12) };
+        });
+        ws['!cols'] = cols;
+      };
+
       const summaryWS = XLSX.utils.aoa_to_sheet([summaryHeaders, ...summaryRows]);
+      applyAutoColumnWidthsAOA(summaryWS, [summaryHeaders, ...summaryRows]);
       XLSX.utils.book_append_sheet(wb, summaryWS, "總覽");
 
       // 2. Individual Tutor Sheets
@@ -1068,6 +1088,7 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
             ];
           });
           const detailWS = XLSX.utils.aoa_to_sheet([detailHeaders, ...detailRows]);
+          applyAutoColumnWidthsAOA(detailWS, [detailHeaders, ...detailRows]);
           
           // Excel Sheet Name strict requirements:
           // 1. Max 31 characters.
