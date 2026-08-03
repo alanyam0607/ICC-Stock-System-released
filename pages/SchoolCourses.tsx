@@ -30,7 +30,10 @@ import {
   AlertCircle,
   Eye,
   Upload,
-  Lock
+  Lock,
+  Share2,
+  Copy,
+  ExternalLink
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { User, UserRole, Branch, BranchType } from '../types';
@@ -499,6 +502,145 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
     `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, '0')}`
   );
   const [payrollActiveTab, setPayrollActiveTab] = useState<string>('all');
+
+  // Master Share Public Course Link Modal State
+  const [isShareLinkModalOpen, setIsShareLinkModalOpen] = useState<boolean>(false);
+  const [shareCourseId, setShareCourseId] = useState<string>('');
+
+  const handleCopyPublicCourseLink = (cId: string, cName?: string) => {
+    const targetCourse = courses.find(c => c.id === cId);
+    const name = cName || targetCourse?.course_name || '該課程';
+    const url = `${window.location.origin}${window.location.pathname}?public_course=${cId}`;
+    
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(url).then(() => {
+        notify(`已成功複製《${name}》學校負責人免登入監察連結！`, 'success');
+      }).catch(() => {
+        showModal({
+          title: "🔗 學校負責人免登入監察連結",
+          message: `請複製以下專用連結並發送給學校負責人，無須登入即可檢視《${name}》的教學進度與照片：\n\n${url}`,
+          confirmLabel: "確定",
+          hideCancel: true,
+          onConfirm: () => true
+        });
+      });
+    } else {
+      showModal({
+        title: "🔗 學校負責人免登入監察連結",
+        message: `請複製以下專用連結並發送給學校負責人，無須登入即可檢視《${name}》的教學進度與照片：\n\n${url}`,
+        confirmLabel: "確定",
+        hideCancel: true,
+        onConfirm: () => true
+      });
+    }
+  };
+
+  // Master Progress Report & Photos Viewer State
+  const [isProgressReportModalOpen, setIsProgressReportModalOpen] = useState<boolean>(false);
+  const [progressCourseId, setProgressCourseId] = useState<string>('');
+  const [progressStartDate, setProgressStartDate] = useState<string>(() => {
+    const now = new Date();
+    const firstDay = new Date(now.getFullYear(), now.getMonth(), 1);
+    return firstDay.toISOString().split('T')[0];
+  });
+  const [progressEndDate, setProgressEndDate] = useState<string>(() => {
+    const now = new Date();
+    const lastDay = new Date(now.getFullYear(), now.getMonth() + 2, 0);
+    return lastDay.toISOString().split('T')[0];
+  });
+  const [progressViewMode, setProgressViewMode] = useState<'timeline' | 'gallery'>('timeline');
+  const [progressFilterOnlyWithContent, setProgressFilterOnlyWithContent] = useState<boolean>(false);
+  const [progressSearchText, setProgressSearchText] = useState<string>('');
+
+  // Progress Report Data Computations
+  const selectedProgressCourse = useMemo(() => {
+    return courses.find(c => c.id === progressCourseId);
+  }, [courses, progressCourseId]);
+
+  const filteredProgressSessions = useMemo(() => {
+    if (!progressCourseId) return [];
+    
+    return sessions.filter(s => {
+      if (s.course_id !== progressCourseId) return false;
+      if (progressStartDate && s.session_date < progressStartDate) return false;
+      if (progressEndDate && s.session_date > progressEndDate) return false;
+      
+      if (progressFilterOnlyWithContent) {
+        const hasNote = s.progress_note && s.progress_note.trim().length > 0;
+        const hasPhotos = s.progress_photos && s.progress_photos.length > 0;
+        if (!hasNote && !hasPhotos) return false;
+      }
+      
+      if (progressSearchText.trim()) {
+        const query = progressSearchText.toLowerCase();
+        const mainTutorName = (users.find(u => u.id === s.main_tutor_id)?.fullName || s.main_tutor_id || '').toLowerCase();
+        const asstTutorNames = getAssistantTutors(s).map(a => (users.find(u => u.id === a.tutor_id)?.fullName || a.tutor_id || '').toLowerCase()).join(' ');
+        const note = (s.progress_note || '').toLowerCase();
+        const dateStr = (s.session_date || '').toLowerCase();
+        
+        if (!mainTutorName.includes(query) && !asstTutorNames.includes(query) && !note.includes(query) && !dateStr.includes(query)) {
+          return false;
+        }
+      }
+      
+      return true;
+    }).sort((a, b) => a.session_date.localeCompare(b.session_date));
+  }, [sessions, progressCourseId, progressStartDate, progressEndDate, progressFilterOnlyWithContent, progressSearchText, users]);
+
+  const progressStats = useMemo(() => {
+    let checkedInCount = 0;
+    let withNoteCount = 0;
+    let totalPhotos = 0;
+    
+    filteredProgressSessions.forEach(s => {
+      if (s.is_checked_in) checkedInCount++;
+      if (s.progress_note && s.progress_note.trim().length > 0) withNoteCount++;
+      if (s.progress_photos && s.progress_photos.length > 0) {
+        totalPhotos += s.progress_photos.length;
+      }
+    });
+
+    return {
+      totalSessions: filteredProgressSessions.length,
+      checkedInCount,
+      withNoteCount,
+      totalPhotos
+    };
+  }, [filteredProgressSessions]);
+
+  const progressGalleryPhotos = useMemo(() => {
+    const list: Array<{
+      photoUrl: string;
+      sessionDate: string;
+      startTime: string;
+      endTime: string;
+      courseName: string;
+      mainTutorName: string;
+      note?: string;
+      checkedInTutorName?: string;
+    }> = [];
+
+    filteredProgressSessions.forEach(s => {
+      if (s.progress_photos && s.progress_photos.length > 0) {
+        const mainTutor = users.find(u => u.id === s.main_tutor_id);
+        const mainTutorName = mainTutor?.fullName || s.main_tutor_id || '未指派';
+        s.progress_photos.forEach(photoUrl => {
+          list.push({
+            photoUrl,
+            sessionDate: s.session_date,
+            startTime: s.start_time,
+            endTime: s.end_time,
+            courseName: s.course_name,
+            mainTutorName,
+            note: s.progress_note,
+            checkedInTutorName: s.check_in_tutor_name
+          });
+        });
+      }
+    });
+
+    return list;
+  }, [filteredProgressSessions, users]);
 
   // Check-In & Lesson Progress Modal State
   const [isCheckInModalOpen, setIsCheckInModalOpen] = useState<boolean>(false);
@@ -1946,6 +2088,30 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
           {isMaster ? (
             <>
               <button
+                onClick={() => {
+                  if (courses.length > 0 && !shareCourseId) {
+                    setShareCourseId(courses[0].id);
+                  }
+                  setIsShareLinkModalOpen(true);
+                }}
+                className="flex items-center gap-2 px-4 py-2.5 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-xs font-black tracking-wide shadow-sm transition-all"
+              >
+                <Share2 className="w-4 h-4" />
+                <span>產生學校監察連結</span>
+              </button>
+              <button
+                onClick={() => {
+                  if (courses.length > 0 && !progressCourseId) {
+                    setProgressCourseId(courses[0].id);
+                  }
+                  setIsProgressReportModalOpen(true);
+                }}
+                className="flex items-center gap-2 px-4 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-black tracking-wide shadow-sm transition-all"
+              >
+                <BookOpen className="w-4 h-4" />
+                <span>課程進度與照片檢視</span>
+              </button>
+              <button
                 onClick={() => setIsPayrollModalOpen(true)}
                 className="flex items-center gap-2 px-4 py-2.5 bg-green-600 hover:bg-green-700 text-white rounded-xl text-xs font-black tracking-wide shadow-sm transition-all"
               >
@@ -2034,20 +2200,36 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
 
             {/* Tutor Filter for Master */}
             {isMaster && (
-              <div className="space-y-1.5">
-                <label className="text-[11px] font-bold text-gray-400">依導師過濾</label>
-                <select
-                  value={selectedTutorFilter}
-                  onChange={(e) => setSelectedTutorFilter(e.target.value)}
-                  className="w-full bg-gray-50 dark:bg-dark-bg border border-gray-150 dark:border-dark-border rounded-xl text-xs font-bold p-2 focus:ring-1 focus:ring-brand-blue focus:outline-none"
+              <div className="space-y-3 pt-1">
+                <div className="space-y-1.5">
+                  <label className="text-[11px] font-bold text-gray-400">依導師過濾</label>
+                  <select
+                    value={selectedTutorFilter}
+                    onChange={(e) => setSelectedTutorFilter(e.target.value)}
+                    className="w-full bg-gray-50 dark:bg-dark-bg border border-gray-150 dark:border-dark-border rounded-xl text-xs font-bold p-2 focus:ring-1 focus:ring-brand-blue focus:outline-none"
+                  >
+                    <option value="all">全部導師 (Show All)</option>
+                    {tutorUsers.map(u => (
+                      <option key={u.id} value={u.id}>
+                        {u.fullName ? `${u.fullName} (${u.username})` : u.username}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (courses.length > 0 && !progressCourseId) {
+                      setProgressCourseId(courses[0].id);
+                    }
+                    setIsProgressReportModalOpen(true);
+                  }}
+                  className="w-full py-2 px-3 bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 rounded-xl text-xs font-black flex items-center justify-center gap-2 border border-indigo-200/60 dark:border-indigo-800/40 transition-all shadow-2xs"
                 >
-                  <option value="all">全部導師 (Show All)</option>
-                  {tutorUsers.map(u => (
-                    <option key={u.id} value={u.id}>
-                      {u.fullName ? `${u.fullName} (${u.username})` : u.username}
-                    </option>
-                  ))}
-                </select>
+                  <BookOpen className="w-4 h-4 text-indigo-600" />
+                  <span>按課程檢視進度與照片</span>
+                </button>
               </div>
             )}
 
@@ -5198,6 +5380,431 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
         </div>
       )}
 
+      {/* COURSE PROGRESS & PHOTOS VIEWER MODAL (到校課程教學進度與相片紀錄) */}
+      {isProgressReportModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-black/60 backdrop-blur-sm animate-in fade-in">
+          <div className="bg-white dark:bg-dark-card border border-gray-100 dark:border-dark-border rounded-2xl shadow-2xl max-w-5xl w-full max-h-[92vh] sm:max-h-[88vh] flex flex-col overflow-hidden my-auto">
+            
+            {/* Header */}
+            <div className="p-4 sm:p-5 border-b border-gray-100 dark:border-dark-border shrink-0 flex flex-wrap items-center justify-between gap-3 bg-indigo-50/50 dark:bg-dark-bg/50">
+              <div className="flex items-center gap-3">
+                <div className="p-2.5 bg-indigo-600/10 text-indigo-600 dark:text-indigo-400 rounded-xl">
+                  <BookOpen className="w-6 h-6" />
+                </div>
+                <div>
+                  <h2 className="text-lg font-black text-gray-900 dark:text-white flex items-center gap-2">
+                    <span>到校課程教學進度與相片紀錄</span>
+                    <span className="bg-indigo-600/10 text-indigo-600 dark:text-indigo-400 text-[10px] font-extrabold px-2 py-0.5 rounded-full">Master 專用</span>
+                  </h2>
+                  <p className="text-xs text-gray-500 dark:text-gray-400 font-medium">
+                    選取到校課程與指定日期範圍，檢視各堂課教學進度筆記、課堂活動相片與任教導師
+                  </p>
+                </div>
+              </div>
+
+              <button
+                onClick={() => setIsProgressReportModalOpen(false)}
+                className="p-2 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 rounded-xl hover:bg-gray-100 dark:hover:bg-dark-bg transition-colors"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Filter Bar */}
+            <div className="p-4 bg-gray-50/80 dark:bg-dark-bg/40 border-b border-gray-100 dark:border-dark-border space-y-3 shrink-0">
+              <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-center">
+                
+                {/* Course Selection */}
+                <div className="md:col-span-5 space-y-1">
+                  <label className="text-[11px] font-bold text-gray-500 dark:text-gray-400 flex items-center gap-1">
+                    <BookOpen className="w-3.5 h-3.5 text-indigo-600" />
+                    <span>選擇到校課程</span>
+                  </label>
+                  <select
+                    value={progressCourseId}
+                    onChange={(e) => setProgressCourseId(e.target.value)}
+                    className="w-full bg-white dark:bg-dark-card border border-gray-200 dark:border-dark-border rounded-xl px-3 py-2 text-xs font-bold text-gray-900 dark:text-white focus:ring-2 focus:ring-indigo-500 focus:outline-none"
+                  >
+                    {courses.length === 0 ? (
+                      <option value="">(暫無到校課程)</option>
+                    ) : (
+                      courses.map(c => {
+                        const sessionCount = sessions.filter(s => s.course_id === c.id).length;
+                        return (
+                          <option key={c.id} value={c.id}>
+                            {c.course_name} (共 {sessionCount} 堂)
+                          </option>
+                        );
+                      })
+                    )}
+                  </select>
+                </div>
+
+                {/* Date Range Selection */}
+                <div className="md:col-span-7 grid grid-cols-2 sm:grid-cols-3 gap-2 items-center">
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-bold text-gray-500 dark:text-gray-400">由 (開始日期)</label>
+                    <input
+                      type="date"
+                      value={progressStartDate}
+                      onChange={(e) => setProgressStartDate(e.target.value)}
+                      className="w-full bg-white dark:bg-dark-card border border-gray-200 dark:border-dark-border rounded-xl px-2.5 py-1.5 text-xs font-bold text-gray-900 dark:text-white focus:ring-2 focus:ring-indigo-500 focus:outline-none"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-bold text-gray-500 dark:text-gray-400">至 (結束日期)</label>
+                    <input
+                      type="date"
+                      value={progressEndDate}
+                      onChange={(e) => setProgressEndDate(e.target.value)}
+                      className="w-full bg-white dark:bg-dark-card border border-gray-200 dark:border-dark-border rounded-xl px-2.5 py-1.5 text-xs font-bold text-gray-900 dark:text-white focus:ring-2 focus:ring-indigo-500 focus:outline-none"
+                    />
+                  </div>
+                  
+                  {/* Quick Date Range Preset Buttons */}
+                  <div className="col-span-2 sm:col-span-1 space-y-1">
+                    <label className="text-[11px] font-bold text-gray-500 dark:text-gray-400">快捷範圍</label>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const now = new Date();
+                          const f = new Date(now.getFullYear(), now.getMonth(), 1).toISOString().split('T')[0];
+                          const l = new Date(now.getFullYear(), now.getMonth() + 1, 0).toISOString().split('T')[0];
+                          setProgressStartDate(f);
+                          setProgressEndDate(l);
+                        }}
+                        className="flex-1 py-1 px-1.5 bg-white dark:bg-dark-card border border-gray-200 dark:border-dark-border text-gray-700 dark:text-gray-300 hover:bg-indigo-50 hover:text-indigo-600 rounded-lg text-[10px] font-bold text-center"
+                      >
+                        本月
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const now = new Date();
+                          const f = new Date(now.getTime() - 30 * 86400000).toISOString().split('T')[0];
+                          const l = now.toISOString().split('T')[0];
+                          setProgressStartDate(f);
+                          setProgressEndDate(l);
+                        }}
+                        className="flex-1 py-1 px-1.5 bg-white dark:bg-dark-card border border-gray-200 dark:border-dark-border text-gray-700 dark:text-gray-300 hover:bg-indigo-50 hover:text-indigo-600 rounded-lg text-[10px] font-bold text-center"
+                      >
+                        近30天
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setProgressStartDate('2020-01-01');
+                          setProgressEndDate('2030-12-31');
+                        }}
+                        className="flex-1 py-1 px-1.5 bg-white dark:bg-dark-card border border-gray-200 dark:border-dark-border text-gray-700 dark:text-gray-300 hover:bg-indigo-50 hover:text-indigo-600 rounded-lg text-[10px] font-bold text-center"
+                      >
+                        全部
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+              </div>
+
+              {/* Sub-Filters: Mode switch & search */}
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-gray-200/60 dark:border-dark-border">
+                
+                {/* Search Text */}
+                <div className="flex items-center gap-2 flex-1 min-w-[200px]">
+                  <input
+                    type="text"
+                    value={progressSearchText}
+                    onChange={(e) => setProgressSearchText(e.target.value)}
+                    placeholder="搜尋關鍵字 (導師姓名 / 進度筆記 / 日期)..."
+                    className="w-full bg-white dark:bg-dark-card border border-gray-200 dark:border-dark-border rounded-xl px-3 py-1.5 text-xs font-bold text-gray-800 dark:text-gray-200 outline-none focus:border-indigo-500"
+                  />
+                  <label className="flex items-center gap-1.5 text-xs font-bold text-gray-600 dark:text-gray-300 whitespace-nowrap cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={progressFilterOnlyWithContent}
+                      onChange={(e) => setProgressFilterOnlyWithContent(e.target.checked)}
+                      className="rounded border-gray-300 text-indigo-600 focus:ring-indigo-500"
+                    />
+                    <span>僅顯示有紀錄/照片的課堂</span>
+                  </label>
+                </div>
+
+                {/* View Mode Toggle */}
+                <div className="flex items-center gap-1 bg-white dark:bg-dark-card p-1 rounded-xl border border-gray-200 dark:border-dark-border">
+                  <button
+                    onClick={() => setProgressViewMode('timeline')}
+                    className={`flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-black transition-all ${
+                      progressViewMode === 'timeline'
+                        ? 'bg-indigo-600 text-white shadow-xs'
+                        : 'text-gray-500 hover:text-gray-800 dark:hover:text-gray-200'
+                    }`}
+                  >
+                    <FileText className="w-3.5 h-3.5" />
+                    <span>課堂時序明細</span>
+                  </button>
+                  <button
+                    onClick={() => setProgressViewMode('gallery')}
+                    className={`flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-black transition-all ${
+                      progressViewMode === 'gallery'
+                        ? 'bg-indigo-600 text-white shadow-xs'
+                        : 'text-gray-500 hover:text-gray-800 dark:hover:text-gray-200'
+                    }`}
+                  >
+                    <Camera className="w-3.5 h-3.5" />
+                    <span>相片畫廊 ({progressGalleryPhotos.length})</span>
+                  </button>
+                </div>
+
+              </div>
+
+            </div>
+
+            {/* Stats Summary Header */}
+            <div className="bg-indigo-50/30 dark:bg-indigo-950/20 px-5 py-2.5 border-b border-indigo-100 dark:border-indigo-900/30 shrink-0 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex flex-wrap items-center gap-2 text-gray-700 dark:text-gray-300 font-bold">
+                <span>課程：<b className="text-indigo-600 dark:text-indigo-400 font-black">{selectedProgressCourse?.course_name || '未選擇課程'}</b></span>
+                <span className="text-gray-300">|</span>
+                <span>範圍：<b className="font-mono">{progressStartDate || '始'} 至 {progressEndDate || '終'}</b></span>
+                {selectedProgressCourse && (
+                  <button
+                    type="button"
+                    onClick={() => handleCopyPublicCourseLink(selectedProgressCourse.id, selectedProgressCourse.course_name)}
+                    className="flex items-center gap-1.5 px-3 py-1 bg-amber-600 hover:bg-amber-700 text-white rounded-lg text-xs font-black transition-all shadow-2xs ml-1"
+                  >
+                    <Share2 className="w-3.5 h-3.5" />
+                    <span>複製學校負責人免登入監察連結</span>
+                  </button>
+                )}
+              </div>
+              <div className="flex items-center gap-3 text-gray-600 dark:text-gray-400 font-extrabold text-[11px]">
+                <span className="bg-white dark:bg-dark-card px-2.5 py-1 rounded-lg border border-indigo-100 dark:border-dark-border">
+                  總課堂: <b className="text-indigo-600 dark:text-indigo-400">{progressStats.totalSessions}</b> 堂
+                </span>
+                <span className="bg-white dark:bg-dark-card px-2.5 py-1 rounded-lg border border-indigo-100 dark:border-dark-border">
+                  已簽到: <b className="text-green-600">{progressStats.checkedInCount}</b> 堂
+                </span>
+                <span className="bg-white dark:bg-dark-card px-2.5 py-1 rounded-lg border border-indigo-100 dark:border-dark-border">
+                  已寫進度: <b className="text-blue-600">{progressStats.withNoteCount}</b> 堂
+                </span>
+                <span className="bg-white dark:bg-dark-card px-2.5 py-1 rounded-lg border border-indigo-100 dark:border-dark-border">
+                  課堂相片: <b className="text-amber-600">{progressStats.totalPhotos}</b> 張
+                </span>
+              </div>
+            </div>
+
+            {/* Main Scrollable Content */}
+            <div className="p-4 sm:p-6 overflow-y-auto flex-1 space-y-4 touch-pan-y">
+              
+              {!progressCourseId ? (
+                <div className="text-center py-16 text-gray-400 font-bold space-y-2">
+                  <BookOpen className="w-12 h-12 mx-auto text-gray-300 dark:text-gray-600" />
+                  <p>請先從上方下拉選單選擇欲檢視進度與照片的到校課程。</p>
+                </div>
+              ) : filteredProgressSessions.length === 0 ? (
+                <div className="text-center py-16 text-gray-400 font-bold space-y-2 bg-gray-50/50 dark:bg-dark-bg/20 rounded-2xl border border-dashed border-gray-200 dark:border-dark-border">
+                  <AlertCircle className="w-10 h-10 mx-auto text-amber-500/60" />
+                  <p className="text-sm font-black text-gray-700 dark:text-gray-300">於設定的日期範圍及搜尋條件下，未找到任何課堂紀錄</p>
+                  <p className="text-xs text-gray-400">請嘗試擴大日期範圍或關閉「僅顯示有紀錄」的篩選。</p>
+                </div>
+              ) : progressViewMode === 'timeline' ? (
+                
+                /* TIMELINE VIEW */
+                <div className="space-y-4">
+                  {filteredProgressSessions.map((session, sIdx) => {
+                    const mainTutor = users.find(u => u.id === session.main_tutor_id);
+                    const mainTutorName = mainTutor?.fullName || (session.main_tutor_id ? `@${session.main_tutor_id}` : '未指派');
+                    const asstTutors = getAssistantTutors(session);
+                    const photos = session.progress_photos || [];
+
+                    return (
+                      <div 
+                        key={session.id}
+                        className="bg-white dark:bg-dark-card border border-gray-150 dark:border-dark-border rounded-2xl p-4 sm:p-5 shadow-xs hover:border-indigo-200 transition-all space-y-3"
+                      >
+                        {/* Top Session Badge */}
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-gray-100 dark:border-dark-border pb-3">
+                          <div className="flex items-center gap-2.5">
+                            <span className="bg-indigo-600 text-white font-black text-xs px-2.5 py-1 rounded-lg shadow-xs">
+                              第 {sIdx + 1} 堂
+                            </span>
+                            <div className="font-black text-gray-900 dark:text-white text-sm">
+                              📅 {session.session_date}
+                            </div>
+                            <div className="text-xs font-mono font-bold text-gray-500 dark:text-gray-400 bg-gray-100 dark:bg-dark-bg px-2 py-0.5 rounded-md">
+                              ⏰ {session.start_time} - {session.end_time} ({session.base_duration}h)
+                            </div>
+                          </div>
+
+                          {/* Check-In Status */}
+                          <div>
+                            {session.is_checked_in ? (
+                              <span className="inline-flex items-center gap-1.5 bg-green-500/10 text-green-700 dark:text-green-400 text-xs font-black px-3 py-1 rounded-full border border-green-500/20">
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                                <span>已簽到 ({session.check_in_tutor_name || '導師'})</span>
+                                {session.check_in_time && (
+                                  <span className="text-[10px] font-normal text-green-600/80">({session.check_in_time})</span>
+                                )}
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 bg-amber-500/10 text-amber-600 dark:text-amber-400 text-xs font-bold px-3 py-1 rounded-full border border-amber-500/20">
+                                <AlertTriangle className="w-3.5 h-3.5" />
+                                <span>⚠️ 未簽到</span>
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        {/* Tutors Info Row */}
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-gray-50/70 dark:bg-dark-bg/40 p-3 rounded-xl border border-gray-100 dark:border-dark-border text-xs">
+                          <div>
+                            <div className="text-[10px] text-gray-400 font-extrabold uppercase tracking-wider mb-0.5">
+                              👨‍🏫 主教導師 (Main Tutor)
+                            </div>
+                            <div className="font-black text-gray-900 dark:text-white text-xs">
+                              {mainTutorName}
+                            </div>
+                          </div>
+
+                          <div>
+                            <div className="text-[10px] text-gray-400 font-extrabold uppercase tracking-wider mb-0.5">
+                              🤝 助教人員 (Assistant Tutors)
+                            </div>
+                            <div className="font-bold text-gray-800 dark:text-gray-200 text-xs">
+                              {asstTutors.length === 0 ? (
+                                <span className="text-gray-400 font-medium italic">此課堂設定為無需助教</span>
+                              ) : (
+                                asstTutors.map((asst, aIdx) => {
+                                  const name = users.find(u => u.id === asst.tutor_id)?.fullName || asst.tutor_id || '未指派';
+                                  return (
+                                    <span key={aIdx} className="inline-block mr-2 bg-white dark:bg-dark-card px-2 py-0.5 rounded border border-gray-200 dark:border-dark-border text-[11px]">
+                                      #{aIdx + 1}: <b>{name}</b>
+                                    </span>
+                                  );
+                                })
+                              )}
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* Progress Note Box */}
+                        <div className="space-y-1">
+                          <div className="text-[11px] font-black text-gray-700 dark:text-gray-300 flex items-center gap-1.5">
+                            <FileText className="w-3.5 h-3.5 text-indigo-600" />
+                            <span>課堂教學進度筆記：</span>
+                          </div>
+                          {session.progress_note && session.progress_note.trim().length > 0 ? (
+                            <div className="p-3 bg-indigo-50/20 dark:bg-dark-bg border border-indigo-100 dark:border-dark-border rounded-xl text-xs text-gray-800 dark:text-gray-200 whitespace-pre-wrap font-medium leading-relaxed">
+                              {session.progress_note}
+                            </div>
+                          ) : (
+                            <div className="p-2.5 bg-gray-50 dark:bg-dark-bg/20 border border-dashed border-gray-200 dark:border-dark-border rounded-xl text-xs text-gray-400 italic">
+                              導師暫未填寫本堂教學進度內容。
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Photos Gallery Row */}
+                        {photos.length > 0 && (
+                          <div className="space-y-1.5 pt-1">
+                            <div className="text-[11px] font-black text-gray-700 dark:text-gray-300 flex items-center gap-1.5">
+                              <Camera className="w-3.5 h-3.5 text-amber-600" />
+                              <span>課堂上載照片 ({photos.length} 張)：</span>
+                            </div>
+                            <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 gap-2.5">
+                              {photos.map((pUrl, pIdx) => (
+                                <div
+                                  key={pIdx}
+                                  onClick={() => setPreviewPhotoUrl(pUrl)}
+                                  className="group relative aspect-square rounded-xl overflow-hidden border border-gray-200 dark:border-dark-border bg-gray-100 dark:bg-dark-bg cursor-pointer shadow-2xs hover:shadow-md hover:border-indigo-500 transition-all"
+                                >
+                                  <img
+                                    src={pUrl}
+                                    alt={`Progress photo ${pIdx + 1}`}
+                                    className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                                  />
+                                  <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center text-white">
+                                    <Eye className="w-5 h-5 drop-shadow-md" />
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+
+                      </div>
+                    );
+                  })}
+                </div>
+
+              ) : (
+
+                /* GALLERY VIEW */
+                <div className="space-y-4">
+                  {progressGalleryPhotos.length === 0 ? (
+                    <div className="text-center py-16 text-gray-400 font-bold bg-gray-50/50 rounded-2xl border border-dashed border-gray-200">
+                      <Camera className="w-10 h-10 mx-auto text-gray-300 mb-2" />
+                      <p>於所選的日期範圍與條件下，此課程暫無上載任何課堂照片。</p>
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
+                      {progressGalleryPhotos.map((item, idx) => (
+                        <div
+                          key={idx}
+                          onClick={() => setPreviewPhotoUrl(item.photoUrl)}
+                          className="group bg-white dark:bg-dark-card border border-gray-150 dark:border-dark-border rounded-xl overflow-hidden shadow-xs hover:shadow-md hover:border-indigo-500 transition-all cursor-pointer flex flex-col"
+                        >
+                          <div className="relative aspect-4/3 overflow-hidden bg-gray-100 dark:bg-dark-bg">
+                            <img
+                              src={item.photoUrl}
+                              alt="Class Photo"
+                              className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                            />
+                            <div className="absolute top-2 left-2 bg-black/60 backdrop-blur-xs text-white text-[9px] font-black px-2 py-0.5 rounded-md">
+                              {item.sessionDate}
+                            </div>
+                            <div className="absolute inset-0 bg-black/30 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center text-white">
+                              <Eye className="w-6 h-6 drop-shadow-md" />
+                            </div>
+                          </div>
+                          <div className="p-2.5 text-[10px] space-y-1 bg-white dark:bg-dark-card flex-1 flex flex-col justify-between">
+                            <div className="font-bold text-gray-800 dark:text-gray-200 line-clamp-1">
+                              👨‍🏫 {item.mainTutorName}
+                            </div>
+                            {item.note && (
+                              <p className="text-gray-500 dark:text-gray-400 line-clamp-2 italic">
+                                "{item.note}"
+                              </p>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+              )}
+
+            </div>
+
+            {/* Footer */}
+            <div className="p-4 border-t border-gray-100 dark:border-dark-border shrink-0 bg-gray-50/80 dark:bg-dark-bg/80 flex items-center justify-between">
+              <div className="text-xs text-gray-500 dark:text-gray-400 font-bold">
+                可點擊任何相片縮圖以開啟全螢幕原圖預覽。
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsProgressReportModalOpen(false)}
+                className="px-5 py-2 bg-white dark:bg-dark-card border border-gray-200 dark:border-dark-border text-gray-700 dark:text-gray-300 hover:bg-gray-100 rounded-xl text-xs font-black shadow-xs"
+              >
+                關閉視窗
+              </button>
+            </div>
+
+          </div>
+        </div>
+      )}
+
       {/* PHOTO PREVIEW LIGHTBOX */}
       {previewPhotoUrl && (
         <div 
@@ -5216,6 +5823,101 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
             >
               <X className="w-5 h-5" />
             </button>
+          </div>
+        </div>
+      )}
+
+      {/* MASTER SHARE LINK MODAL */}
+      {isShareLinkModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-in fade-in">
+          <div className="bg-white dark:bg-dark-card border border-gray-100 dark:border-dark-border rounded-3xl shadow-2xl max-w-lg w-full p-6 space-y-5">
+            <div className="flex items-center justify-between border-b border-gray-100 dark:border-dark-border pb-4">
+              <div className="flex items-center gap-2.5">
+                <div className="p-2.5 bg-amber-500/10 text-amber-600 dark:text-amber-400 rounded-2xl">
+                  <Share2 className="w-6 h-6" />
+                </div>
+                <div>
+                  <h3 className="text-base font-black text-gray-900 dark:text-white">
+                    學校負責人免登入監察連結
+                  </h3>
+                  <p className="text-xs text-gray-400 font-medium">
+                    生成專屬連結發送給校方負責人，無須登入即可監察進度與相片
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsShareLinkModalOpen(false)}
+                className="p-1.5 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 rounded-xl"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="space-y-4">
+              <div className="space-y-1.5">
+                <label className="text-xs font-bold text-gray-600 dark:text-gray-300">
+                  選擇到校課程
+                </label>
+                <select
+                  value={shareCourseId}
+                  onChange={(e) => setShareCourseId(e.target.value)}
+                  className="w-full bg-gray-50 dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-2xl px-3.5 py-2.5 text-xs font-bold text-gray-900 dark:text-white focus:ring-2 focus:ring-amber-500"
+                >
+                  {courses.length === 0 ? (
+                    <option value="">(目前無任何到校課程)</option>
+                  ) : (
+                    courses.map(c => (
+                      <option key={c.id} value={c.id}>
+                        {c.course_name} {c.target_school ? `(${c.target_school})` : ''}
+                      </option>
+                    ))
+                  )}
+                </select>
+              </div>
+
+              {shareCourseId && (
+                <div className="p-4 bg-amber-500/5 border border-amber-500/20 rounded-2xl space-y-3">
+                  <div className="text-xs text-gray-700 dark:text-gray-300 font-medium leading-relaxed">
+                    校方負責人開啟此連結後，可即時檢視該課程所有課堂的<b>導師簽到狀態、教學進度筆記與課堂現場相片</b>。
+                  </div>
+
+                  <div className="bg-white dark:bg-dark-card border border-gray-200 dark:border-dark-border rounded-xl p-2.5 flex items-center justify-between gap-2 font-mono text-[11px] text-gray-600 dark:text-gray-300 break-all select-all">
+                    <span>{`${window.location.origin}${window.location.pathname}?public_course=${shareCourseId}`}</span>
+                  </div>
+
+                  <div className="flex items-center gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => handleCopyPublicCourseLink(shareCourseId)}
+                      className="flex-1 flex items-center justify-center gap-2 py-2.5 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-xs font-black shadow-md transition-all"
+                    >
+                      <Copy className="w-4 h-4" />
+                      <span>複製連結至剪貼簿</span>
+                    </button>
+                    <a
+                      href={`${window.location.origin}${window.location.pathname}?public_course=${shareCourseId}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="flex items-center justify-center gap-1.5 px-3.5 py-2.5 bg-gray-100 dark:bg-dark-bg text-gray-700 dark:text-gray-300 hover:bg-gray-200 rounded-xl text-xs font-black transition-all"
+                    >
+                      <ExternalLink className="w-4 h-4" />
+                      <span>預覽開啟</span>
+                    </a>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="pt-2 flex justify-end">
+              <button
+                type="button"
+                onClick={() => setIsShareLinkModalOpen(false)}
+                className="px-5 py-2 bg-gray-100 dark:bg-dark-bg text-gray-700 dark:text-gray-300 font-bold rounded-xl text-xs"
+              >
+                完成 / 關閉
+              </button>
+            </div>
           </div>
         </div>
       )}

@@ -63,6 +63,7 @@ import CompetitionApps from './pages/CompetitionApps';
 import Attendance from './pages/Attendance';
 import CertSplitter from './pages/CertSplitter';
 import SchoolCourses from './pages/SchoolCourses';
+import PublicCourseView from './pages/PublicCourseView';
 import TutorShifts from './pages/TutorShifts';
 import Login from './pages/Login';
 import DemoAssets from './pages/DemoAssets';
@@ -242,6 +243,15 @@ const App: React.FC = () => {
   const [isDarkMode, setIsDarkMode] = useState(() => {
     const saved = localStorage.getItem('theme');
     return saved === 'dark' || (!saved && window.matchMedia('(prefers-color-scheme: dark)').matches);
+  });
+
+  const [publicCourseId, setPublicCourseId] = useState<string | null>(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      return params.get('public_course') || params.get('school_course') || params.get('share_course') || null;
+    } catch (e) {
+      return null;
+    }
   });
 
   const [isLoading, setIsLoading] = useState(true);
@@ -1196,8 +1206,18 @@ const App: React.FC = () => {
         </div>
       )}
 
-      {/* 判斷是否顯示登入介面，但全域 UI (Modal/Toast) 必須在外部可見 */}
-      {!currentUser ? (
+      {/* 判斷是否為學校負責人免登入監察連結，或顯示登入介面 */}
+      {publicCourseId ? (
+        <div className="flex-1">
+          <PublicCourseView
+            courseId={publicCourseId}
+            onGoToLogin={() => {
+              window.history.replaceState({}, '', window.location.pathname);
+              setPublicCourseId(null);
+            }}
+          />
+        </div>
+      ) : !currentUser ? (
         <div className="flex-1 flex items-center justify-center p-4">
           <Login users={users} onLogin={handleLogin} isDarkMode={isDarkMode} setIsDarkMode={setIsDarkMode} />
         </div>
