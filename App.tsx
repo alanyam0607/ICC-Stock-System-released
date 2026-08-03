@@ -505,22 +505,19 @@ const App: React.FC = () => {
         supabase.from('branches').select('*'),
         supabase.from('users').select('*'),
         supabase.from('inventory_items').select('*'),
-        supabase.from('applications').select('*').order('createdAt', { ascending: false }).limit(2000),
-        supabase.from('distribution_records').select('*').order('created_at', { ascending: false }).limit(1000),
-        supabase.from('stock_movements').select('*').order('date', { ascending: false }).limit(2000),
-        supabase.from('competitions').select('*').order('created_at', { ascending: false }),
-        supabase.from('competition_registrations').select('*').order('created_at', { ascending: false }).limit(2000),
-        supabase.from('attendance_logs').select('*').order('timestamp', { ascending: false }).limit(1000),
-        supabase.from('announcements').select('content').eq('id', 'latest').single(),
+        supabase.from('applications').select('*').limit(2000),
+        supabase.from('distribution_records').select('*').limit(1000),
+        supabase.from('stock_movements').select('*').limit(2000),
+        supabase.from('competitions').select('*'),
+        supabase.from('competition_registrations').select('*').limit(2000),
+        supabase.from('attendance_logs').select('*').limit(1000),
+        supabase.from('announcements').select('content').eq('id', 'latest').maybeSingle(),
         supabase.from('stocks').select('*')
       ]);
 
       for (const res of results) {
         if (res.error && res.error.code !== 'PGRST116') {
-          handleSupabaseError(res.error, addNotification);
-          setIsLoading(false);
-          setIsSyncing(false);
-          return;
+          console.warn('[Supabase Fetch Warning]', res.error);
         }
       }
 
@@ -584,17 +581,39 @@ const App: React.FC = () => {
       }
 
       if (appsRes.data) {
-        const mappedApps = appsRes.data.map(mapApplication);
+        const mappedApps = appsRes.data.map(mapApplication).sort((a, b) => 
+          (b.createdAt || '').localeCompare(a.createdAt || '')
+        );
         setApplications(mappedApps.filter(a => a.type === 'Material'));
         setCertAccountApps(mappedApps.filter(a => ['Certificate', 'Account', 'Exam'].includes(a.type)));
         setTqukApps(mappedApps.filter(a => a.type === 'TQUK'));
         setPartsApps(mappedApps.filter(a => a.type === 'Part'));
       }
-      if (distRes.data) setDistributionRecords(distRes.data.map(mapDistribution));
-      if (movRes.data) setMovements(movRes.data.map(mapMovement));
-      if (compRes.data) setCompetitions(compRes.data.map(mapCompetition));
-      if (regRes.data) setRegistrations(regRes.data.map(mapRegistration));
-      if (attRes.data) setAttendanceLogs(attRes.data);
+      if (distRes.data) {
+        setDistributionRecords(distRes.data.map(mapDistribution).sort((a, b) => 
+          (b.createdAt || '').localeCompare(a.createdAt || '')
+        ));
+      }
+      if (movRes.data) {
+        setMovements(movRes.data.map(mapMovement).sort((a, b) => 
+          (b.date || '').localeCompare(a.date || '')
+        ));
+      }
+      if (compRes.data) {
+        setCompetitions(compRes.data.map(mapCompetition).sort((a, b) => 
+          (b.createdAt || '').localeCompare(a.createdAt || '')
+        ));
+      }
+      if (regRes.data) {
+        setRegistrations(regRes.data.map(mapRegistration).sort((a, b) => 
+          (b.createdAt || '').localeCompare(a.createdAt || '')
+        ));
+      }
+      if (attRes.data) {
+        setAttendanceLogs([...attRes.data].sort((a, b) => 
+          (b.timestamp || '').localeCompare(a.timestamp || '')
+        ));
+      }
 
       if (isManual) addNotification("數據已同步至最新狀態", "success");
 

@@ -481,12 +481,16 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
     rate_subsidy: number;
     extra_subsidy: number;
     subsidy_reason: string;
+    use_tiered_rate: boolean;
+    rate_tiers: RateTier[];
   }>({
     rate: 0,
     hour_subsidy: 0,
     rate_subsidy: 0,
     extra_subsidy: 0,
-    subsidy_reason: ''
+    subsidy_reason: '',
+    use_tiered_rate: false,
+    rate_tiers: []
   });
 
   // Payroll Statistics Modal State
@@ -504,26 +508,40 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
   const [checkInActiveTab, setCheckInActiveTab] = useState<'submit' | 'history'>('submit');
   const [previewPhotoUrl, setPreviewPhotoUrl] = useState<string | null>(null);
 
-  // 導師選單：僅限總校導師 (總校分校成員或系統 Master)
+  // 導師選單：所有非離職的導師 / 實習生 / 校長 / 管理員 (含全校各分校)
   const tutorUsers = useMemo(() => {
     return users.filter(u => {
       if (u.role === UserRole.RESIGNED) return false;
-      const isTutorRole = u.role === UserRole.TUTOR || u.role === UserRole.TRAINEE || u.role === UserRole.MASTER || u.role === UserRole.ADMIN;
-      const userBranch = branches.find(b => b.id === u.branchId);
-      const isHQBranch = u.branchId === 'main' || userBranch?.type === BranchType.MAIN || u.role === UserRole.MASTER;
-      return isTutorRole && isHQBranch;
+      return u.role === UserRole.TUTOR || u.role === UserRole.TRAINEE || u.role === UserRole.MASTER || u.role === UserRole.ADMIN;
     });
-  }, [users, branches]);
+  }, [users]);
 
-  // Active tutors with sessions in selected payroll month
+  // Active tutors with sessions in selected payroll month (includes any user assigned to sessions in payrollMonth)
   const activeTutorsInPayrollMonth = useMemo(() => {
-    return tutorUsers.filter(tutor => {
+    const assignedTutorIds = new Set<string>();
+    sessions.forEach(s => {
+      if (s.session_date?.startsWith(payrollMonth)) {
+        if (s.main_tutor_id) assignedTutorIds.add(s.main_tutor_id);
+        getAssistantTutors(s).forEach(a => {
+          if (a.tutor_id) assignedTutorIds.add(a.tutor_id);
+        });
+        if (s.assistant_tutor_id) assignedTutorIds.add(s.assistant_tutor_id);
+      }
+    });
+
+    const candidateList = users.filter(u => {
+      if (assignedTutorIds.has(u.id)) return true;
+      if (u.role === UserRole.RESIGNED) return false;
+      return u.role === UserRole.TUTOR || u.role === UserRole.TRAINEE || u.role === UserRole.MASTER || u.role === UserRole.ADMIN;
+    });
+
+    return candidateList.filter(tutor => {
       return sessions.some(s => 
         s.session_date?.startsWith(payrollMonth) && 
-        (s.main_tutor_id === tutor.id || getAssistantTutors(s).some(a => a.tutor_id === tutor.id))
+        (s.main_tutor_id === tutor.id || s.assistant_tutor_id === tutor.id || getAssistantTutors(s).some(a => a.tutor_id === tutor.id))
       );
     });
-  }, [tutorUsers, sessions, payrollMonth]);
+  }, [users, sessions, payrollMonth]);
 
   // Prevent background page scrolling when any modal is open
   useEffect(() => {
@@ -1034,6 +1052,7 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
         updatedSession.main_tutor_rate_subsidy = parentCourse.main_tutor_rate_subsidy;
         updatedSession.main_tutor_extra_subsidy = parentCourse.main_tutor_extra_subsidy;
         updatedSession.main_tutor_subsidy_reason = parentCourse.main_tutor_subsidy_reason;
+        updatedSession.main_tutor_rate_tiers = parentCourse.main_tutor_rate_tiers;
       }
     } else {
       let assts = [...getAssistantTutors(session)];
@@ -1291,7 +1310,7 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
     }
   };
 
-  // Master Action: Update Single Session Salary Override (特例調整指定單堂薪酬/貼金)
+  // Master Action: Update Single Session Salary Override (特例調整指定單堂薪酬/貼金/特別分段時薪)
   const handleUpdateSessionSalary = async (
     session: SchoolCourseSession,
     roleType: 'main' | 'assistant',
@@ -1302,6 +1321,8 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
       rate_subsidy?: number;
       extra_subsidy?: number;
       subsidy_reason?: string;
+      use_tiered_rate?: boolean;
+      rate_tiers?: RateTier[];
     }
   ) => {
     setLoading(true);
@@ -1312,6 +1333,11 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
       updatedSession.main_tutor_rate_subsidy = salaryData.rate_subsidy ?? updatedSession.main_tutor_rate_subsidy;
       updatedSession.main_tutor_extra_subsidy = salaryData.extra_subsidy ?? updatedSession.main_tutor_extra_subsidy;
       updatedSession.main_tutor_subsidy_reason = salaryData.subsidy_reason ?? updatedSession.main_tutor_subsidy_reason;
+      if (salaryData.use_tiered_rate) {
+        updatedSession.main_tutor_rate_tiers = salaryData.rate_tiers && salaryData.rate_tiers.length > 0 ? salaryData.rate_tiers : (updatedSession.main_tutor_rate_tiers || []);
+      } else {
+        updatedSession.main_tutor_rate_tiers = undefined;
+      }
     } else {
       let assts = [...getAssistantTutors(session)];
       if (asstIndex < assts.length) {
@@ -1320,6 +1346,13 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
         assts[asstIndex].rate_subsidy = salaryData.rate_subsidy ?? assts[asstIndex].rate_subsidy;
         assts[asstIndex].extra_subsidy = salaryData.extra_subsidy ?? assts[asstIndex].extra_subsidy;
         assts[asstIndex].subsidy_reason = salaryData.subsidy_reason ?? assts[asstIndex].subsidy_reason;
+        if (salaryData.use_tiered_rate) {
+          assts[asstIndex].rate_tiers = salaryData.rate_tiers && salaryData.rate_tiers.length > 0 ? salaryData.rate_tiers : (assts[asstIndex].rate_tiers || []);
+          assts[asstIndex].use_tiered_rate = true;
+        } else {
+          assts[asstIndex].rate_tiers = undefined;
+          assts[asstIndex].use_tiered_rate = false;
+        }
       }
       updatedSession.assistant_tutors = assts;
       if (assts[0]) {
@@ -1328,6 +1361,7 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
         updatedSession.assistant_tutor_rate_subsidy = assts[0].rate_subsidy;
         updatedSession.assistant_tutor_extra_subsidy = assts[0].extra_subsidy;
         updatedSession.assistant_tutor_subsidy_reason = assts[0].subsidy_reason;
+        updatedSession.assistant_tutor_rate_tiers = assts[0].rate_tiers;
       }
     }
 
@@ -1640,18 +1674,36 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
 
     const monthFilter = targetMonthStr || payrollMonth || `${currentDate.getFullYear()}-${String(currentDate.getMonth() + 1).padStart(2, '0')}`;
     
-    // Filter sessions by selected month
-    let targetSessions = sessions.filter(s => s.session_date && s.session_date.startsWith(monthFilter));
+    // Filter sessions by selected month and sort chronologically by date and start time
+    let targetSessions = sessions.filter(s => s.session_date && s.session_date.startsWith(monthFilter))
+      .sort((a, b) => {
+        const dateCompare = (a.session_date || '').localeCompare(b.session_date || '');
+        if (dateCompare !== 0) return dateCompare;
+        return (a.start_time || '').localeCompare(b.start_time || '');
+      });
 
     if (targetSessions.length === 0) {
       notify(`在指定月份 (${monthFilter}) 無任何課堂記錄，改為匯出全部歷史日程！`, 'info');
-      targetSessions = sessions;
+      targetSessions = [...sessions].sort((a, b) => {
+        const dateCompare = (a.session_date || '').localeCompare(b.session_date || '');
+        if (dateCompare !== 0) return dateCompare;
+        return (a.start_time || '').localeCompare(b.start_time || '');
+      });
     } else {
       notify(`正在準備 ${monthFilter} 出糧統計表 (含總表及個別導師分頁)...`, 'info');
     }
 
     const wb = XLSX.utils.book_new();
     const sheetNames = new Set<string>();
+
+    const assignedTutorIds = new Set<string>();
+    targetSessions.forEach(s => {
+      if (s.main_tutor_id) assignedTutorIds.add(s.main_tutor_id);
+      getAssistantTutors(s).forEach(a => { if (a.tutor_id) assignedTutorIds.add(a.tutor_id); });
+      if (s.assistant_tutor_id) assignedTutorIds.add(s.assistant_tutor_id);
+    });
+
+    const exportTutors = users.filter(u => assignedTutorIds.has(u.id) || tutorUsers.some(tu => tu.id === u.id));
 
     // 1. Build Summary Sheet (總表)
     const summaryRows: any[] = [];
@@ -1661,19 +1713,24 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
     let grandTotalCheckedInSalary = 0;
     let grandTotalUncheckedSalary = 0;
 
-    tutorUsers.forEach(tutor => {
-      const tutorSessions = targetSessions.filter(s => s.main_tutor_id === tutor.id || s.assistant_tutor_id === tutor.id);
+    exportTutors.forEach(tutor => {
+      const tutorSessions = targetSessions.filter(s => 
+        s.main_tutor_id === tutor.id || 
+        s.assistant_tutor_id === tutor.id || 
+        getAssistantTutors(s).some(a => a.tutor_id === tutor.id)
+      );
       
       tutorSessions.forEach(session => {
         const isMain = session.main_tutor_id === tutor.id;
+        const targetAsst = !isMain ? getAssistantTutors(session).find(a => a.tutor_id === tutor.id) : null;
         const duration = session.base_duration || 1.0;
         const mealBreak = session.meal_break_duration || 0;
-        const rate = isMain ? (session.main_tutor_rate || 0) : (session.assistant_tutor_rate || 0);
-        const hrSub = isMain ? (session.main_tutor_hour_subsidy || 0) : (session.assistant_tutor_hour_subsidy || 0);
-        const rateSub = isMain ? (session.main_tutor_rate_subsidy || 0) : (session.assistant_tutor_rate_subsidy || 0);
-        const extraSub = isMain ? (session.main_tutor_extra_subsidy || 0) : (session.assistant_tutor_extra_subsidy || 0);
-        const reason = isMain ? (session.main_tutor_subsidy_reason || '') : (session.assistant_tutor_subsidy_reason || '');
-        const rateTiers = isMain ? session.main_tutor_rate_tiers : session.assistant_tutor_rate_tiers;
+        const rate = isMain ? (session.main_tutor_rate || 0) : (targetAsst?.rate || session.assistant_tutor_rate || 0);
+        const hrSub = isMain ? (session.main_tutor_hour_subsidy || 0) : (targetAsst?.hour_subsidy || session.assistant_tutor_hour_subsidy || 0);
+        const rateSub = isMain ? (session.main_tutor_rate_subsidy || 0) : (targetAsst?.rate_subsidy || session.assistant_tutor_rate_subsidy || 0);
+        const extraSub = isMain ? (session.main_tutor_extra_subsidy || 0) : (targetAsst?.extra_subsidy || session.assistant_tutor_extra_subsidy || 0);
+        const reason = isMain ? (session.main_tutor_subsidy_reason || '') : (targetAsst?.subsidy_reason || session.assistant_tutor_subsidy_reason || '');
+        const rateTiers = isMain ? session.main_tutor_rate_tiers : (targetAsst?.rate_tiers || session.assistant_tutor_rate_tiers);
 
         const calculation = calculateTutorPayment(duration, rate, hrSub, rateSub, extraSub, mealBreak, rateTiers);
 
@@ -1744,8 +1801,12 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
     XLSX.utils.book_append_sheet(wb, summaryWs, summarySheetName);
 
     // 2. Build Individual Sheet for EACH Tutor
-    tutorUsers.forEach(tutor => {
-      const tutorSessions = targetSessions.filter(s => s.main_tutor_id === tutor.id || s.assistant_tutor_id === tutor.id);
+    exportTutors.forEach(tutor => {
+      const tutorSessions = targetSessions.filter(s => 
+        s.main_tutor_id === tutor.id || 
+        s.assistant_tutor_id === tutor.id || 
+        getAssistantTutors(s).some(a => a.tutor_id === tutor.id)
+      );
       
       if (tutorSessions.length === 0) return;
 
@@ -1758,14 +1819,15 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
 
       tutorSessions.forEach(session => {
         const isMain = session.main_tutor_id === tutor.id;
+        const targetAsst = !isMain ? getAssistantTutors(session).find(a => a.tutor_id === tutor.id) : null;
         const duration = session.base_duration || 1.0;
         const mealBreak = session.meal_break_duration || 0;
-        const rate = isMain ? (session.main_tutor_rate || 0) : (session.assistant_tutor_rate || 0);
-        const hrSub = isMain ? (session.main_tutor_hour_subsidy || 0) : (session.assistant_tutor_hour_subsidy || 0);
-        const rateSub = isMain ? (session.main_tutor_rate_subsidy || 0) : (session.assistant_tutor_rate_subsidy || 0);
-        const extraSub = isMain ? (session.main_tutor_extra_subsidy || 0) : (session.assistant_tutor_extra_subsidy || 0);
-        const reason = isMain ? (session.main_tutor_subsidy_reason || '') : (session.assistant_tutor_subsidy_reason || '');
-        const rateTiers = isMain ? session.main_tutor_rate_tiers : session.assistant_tutor_rate_tiers;
+        const rate = isMain ? (session.main_tutor_rate || 0) : (targetAsst?.rate || session.assistant_tutor_rate || 0);
+        const hrSub = isMain ? (session.main_tutor_hour_subsidy || 0) : (targetAsst?.hour_subsidy || session.assistant_tutor_hour_subsidy || 0);
+        const rateSub = isMain ? (session.main_tutor_rate_subsidy || 0) : (targetAsst?.rate_subsidy || session.assistant_tutor_rate_subsidy || 0);
+        const extraSub = isMain ? (session.main_tutor_extra_subsidy || 0) : (targetAsst?.extra_subsidy || session.assistant_tutor_extra_subsidy || 0);
+        const reason = isMain ? (session.main_tutor_subsidy_reason || '') : (targetAsst?.subsidy_reason || session.assistant_tutor_subsidy_reason || '');
+        const rateTiers = isMain ? session.main_tutor_rate_tiers : (targetAsst?.rate_tiers || session.assistant_tutor_rate_tiers);
 
         const calculation = calculateTutorPayment(duration, rate, hrSub, rateSub, extraSub, mealBreak, rateTiers);
 
@@ -3557,7 +3619,9 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
                                   hour_subsidy: selectedSession.main_tutor_hour_subsidy || 0,
                                   rate_subsidy: selectedSession.main_tutor_rate_subsidy || 0,
                                   extra_subsidy: selectedSession.main_tutor_extra_subsidy || 0,
-                                  subsidy_reason: selectedSession.main_tutor_subsidy_reason || ''
+                                  subsidy_reason: selectedSession.main_tutor_subsidy_reason || '',
+                                  use_tiered_rate: !!(selectedSession.main_tutor_rate_tiers && selectedSession.main_tutor_rate_tiers.length > 0),
+                                  rate_tiers: selectedSession.main_tutor_rate_tiers ? [...selectedSession.main_tutor_rate_tiers] : []
                                 });
                               }
                             }}
@@ -3568,9 +3632,9 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
                         </div>
 
                         {editingSessionSalaryRole === 'main' && (
-                          <div className="p-3 bg-amber-500/5 border border-amber-500/20 rounded-xl space-y-2 mt-1">
+                          <div className="p-3 bg-amber-500/5 border border-amber-500/20 rounded-xl space-y-2.5 mt-1">
                             <div className="flex justify-between items-center text-xs font-black text-amber-700 dark:text-amber-300">
-                              <span>💰 主教 - 特例調整此堂課薪酬 (月薪/特別代課)</span>
+                              <span>💰 主教 - 獨立調整此堂薪酬 / 特別分段時薪</span>
                               <button
                                 type="button"
                                 onClick={() => setEditingSessionSalaryRole(null)}
@@ -3580,72 +3644,199 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
                               </button>
                             </div>
 
-                            <div className="flex flex-wrap gap-1.5 pb-0.5">
-                              <button
-                                type="button"
-                                onClick={() => setSessionSalaryForm(f => ({ ...f, rate: 0, subsidy_reason: '月薪同事代課' }))}
-                                className="text-[10px] bg-amber-500/10 hover:bg-amber-500/20 text-amber-800 dark:text-amber-200 font-bold px-2 py-0.5 rounded-md border border-amber-500/20"
-                              >
-                                ⚡ 月薪同事 (時薪設為 $0)
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setSessionSalaryForm(f => ({ ...f, extra_subsidy: (f.extra_subsidy || 0) + 100, subsidy_reason: f.subsidy_reason || '特別代課貼金' }))}
-                                className="text-[10px] bg-amber-500/10 hover:bg-amber-500/20 text-amber-800 dark:text-amber-200 font-bold px-2 py-0.5 rounded-md border border-amber-500/20"
-                              >
-                                ⚡ 加貼金 +$100
-                              </button>
+                            {/* Mode Toggle & Presets */}
+                            <div className="flex flex-wrap items-center justify-between gap-1.5 pb-1 border-b border-amber-500/10">
+                              <div className="flex items-center gap-1 bg-amber-500/10 p-0.5 rounded-lg border border-amber-500/20">
+                                <button
+                                  type="button"
+                                  onClick={() => setSessionSalaryForm(f => ({ ...f, use_tiered_rate: false }))}
+                                  className={`px-2 py-0.5 text-[10px] font-black rounded-md transition-all ${!sessionSalaryForm.use_tiered_rate ? 'bg-amber-500 text-white shadow-xs' : 'text-amber-800 dark:text-amber-200 hover:bg-amber-500/20'}`}
+                                >
+                                  標準單一時薪 ($/h)
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const parentCourse = courses.find(c => c.id === selectedSession.course_id);
+                                    setSessionSalaryForm(f => ({
+                                      ...f,
+                                      use_tiered_rate: true,
+                                      rate_tiers: f.rate_tiers && f.rate_tiers.length > 0 
+                                        ? f.rate_tiers 
+                                        : (parentCourse?.main_tutor_rate_tiers || [
+                                            { hours: 0.5, rate: 100, label: '首 0.5 小時' },
+                                            { hours: Math.max(0, (selectedSession.base_duration || 1) - 0.5), rate: 150, label: '後續時段' }
+                                          ])
+                                    }));
+                                  }}
+                                  className={`px-2 py-0.5 text-[10px] font-black rounded-md transition-all ${sessionSalaryForm.use_tiered_rate ? 'bg-amber-500 text-white shadow-xs' : 'text-amber-800 dark:text-amber-200 hover:bg-amber-500/20'}`}
+                                >
+                                  ⚡ 特別分段時薪
+                                </button>
+                              </div>
+
+                              <div className="flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => setSessionSalaryForm(f => ({ ...f, use_tiered_rate: false, rate: 0, subsidy_reason: '月薪同事代課' }))}
+                                  className="text-[10px] bg-amber-500/10 hover:bg-amber-500/20 text-amber-800 dark:text-amber-200 font-bold px-2 py-0.5 rounded-md border border-amber-500/20"
+                                >
+                                  ⚡ 月薪同事 ($0)
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setSessionSalaryForm(f => ({ ...f, extra_subsidy: (f.extra_subsidy || 0) + 100, subsidy_reason: f.subsidy_reason || '特別代課貼金' }))}
+                                  className="text-[10px] bg-amber-500/10 hover:bg-amber-500/20 text-amber-800 dark:text-amber-200 font-bold px-2 py-0.5 rounded-md border border-amber-500/20"
+                                >
+                                  ⚡ 加貼金 +$100
+                                </button>
+                              </div>
                             </div>
 
-                            <div className="grid grid-cols-2 gap-2 text-xs">
-                              <div>
-                                <label className="block text-[10px] font-bold text-gray-500 dark:text-gray-400 mb-0.5">底薪/時薪 ($/h)</label>
-                                <input
-                                  type="number"
-                                  value={sessionSalaryForm.rate}
-                                  onChange={e => setSessionSalaryForm({ ...sessionSalaryForm, rate: parseFloat(e.target.value) || 0 })}
-                                  className="w-full bg-white dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-lg p-1.5 text-xs font-bold"
-                                />
+                            {/* Tiered Rates Editor for Single Session */}
+                            {sessionSalaryForm.use_tiered_rate ? (
+                              <div className="bg-amber-500/10 p-2.5 rounded-xl border border-amber-500/20 space-y-2">
+                                <div className="flex justify-between items-center text-[10px] font-black text-amber-800 dark:text-amber-200">
+                                  <span>⚡ 單堂特別分段時薪設定</span>
+                                  <button
+                                    type="button"
+                                    onClick={() => setSessionSalaryForm(f => ({
+                                      ...f,
+                                      rate_tiers: [...(f.rate_tiers || []), { hours: 1, rate: 100, label: `段落 ${(f.rate_tiers?.length || 0) + 1}` }]
+                                    }))}
+                                    className="px-2 py-0.5 bg-amber-500 text-white rounded font-bold hover:bg-amber-600 text-[10px]"
+                                  >
+                                    + 新增分段
+                                  </button>
+                                </div>
+
+                                <div className="space-y-1.5">
+                                  {(sessionSalaryForm.rate_tiers || []).map((tier, idx) => (
+                                    <div key={idx} className="flex items-center gap-1.5 bg-white dark:bg-dark-bg p-1.5 rounded-lg border border-amber-500/20 text-xs">
+                                      <input
+                                        type="text"
+                                        placeholder="標籤 (例如: 首 0.5h)"
+                                        value={tier.label || ''}
+                                        onChange={e => {
+                                          const updated = [...(sessionSalaryForm.rate_tiers || [])];
+                                          updated[idx] = { ...updated[idx], label: e.target.value };
+                                          setSessionSalaryForm(f => ({ ...f, rate_tiers: updated }));
+                                        }}
+                                        className="w-24 bg-transparent border border-gray-200 dark:border-dark-border rounded p-1 text-[10px] font-bold"
+                                      />
+                                      <div className="flex items-center gap-1 text-[10px] font-bold">
+                                        <input
+                                          type="number"
+                                          step="any"
+                                          value={tier.hours}
+                                          onChange={e => {
+                                            const updated = [...(sessionSalaryForm.rate_tiers || [])];
+                                            updated[idx] = { ...updated[idx], hours: parseFloat(e.target.value) || 0 };
+                                            setSessionSalaryForm(f => ({ ...f, rate_tiers: updated }));
+                                          }}
+                                          className="w-12 bg-transparent border border-gray-200 dark:border-dark-border rounded p-1 text-center font-bold"
+                                        />
+                                        <span>小時 × $</span>
+                                        <input
+                                          type="number"
+                                          value={tier.rate}
+                                          onChange={e => {
+                                            const updated = [...(sessionSalaryForm.rate_tiers || [])];
+                                            updated[idx] = { ...updated[idx], rate: parseFloat(e.target.value) || 0 };
+                                            setSessionSalaryForm(f => ({ ...f, rate_tiers: updated }));
+                                          }}
+                                          className="w-14 bg-transparent border border-gray-200 dark:border-dark-border rounded p-1 text-center font-bold"
+                                        />
+                                        <span>/hr</span>
+                                      </div>
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          const updated = (sessionSalaryForm.rate_tiers || []).filter((_, i) => i !== idx);
+                                          setSessionSalaryForm(f => ({ ...f, rate_tiers: updated }));
+                                        }}
+                                        className="ml-auto text-red-500 hover:text-red-700 font-bold px-1 text-[10px]"
+                                      >
+                                        ✕
+                                      </button>
+                                    </div>
+                                  ))}
+                                </div>
                               </div>
-                              <div>
-                                <label className="block text-[10px] font-bold text-gray-500 dark:text-gray-400 mb-0.5">額外貼金 ($)</label>
-                                <input
-                                  type="number"
-                                  value={sessionSalaryForm.extra_subsidy}
-                                  onChange={e => setSessionSalaryForm({ ...sessionSalaryForm, extra_subsidy: parseFloat(e.target.value) || 0 })}
-                                  className="w-full bg-white dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-lg p-1.5 text-xs font-bold"
-                                />
+                            ) : (
+                              /* Standard Rate Inputs */
+                              <div className="grid grid-cols-2 gap-2 text-xs">
+                                <div>
+                                  <label className="block text-[10px] font-bold text-gray-500 dark:text-gray-400 mb-0.5">底薪/時薪 ($/h)</label>
+                                  <input
+                                    type="number"
+                                    value={sessionSalaryForm.rate}
+                                    onChange={e => setSessionSalaryForm({ ...sessionSalaryForm, rate: parseFloat(e.target.value) || 0 })}
+                                    className="w-full bg-white dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-lg p-1.5 text-xs font-bold"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="block text-[10px] font-bold text-gray-500 dark:text-gray-400 mb-0.5">額外貼金 ($)</label>
+                                  <input
+                                    type="number"
+                                    value={sessionSalaryForm.extra_subsidy}
+                                    onChange={e => setSessionSalaryForm({ ...sessionSalaryForm, extra_subsidy: parseFloat(e.target.value) || 0 })}
+                                    className="w-full bg-white dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-lg p-1.5 text-xs font-bold"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="block text-[10px] font-bold text-gray-500 dark:text-gray-400 mb-0.5">鐘數補貼 (h)</label>
+                                  <input
+                                    type="number"
+                                    step="any"
+                                    value={sessionSalaryForm.hour_subsidy}
+                                    onChange={e => setSessionSalaryForm({ ...sessionSalaryForm, hour_subsidy: parseFloat(e.target.value) || 0 })}
+                                    className="w-full bg-white dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-lg p-1.5 text-xs font-bold"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="block text-[10px] font-bold text-gray-500 dark:text-gray-400 mb-0.5">時薪提升 ($/h)</label>
+                                  <input
+                                    type="number"
+                                    value={sessionSalaryForm.rate_subsidy}
+                                    onChange={e => setSessionSalaryForm({ ...sessionSalaryForm, rate_subsidy: parseFloat(e.target.value) || 0 })}
+                                    className="w-full bg-white dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-lg p-1.5 text-xs font-bold"
+                                  />
+                                </div>
                               </div>
-                              <div>
-                                <label className="block text-[10px] font-bold text-gray-500 dark:text-gray-400 mb-0.5">鐘數補貼 (h)</label>
-                                <input
-                                  type="number"
-                                  step="any"
-                                  value={sessionSalaryForm.hour_subsidy}
-                                  onChange={e => setSessionSalaryForm({ ...sessionSalaryForm, hour_subsidy: parseFloat(e.target.value) || 0 })}
-                                  className="w-full bg-white dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-lg p-1.5 text-xs font-bold"
-                                />
-                              </div>
-                              <div>
-                                <label className="block text-[10px] font-bold text-gray-500 dark:text-gray-400 mb-0.5">時薪提升 ($/h)</label>
-                                <input
-                                  type="number"
-                                  value={sessionSalaryForm.rate_subsidy}
-                                  onChange={e => setSessionSalaryForm({ ...sessionSalaryForm, rate_subsidy: parseFloat(e.target.value) || 0 })}
-                                  className="w-full bg-white dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-lg p-1.5 text-xs font-bold"
-                                />
-                              </div>
-                              <div className="col-span-2">
-                                <label className="block text-[10px] font-bold text-gray-500 dark:text-gray-400 mb-0.5">特例 / 補貼原因</label>
-                                <input
-                                  type="text"
-                                  placeholder="例如：月薪同事代課、緊急調派補貼..."
-                                  value={sessionSalaryForm.subsidy_reason}
-                                  onChange={e => setSessionSalaryForm({ ...sessionSalaryForm, subsidy_reason: e.target.value })}
-                                  className="w-full bg-white dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-lg p-1.5 text-xs font-bold"
-                                />
-                              </div>
+                            )}
+
+                            <div className="col-span-2">
+                              <label className="block text-[10px] font-bold text-gray-500 dark:text-gray-400 mb-0.5">特例 / 補貼原因</label>
+                              <input
+                                type="text"
+                                placeholder="例如：特別代課轉堂、分段底薪單獨設定..."
+                                value={sessionSalaryForm.subsidy_reason}
+                                onChange={e => setSessionSalaryForm({ ...sessionSalaryForm, subsidy_reason: e.target.value })}
+                                className="w-full bg-white dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-lg p-1.5 text-xs font-bold"
+                              />
                             </div>
+
+                            {/* Live Calculation Preview */}
+                            {(() => {
+                              const liveCalc = calculateTutorPayment(
+                                selectedSession.base_duration,
+                                sessionSalaryForm.rate,
+                                sessionSalaryForm.hour_subsidy,
+                                sessionSalaryForm.rate_subsidy,
+                                sessionSalaryForm.extra_subsidy,
+                                selectedSession.meal_break_duration || 0,
+                                sessionSalaryForm.use_tiered_rate ? sessionSalaryForm.rate_tiers : undefined
+                              );
+                              return (
+                                <div className="bg-amber-50 dark:bg-amber-950/40 p-2 rounded-lg text-[10px] font-bold text-amber-900 dark:text-amber-200 flex justify-between items-center border border-amber-500/20">
+                                  <span>試算此堂實收薪酬:</span>
+                                  <span className="text-xs font-black text-amber-600 dark:text-amber-400">
+                                    ${liveCalc.total} HKD
+                                  </span>
+                                </div>
+                              );
+                            })()}
 
                             <div className="pt-1 flex justify-end gap-1.5">
                               <button
@@ -3886,7 +4077,9 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
                                             hour_subsidy: asst.hour_subsidy || 0,
                                             rate_subsidy: asst.rate_subsidy || 0,
                                             extra_subsidy: asst.extra_subsidy || 0,
-                                            subsidy_reason: asst.subsidy_reason || ''
+                                            subsidy_reason: asst.subsidy_reason || '',
+                                            use_tiered_rate: !!(asst.rate_tiers && asst.rate_tiers.length > 0),
+                                            rate_tiers: asst.rate_tiers ? [...asst.rate_tiers] : []
                                           });
                                         }
                                       }}
@@ -3899,7 +4092,7 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
                                   {editingSessionSalaryRole === 'assistant' && editingSessionSalaryAsstIndex === asstIdx && (
                                     <div className="p-3 bg-teal-500/5 border border-teal-500/20 rounded-xl space-y-2 mt-1">
                                       <div className="flex justify-between items-center text-xs font-black text-teal-700 dark:text-teal-300">
-                                        <span>💰 助教名額 #{asstIdx + 1} - 獨立調整此堂薪酬</span>
+                                        <span>💰 助教名額 #{asstIdx + 1} - 獨立調整此堂薪酬 / 特別分段時薪</span>
                                         <button
                                           type="button"
                                           onClick={() => setEditingSessionSalaryRole(null)}
@@ -3909,72 +4102,199 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
                                         </button>
                                       </div>
 
-                                      <div className="flex flex-wrap gap-1.5 pb-0.5">
-                                        <button
-                                          type="button"
-                                          onClick={() => setSessionSalaryForm(f => ({ ...f, rate: 0, subsidy_reason: '月薪同事代課' }))}
-                                          className="text-[10px] bg-teal-500/10 hover:bg-teal-500/20 text-teal-800 dark:text-teal-200 font-bold px-2 py-0.5 rounded-md border border-teal-500/20"
-                                        >
-                                          ⚡ 月薪同事 (時薪設為 $0)
-                                        </button>
-                                        <button
-                                          type="button"
-                                          onClick={() => setSessionSalaryForm(f => ({ ...f, extra_subsidy: (f.extra_subsidy || 0) + 100, subsidy_reason: f.subsidy_reason || '特別代課貼金' }))}
-                                          className="text-[10px] bg-teal-500/10 hover:bg-teal-500/20 text-teal-800 dark:text-teal-200 font-bold px-2 py-0.5 rounded-md border border-teal-500/20"
-                                        >
-                                          ⚡ 加貼金 +$100
-                                        </button>
+                                      {/* Mode Toggle & Presets */}
+                                      <div className="flex flex-wrap items-center justify-between gap-1.5 pb-1 border-b border-teal-500/10">
+                                        <div className="flex items-center gap-1 bg-teal-500/10 p-0.5 rounded-lg border border-teal-500/20">
+                                          <button
+                                            type="button"
+                                            onClick={() => setSessionSalaryForm(f => ({ ...f, use_tiered_rate: false }))}
+                                            className={`px-2 py-0.5 text-[10px] font-black rounded-md transition-all ${!sessionSalaryForm.use_tiered_rate ? 'bg-teal-600 text-white shadow-xs' : 'text-teal-800 dark:text-teal-200 hover:bg-teal-500/20'}`}
+                                          >
+                                            標準單一時薪 ($/h)
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              const parentCourse = courses.find(c => c.id === selectedSession.course_id);
+                                              setSessionSalaryForm(f => ({
+                                                ...f,
+                                                use_tiered_rate: true,
+                                                rate_tiers: f.rate_tiers && f.rate_tiers.length > 0 
+                                                  ? f.rate_tiers 
+                                                  : (parentCourse?.assistant_tutor_rate_tiers || [
+                                                      { hours: 0.5, rate: 80, label: '首 0.5 小時' },
+                                                      { hours: Math.max(0, (selectedSession.base_duration || 1) - 0.5), rate: 120, label: '後續時段' }
+                                                    ])
+                                              }));
+                                            }}
+                                            className={`px-2 py-0.5 text-[10px] font-black rounded-md transition-all ${sessionSalaryForm.use_tiered_rate ? 'bg-teal-600 text-white shadow-xs' : 'text-teal-800 dark:text-teal-200 hover:bg-teal-500/20'}`}
+                                          >
+                                            ⚡ 特別分段時薪
+                                          </button>
+                                        </div>
+
+                                        <div className="flex items-center gap-1">
+                                          <button
+                                            type="button"
+                                            onClick={() => setSessionSalaryForm(f => ({ ...f, use_tiered_rate: false, rate: 0, subsidy_reason: '月薪同事代課' }))}
+                                            className="text-[10px] bg-teal-500/10 hover:bg-teal-500/20 text-teal-800 dark:text-teal-200 font-bold px-2 py-0.5 rounded-md border border-teal-500/20"
+                                          >
+                                            ⚡ 月薪同事 ($0)
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() => setSessionSalaryForm(f => ({ ...f, extra_subsidy: (f.extra_subsidy || 0) + 100, subsidy_reason: f.subsidy_reason || '特別代課貼金' }))}
+                                            className="text-[10px] bg-teal-500/10 hover:bg-teal-500/20 text-teal-800 dark:text-teal-200 font-bold px-2 py-0.5 rounded-md border border-teal-500/20"
+                                          >
+                                            ⚡ 加貼金 +$100
+                                          </button>
+                                        </div>
                                       </div>
 
-                                      <div className="grid grid-cols-2 gap-2 text-xs">
-                                        <div>
-                                          <label className="block text-[10px] font-bold text-gray-500 dark:text-gray-400 mb-0.5">時薪 ($/h)</label>
-                                          <input
-                                            type="number"
-                                            value={sessionSalaryForm.rate}
-                                            onChange={e => setSessionSalaryForm({ ...sessionSalaryForm, rate: parseFloat(e.target.value) || 0 })}
-                                            className="w-full bg-white dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-lg p-1.5 text-xs font-bold"
-                                          />
+                                      {/* Tiered Rates Editor for Single Session */}
+                                      {sessionSalaryForm.use_tiered_rate ? (
+                                        <div className="bg-teal-500/10 p-2.5 rounded-xl border border-teal-500/20 space-y-2">
+                                          <div className="flex justify-between items-center text-[10px] font-black text-teal-800 dark:text-teal-200">
+                                            <span>⚡ 單堂助教特別分段時薪設定</span>
+                                            <button
+                                              type="button"
+                                              onClick={() => setSessionSalaryForm(f => ({
+                                                ...f,
+                                                rate_tiers: [...(f.rate_tiers || []), { hours: 1, rate: 80, label: `段落 ${(f.rate_tiers?.length || 0) + 1}` }]
+                                              }))}
+                                              className="px-2 py-0.5 bg-teal-600 text-white rounded font-bold hover:bg-teal-700 text-[10px]"
+                                            >
+                                              + 新增分段
+                                            </button>
+                                          </div>
+
+                                          <div className="space-y-1.5">
+                                            {(sessionSalaryForm.rate_tiers || []).map((tier, idx) => (
+                                              <div key={idx} className="flex items-center gap-1.5 bg-white dark:bg-dark-bg p-1.5 rounded-lg border border-teal-500/20 text-xs">
+                                                <input
+                                                  type="text"
+                                                  placeholder="標籤 (例如: 首 0.5h)"
+                                                  value={tier.label || ''}
+                                                  onChange={e => {
+                                                    const updated = [...(sessionSalaryForm.rate_tiers || [])];
+                                                    updated[idx] = { ...updated[idx], label: e.target.value };
+                                                    setSessionSalaryForm(f => ({ ...f, rate_tiers: updated }));
+                                                  }}
+                                                  className="w-24 bg-transparent border border-gray-200 dark:border-dark-border rounded p-1 text-[10px] font-bold"
+                                                />
+                                                <div className="flex items-center gap-1 text-[10px] font-bold">
+                                                  <input
+                                                    type="number"
+                                                    step="any"
+                                                    value={tier.hours}
+                                                    onChange={e => {
+                                                      const updated = [...(sessionSalaryForm.rate_tiers || [])];
+                                                      updated[idx] = { ...updated[idx], hours: parseFloat(e.target.value) || 0 };
+                                                      setSessionSalaryForm(f => ({ ...f, rate_tiers: updated }));
+                                                    }}
+                                                    className="w-12 bg-transparent border border-gray-200 dark:border-dark-border rounded p-1 text-center font-bold"
+                                                  />
+                                                  <span>小時 × $</span>
+                                                  <input
+                                                    type="number"
+                                                    value={tier.rate}
+                                                    onChange={e => {
+                                                      const updated = [...(sessionSalaryForm.rate_tiers || [])];
+                                                      updated[idx] = { ...updated[idx], rate: parseFloat(e.target.value) || 0 };
+                                                      setSessionSalaryForm(f => ({ ...f, rate_tiers: updated }));
+                                                    }}
+                                                    className="w-14 bg-transparent border border-gray-200 dark:border-dark-border rounded p-1 text-center font-bold"
+                                                  />
+                                                  <span>/hr</span>
+                                                </div>
+                                                <button
+                                                  type="button"
+                                                  onClick={() => {
+                                                    const updated = (sessionSalaryForm.rate_tiers || []).filter((_, i) => i !== idx);
+                                                    setSessionSalaryForm(f => ({ ...f, rate_tiers: updated }));
+                                                  }}
+                                                  className="ml-auto text-red-500 hover:text-red-700 font-bold px-1 text-[10px]"
+                                                >
+                                                  ✕
+                                                </button>
+                                              </div>
+                                            ))}
+                                          </div>
                                         </div>
-                                        <div>
-                                          <label className="block text-[10px] font-bold text-gray-500 dark:text-gray-400 mb-0.5">額外貼金 ($)</label>
-                                          <input
-                                            type="number"
-                                            value={sessionSalaryForm.extra_subsidy}
-                                            onChange={e => setSessionSalaryForm({ ...sessionSalaryForm, extra_subsidy: parseFloat(e.target.value) || 0 })}
-                                            className="w-full bg-white dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-lg p-1.5 text-xs font-bold"
-                                          />
+                                      ) : (
+                                        /* Standard Rate Inputs */
+                                        <div className="grid grid-cols-2 gap-2 text-xs">
+                                          <div>
+                                            <label className="block text-[10px] font-bold text-gray-500 dark:text-gray-400 mb-0.5">時薪 ($/h)</label>
+                                            <input
+                                              type="number"
+                                              value={sessionSalaryForm.rate}
+                                              onChange={e => setSessionSalaryForm({ ...sessionSalaryForm, rate: parseFloat(e.target.value) || 0 })}
+                                              className="w-full bg-white dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-lg p-1.5 text-xs font-bold"
+                                            />
+                                          </div>
+                                          <div>
+                                            <label className="block text-[10px] font-bold text-gray-500 dark:text-gray-400 mb-0.5">額外貼金 ($)</label>
+                                            <input
+                                              type="number"
+                                              value={sessionSalaryForm.extra_subsidy}
+                                              onChange={e => setSessionSalaryForm({ ...sessionSalaryForm, extra_subsidy: parseFloat(e.target.value) || 0 })}
+                                              className="w-full bg-white dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-lg p-1.5 text-xs font-bold"
+                                            />
+                                          </div>
+                                          <div>
+                                            <label className="block text-[10px] font-bold text-gray-500 dark:text-gray-400 mb-0.5">鐘數補貼 (h)</label>
+                                            <input
+                                              type="number"
+                                              step="any"
+                                              value={sessionSalaryForm.hour_subsidy}
+                                              onChange={e => setSessionSalaryForm({ ...sessionSalaryForm, hour_subsidy: parseFloat(e.target.value) || 0 })}
+                                              className="w-full bg-white dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-lg p-1.5 text-xs font-bold"
+                                            />
+                                          </div>
+                                          <div>
+                                            <label className="block text-[10px] font-bold text-gray-500 dark:text-gray-400 mb-0.5">時薪提升 ($/h)</label>
+                                            <input
+                                              type="number"
+                                              value={sessionSalaryForm.rate_subsidy}
+                                              onChange={e => setSessionSalaryForm({ ...sessionSalaryForm, rate_subsidy: parseFloat(e.target.value) || 0 })}
+                                              className="w-full bg-white dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-lg p-1.5 text-xs font-bold"
+                                            />
+                                          </div>
                                         </div>
-                                        <div>
-                                          <label className="block text-[10px] font-bold text-gray-500 dark:text-gray-400 mb-0.5">鐘數補貼 (h)</label>
-                                          <input
-                                            type="number"
-                                            step="any"
-                                            value={sessionSalaryForm.hour_subsidy}
-                                            onChange={e => setSessionSalaryForm({ ...sessionSalaryForm, hour_subsidy: parseFloat(e.target.value) || 0 })}
-                                            className="w-full bg-white dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-lg p-1.5 text-xs font-bold"
-                                          />
-                                        </div>
-                                        <div>
-                                          <label className="block text-[10px] font-bold text-gray-500 dark:text-gray-400 mb-0.5">時薪提升 ($/h)</label>
-                                          <input
-                                            type="number"
-                                            value={sessionSalaryForm.rate_subsidy}
-                                            onChange={e => setSessionSalaryForm({ ...sessionSalaryForm, rate_subsidy: parseFloat(e.target.value) || 0 })}
-                                            className="w-full bg-white dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-lg p-1.5 text-xs font-bold"
-                                          />
-                                        </div>
-                                        <div className="col-span-2">
-                                          <label className="block text-[10px] font-bold text-gray-500 dark:text-gray-400 mb-0.5">特例 / 補貼原因</label>
-                                          <input
-                                            type="text"
-                                            placeholder="例如：月薪同事代課、緊急調派補貼..."
-                                            value={sessionSalaryForm.subsidy_reason}
-                                            onChange={e => setSessionSalaryForm({ ...sessionSalaryForm, subsidy_reason: e.target.value })}
-                                            className="w-full bg-white dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-lg p-1.5 text-xs font-bold"
-                                          />
-                                        </div>
+                                      )}
+
+                                      <div>
+                                        <label className="block text-[10px] font-bold text-gray-500 dark:text-gray-400 mb-0.5">特例 / 補貼原因</label>
+                                        <input
+                                          type="text"
+                                          placeholder="例如：月薪同事代課、緊急調派補貼..."
+                                          value={sessionSalaryForm.subsidy_reason}
+                                          onChange={e => setSessionSalaryForm({ ...sessionSalaryForm, subsidy_reason: e.target.value })}
+                                          className="w-full bg-white dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-lg p-1.5 text-xs font-bold"
+                                        />
                                       </div>
+
+                                      {/* Live Calculation Preview */}
+                                      {(() => {
+                                        const liveCalc = calculateTutorPayment(
+                                          selectedSession.base_duration,
+                                          sessionSalaryForm.rate,
+                                          sessionSalaryForm.hour_subsidy,
+                                          sessionSalaryForm.rate_subsidy,
+                                          sessionSalaryForm.extra_subsidy,
+                                          selectedSession.meal_break_duration || 0,
+                                          sessionSalaryForm.use_tiered_rate ? sessionSalaryForm.rate_tiers : undefined
+                                        );
+                                        return (
+                                          <div className="bg-teal-50 dark:bg-teal-950/40 p-2 rounded-lg text-[10px] font-bold text-teal-900 dark:text-teal-200 flex justify-between items-center border border-teal-500/20">
+                                            <span>試算此堂助教實收薪酬:</span>
+                                            <span className="text-xs font-black text-teal-600 dark:text-teal-400">
+                                              ${liveCalc.total} HKD
+                                            </span>
+                                          </div>
+                                        );
+                                      })()}
 
                                       <div className="pt-1 flex justify-end gap-1.5">
                                         <button
@@ -4424,7 +4744,11 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
                 const tutorSessions = sessions.filter(s => 
                   s.session_date?.startsWith(payrollMonth) && 
                   (s.main_tutor_id === targetTutor.id || s.assistant_tutor_id === targetTutor.id)
-                );
+                ).sort((a, b) => {
+                  const dateCompare = (a.session_date || '').localeCompare(b.session_date || '');
+                  if (dateCompare !== 0) return dateCompare;
+                  return (a.start_time || '').localeCompare(b.start_time || '');
+                });
 
                 let tutorMonthCalcHrs = 0;
                 let tutorMonthTotalPay = 0;
