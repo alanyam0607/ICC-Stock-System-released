@@ -4726,12 +4726,16 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
                   {/* Photo Upload Section */}
                   <div className="space-y-2">
                     <label className="font-bold text-gray-700 dark:text-gray-300 flex items-center justify-between">
-                      <span className="flex items-center gap-1">
+                      <span className="flex items-center gap-1.5">
                         <Camera className="w-3.5 h-3.5 text-gray-500" />
-                        <span>上傳課堂/作品照片 (最多 5 張)</span>
+                        <span>上傳課堂/作品照片</span>
+                        <span className="text-[10px] font-bold text-emerald-600 bg-emerald-50 dark:bg-emerald-950/40 px-1.5 py-0.5 rounded border border-emerald-200 dark:border-emerald-800">選填 / 非強制</span>
                       </span>
                       <span className="text-[10px] font-mono text-gray-400">{checkInPhotos.length} / 5</span>
                     </label>
+                    <p className="text-[11px] text-gray-400 font-medium">
+                      註：簽到時上傳照片為選填項目，如無照片可直接點擊下方「作實簽到並儲存紀錄」完成簽到。
+                    </p>
 
                     {/* Photo Grid */}
                     <div className="grid grid-cols-3 sm:grid-cols-5 gap-2">
