@@ -242,6 +242,96 @@ export const calculateTutorPayment = (
   };
 };
 
+// Component for flexible hour input (supports exact decimals e.g. 2.25 or Hours + Minutes mode)
+function TierHoursInput({
+  hours,
+  onChange,
+  size = 'md'
+}: {
+  hours: number;
+  onChange: (newHours: number) => void;
+  size?: 'sm' | 'md';
+}) {
+  const [mode, setMode] = useState<'decimal' | 'hm'>('decimal');
+
+  const safeHours = typeof hours === 'number' && !isNaN(hours) ? hours : 0;
+  const hPart = Math.floor(safeHours);
+  const mPart = Math.round((safeHours - hPart) * 60);
+
+  return (
+    <div className="flex flex-col items-start gap-0.5">
+      <div className="flex items-center gap-1">
+        {mode === 'decimal' ? (
+          <div className="flex items-center gap-1 text-xs font-mono">
+            <input
+              type="number"
+              step="any"
+              min="0"
+              value={hours === 0 ? '' : hours}
+              onChange={(e) => {
+                const val = parseFloat(e.target.value);
+                onChange(isNaN(val) ? 0 : val);
+              }}
+              placeholder="0"
+              className={`${size === 'sm' ? 'w-14 px-1 py-1' : 'w-16 px-1.5 py-1'} bg-gray-50 dark:bg-dark-card border border-gray-200 dark:border-dark-border rounded text-center font-bold text-xs`}
+            />
+            <span className="text-xs">小時</span>
+          </div>
+        ) : (
+          <div className="flex items-center gap-1 text-xs font-mono">
+            <input
+              type="number"
+              min="0"
+              value={hPart}
+              onChange={(e) => {
+                const h = Math.max(0, parseInt(e.target.value) || 0);
+                const newTotal = h + mPart / 60;
+                onChange(Math.round(newTotal * 10000) / 10000);
+              }}
+              className="w-10 px-1 py-1 bg-gray-50 dark:bg-dark-card border border-gray-200 dark:border-dark-border rounded text-center font-bold text-xs"
+            />
+            <span className="text-[10px] text-gray-500 font-bold">鐘</span>
+            <input
+              type="number"
+              min="0"
+              max="59"
+              step="1"
+              value={mPart}
+              onChange={(e) => {
+                const m = Math.max(0, Math.min(59, parseInt(e.target.value) || 0));
+                const newTotal = hPart + m / 60;
+                onChange(Math.round(newTotal * 10000) / 10000);
+              }}
+              className="w-10 px-1 py-1 bg-gray-50 dark:bg-dark-card border border-gray-200 dark:border-dark-border rounded text-center font-bold text-xs"
+            />
+            <span className="text-[10px] text-gray-500 font-bold">分</span>
+          </div>
+        )}
+
+        <button
+          type="button"
+          onClick={() => setMode(mode === 'decimal' ? 'hm' : 'decimal')}
+          className="text-[9px] font-bold text-brand-blue bg-brand-blue/10 hover:bg-brand-blue/20 px-1.5 py-0.5 rounded transition-colors whitespace-nowrap"
+          title="切換 小時(小數) 或 鐘/分 輸入模式"
+        >
+          {mode === 'decimal' ? '鐘/分' : '小數'}
+        </button>
+      </div>
+
+      {safeHours > 0 && mode === 'decimal' && mPart > 0 && (
+        <span className="text-[10px] text-gray-400 dark:text-gray-400 font-medium pl-0.5">
+          (= {hPart}鐘{mPart}分)
+        </span>
+      )}
+      {safeHours > 0 && mode === 'hm' && (
+        <span className="text-[10px] text-gray-400 dark:text-gray-400 font-medium pl-0.5">
+          (= {Math.round(safeHours * 100) / 100} 小時)
+        </span>
+      )}
+    </div>
+  );
+}
+
 export default function SchoolCourses({ user, users, branches, notify, showModal }: SchoolCoursesProps) {
   const isMaster = user.role === UserRole.MASTER;
 
@@ -434,6 +524,19 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
       );
     });
   }, [tutorUsers, sessions, payrollMonth]);
+
+  // Prevent background page scrolling when any modal is open
+  useEffect(() => {
+    const isAnyModalOpen = isFormOpen || !!selectedSession || isPayrollModalOpen || isCheckInModalOpen || !!previewPhotoUrl;
+    if (isAnyModalOpen) {
+      document.body.style.overflow = 'hidden';
+    } else {
+      document.body.style.overflow = '';
+    }
+    return () => {
+      document.body.style.overflow = '';
+    };
+  }, [isFormOpen, selectedSession, isPayrollModalOpen, isCheckInModalOpen, previewPhotoUrl]);
 
   // Reset active tab to 'all' for Master if selected tutor tab has no sessions in newly selected month
   useEffect(() => {
@@ -2394,20 +2497,21 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
 
       {/* MODAL 1: ADD / EDIT COURSE FORM (Master Only) */}
       {isFormOpen && isMaster && (
-        <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 z-50 animate-in fade-in overflow-y-auto">
-          <div className="bg-white dark:bg-dark-card border border-gray-100 dark:border-dark-border rounded-2xl w-full max-w-2xl max-h-[90vh] overflow-y-auto p-6 space-y-6 shadow-2xl animate-in zoom-in-95 my-auto">
+        <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4 z-50 animate-in fade-in">
+          <div className="bg-white dark:bg-dark-card border border-gray-100 dark:border-dark-border rounded-2xl w-full max-w-2xl max-h-[90vh] sm:max-h-[85vh] flex flex-col shadow-2xl animate-in zoom-in-95 my-auto overflow-hidden">
             
-            <div className="flex items-center justify-between border-b border-gray-100 dark:border-dark-border pb-4">
-              <h2 className="text-lg font-black text-gray-900 dark:text-white flex items-center gap-2">
-                <CalendarIcon className="text-brand-blue" />
+            <div className="p-4 sm:p-5 border-b border-gray-100 dark:border-dark-border shrink-0 flex items-center justify-between bg-white dark:bg-dark-card">
+              <h2 className="text-base sm:text-lg font-black text-gray-900 dark:text-white flex items-center gap-2">
+                <CalendarIcon className="text-brand-blue w-5 h-5 shrink-0" />
                 <span>{editingCourseId ? '修改到校課程設定' : '新增到校課程與排課日程'}</span>
               </h2>
-              <button onClick={closeForm} className="p-1.5 hover:bg-gray-100 rounded-lg text-gray-400">
+              <button onClick={closeForm} className="p-1.5 hover:bg-gray-100 dark:hover:bg-gray-800 rounded-lg text-gray-400">
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            <form onSubmit={handleSaveCourse} className="space-y-6">
+            <form onSubmit={handleSaveCourse} className="flex flex-col flex-1 overflow-hidden min-h-0">
+              <div className="p-4 sm:p-6 flex-1 overflow-y-auto space-y-6 touch-pan-y">
               
               {/* Course details */}
               <div className="space-y-4">
@@ -2685,21 +2789,14 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
                             placeholder="段落備註 (例: 首4鐘)"
                             className="w-28 px-2 py-1 bg-gray-50 dark:bg-dark-card border border-gray-200 rounded text-xs font-bold"
                           />
-                          <div className="flex items-center gap-1 text-xs font-mono">
-                            <input
-                              type="number"
-                              step="0.5"
-                              min="0"
-                              value={tier.hours}
-                              onChange={(e) => {
-                                const updated = [...mainRateTiers];
-                                updated[idx].hours = Number(e.target.value);
-                                setMainRateTiers(updated);
-                              }}
-                              className="w-16 px-2 py-1 bg-gray-50 dark:bg-dark-card border border-gray-200 rounded text-center font-bold"
-                            />
-                            <span>小時</span>
-                          </div>
+                          <TierHoursInput
+                            hours={tier.hours}
+                            onChange={(newHours) => {
+                              const updated = [...mainRateTiers];
+                              updated[idx].hours = newHours;
+                              setMainRateTiers(updated);
+                            }}
+                          />
                           <span className="text-xs text-gray-400">×</span>
                           <div className="flex items-center gap-1 text-xs font-mono">
                             <span>$</span>
@@ -2716,7 +2813,7 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
                             <span>/hr</span>
                           </div>
                           <span className="text-xs font-black text-brand-blue ml-auto">
-                            = ${tier.hours * tier.rate}
+                            = ${Math.round((tier.hours || 0) * (tier.rate || 0) * 100) / 100}
                           </span>
                           <button
                             type="button"
@@ -2934,21 +3031,15 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
                                       placeholder="備註 (如:首4鐘)"
                                       className="w-24 px-2 py-1 bg-white dark:bg-dark-bg border border-gray-200 rounded text-[11px] font-bold"
                                     />
-                                    <div className="flex items-center gap-1 text-[11px] font-mono">
-                                      <input
-                                        type="number"
-                                        step="0.5"
-                                        min="0"
-                                        value={tier.hours}
-                                        onChange={(e) => {
-                                          const updatedTiers = [...rateTiers];
-                                          updatedTiers[tIdx].hours = Number(e.target.value);
-                                          handleUpdateAssistantTutorSlot(idx, { rate_tiers: updatedTiers });
-                                        }}
-                                        className="w-14 px-1.5 py-1 bg-white dark:bg-dark-bg border border-gray-200 rounded text-center font-bold"
-                                      />
-                                      <span>小時</span>
-                                    </div>
+                                    <TierHoursInput
+                                      hours={tier.hours}
+                                      size="sm"
+                                      onChange={(newHours) => {
+                                        const updatedTiers = [...rateTiers];
+                                        updatedTiers[tIdx].hours = newHours;
+                                        handleUpdateAssistantTutorSlot(idx, { rate_tiers: updatedTiers });
+                                      }}
+                                    />
                                     <span className="text-xs text-gray-400">×</span>
                                     <div className="flex items-center gap-1 text-[11px] font-mono">
                                       <span>$</span>
@@ -3037,18 +3128,20 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
                 )}
               </div>
 
+              </div>
+
               {/* Form buttons */}
-              <div className="flex items-center justify-end gap-2 border-t border-gray-100 dark:border-dark-border pt-4">
+              <div className="p-4 sm:p-5 border-t border-gray-100 dark:border-dark-border shrink-0 bg-gray-50/80 dark:bg-dark-bg/80 flex items-center justify-end gap-3">
                 <button
                   type="button"
                   onClick={closeForm}
-                  className="px-4 py-2 rounded-xl border border-gray-200 dark:border-dark-border text-gray-500 hover:bg-gray-50 text-xs font-black"
+                  className="px-4 py-2 rounded-xl border border-gray-200 dark:border-dark-border text-gray-500 hover:bg-gray-100 dark:hover:bg-dark-card text-xs font-black"
                 >
                   取消
                 </button>
                 <button
                   type="submit"
-                  className="px-6 py-2 rounded-xl bg-brand-blue text-white hover:bg-brand-blue/90 text-xs font-black tracking-wider"
+                  className="px-6 py-2 rounded-xl bg-brand-blue text-white hover:bg-brand-blue/90 text-xs font-black tracking-wider shadow-sm"
                 >
                   儲存並生成日程表
                 </button>
@@ -3060,10 +3153,10 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
 
       {/* MODAL 2: SESSION DETAILS POPUP (Interactive details & Leave Requests) */}
       {selectedSession && (
-        <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 z-50 animate-in fade-in overflow-y-auto">
-          <div className="bg-white dark:bg-dark-card border border-gray-100 dark:border-dark-border rounded-2xl w-full max-w-lg max-h-[90vh] overflow-y-auto p-6 space-y-6 shadow-2xl animate-in zoom-in-95 my-auto">
+        <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4 z-50 animate-in fade-in">
+          <div className="bg-white dark:bg-dark-card border border-gray-100 dark:border-dark-border rounded-2xl w-full max-w-lg max-h-[90vh] sm:max-h-[85vh] flex flex-col shadow-2xl animate-in zoom-in-95 my-auto overflow-hidden">
             
-            <div className="flex items-center justify-between border-b border-gray-100 dark:border-dark-border pb-4">
+            <div className="p-4 sm:p-5 border-b border-gray-100 dark:border-dark-border shrink-0 flex items-center justify-between bg-white dark:bg-dark-card">
               <div>
                 <span className="text-[10px] text-brand-blue font-black tracking-widest uppercase block mb-0.5">課堂派遣詳細資訊</span>
                 <h3 className="text-base font-black text-gray-900 dark:text-white leading-tight">
@@ -3076,7 +3169,7 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
             </div>
 
             {/* Session content */}
-            <div className="space-y-4 text-xs">
+            <div className="p-4 sm:p-6 flex-1 overflow-y-auto space-y-4 touch-pan-y text-xs">
               
               {/* Timing */}
               {!isRescheduleMode ? (
@@ -3150,8 +3243,8 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
                       <label className="text-[10px] font-bold text-gray-500 dark:text-gray-400 uppercase">總時數 (小時)</label>
                       <input
                         type="number"
-                        step="0.5"
-                        min="0.5"
+                        step="any"
+                        min="0"
                         value={rescheduleDuration}
                         onChange={(e) => setRescheduleDuration(Number(e.target.value))}
                         className="w-full px-3 py-1.5 bg-white dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-lg text-xs font-bold font-mono"
@@ -3527,7 +3620,7 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
                                 <label className="block text-[10px] font-bold text-gray-500 dark:text-gray-400 mb-0.5">鐘數補貼 (h)</label>
                                 <input
                                   type="number"
-                                  step="0.5"
+                                  step="any"
                                   value={sessionSalaryForm.hour_subsidy}
                                   onChange={e => setSessionSalaryForm({ ...sessionSalaryForm, hour_subsidy: parseFloat(e.target.value) || 0 })}
                                   className="w-full bg-white dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-lg p-1.5 text-xs font-bold"
@@ -3856,7 +3949,7 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
                                           <label className="block text-[10px] font-bold text-gray-500 dark:text-gray-400 mb-0.5">鐘數補貼 (h)</label>
                                           <input
                                             type="number"
-                                            step="0.5"
+                                            step="any"
                                             value={sessionSalaryForm.hour_subsidy}
                                             onChange={e => setSessionSalaryForm({ ...sessionSalaryForm, hour_subsidy: parseFloat(e.target.value) || 0 })}
                                             className="w-full bg-white dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-lg p-1.5 text-xs font-bold"
@@ -3917,7 +4010,7 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
             </div>
 
             {/* Bottom Actions */}
-            <div className="flex items-center justify-between border-t border-gray-100 dark:border-dark-border pt-4">
+            <div className="p-4 sm:p-5 border-t border-gray-100 dark:border-dark-border shrink-0 bg-gray-50/80 dark:bg-dark-bg/80 flex items-center justify-between gap-3">
               {isMaster ? (
                 <div className="flex items-center gap-2">
                   <button
@@ -3928,7 +4021,7 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
                         openEditCourse(course);
                       }
                     }}
-                    className="px-4 py-2 rounded-xl bg-gray-100 hover:bg-gray-200 text-gray-700 text-xs font-black transition-colors"
+                    className="px-3.5 py-2 rounded-xl bg-gray-100 dark:bg-dark-bg hover:bg-gray-200 text-gray-700 dark:text-gray-300 text-xs font-black transition-colors"
                   >
                     編輯原始課程設定
                   </button>
@@ -3949,7 +4042,7 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
 
               <button
                 onClick={() => { setSelectedSession(null); setIsRescheduleMode(false); }}
-                className="px-5 py-2 rounded-xl bg-brand-blue text-white text-xs font-black hover:bg-brand-blue/90 transition-colors"
+                className="px-5 py-2 rounded-xl bg-brand-blue text-white text-xs font-black hover:bg-brand-blue/90 transition-colors shadow-sm"
               >
                 關閉視窗
               </button>
@@ -3961,11 +4054,11 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
 
       {/* Payroll Statistics Modal (到校課程出糧統計表) */}
       {isPayrollModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-in fade-in overflow-y-auto">
-          <div className="bg-white dark:bg-dark-card border border-gray-100 dark:border-dark-border rounded-2xl shadow-2xl max-w-5xl w-full max-h-[90vh] flex flex-col overflow-hidden my-auto">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-black/60 backdrop-blur-sm animate-in fade-in">
+          <div className="bg-white dark:bg-dark-card border border-gray-100 dark:border-dark-border rounded-2xl shadow-2xl max-w-5xl w-full max-h-[90vh] sm:max-h-[85vh] flex flex-col overflow-hidden my-auto">
             
             {/* Modal Header */}
-            <div className="p-5 border-b border-gray-100 dark:border-dark-border flex flex-wrap items-center justify-between gap-4 bg-gray-50/50 dark:bg-dark-bg/50">
+            <div className="p-4 sm:p-5 border-b border-gray-100 dark:border-dark-border shrink-0 flex flex-wrap items-center justify-between gap-4 bg-gray-50/50 dark:bg-dark-bg/50">
               <div className="flex items-center gap-3">
                 <div className="p-2.5 bg-green-500/10 text-green-600 rounded-xl">
                   <FileSpreadsheet className="w-6 h-6" />
@@ -4011,7 +4104,7 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
             </div>
 
             {/* Sub-Header / Tutor Tabs Navigation */}
-            <div className="border-b border-gray-100 dark:border-dark-border px-5 bg-gray-50/30 dark:bg-dark-bg/30 overflow-x-auto flex items-center gap-2 py-2.5 no-scrollbar">
+            <div className="border-b border-gray-100 dark:border-dark-border px-4 sm:px-5 bg-gray-50/30 dark:bg-dark-bg/30 overflow-x-auto flex items-center gap-2 py-2.5 no-scrollbar shrink-0">
               {isMaster && (
                 <button
                   onClick={() => setPayrollActiveTab('all')}
@@ -4071,7 +4164,7 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
             </div>
 
             {/* Modal Body */}
-            <div className="p-5 overflow-y-auto flex-1 space-y-5">
+            <div className="p-4 sm:p-6 overflow-y-auto flex-1 space-y-5 touch-pan-y">
               
               {/* VIEW 1: Summary Table ('all') */}
               {payrollActiveTab === 'all' && isMaster && (
@@ -4527,7 +4620,7 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
             </div>
 
             {/* Modal Footer */}
-            <div className="p-4 border-t border-gray-100 dark:border-dark-border bg-gray-50/50 dark:bg-dark-bg/50 flex items-center justify-between">
+            <div className="p-4 sm:p-5 border-t border-gray-100 dark:border-dark-border bg-gray-50/50 dark:bg-dark-bg/50 shrink-0 flex items-center justify-between gap-3">
               <div className="text-xs text-gray-400 font-medium">
                 若需匯出多分頁 Excel，請點擊右上角「匯出 Excel 統計表」
               </div>
@@ -4545,8 +4638,8 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
 
       {/* MODAL: TUTOR CHECK-IN & LESSON PROGRESS REPORTING */}
       {isCheckInModalOpen && checkInSession && (
-        <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 z-50 animate-in fade-in overflow-y-auto">
-          <div className="bg-white dark:bg-dark-card border border-gray-100 dark:border-dark-border rounded-2xl w-full max-w-lg p-6 space-y-5 shadow-2xl animate-in zoom-in-95 max-h-[90vh] flex flex-col my-auto">
+        <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4 z-50 animate-in fade-in">
+          <div className="bg-white dark:bg-dark-card border border-gray-100 dark:border-dark-border rounded-2xl w-full max-w-lg max-h-[90vh] sm:max-h-[85vh] flex flex-col shadow-2xl animate-in zoom-in-95 my-auto overflow-hidden p-4 sm:p-6 space-y-4">
             
             {/* Header */}
             <div className="flex items-center justify-between border-b border-gray-100 dark:border-dark-border pb-4 shrink-0">
@@ -4593,7 +4686,7 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
             </div>
 
             {/* Modal Body */}
-            <div className="overflow-y-auto flex-1 space-y-4 pr-1 text-xs">
+            <div className="overflow-y-auto flex-1 space-y-4 pr-1 text-xs touch-pan-y">
               
               {checkInActiveTab === 'submit' && (
                 <div className="space-y-4">
@@ -4749,7 +4842,7 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
             </div>
 
             {/* Footer Buttons */}
-            <div className="flex items-center justify-end gap-2 border-t border-gray-100 dark:border-dark-border pt-4 shrink-0">
+            <div className="pt-4 border-t border-gray-100 dark:border-dark-border shrink-0 flex items-center justify-end gap-2 mt-auto">
               <button
                 type="button"
                 onClick={() => setIsCheckInModalOpen(false)}

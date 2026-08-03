@@ -41,6 +41,61 @@ interface TutorShiftsProps {
 
 const STORAGE_KEY = 'ic_tutor_shifts_v1';
 
+// Format Date object to local YYYY-MM-DD
+const formatLocalDate = (d: Date): string => {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+};
+
+// Parse local YYYY-MM-DD to Date object at local noon
+const parseLocalDate = (dateStr: string): Date => {
+  if (!dateStr) return new Date();
+  const [y, m, d] = dateStr.split('-').map(Number);
+  return new Date(y, (m || 1) - 1, d || 1, 12, 0, 0);
+};
+
+// Helper: generate array of date items from range cleanly without timezone offsets
+const generateDatesFromRange = (
+  startDateStr: string,
+  endDateStr: string,
+  daysOfWeek: number[],
+  defaultStartTime: string,
+  defaultEndTime: string,
+  currentItems: Array<{ date: string; startTime: string; endTime: string }> = []
+) => {
+  if (!startDateStr || !endDateStr || startDateStr > endDateStr || daysOfWeek.length === 0) {
+    return currentItems.length > 0 ? currentItems : [];
+  }
+
+  const start = parseLocalDate(startDateStr);
+  const end = parseLocalDate(endDateStr);
+  const cur = new Date(start);
+
+  const existingMap = new Map(currentItems.map(item => [item.date, item]));
+  const result: Array<{ date: string; startTime: string; endTime: string }> = [];
+
+  while (cur <= end) {
+    const dayOfWeek = cur.getDay(); // 0 - 6
+    if (daysOfWeek.includes(dayOfWeek)) {
+      const dStr = formatLocalDate(cur);
+      if (existingMap.has(dStr)) {
+        result.push(existingMap.get(dStr)!);
+      } else {
+        result.push({
+          date: dStr,
+          startTime: defaultStartTime,
+          endTime: defaultEndTime
+        });
+      }
+    }
+    cur.setDate(cur.getDate() + 1);
+  }
+
+  return result.sort((a, b) => a.date.localeCompare(b.date));
+};
+
 export default function TutorShifts({ user, users, branches, notify, showModal }: TutorShiftsProps) {
   const isMasterOrAdmin = user.role === UserRole.MASTER || user.role === UserRole.ADMIN;
 
@@ -432,55 +487,67 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
       return;
     }
 
-    const start = new Date(rangeStartDate);
-    const end = new Date(rangeEndDate);
-    const existingMap = new Map<string, { date: string; startTime: string; endTime: string }>(
-      submitDateItems.map(item => [item.date, item])
+    const generated = generateDatesFromRange(
+      rangeStartDate,
+      rangeEndDate,
+      selectedDaysOfWeek,
+      defaultBatchStartTime,
+      defaultBatchEndTime,
+      submitDateItems
     );
 
-    let addedCount = 0;
-    const cur = new Date(start);
-    while (cur <= end) {
-      const dayOfWeek = cur.getDay(); // 0 - 6
-      if (selectedDaysOfWeek.includes(dayOfWeek)) {
-        const dStr = cur.toISOString().split('T')[0];
-        if (!existingMap.has(dStr)) {
-          existingMap.set(dStr, {
-            date: dStr,
-            startTime: defaultBatchStartTime,
-            endTime: defaultBatchEndTime
-          });
-          addedCount++;
-        }
-      }
-      cur.setDate(cur.getDate() + 1);
-    }
-
-    if (addedCount === 0) {
-      notify('沒有符合條件的新日期被加入 (可能已全部存在於清單中)', 'warning');
+    if (generated.length === 0) {
+      notify('沒有符合條件的日期被加入', 'warning');
     } else {
-      const sortedList = Array.from(existingMap.values()).sort((a, b) => a.date.localeCompare(b.date));
-      setSubmitDateItems(sortedList);
-      notify(`已成功一鍵生成並加入 ${addedCount} 個報更日期！`, 'success');
+      setSubmitDateItems(generated);
+      notify(`已成功一鍵生成並設定 ${generated.length} 個報更日期！`, 'success');
     }
   };
 
   const toggleDayOfWeek = (dayNum: number) => {
-    if (selectedDaysOfWeek.includes(dayNum)) {
-      setSelectedDaysOfWeek(selectedDaysOfWeek.filter(d => d !== dayNum));
-    } else {
-      setSelectedDaysOfWeek([...selectedDaysOfWeek, dayNum]);
+    const nextDays = selectedDaysOfWeek.includes(dayNum)
+      ? selectedDaysOfWeek.filter(d => d !== dayNum)
+      : [...selectedDaysOfWeek, dayNum];
+
+    setSelectedDaysOfWeek(nextDays);
+    if (submitDateMode === 'range' && rangeStartDate && rangeEndDate && rangeStartDate <= rangeEndDate) {
+      const generated = generateDatesFromRange(
+        rangeStartDate,
+        rangeEndDate,
+        nextDays,
+        defaultBatchStartTime,
+        defaultBatchEndTime,
+        submitDateItems
+      );
+      setSubmitDateItems(generated);
     }
   };
 
   const handleSubmitAvailability = async () => {
-    if (submitDateItems.length === 0) {
+    let itemsToSubmit = submitDateItems;
+
+    // If in range mode, ensure itemsToSubmit includes all valid dates in range
+    if (submitDateMode === 'range' && rangeStartDate && rangeEndDate && rangeStartDate <= rangeEndDate) {
+      const rangeGenerated = generateDatesFromRange(
+        rangeStartDate,
+        rangeEndDate,
+        selectedDaysOfWeek,
+        defaultBatchStartTime,
+        defaultBatchEndTime,
+        submitDateItems
+      );
+      if (rangeGenerated.length > 0) {
+        itemsToSubmit = rangeGenerated;
+      }
+    }
+
+    if (itemsToSubmit.length === 0) {
       notify('請選擇至少一個報更日期', 'error');
       return;
     }
 
     // Validate times for each date
-    for (const item of submitDateItems) {
+    for (const item of itemsToSubmit) {
       if (!item.startTime || !item.endTime) {
         notify(`請設定 ${item.date} 的完整上班開始與結束時間`, 'error');
         return;
@@ -495,7 +562,7 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
       ? users.find(u => u.id === selectedTutorForAdmin) || user 
       : user;
 
-    const newItems: TutorShift[] = submitDateItems.map(item => ({
+    const newItems: TutorShift[] = itemsToSubmit.map(item => ({
       id: 'SHIFT-' + Math.random().toString(36).substr(2, 9).toUpperCase(),
       tutorId: tutorUser.id,
       tutorName: tutorUser.fullName || tutorUser.username,
@@ -513,12 +580,33 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
     const updatedShifts = [...newItems, ...shifts];
     saveShiftsState(updatedShifts);
 
-    // Sync each to Supabase
-    for (const item of newItems) {
-      await syncShiftToSupabase(item);
+    // Sync all in batch to Supabase
+    try {
+      const payloads = newItems.map(shiftItem => ({
+        id: shiftItem.id,
+        tutor_id: shiftItem.tutorId,
+        tutor_name: shiftItem.tutorName,
+        branch_id: shiftItem.branchId,
+        shift_date: shiftItem.shiftDate,
+        available_start_time: shiftItem.availableStartTime,
+        available_end_time: shiftItem.availableEndTime,
+        approved_start_time: shiftItem.approvedStartTime || null,
+        approved_end_time: shiftItem.approvedEndTime || null,
+        status: shiftItem.status,
+        tutor_note: shiftItem.tutorNote || null,
+        admin_note: shiftItem.adminNote || null,
+        created_at: shiftItem.createdAt || getNowTimestamp(),
+        updated_at: getNowTimestamp(),
+        updated_by: user.username
+      }));
+
+      const { error } = await supabase.from('tutor_shifts').upsert(payloads);
+      if (error) console.error('Supabase batch tutor_shifts upsert error:', error.message);
+    } catch (e) {
+      console.error('Failed to sync tutor shifts to Supabase:', e);
     }
 
-    notify(`已成功提交 ${submitDateItems.length} 個日期的報更意向 (包含個別時段設定)！`, 'success');
+    notify(`已成功提交 ${newItems.length} 個日期的報更意向 (包含個別時段設定)！`, 'success');
     setIsSubmitModalOpen(false);
     setSubmitNote('');
   };
@@ -688,13 +776,25 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
         <div className="flex items-center gap-2.5 shrink-0 z-10 w-full md:w-auto">
           <button
             onClick={() => {
-              const todayStr = new Date().toISOString().split('T')[0];
-              setSubmitDateItems([{ date: todayStr, startTime: '09:00', endTime: '18:00' }]);
-              setDateInputVal(todayStr);
-              setRangeStartDate(todayStr);
+              const today = new Date();
+              const todayStr = formatLocalDate(today);
               const d2 = new Date();
               d2.setDate(d2.getDate() + 14);
-              setRangeEndDate(d2.toISOString().split('T')[0]);
+              const d2Str = formatLocalDate(d2);
+
+              setSubmitDateMode('range');
+              setRangeStartDate(todayStr);
+              setRangeEndDate(d2Str);
+              setDateInputVal(todayStr);
+
+              const initialItems = generateDatesFromRange(
+                todayStr,
+                d2Str,
+                selectedDaysOfWeek,
+                defaultBatchStartTime,
+                defaultBatchEndTime
+              );
+              setSubmitDateItems(initialItems);
               setIsSubmitModalOpen(true);
             }}
             className="flex-1 md:flex-initial bg-emerald-500 hover:bg-emerald-600 text-white px-4 py-2.5 rounded-xl font-black text-xs shadow-md transition-all flex items-center justify-center gap-1.5"
@@ -1635,7 +1735,21 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
                         <input
                           type="date"
                           value={rangeStartDate}
-                          onChange={(e) => setRangeStartDate(e.target.value)}
+                          onChange={(e) => {
+                            const newStart = e.target.value;
+                            setRangeStartDate(newStart);
+                            if (newStart && rangeEndDate && newStart <= rangeEndDate) {
+                              const generated = generateDatesFromRange(
+                                newStart,
+                                rangeEndDate,
+                                selectedDaysOfWeek,
+                                defaultBatchStartTime,
+                                defaultBatchEndTime,
+                                submitDateItems
+                              );
+                              setSubmitDateItems(generated);
+                            }
+                          }}
                           className="w-full p-2 bg-white dark:bg-dark-card border border-gray-200 dark:border-dark-border rounded-xl font-bold"
                         />
                       </div>
@@ -1645,7 +1759,21 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
                         <input
                           type="date"
                           value={rangeEndDate}
-                          onChange={(e) => setRangeEndDate(e.target.value)}
+                          onChange={(e) => {
+                            const newEnd = e.target.value;
+                            setRangeEndDate(newEnd);
+                            if (rangeStartDate && newEnd && rangeStartDate <= newEnd) {
+                              const generated = generateDatesFromRange(
+                                rangeStartDate,
+                                newEnd,
+                                selectedDaysOfWeek,
+                                defaultBatchStartTime,
+                                defaultBatchEndTime,
+                                submitDateItems
+                              );
+                              setSubmitDateItems(generated);
+                            }
+                          }}
                           className="w-full p-2 bg-white dark:bg-dark-card border border-gray-200 dark:border-dark-border rounded-xl font-bold"
                         />
                       </div>
@@ -1658,21 +1786,63 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
                         <div className="flex items-center gap-2 text-[10px] font-bold">
                           <button
                             type="button"
-                            onClick={() => setSelectedDaysOfWeek([1, 2, 3, 4, 5, 6, 0])}
+                            onClick={() => {
+                              const days = [1, 2, 3, 4, 5, 6, 0];
+                              setSelectedDaysOfWeek(days);
+                              if (rangeStartDate && rangeEndDate && rangeStartDate <= rangeEndDate) {
+                                const generated = generateDatesFromRange(
+                                  rangeStartDate,
+                                  rangeEndDate,
+                                  days,
+                                  defaultBatchStartTime,
+                                  defaultBatchEndTime,
+                                  submitDateItems
+                                );
+                                setSubmitDateItems(generated);
+                              }
+                            }}
                             className="text-brand-blue hover:underline"
                           >
                             全選
                           </button>
                           <button
                             type="button"
-                            onClick={() => setSelectedDaysOfWeek([1, 2, 3, 4, 5])}
+                            onClick={() => {
+                              const days = [1, 2, 3, 4, 5];
+                              setSelectedDaysOfWeek(days);
+                              if (rangeStartDate && rangeEndDate && rangeStartDate <= rangeEndDate) {
+                                const generated = generateDatesFromRange(
+                                  rangeStartDate,
+                                  rangeEndDate,
+                                  days,
+                                  defaultBatchStartTime,
+                                  defaultBatchEndTime,
+                                  submitDateItems
+                                );
+                                setSubmitDateItems(generated);
+                              }
+                            }}
                             className="text-emerald-600 hover:underline"
                           >
                             僅週一至五
                           </button>
                           <button
                             type="button"
-                            onClick={() => setSelectedDaysOfWeek([6, 0])}
+                            onClick={() => {
+                              const days = [6, 0];
+                              setSelectedDaysOfWeek(days);
+                              if (rangeStartDate && rangeEndDate && rangeStartDate <= rangeEndDate) {
+                                const generated = generateDatesFromRange(
+                                  rangeStartDate,
+                                  rangeEndDate,
+                                  days,
+                                  defaultBatchStartTime,
+                                  defaultBatchEndTime,
+                                  submitDateItems
+                                );
+                                setSubmitDateItems(generated);
+                              }
+                            }}
                             className="text-amber-600 hover:underline"
                           >
                             僅週末
