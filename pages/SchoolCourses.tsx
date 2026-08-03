@@ -2030,7 +2030,7 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
         '補貼鐘數 (+Hrs)': '',
         '加成時薪 (Sub-Rate/Hr)': '',
         '額外補貼 ($)': '',
-        '補貼原因 / 備註': `該月總糧: $${tutorTotalSalary} (已簽到發放: $${tutorCheckedInSalary}, 未簽到暫扣: $${tutorUncheckedSalary})`,
+        '補貼原因 / 備註': `該月總糧: $${tutorTotalSalary}`,
         '計薪總鐘數 (Total Hrs)': Number(tutorCalcHours.toFixed(1)),
         '實際計算時薪 ($/Hr)': '',
         '實收課堂薪酬 ($)': tutorTotalSalary
