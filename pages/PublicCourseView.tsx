@@ -120,31 +120,15 @@ export const PublicCourseView: React.FC<PublicCourseViewProps> = ({ courseId, on
       }
 
       if (dbSessions && dbSessions.length > 0) {
-        try {
-          const localSessions = JSON.parse(localStorage.getItem('ic_school_course_sessions_v1') || '[]');
-          const merged = dbSessions.map((s: any) => {
-            const localS = localSessions.find((ls: any) => ls.id === s.id);
-            return {
-              ...s,
-              is_checked_in: s.is_checked_in ?? localS?.is_checked_in ?? false,
-              check_in_time: s.check_in_time || localS?.check_in_time,
-              check_in_tutor_name: s.check_in_tutor_name || localS?.check_in_tutor_name,
-              progress_note: (s.progress_note && s.progress_note.trim().length > 0) ? s.progress_note : localS?.progress_note,
-              progress_photos: (s.progress_photos && s.progress_photos.length > 0) ? s.progress_photos : (localS?.progress_photos || [])
-            };
-          });
-          setSessions(merged);
-        } catch {
-          setSessions(dbSessions);
-        }
+        setSessions(dbSessions);
       } else {
         // Fallback check from localStorage
         try {
           const localSessions = JSON.parse(localStorage.getItem('ic_school_course_sessions_v1') || '[]');
           const foundS = localSessions.filter((s: any) => s.course_id === courseId);
           if (foundS.length > 0) setSessions(foundS);
-        } catch (e) {
-          console.error(e);
+        } catch (uErr) {
+          console.error(uErr);
         }
       }
 

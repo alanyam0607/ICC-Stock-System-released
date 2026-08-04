@@ -651,6 +651,8 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
   const [previewPhotoUrl, setPreviewPhotoUrl] = useState<string | null>(null);
   const [isSubmittingCheckIn, setIsSubmittingCheckIn] = useState<boolean>(false);
   const [submitProgress, setSubmitProgress] = useState<number>(0);
+  const [isUploadingPhoto, setIsUploadingPhoto] = useState<boolean>(false);
+  const [photoUploadStatus, setPhotoUploadStatus] = useState<string>('');
 
   // 導師選單：所有非離職的導師 / 實習生 / 校長 / 管理員 (含全校各分校)
   const tutorUsers = useMemo(() => {
@@ -763,20 +765,18 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
         throw new Error(courseError?.message || sessionError?.message || 'Database tables missing or unreachable.');
       }
 
-      const localSessions = getLocalSessions();
       const mappedSessions = (dbSessions || []).map(s => {
-        const localS = localSessions.find(ls => ls.id === s.id);
         const assts = getAssistantTutors(s);
         const isMainVacant = s.main_tutor_status === 'vacant' || !s.main_tutor_id;
         const isAsstNotNeeded = s.assistant_tutor_status === 'not_needed' || s.assistant_tutor_id === 'none' || (assts.length > 0 && assts.every(a => a.status === 'not_needed'));
         const isAsstVacant = !isAsstNotNeeded && assts.some(a => (a.status === 'vacant' || !a.tutor_id) && a.status !== 'not_needed');
 
-        const isCheckedIn = s.is_checked_in === true || localS?.is_checked_in === true;
-        const checkInTime = s.check_in_time || localS?.check_in_time || '';
-        const checkInTutorId = s.check_in_tutor_id || localS?.check_in_tutor_id || '';
-        const checkInTutorName = s.check_in_tutor_name || localS?.check_in_tutor_name || '';
-        const progressNote = (s.progress_note && s.progress_note.trim().length > 0) ? s.progress_note : (localS?.progress_note || '');
-        const progressPhotos = (s.progress_photos && s.progress_photos.length > 0) ? s.progress_photos : (localS?.progress_photos || []);
+        const isCheckedIn = s.is_checked_in === true;
+        const checkInTime = s.check_in_time || '';
+        const checkInTutorId = s.check_in_tutor_id || '';
+        const checkInTutorName = s.check_in_tutor_name || '';
+        const progressNote = s.progress_note || '';
+        const progressPhotos = s.progress_photos || [];
 
         return {
           ...s,
@@ -1604,19 +1604,65 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
     setIsCheckInModalOpen(true);
   };
 
-  const handlePhotoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files;
     if (!files || files.length === 0) return;
 
-    Array.from(files).forEach((file: File) => {
-      const reader = new FileReader();
-      reader.onload = (event) => {
-        if (event.target?.result) {
-          setCheckInPhotos(prev => [...prev, event.target!.result as string]);
+    const apiKey = import.meta.env.VITE_IMGBB_API_KEY;
+    if (!apiKey) {
+      notify("系統尚未設定 ImgBB API Key（請在環境變數配置 VITE_IMGBB_API_KEY）", "error");
+      e.target.value = '';
+      return;
+    }
+
+    const fileList: File[] = Array.from(files);
+    const remainingSlots = 5 - checkInPhotos.length;
+    if (remainingSlots <= 0) {
+      notify("最多只可上傳 5 張照片", "warning");
+      e.target.value = '';
+      return;
+    }
+
+    const filesToUpload = fileList.slice(0, remainingSlots);
+    setIsUploadingPhoto(true);
+
+    let successCount = 0;
+    for (let i = 0; i < filesToUpload.length; i++) {
+      const file: File = filesToUpload[i];
+      setPhotoUploadStatus(`上傳 ImgBB (${i + 1}/${filesToUpload.length})...`);
+      try {
+        const formData = new FormData();
+        formData.append('image', file);
+
+        const response = await fetch(`https://api.imgbb.com/1/upload?key=${apiKey}`, {
+          method: 'POST',
+          body: formData,
+        });
+
+        if (!response.ok) {
+          throw new Error(`HTTP ${response.status}: ${response.statusText}`);
         }
-      };
-      reader.readAsDataURL(file);
-    });
+
+        const resJson = await response.json();
+        if (resJson && resJson.success && resJson.data && (resJson.data.url || resJson.data.display_url)) {
+          const imageUrl = resJson.data.url || resJson.data.display_url;
+          setCheckInPhotos(prev => [...prev, imageUrl]);
+          successCount++;
+        } else {
+          throw new Error(resJson?.error?.message || "無法解析 ImgBB 回應資料");
+        }
+      } catch (err: any) {
+        console.error('ImgBB upload error:', err);
+        notify(`照片 [${file.name}] 上傳失敗: ${err?.message || err}`, "error");
+      }
+    }
+
+    if (successCount > 0) {
+      notify(`已成功上傳 ${successCount} 張照片至 ImgBB！`, "success");
+    }
+
+    setIsUploadingPhoto(false);
+    setPhotoUploadStatus('');
     e.target.value = '';
   };
 
@@ -1629,65 +1675,80 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
     if (!checkInSession || isSubmittingCheckIn) return;
 
     setIsSubmittingCheckIn(true);
-    setSubmitProgress(15);
+    setSubmitProgress(20);
     setLoading(true);
 
     const nowStr = new Date().toLocaleString('zh-HK', { hour12: false });
-    const updatedSession: SchoolCourseSession = {
-      ...checkInSession,
+    const checkInPayload = {
       is_checked_in: true,
       check_in_time: checkInSession.check_in_time || nowStr,
       check_in_tutor_id: user.id,
       check_in_tutor_name: user.fullName || user.username,
-      progress_note: checkInNote,
-      progress_photos: checkInPhotos
+      progress_note: checkInNote || '',
+      progress_photos: checkInPhotos || []
     };
-
-    // 1. Instantly update React state & localStorage
-    setSubmitProgress(35);
-    const updated = sessions.map(s => s.id === checkInSession.id ? updatedSession : s);
-    setSessions(updated);
-    saveLocalSessions(updated);
-    if (selectedSession && selectedSession.id === checkInSession.id) {
-      setSelectedSession(updatedSession);
-    }
 
     if (!isUsingOffline) {
       try {
-        setSubmitProgress(65);
-        const { error } = await safeSupabaseUpdate('school_course_sessions', {
-          is_checked_in: true,
-          check_in_time: updatedSession.check_in_time,
-          check_in_tutor_id: user.id,
-          check_in_tutor_name: user.fullName || user.username,
-          progress_note: checkInNote,
-          progress_photos: checkInPhotos
-        }, 'id', checkInSession.id);
+        setSubmitProgress(50);
+        // Direct update to Supabase
+        const { error } = await supabase
+          .from('school_course_sessions')
+          .update(checkInPayload)
+          .eq('id', checkInSession.id);
 
         if (error) {
-          console.warn('Supabase update check-in warn:', error);
+          console.warn('Direct update failed, trying safe update fallback:', error);
+          const fallback = await safeSupabaseUpdate('school_course_sessions', checkInPayload, 'id', checkInSession.id);
+          if (fallback.error) {
+            throw fallback.error;
+          }
         }
 
-        setSubmitProgress(95);
-        await new Promise(r => setTimeout(r, 250));
-        notify('課後簽到與教學進度已成功儲存！糧表已同步標註。', 'success');
-      } catch (err) {
-        console.warn('Supabase sync warning:', err);
-        notify('進度已於本機安全儲存（雲端同步提示：已妥善備份至本地紀錄）。', 'info');
+        setSubmitProgress(90);
+        const updatedSession: SchoolCourseSession = {
+          ...checkInSession,
+          ...checkInPayload
+        };
+        const updated = sessions.map(s => s.id === checkInSession.id ? updatedSession : s);
+        setSessions(updated);
+        saveLocalSessions(updated);
+        if (selectedSession && selectedSession.id === checkInSession.id) {
+          setSelectedSession(updatedSession);
+        }
+
+        setSubmitProgress(100);
+        await new Promise(r => setTimeout(r, 200));
+        notify('課後簽到與教學進度已成功上傳至伺服器！糧表已同步標註。', 'success');
+        setIsCheckInModalOpen(false);
+      } catch (err: any) {
+        console.error('Upload check-in error:', err);
+        notify(`上傳失敗：${err?.message || '伺服器寫入失敗，請檢查網絡連線或權限後重試'}`, 'error');
+      } finally {
+        setIsSubmittingCheckIn(false);
+        setSubmitProgress(0);
+        setLoading(false);
       }
     } else {
-      setSubmitProgress(95);
+      setSubmitProgress(90);
+      const updatedSession: SchoolCourseSession = {
+        ...checkInSession,
+        ...checkInPayload
+      };
+      const updated = sessions.map(s => s.id === checkInSession.id ? updatedSession : s);
+      setSessions(updated);
+      saveLocalSessions(updated);
+      if (selectedSession && selectedSession.id === checkInSession.id) {
+        setSelectedSession(updatedSession);
+      }
+      setSubmitProgress(100);
       await new Promise(r => setTimeout(r, 200));
-      notify('本地：課後簽到與教學進度已成功儲存！', 'success');
-    }
-
-    setSubmitProgress(100);
-    setTimeout(() => {
+      notify('離線模式：課後簽到與教學進度已儲存！', 'success');
       setIsCheckInModalOpen(false);
       setIsSubmittingCheckIn(false);
       setSubmitProgress(0);
       setLoading(false);
-    }, 200);
+    }
   };
 
   // Filter Sessions based on Role & Selections (Sorted by Date & Start Time)
@@ -5335,17 +5396,27 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
                       ))}
 
                       {checkInPhotos.length < 5 && !isSubmittingCheckIn && (
-                        <label className="aspect-square border-2 border-dashed border-gray-200 dark:border-dark-border hover:border-green-500 rounded-xl flex flex-col items-center justify-center cursor-pointer text-gray-400 hover:text-green-600 transition-colors p-2 text-center">
-                          <Upload className="w-5 h-5 mb-1" />
-                          <span className="text-[10px] font-bold">上傳照片</span>
-                          <input
-                            type="file"
-                            accept="image/*"
-                            multiple
-                            onChange={handlePhotoUpload}
-                            className="hidden"
-                          />
-                        </label>
+                        isUploadingPhoto ? (
+                          <div className="aspect-square border-2 border-dashed border-emerald-400 bg-emerald-50/50 dark:bg-emerald-950/20 rounded-xl flex flex-col items-center justify-center p-2 text-center animate-pulse">
+                            <RefreshCw className="w-5 h-5 text-emerald-600 animate-spin mb-1" />
+                            <span className="text-[9px] font-bold text-emerald-700 dark:text-emerald-400 leading-tight">
+                              {photoUploadStatus || '上傳 ImgBB 中...'}
+                            </span>
+                          </div>
+                        ) : (
+                          <label className="aspect-square border-2 border-dashed border-gray-200 dark:border-dark-border hover:border-green-500 rounded-xl flex flex-col items-center justify-center cursor-pointer text-gray-400 hover:text-green-600 transition-colors p-2 text-center">
+                            <Upload className="w-5 h-5 mb-1" />
+                            <span className="text-[10px] font-bold">上傳照片 (ImgBB)</span>
+                            <input
+                              type="file"
+                              accept="image/*"
+                              multiple
+                              disabled={isUploadingPhoto}
+                              onChange={handlePhotoUpload}
+                              className="hidden"
+                            />
+                          </label>
+                        )
                       )}
                     </div>
                   </div>
