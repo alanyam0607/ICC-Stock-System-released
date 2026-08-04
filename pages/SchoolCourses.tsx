@@ -1595,6 +1595,62 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
     }
   };
 
+  // Master Action: Delete Single Session (單獨刪除單堂)
+  const handleDeleteSingleSession = async (session: SchoolCourseSession) => {
+    showModal({
+      title: '刪除單一課堂確認',
+      message: `您確定要單獨刪除「${session.course_name} (${session.session_date} ${session.start_time}-${session.end_time})」這堂課嗎？此操作將永久移除此單堂紀錄，無法復原。`,
+      confirmText: '確認刪除此堂課',
+      cancelText: '取消',
+      confirmColor: 'red',
+      onConfirm: async () => {
+        setLoading(true);
+        if (!isUsingOffline) {
+          try {
+            const { error } = await supabase.from('school_course_sessions').delete().eq('id', session.id);
+            if (error) throw error;
+            notify(`已成功刪除課堂 (${session.session_date})！`, 'success');
+            setSelectedSession(null);
+            setIsRescheduleMode(false);
+            loadData();
+          } catch (err) {
+            handleSupabaseError(err, notify);
+          } finally {
+            setLoading(false);
+          }
+        } else {
+          const updated = sessions.filter(s => s.id !== session.id);
+          setSessions(updated);
+          saveLocalSessions(updated);
+          notify(`已成功刪除單堂課紀錄！`, 'success');
+          setSelectedSession(null);
+          setIsRescheduleMode(false);
+          setLoading(false);
+        }
+      }
+    });
+  };
+
+  // Helper: Get course date range string for selector dropdowns
+  const getCourseDateRangeStr = (course: SchoolCourse) => {
+    const courseSessions = sessions
+      .filter(s => s.course_id === course.id)
+      .sort((a, b) => (a.session_date || '').localeCompare(b.session_date || ''));
+    
+    if (courseSessions.length > 0) {
+      const minDate = courseSessions[0].session_date;
+      const maxDate = courseSessions[courseSessions.length - 1].session_date;
+      return minDate === maxDate ? minDate : `${minDate} 至 ${maxDate}`;
+    }
+    if (course.start_date && course.end_date) {
+      return course.start_date === course.end_date ? course.start_date : `${course.start_date} 至 ${course.end_date}`;
+    }
+    if (course.start_date) {
+      return course.start_date;
+    }
+    return '';
+  };
+
   // Check-In & Lesson Progress Handlers
   const openCheckInModal = (session: SchoolCourseSession, defaultTab: 'submit' | 'history' = 'submit') => {
     setCheckInSession(session);
@@ -3521,21 +3577,32 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
                   <div className="flex items-center justify-between">
                     <span className="text-[10px] text-gray-400 font-black uppercase tracking-wider">上課時間安排</span>
                     {isMaster && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setIsRescheduleMode(true);
-                          setRescheduleDate(selectedSession.session_date);
-                          setRescheduleStartTime(selectedSession.start_time);
-                          setRescheduleEndTime(selectedSession.end_time);
-                          setRescheduleDuration(selectedSession.base_duration);
-                          setRescheduleMealBreak(selectedSession.meal_break_duration || 0);
-                        }}
-                        className="text-brand-blue hover:text-brand-blue/80 text-xs font-bold flex items-center gap-1 bg-brand-blue/10 px-2.5 py-1 rounded-lg transition-colors"
-                      >
-                        <CalendarIcon className="w-3.5 h-3.5" />
-                        <span>獨立單堂調堂</span>
-                      </button>
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setIsRescheduleMode(true);
+                            setRescheduleDate(selectedSession.session_date);
+                            setRescheduleStartTime(selectedSession.start_time);
+                            setRescheduleEndTime(selectedSession.end_time);
+                            setRescheduleDuration(selectedSession.base_duration);
+                            setRescheduleMealBreak(selectedSession.meal_break_duration || 0);
+                          }}
+                          className="text-brand-blue hover:text-brand-blue/80 text-xs font-bold flex items-center gap-1 bg-brand-blue/10 px-2.5 py-1 rounded-lg transition-colors"
+                        >
+                          <CalendarIcon className="w-3.5 h-3.5" />
+                          <span>獨立單堂調堂</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteSingleSession(selectedSession)}
+                          className="text-red-600 hover:text-red-700 text-xs font-bold flex items-center gap-1 bg-red-50 hover:bg-red-100 dark:bg-red-950/40 dark:hover:bg-red-900/60 border border-red-200 dark:border-red-900/50 px-2.5 py-1 rounded-lg transition-colors"
+                          title="單獨刪除此堂課"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>單獨刪除此堂</span>
+                        </button>
+                      </div>
                     )}
                   </div>
                   <div className="grid grid-cols-2 gap-4 pt-1">
@@ -5570,9 +5637,10 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
                     ) : (
                       courses.map(c => {
                         const sessionCount = sessions.filter(s => s.course_id === c.id).length;
+                        const dateRange = getCourseDateRangeStr(c);
                         return (
                           <option key={c.id} value={c.id}>
-                            {c.course_name} (共 {sessionCount} 堂)
+                            {c.course_name} (共 {sessionCount} 堂){dateRange ? ` [${dateRange}]` : ''}
                           </option>
                         );
                       })
@@ -6007,11 +6075,14 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
                   {courses.length === 0 ? (
                     <option value="">(目前無任何到校課程)</option>
                   ) : (
-                    courses.map(c => (
-                      <option key={c.id} value={c.id}>
-                        {c.course_name} {c.target_school ? `(${c.target_school})` : ''}
-                      </option>
-                    ))
+                    courses.map(c => {
+                      const dateRange = getCourseDateRangeStr(c);
+                      return (
+                        <option key={c.id} value={c.id}>
+                          {c.course_name} {c.target_school ? `(${c.target_school})` : ''}{dateRange ? ` [${dateRange}]` : ''}
+                        </option>
+                      );
+                    })
                   )}
                 </select>
               </div>
