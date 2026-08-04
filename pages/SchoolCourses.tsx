@@ -33,7 +33,9 @@ import {
   Lock,
   Share2,
   Copy,
-  ExternalLink
+  ExternalLink,
+  ShieldCheck,
+  ShieldAlert
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { User, UserRole, Branch, BranchType } from '../types';
@@ -358,6 +360,7 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
 
   // Filter States
   const [selectedTutorFilter, setSelectedTutorFilter] = useState<string>('all');
+  const [scrcPreviewUser, setScrcPreviewUser] = useState<User | null>(null);
 
   // Form State for new/editing courses
   const [isFormOpen, setIsFormOpen] = useState<boolean>(false);
@@ -5869,8 +5872,23 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
                             <div className="text-[10px] text-gray-400 font-extrabold uppercase tracking-wider mb-0.5">
                               👨‍🏫 主教導師 (Main Tutor)
                             </div>
-                            <div className="font-black text-gray-900 dark:text-white text-xs">
-                              {mainTutorName}
+                            <div className="flex items-center gap-2 flex-wrap font-black text-gray-900 dark:text-white text-xs">
+                              <span>{mainTutorName}</span>
+                              {mainTutor && mainTutor.role !== UserRole.MASTER && mainTutor.role !== UserRole.ADMIN && mainTutor.role !== 'master' && mainTutor.role !== 'admin' && (
+                                <button
+                                  type="button"
+                                  onClick={() => setScrcPreviewUser(mainTutor)}
+                                  className={`inline-flex items-center gap-1 text-[10px] font-extrabold px-2 py-0.5 rounded-md border transition-colors ${
+                                    mainTutor.scrcUrl
+                                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-400 dark:border-emerald-800 hover:bg-emerald-100'
+                                      : 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-400 dark:border-amber-800 hover:bg-amber-100'
+                                  }`}
+                                  title="點擊檢視導師 SCRC 查核證明"
+                                >
+                                  <ShieldCheck className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
+                                  <span>{mainTutor.scrcUrl ? 'SCRC 已核實' : 'SCRC 未上傳'}</span>
+                                </button>
+                              )}
                             </div>
                           </div>
 
@@ -5883,10 +5901,26 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
                                 <span className="text-gray-400 font-medium italic">此課堂設定為無需助教</span>
                               ) : (
                                 asstTutors.map((asst, aIdx) => {
-                                  const name = users.find(u => u.id === asst.tutor_id)?.fullName || asst.tutor_id || '未指派';
+                                  const asstUser = users.find(u => u.id === asst.tutor_id);
+                                  const name = asstUser?.fullName || asst.tutor_id || '未指派';
                                   return (
-                                    <span key={aIdx} className="inline-block mr-2 bg-white dark:bg-dark-card px-2 py-0.5 rounded border border-gray-200 dark:border-dark-border text-[11px]">
-                                      #{aIdx + 1}: <b>{name}</b>
+                                    <span key={aIdx} className="inline-flex items-center gap-1.5 mr-2 mb-1 bg-white dark:bg-dark-card px-2 py-1 rounded-lg border border-gray-200 dark:border-dark-border text-[11px]">
+                                      <span>#{aIdx + 1}: <b>{name}</b></span>
+                                      {asstUser && asstUser.role !== UserRole.MASTER && asstUser.role !== UserRole.ADMIN && asstUser.role !== 'master' && asstUser.role !== 'admin' && (
+                                        <button
+                                          type="button"
+                                          onClick={() => setScrcPreviewUser(asstUser)}
+                                          className={`inline-flex items-center gap-0.5 text-[9px] font-extrabold px-1.5 py-0.5 rounded border transition-colors ${
+                                            asstUser.scrcUrl
+                                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-400'
+                                              : 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-400'
+                                          }`}
+                                          title="點擊檢視 SCRC 查核證明"
+                                        >
+                                          <ShieldCheck className="w-2.5 h-2.5 text-emerald-600" />
+                                          <span>{asstUser.scrcUrl ? 'SCRC已核實' : 'SCRC未傳'}</span>
+                                        </button>
+                                      )}
                                     </span>
                                   );
                                 })
@@ -6127,6 +6161,76 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
                 className="px-5 py-2 bg-gray-100 dark:bg-dark-bg text-gray-700 dark:text-gray-300 font-bold rounded-xl text-xs"
               >
                 完成 / 關閉
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* SCRC Preview Modal */}
+      {scrcPreviewUser && (
+        <div className="fixed inset-0 z-[160] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-in fade-in duration-200">
+          <div className="bg-white dark:bg-dark-card rounded-3xl max-w-lg w-full p-6 shadow-2xl border dark:border-dark-border space-y-5 relative">
+            <button 
+              type="button"
+              onClick={() => setScrcPreviewUser(null)}
+              className="absolute top-4 right-4 p-2 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 rounded-full hover:bg-gray-100 dark:hover:bg-dark-bg transition-all"
+            >
+              <X className="w-5 h-5" />
+            </button>
+
+            <div className="flex items-center gap-3 border-b dark:border-dark-border pb-4">
+              <div className="p-3 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 rounded-2xl border border-emerald-100 dark:border-emerald-800">
+                <ShieldCheck className="w-6 h-6" />
+              </div>
+              <div>
+                <h3 className="font-black text-lg text-gray-900 dark:text-gray-100">導師 SCRC 性罪行紀錄證明</h3>
+                <p className="text-xs text-gray-500 font-bold mt-0.5">
+                  {scrcPreviewUser.fullName || scrcPreviewUser.username} {scrcPreviewUser.tutorId ? `(導師編號: ${scrcPreviewUser.tutorId})` : ''}
+                </p>
+              </div>
+            </div>
+
+            <div className="space-y-4">
+              {scrcPreviewUser.scrcUrl ? (
+                <div className="space-y-3">
+                  <div className="relative rounded-2xl overflow-hidden border-2 border-emerald-200 dark:border-emerald-900 bg-gray-900/5">
+                    <img 
+                      src={scrcPreviewUser.scrcUrl} 
+                      alt="SCRC Document" 
+                      className="w-full max-h-80 object-contain mx-auto bg-black/5" 
+                    />
+                    <a
+                      href={scrcPreviewUser.scrcUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="absolute top-3 right-3 bg-black/70 hover:bg-black text-white p-2.5 rounded-xl text-xs font-bold flex items-center gap-1.5 backdrop-blur-md transition-all shadow-lg"
+                    >
+                      <ExternalLink className="w-4 h-4" />
+                      <span>開啟高解析度原圖</span>
+                    </a>
+                  </div>
+                  <div className="p-3 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900 rounded-xl flex items-center gap-2 text-emerald-700 dark:text-emerald-400 text-xs font-bold">
+                    <Check className="w-4 h-4 text-emerald-600" />
+                    <span>該導師已向學校/機構提供有效 SCRC 性罪行紀錄查核證明</span>
+                  </div>
+                </div>
+              ) : (
+                <div className="p-8 border-2 border-dashed border-gray-200 dark:border-dark-border rounded-2xl text-center bg-gray-50/50 dark:bg-dark-bg/30 space-y-2">
+                  <ShieldAlert className="w-10 h-10 text-amber-500 mx-auto opacity-80" />
+                  <p className="text-sm font-black text-gray-800 dark:text-gray-200">本導師尚未上傳 SCRC 性罪行紀錄證明</p>
+                  <p className="text-xs text-gray-400">導師可於登入後點擊左下角個人姓名進行上傳。</p>
+                </div>
+              )}
+            </div>
+
+            <div className="pt-2 flex justify-end">
+              <button
+                type="button"
+                onClick={() => setScrcPreviewUser(null)}
+                className="px-6 py-2.5 bg-gray-100 dark:bg-dark-bg hover:bg-gray-200 text-gray-700 dark:text-gray-300 font-black rounded-xl text-xs transition-all"
+              >
+                關閉預覽
               </button>
             </div>
           </div>

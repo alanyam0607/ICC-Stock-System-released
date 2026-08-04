@@ -21,7 +21,11 @@ import {
   Monitor,
   BookOpen,
   ArrowUpCircle,
-  UserX
+  UserX,
+  ExternalLink,
+  Upload,
+  X,
+  Check
 } from 'lucide-react';
 import { User, UserRole, Branch, BranchType, InventoryItem } from '../types';
 import { supabase, handleSupabaseError } from '../supabase';
@@ -42,8 +46,49 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
   const [activeTab, setActiveTab] = useState<'users' | 'branches'>('users');
   const [searchTerm, setSearchTerm] = useState('');
   const [isProcessing, setIsProcessing] = useState(false);
+  const [viewingScrcUser, setViewingScrcUser] = useState<User | null>(null);
+  const [scrcUploading, setScrcUploading] = useState(false);
 
   const isMaster = user.role === UserRole.MASTER;
+
+  const handleMasterScrcUpload = async (targetUser: User, file: File) => {
+    const apiKey = import.meta.env.VITE_IMGBB_API_KEY;
+    if (!apiKey) {
+      notify("系統尚未設定 ImgBB API Key（請在環境變數配置 VITE_IMGBB_API_KEY）", "error");
+      return;
+    }
+    setScrcUploading(true);
+    try {
+      const formData = new FormData();
+      formData.append('image', file);
+      const res = await fetch(`https://api.imgbb.com/1/upload?key=${apiKey}`, {
+        method: 'POST',
+        body: formData
+      });
+      const data = await res.json();
+      if (data.success && data.data?.url) {
+        const newUrl = data.data.url;
+        const { error } = await supabase
+          .from('users')
+          .update({ scrc_url: newUrl })
+          .eq('id', targetUser.id);
+
+        if (error) {
+          console.warn('Failed to update scrc_url:', error);
+        }
+
+        setUsers(prev => prev.map(u => u.id === targetUser.id ? { ...u, scrcUrl: newUrl, scrc_url: newUrl } : u));
+        setViewingScrcUser(prev => prev && prev.id === targetUser.id ? { ...prev, scrcUrl: newUrl, scrc_url: newUrl } : prev);
+        notify(`成員 ${targetUser.fullName || targetUser.username} 的 SCRC 證明已成功更新！`, "success");
+      } else {
+        notify("ImgBB 上傳失敗：" + (data.error?.message || "未知錯誤"), "error");
+      }
+    } catch (err: any) {
+      notify("上傳過程發生錯誤：" + (err.message || "連線失敗"), "error");
+    } finally {
+      setScrcUploading(false);
+    }
+  };
 
   const groupedUsers = useMemo(() => {
     const filtered = users.filter(u => 
@@ -435,7 +480,7 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
                             </div>
                           </div>
                           
-                          <div className="space-y-1">
+                          <div className="space-y-2">
                             <p className="font-black text-lg text-gray-900 dark:text-gray-100 tracking-tight">
                               {u.username}
                               {u.fullName && <span className="ml-2 text-xs font-bold text-gray-400">({u.fullName})</span>}
@@ -443,6 +488,23 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
                             <p className="text-[9px] font-bold text-gray-400 dark:text-gray-500 uppercase tracking-widest">
                               {groupBranch.name} • {u.role === UserRole.TUTOR && u.tutorId ? `導師編號: ${u.tutorId}` : '管理組員'}
                             </p>
+                             {u.role !== UserRole.MASTER && u.role !== UserRole.ADMIN && (
+                              <div>
+                                <button
+                                  type="button"
+                                  onClick={() => setViewingScrcUser(u)}
+                                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[10px] font-extrabold border transition-all ${
+                                    u.scrcUrl
+                                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-400 dark:border-emerald-800 hover:bg-emerald-100'
+                                      : 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-400 dark:border-amber-800 hover:bg-amber-100'
+                                  }`}
+                                  title="按下查看 SCRC 性罪行紀錄證明"
+                                >
+                                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                                  <span>{u.scrcUrl ? 'SCRC 紀錄已核實 (點擊查看)' : 'SCRC 尚未上傳 (點擊查看/代傳)'}</span>
+                                </button>
+                              </div>
+                            )}
                           </div>
 
                           <div className="pt-5 mt-5 border-t dark:border-dark-border flex justify-end space-x-3">
@@ -567,6 +629,99 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
           </div>
         )}
       </div>
+
+      {/* SCRC Viewer / Manager Modal for Master / Admin */}
+      {viewingScrcUser && (
+        <div className="fixed inset-0 z-[150] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-in fade-in duration-200">
+          <div className="bg-white dark:bg-dark-card rounded-3xl max-w-lg w-full p-6 shadow-2xl border dark:border-dark-border space-y-5 relative">
+            <button 
+              type="button"
+              onClick={() => setViewingScrcUser(null)}
+              className="absolute top-4 right-4 p-2 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 rounded-full hover:bg-gray-100 dark:hover:bg-dark-bg transition-all"
+            >
+              <X className="w-5 h-5" />
+            </button>
+
+            <div className="flex items-center gap-3 border-b dark:border-dark-border pb-4">
+              <div className="p-3 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 rounded-2xl border border-emerald-100 dark:border-emerald-800">
+                <ShieldCheck className="w-6 h-6" />
+              </div>
+              <div>
+                <h3 className="font-black text-lg text-gray-900 dark:text-gray-100">SCRC 性罪行紀錄查核證明</h3>
+                <p className="text-xs text-gray-500 font-bold mt-0.5">
+                  成員：{viewingScrcUser.fullName || viewingScrcUser.username} {viewingScrcUser.tutorId ? `(導師編號: ${viewingScrcUser.tutorId})` : ''}
+                </p>
+              </div>
+            </div>
+
+            <div className="space-y-4">
+              {viewingScrcUser.scrcUrl ? (
+                <div className="space-y-3">
+                  <div className="relative rounded-2xl overflow-hidden border-2 border-emerald-200 dark:border-emerald-900 bg-gray-900/5">
+                    <img 
+                      src={viewingScrcUser.scrcUrl} 
+                      alt="SCRC Document" 
+                      className="w-full max-h-80 object-contain mx-auto bg-black/5" 
+                    />
+                    <a
+                      href={viewingScrcUser.scrcUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="absolute top-3 right-3 bg-black/70 hover:bg-black text-white p-2 rounded-xl text-xs font-bold flex items-center gap-1 backdrop-blur-md transition-all shadow-lg"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      <span>查看全圖</span>
+                    </a>
+                  </div>
+                  <div className="p-3 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900 rounded-xl flex items-center gap-2 text-emerald-700 dark:text-emerald-400 text-xs font-bold">
+                    <Check className="w-4 h-4 text-emerald-600" />
+                    <span>已上傳合規 SCRC 性罪行紀錄查核證明圖片</span>
+                  </div>
+                </div>
+              ) : (
+                <div className="p-8 border-2 border-dashed border-gray-200 dark:border-dark-border rounded-2xl text-center bg-gray-50/50 dark:bg-dark-bg/30 space-y-2">
+                  <ShieldAlert className="w-10 h-10 text-amber-500 mx-auto opacity-80" />
+                  <p className="text-sm font-black text-gray-800 dark:text-gray-200">此成員尚未上傳 SCRC 性罪行紀錄證明</p>
+                  <p className="text-xs text-gray-400">導師可於登入後左下角點擊姓名自行上傳，管理員/校長亦可代為上傳。</p>
+                </div>
+              )}
+
+              {(isMaster || user.role === UserRole.ADMIN) && (
+                <div className="pt-2">
+                  <input
+                    type="file"
+                    id={`master_scrc_input_${viewingScrcUser.id}`}
+                    accept="image/*"
+                    className="hidden"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      if (file && viewingScrcUser) handleMasterScrcUpload(viewingScrcUser, file);
+                    }}
+                  />
+                  <button
+                    type="button"
+                    disabled={scrcUploading}
+                    onClick={() => document.getElementById(`master_scrc_input_${viewingScrcUser.id}`)?.click()}
+                    className="w-full py-3.5 bg-brand-blue hover:bg-blue-600 text-white rounded-2xl font-black text-xs transition-all shadow-md flex items-center justify-center gap-2 disabled:opacity-50"
+                  >
+                    {scrcUploading ? (
+                      <>
+                        <RefreshCw className="w-4 h-4 animate-spin" />
+                        <span>正在上傳至 ImgBB...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Upload className="w-4 h-4" />
+                        <span>{viewingScrcUser.scrcUrl ? '代為更新 / 覆蓋 SCRC 圖片' : '代成員上傳 SCRC 圖片 (ImgBB)'}</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

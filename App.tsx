@@ -41,7 +41,11 @@ import {
   BookOpen,
   FolderArchive,
   Calendar,
-  CalendarDays
+  CalendarDays,
+  ShieldCheck,
+  Upload,
+  ExternalLink,
+  Eye
 } from 'lucide-react';
 import { User, UserRole, Branch, BranchType, Stock, ApplicationRequest, InventoryItem, StockMovement, DistributionRecord, Competition, CompetitionRegistration } from './types';
 import { APP_LOGO } from './constants';
@@ -351,6 +355,57 @@ const App: React.FC = () => {
   const [modalConfig, setModalConfig] = useState<ModalConfig | null>(null);
   const [demoAssetsOverdueCount, setDemoAssetsOverdueCount] = useState(0);
 
+  const [isScrcModalOpen, setIsScrcModalOpen] = useState(false);
+  const [scrcUploading, setScrcUploading] = useState(false);
+
+  const handleScrcUpload = async (file: File) => {
+    const apiKey = import.meta.env.VITE_IMGBB_API_KEY;
+    if (!apiKey) {
+      showNotification('系統尚未設定 ImgBB API Key（請在環境變數配置 VITE_IMGBB_API_KEY）', 'error');
+      return;
+    }
+    setScrcUploading(true);
+    try {
+      const formData = new FormData();
+      formData.append('image', file);
+      const res = await fetch(`https://api.imgbb.com/1/upload?key=${apiKey}`, {
+        method: 'POST',
+        body: formData
+      });
+      const data = await res.json();
+      if (data.success && data.data?.url) {
+        const newUrl = data.data.url;
+        if (currentUser) {
+          const { error } = await supabase
+            .from('users')
+            .update({ scrc_url: newUrl })
+            .eq('id', currentUser.id);
+
+          if (error) {
+            console.warn('Supabase scrc_url update error:', error);
+          }
+
+          const updatedUser = {
+            ...currentUser,
+            scrcUrl: newUrl,
+            scrc_url: newUrl
+          };
+
+          setCurrentUser(updatedUser);
+          localStorage.setItem('user_session', JSON.stringify(updatedUser));
+          setUsers(prev => prev.map(u => u.id === currentUser.id ? { ...u, scrcUrl: newUrl, scrc_url: newUrl } : u));
+          showNotification('SCRC 性罪行紀錄證明圖片上傳成功！', 'success');
+        }
+      } else {
+        showNotification('ImgBB 上傳失敗：' + (data.error?.message || '未知錯誤'), 'error');
+      }
+    } catch (err: any) {
+      showNotification('上傳失敗：' + (err.message || '網路連線錯誤'), 'error');
+    } finally {
+      setScrcUploading(false);
+    }
+  };
+
   const calculateDemoAssetsOverdue = useCallback(() => {
     try {
       const stored = localStorage.getItem('ic_demo_assets_v1');
@@ -538,7 +593,8 @@ const App: React.FC = () => {
         const mappedUsers = uRes.data.map((u: any) => ({
           ...u,
           fullName: u.full_name,
-          tutorId: u.tutor_id
+          tutorId: u.tutor_id,
+          scrcUrl: u.scrc_url || u.scrcUrl
         }));
         setUsers(mappedUsers);
         
@@ -1277,13 +1333,28 @@ const App: React.FC = () => {
                   <Radio className="w-4 h-4 animate-pulse" /><span>分校強制同步</span>
                 </button>
               )}
-              <div className="flex items-center space-x-3 p-4 bg-gray-50 dark:bg-dark-bg/30 rounded-2xl mb-3 shadow-sm border dark:border-dark-border">
-                <div className="w-10 h-10 rounded-xl bg-brand-blue text-white flex items-center justify-center font-black shadow-inner">
+              <div className="flex items-center space-x-3 p-3.5 bg-gray-50 dark:bg-dark-bg/30 rounded-2xl mb-3 shadow-sm border dark:border-dark-border">
+                <div className="w-10 h-10 rounded-xl bg-brand-blue text-white flex items-center justify-center font-black shadow-inner flex-shrink-0">
                   {isTerminalMode ? <Monitor className="w-5 h-5" /> : (currentUser.fullName || currentUser.username)[0].toUpperCase()}
                 </div>
                 <div className="flex-1 min-w-0">
                   <p className="text-sm font-black truncate">{currentUser.fullName || currentUser.username}</p>
                   <p className="text-[10px] font-bold text-gray-400 uppercase tracking-tight">{branches.find(b => b.id === currentUser.branchId)?.name}</p>
+                  {!isTerminalMode && currentUser.role !== UserRole.MASTER && currentUser.role !== UserRole.ADMIN && (
+                    <button
+                      type="button"
+                      onClick={() => setIsScrcModalOpen(true)}
+                      className={`mt-1 inline-flex items-center gap-1 text-[10px] font-extrabold px-2 py-0.5 rounded-md border transition-all ${
+                        currentUser.scrcUrl
+                          ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-400 dark:border-emerald-800 hover:bg-emerald-100'
+                          : 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-400 dark:border-amber-800 hover:bg-amber-100'
+                      }`}
+                      title="點擊管理 / 上傳 SCRC 性罪行紀錄證明圖片"
+                    >
+                      <ShieldCheck className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
+                      <span>{currentUser.scrcUrl ? 'SCRC 已上傳' : '上傳 SCRC 證明'}</span>
+                    </button>
+                  )}
                 </div>
               </div>
               
@@ -1368,6 +1439,97 @@ const App: React.FC = () => {
         {notifications.map(n => <NotificationToast key={n.id} notification={n} onClose={closeNotification} />)}
       </div>
       {modalConfig && <CustomModal config={modalConfig} />}
+
+      {/* SCRC Upload & View Modal */}
+      {isScrcModalOpen && currentUser && (
+        <div className="fixed inset-0 z-[150] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-in fade-in duration-200">
+          <div className="bg-white dark:bg-dark-card rounded-3xl max-w-md w-full p-6 shadow-2xl border dark:border-dark-border space-y-5 relative">
+            <button 
+              type="button"
+              onClick={() => setIsScrcModalOpen(false)}
+              className="absolute top-4 right-4 p-2 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 rounded-full hover:bg-gray-100 dark:hover:bg-dark-bg transition-all"
+            >
+              <X className="w-5 h-5" />
+            </button>
+
+            <div className="flex items-center gap-3 border-b dark:border-dark-border pb-4">
+              <div className="p-3 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 rounded-2xl border border-emerald-100 dark:border-emerald-800">
+                <ShieldCheck className="w-6 h-6" />
+              </div>
+              <div>
+                <h3 className="font-black text-lg text-gray-900 dark:text-gray-100">SCRC 性罪行紀錄證明</h3>
+                <p className="text-xs text-gray-400 font-bold mt-0.5">
+                  {currentUser.fullName || currentUser.username} ({currentUser.tutorId ? `導師編號: ${currentUser.tutorId}` : currentUser.role})
+                </p>
+              </div>
+            </div>
+
+            <div className="space-y-4">
+              {currentUser.scrcUrl ? (
+                <div className="space-y-3">
+                  <div className="relative rounded-2xl overflow-hidden border-2 border-emerald-200 dark:border-emerald-900 bg-gray-900/5">
+                    <img 
+                      src={currentUser.scrcUrl} 
+                      alt="SCRC Document" 
+                      className="w-full max-h-64 object-contain mx-auto bg-black/5" 
+                    />
+                    <a
+                      href={currentUser.scrcUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="absolute top-3 right-3 bg-black/70 hover:bg-black text-white p-2 rounded-xl text-xs font-bold flex items-center gap-1 backdrop-blur-md transition-all shadow-lg"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      <span>檢視原圖</span>
+                    </a>
+                  </div>
+                  <p className="text-xs text-emerald-600 dark:text-emerald-400 font-bold flex items-center gap-1.5">
+                    <Check className="w-4 h-4" />
+                    <span>SCRC 性罪行紀錄證明圖片已在系統中核實保存</span>
+                  </p>
+                </div>
+              ) : (
+                <div className="p-6 border-2 border-dashed border-gray-200 dark:border-dark-border rounded-2xl text-center bg-gray-50/50 dark:bg-dark-bg/30 space-y-2">
+                  <ShieldCheck className="w-10 h-10 text-gray-300 mx-auto" />
+                  <p className="text-xs font-black text-gray-700 dark:text-gray-300">尚未上傳 SCRC 性罪行紀錄證明</p>
+                  <p className="text-[11px] text-gray-400 font-medium">請上傳您的 SCRC 查核紀錄證明清晰圖片 (JPEG/PNG)</p>
+                </div>
+              )}
+
+              <div className="pt-2">
+                <input
+                  type="file"
+                  id="scrc_imgbb_file_input"
+                  accept="image/*"
+                  className="hidden"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    if (file) handleScrcUpload(file);
+                  }}
+                />
+                <button
+                  type="button"
+                  disabled={scrcUploading}
+                  onClick={() => document.getElementById('scrc_imgbb_file_input')?.click()}
+                  className="w-full py-3.5 bg-brand-blue hover:bg-blue-600 text-white rounded-2xl font-black text-xs transition-all shadow-md flex items-center justify-center gap-2 disabled:opacity-50"
+                >
+                  {scrcUploading ? (
+                    <>
+                      <RefreshCw className="w-4 h-4 animate-spin" />
+                      <span>正在上傳至 ImgBB...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Upload className="w-4 h-4" />
+                      <span>{currentUser.scrcUrl ? '重新上傳 / 更新 SCRC 圖片' : '選擇圖片並上傳至 ImgBB'}</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

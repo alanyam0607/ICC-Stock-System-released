@@ -98,6 +98,8 @@ export interface User {
   branchId: string;
   tutorId?: string;
   fullName?: string;
+  scrcUrl?: string;
+  scrc_url?: string;
 }
 
 export interface DistributionRecord {

@@ -20,7 +20,9 @@ import {
   RefreshCw,
   LogIn,
   Search,
-  Filter
+  Filter,
+  ShieldCheck,
+  ShieldAlert
 } from 'lucide-react';
 import { supabase } from '../supabase';
 import { APP_LOGO } from '../constants';
@@ -58,6 +60,7 @@ interface UserSummary {
   fullName?: string;
   username: string;
   role?: string;
+  scrcUrl?: string;
 }
 
 interface PublicCourseViewProps {
@@ -79,6 +82,7 @@ export const PublicCourseView: React.FC<PublicCourseViewProps> = ({ courseId, on
   const [searchText, setSearchText] = useState<string>('');
   const [viewMode, setViewMode] = useState<'timeline' | 'gallery'>('timeline');
   const [previewPhotoUrl, setPreviewPhotoUrl] = useState<string | null>(null);
+  const [scrcPreviewUser, setScrcPreviewUser] = useState<UserSummary | null>(null);
 
   // Load course details, sessions and tutor names
   const loadPublicCourseData = async () => {
@@ -105,7 +109,7 @@ export const PublicCourseView: React.FC<PublicCourseViewProps> = ({ courseId, on
       // Fetch users for tutor names and roles
       const { data: dbUsers } = await supabase
         .from('users')
-        .select('id, full_name, username, role');
+        .select('id, full_name, username, role, scrc_url');
 
       if (dbCourse) {
         setCourse(dbCourse);
@@ -138,7 +142,8 @@ export const PublicCourseView: React.FC<PublicCourseViewProps> = ({ courseId, on
           id: u.id,
           fullName: u.full_name,
           username: u.username,
-          role: u.role
+          role: u.role,
+          scrcUrl: u.scrc_url || u.scrcUrl
         })));
       }
     } catch (err) {
@@ -616,8 +621,27 @@ export const PublicCourseView: React.FC<PublicCourseViewProps> = ({ courseId, on
                       <div className="text-[10px] text-gray-400 font-extrabold uppercase tracking-wider mb-0.5">
                         👨‍🏫 主教導師
                       </div>
-                      <div className="font-black text-gray-900 text-xs">
-                        {mainTutorName}
+                      <div className="flex items-center gap-2 flex-wrap font-black text-gray-900 text-xs">
+                        <span>{mainTutorName}</span>
+                        {(() => {
+                          const mainTutorObj = users.find(u => u.id === s.main_tutor_id);
+                          if (!mainTutorObj || mainTutorObj.role === 'master' || mainTutorObj.role === 'admin') return null;
+                          return (
+                            <button
+                              type="button"
+                              onClick={() => setScrcPreviewUser(mainTutorObj)}
+                              className={`inline-flex items-center gap-1 text-[10px] font-extrabold px-2 py-0.5 rounded-md border transition-colors ${
+                                mainTutorObj.scrcUrl
+                                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100'
+                                  : 'bg-amber-50 text-amber-700 border-amber-200 hover:bg-amber-100'
+                              }`}
+                              title="點擊檢視導師 SCRC 查核證明"
+                            >
+                              <ShieldCheck className="w-3 h-3 text-emerald-600" />
+                              <span>{mainTutorObj.scrcUrl ? 'SCRC 已核實' : 'SCRC 未上傳'}</span>
+                            </button>
+                          );
+                        })()}
                       </div>
                     </div>
 
@@ -629,11 +653,29 @@ export const PublicCourseView: React.FC<PublicCourseViewProps> = ({ courseId, on
                         {asstTutors.length === 0 ? (
                           <span className="text-gray-400 font-medium italic">此課堂無需助教</span>
                         ) : (
-                          asstTutors.map((asst, aIdx) => (
-                            <span key={aIdx} className="inline-block mr-2 bg-white px-2 py-0.5 rounded border border-gray-200 text-[11px]">
-                              #{aIdx + 1}: <b>{getTutorDisplayName(asst.tutor_id)}</b>
-                            </span>
-                          ))
+                          asstTutors.map((asst, aIdx) => {
+                            const asstUser = users.find(u => u.id === asst.tutor_id);
+                            return (
+                              <span key={aIdx} className="inline-flex items-center gap-1.5 mr-2 mb-1 bg-white px-2 py-1 rounded-lg border border-gray-200 text-[11px]">
+                                <span>#{aIdx + 1}: <b>{getTutorDisplayName(asst.tutor_id)}</b></span>
+                                {asstUser && asstUser.role !== 'master' && asstUser.role !== 'admin' && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setScrcPreviewUser(asstUser)}
+                                    className={`inline-flex items-center gap-0.5 text-[9px] font-extrabold px-1.5 py-0.5 rounded border transition-colors ${
+                                      asstUser.scrcUrl
+                                        ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                        : 'bg-amber-50 text-amber-700 border-amber-200'
+                                    }`}
+                                    title="點擊檢視 SCRC 查核證明"
+                                  >
+                                    <ShieldCheck className="w-2.5 h-2.5 text-emerald-600" />
+                                    <span>{asstUser.scrcUrl ? 'SCRC已核實' : 'SCRC未傳'}</span>
+                                  </button>
+                                )}
+                              </span>
+                            );
+                          })
                         )}
                       </div>
                     </div>
@@ -759,6 +801,81 @@ export const PublicCourseView: React.FC<PublicCourseViewProps> = ({ courseId, on
               className="max-w-full max-h-[82vh] object-contain rounded-xl shadow-2xl border border-white/10"
               onClick={(e) => e.stopPropagation()}
             />
+          </div>
+        </div>
+      )}
+
+      {/* SCRC PREVIEW LIGHTBOX */}
+      {scrcPreviewUser && (
+        <div 
+          className="fixed inset-0 z-[100] bg-black/80 backdrop-blur-md flex items-center justify-center p-4 animate-in fade-in"
+          onClick={() => setScrcPreviewUser(null)}
+        >
+          <div 
+            className="bg-white rounded-3xl max-w-lg w-full p-6 shadow-2xl border border-gray-100 space-y-5 relative"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <button
+              onClick={() => setScrcPreviewUser(null)}
+              className="absolute top-4 right-4 p-2 text-gray-400 hover:text-gray-600 rounded-full hover:bg-gray-100 transition-all"
+            >
+              <X className="w-5 h-5" />
+            </button>
+
+            <div className="flex items-center gap-3 border-b border-gray-100 pb-4">
+              <div className="p-3 bg-emerald-50 text-emerald-600 rounded-2xl border border-emerald-100">
+                <ShieldCheck className="w-6 h-6" />
+              </div>
+              <div>
+                <h3 className="font-black text-lg text-gray-900">導師 SCRC 性罪行紀錄證明</h3>
+                <p className="text-xs text-gray-500 font-bold mt-0.5">
+                  導師：{scrcPreviewUser.fullName || scrcPreviewUser.username}
+                </p>
+              </div>
+            </div>
+
+            <div className="space-y-4">
+              {scrcPreviewUser.scrcUrl ? (
+                <div className="space-y-3">
+                  <div className="relative rounded-2xl overflow-hidden border-2 border-emerald-200 bg-gray-900/5">
+                    <img 
+                      src={scrcPreviewUser.scrcUrl} 
+                      alt="SCRC Document" 
+                      className="w-full max-h-80 object-contain mx-auto bg-black/5" 
+                    />
+                    <a
+                      href={scrcPreviewUser.scrcUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="absolute top-3 right-3 bg-black/70 hover:bg-black text-white p-2.5 rounded-xl text-xs font-bold flex items-center gap-1.5 backdrop-blur-md transition-all shadow-lg"
+                    >
+                      <ExternalLink className="w-4 h-4" />
+                      <span>開啟高解析度原圖</span>
+                    </a>
+                  </div>
+                  <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl flex items-center gap-2 text-emerald-700 text-xs font-bold">
+                    <Check className="w-4 h-4 text-emerald-600" />
+                    <span>該導師已向學校/機構提供有效 SCRC 性罪行紀錄查核證明</span>
+                  </div>
+                </div>
+              ) : (
+                <div className="p-8 border-2 border-dashed border-gray-200 rounded-2xl text-center bg-gray-50/50 space-y-2">
+                  <ShieldAlert className="w-10 h-10 text-amber-500 mx-auto opacity-80" />
+                  <p className="text-sm font-black text-gray-800">本導師尚未上傳 SCRC 性罪行紀錄證明</p>
+                  <p className="text-xs text-gray-400">導師可於登入後點擊個人姓名進行上傳。</p>
+                </div>
+              )}
+            </div>
+
+            <div className="pt-2 flex justify-end">
+              <button
+                type="button"
+                onClick={() => setScrcPreviewUser(null)}
+                className="px-6 py-2.5 bg-gray-100 hover:bg-gray-200 text-gray-700 font-black rounded-xl text-xs transition-all"
+              >
+                關閉預覽
+              </button>
+            </div>
           </div>
         </div>
       )}

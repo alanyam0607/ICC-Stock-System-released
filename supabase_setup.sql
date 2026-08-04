@@ -234,6 +234,9 @@ ALTER TABLE users DROP CONSTRAINT IF EXISTS users_role_check;
 ALTER TABLE users ADD CONSTRAINT users_role_check 
   CHECK (role IN ('master', 'admin', 'tutor', 'terminal', 'trainee', 'resigned'));
 
+-- Add scrc_url column for storing Sexual Conviction Record Check (SCRC) document photo URL
+ALTER TABLE users ADD COLUMN IF NOT EXISTS scrc_url TEXT;
+
 
 -- --------------------------------------------------------------------
 -- 11. SCHOOL COURSES & TUTOR ASSIGNMENT TABLES
