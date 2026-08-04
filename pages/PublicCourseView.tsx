@@ -57,6 +57,7 @@ interface UserSummary {
   id: string;
   fullName?: string;
   username: string;
+  role?: string;
 }
 
 interface PublicCourseViewProps {
@@ -101,10 +102,10 @@ export const PublicCourseView: React.FC<PublicCourseViewProps> = ({ courseId, on
 
       if (sErr) console.warn('Fetch sessions error:', sErr);
 
-      // Fetch users for tutor names
+      // Fetch users for tutor names and roles
       const { data: dbUsers } = await supabase
         .from('users')
-        .select('id, full_name, username');
+        .select('id, full_name, username, role');
 
       if (dbCourse) {
         setCourse(dbCourse);
@@ -136,7 +137,8 @@ export const PublicCourseView: React.FC<PublicCourseViewProps> = ({ courseId, on
         setUsers(dbUsers.map((u: any) => ({
           id: u.id,
           fullName: u.full_name,
-          username: u.username
+          username: u.username,
+          role: u.role
         })));
       }
     } catch (err) {
@@ -269,8 +271,9 @@ export const PublicCourseView: React.FC<PublicCourseViewProps> = ({ courseId, on
   if (loading) {
     return (
       <div className="min-h-screen bg-gray-50 flex flex-col items-center justify-center p-6 text-center">
-        <div className="p-4 bg-white rounded-3xl shadow-xl border border-gray-100 flex flex-col items-center space-y-4 max-w-sm w-full">
-          <div className="w-12 h-12 border-4 border-indigo-600/20 border-t-indigo-600 rounded-full animate-spin" />
+        <div className="p-6 bg-white rounded-3xl shadow-xl border border-gray-100 flex flex-col items-center space-y-4 max-w-sm w-full">
+          <img src={APP_LOGO} alt="Company Logo" className="h-10 w-auto object-contain" />
+          <div className="w-10 h-10 border-4 border-indigo-600/20 border-t-indigo-600 rounded-full animate-spin" />
           <div>
             <h3 className="font-black text-gray-900 text-base">正在載入課程數據...</h3>
             <p className="text-xs text-gray-500 font-medium mt-1">學校負責人專用監察視窗</p>
@@ -358,6 +361,39 @@ export const PublicCourseView: React.FC<PublicCourseViewProps> = ({ courseId, on
         
         {/* Header Hero Card */}
         <div className="bg-white rounded-3xl border border-gray-150 p-6 sm:p-8 shadow-sm space-y-6 print-card">
+          {/* Top Brand Logo Row */}
+          <div className="flex items-center justify-between border-b border-gray-100 pb-4">
+            <div className="flex items-center gap-3">
+              <img 
+                src={APP_LOGO} 
+                alt="ICanCode Company Logo" 
+                className="h-10 sm:h-12 w-auto object-contain" 
+              />
+              <div className="h-6 w-px bg-gray-200 hidden sm:block" />
+              <span className="text-[11px] font-black text-indigo-700 bg-indigo-50 px-3 py-1 rounded-full border border-indigo-100/80">
+                學校負責人監察專頁
+              </span>
+            </div>
+            
+            {/* Print & Share Actions */}
+            <div className="flex items-center gap-2 no-print">
+              <button
+                onClick={() => window.print()}
+                className="flex items-center gap-2 px-3.5 py-2 bg-gray-100 hover:bg-gray-200 text-gray-800 rounded-xl text-xs font-black transition-all"
+              >
+                <Printer className="w-4 h-4 text-gray-600" />
+                <span>列印 / 存為 PDF</span>
+              </button>
+              <button
+                onClick={loadPublicCourseData}
+                className="p-2 bg-gray-100 hover:bg-gray-200 text-gray-700 rounded-xl transition-all"
+                title="重新載入數據"
+              >
+                <RefreshCw className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+
           <div className="flex flex-wrap items-start justify-between gap-4 border-b border-gray-100 pb-6">
             <div className="space-y-2">
               <div className="flex items-center gap-2 flex-wrap">
@@ -381,24 +417,6 @@ export const PublicCourseView: React.FC<PublicCourseViewProps> = ({ courseId, on
               <p className="text-xs text-gray-500 font-medium">
                 以下為本機構導師於課堂後登記之教學進度筆記、簽到紀錄與活動照片
               </p>
-            </div>
-
-            {/* Print & Share Actions */}
-            <div className="flex items-center gap-2 no-print">
-              <button
-                onClick={() => window.print()}
-                className="flex items-center gap-2 px-4 py-2.5 bg-gray-100 hover:bg-gray-200 text-gray-800 rounded-2xl text-xs font-black transition-all"
-              >
-                <Printer className="w-4 h-4 text-gray-600" />
-                <span>列印 / 存為 PDF</span>
-              </button>
-              <button
-                onClick={loadPublicCourseData}
-                className="p-2.5 bg-gray-100 hover:bg-gray-200 text-gray-700 rounded-2xl transition-all"
-                title="重新載入數據"
-              >
-                <RefreshCw className="w-4 h-4" />
-              </button>
             </div>
           </div>
 
@@ -527,6 +545,33 @@ export const PublicCourseView: React.FC<PublicCourseViewProps> = ({ courseId, on
               const asstTutors = getAssistantTutors(s);
               const photos = s.progress_photos || [];
 
+              // If checked in by a Master / Admin account, do not display master account name
+              const isMasterSign = (() => {
+                if (!s.is_checked_in) return false;
+                if (s.check_in_tutor_id) {
+                  const u = users.find(user => user.id === s.check_in_tutor_id);
+                  if (u && (u.role === 'master' || u.role === 'admin')) {
+                    return true;
+                  }
+                }
+                if (s.check_in_tutor_name) {
+                  const nameLower = s.check_in_tutor_name.toLowerCase();
+                  if (
+                    nameLower.includes('master') ||
+                    nameLower.includes('admin') ||
+                    s.check_in_tutor_name.includes('管理員') ||
+                    s.check_in_tutor_name.includes('系統')
+                  ) {
+                    return true;
+                  }
+                }
+                return false;
+              })();
+
+              const signTutorNameDisplay = isMasterSign
+                ? ''
+                : (s.check_in_tutor_name || mainTutorName);
+
               return (
                 <div 
                   key={s.id} 
@@ -551,7 +596,7 @@ export const PublicCourseView: React.FC<PublicCourseViewProps> = ({ courseId, on
                       {s.is_checked_in ? (
                         <span className="inline-flex items-center gap-1.5 bg-green-50 text-green-700 text-xs font-black px-3 py-1 rounded-full border border-green-200">
                           <CheckCircle2 className="w-4 h-4 text-green-600" />
-                          <span>導師已簽到到校 ({s.check_in_tutor_name || mainTutorName})</span>
+                          <span>導師已簽到到校{signTutorNameDisplay ? ` (${signTutorNameDisplay})` : ''}</span>
                           {s.check_in_time && (
                             <span className="text-[10px] text-green-600/80 font-normal">({s.check_in_time})</span>
                           )}
