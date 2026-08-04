@@ -1663,7 +1663,7 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
     }
   };
 
-  // Filter Sessions based on Role & Selections
+  // Filter Sessions based on Role & Selections (Sorted by Date & Start Time)
   const filteredSessions = useMemo(() => {
     return sessions.filter(session => {
       // If master, filter by chosen tutor dropdown
@@ -1680,24 +1680,36 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
       const isPublicPoolClass = session.is_public_pool === true || mainVacant || asstVacant;
 
       return isMyMainClass || isMyAsstClass || isPublicPoolClass;
+    }).sort((a, b) => {
+      const dateCompare = (a.session_date || '').localeCompare(b.session_date || '');
+      if (dateCompare !== 0) return dateCompare;
+      return (a.start_time || '').localeCompare(b.start_time || '');
     });
   }, [sessions, isMaster, selectedTutorFilter, user.id]);
 
-  // Master: Leave Request Sessions for Waiting List
+  // Master: Leave Request Sessions for Waiting List (Sorted by Date & Start Time)
   const leaveRequestsSessions = useMemo(() => {
     return sessions.filter(s => 
       s.main_tutor_status === 'leave_requested' || 
       getAssistantTutors(s).some(a => a.status === 'leave_requested')
-    );
+    ).sort((a, b) => {
+      const dateCompare = (a.session_date || '').localeCompare(b.session_date || '');
+      if (dateCompare !== 0) return dateCompare;
+      return (a.start_time || '').localeCompare(b.start_time || '');
+    });
   }, [sessions]);
 
-  // Public Pool Sessions for Tutors to browse
+  // Public Pool Sessions for Tutors to browse (Sorted by Date & Start Time)
   const publicPoolSessions = useMemo(() => {
     return sessions.filter(s => {
       const assts = getAssistantTutors(s);
       const mainVacant = s.main_tutor_status === 'vacant' || !s.main_tutor_id;
       const asstVacant = assts.some(a => (a.status === 'vacant' || !a.tutor_id) && a.status !== 'not_needed');
       return (s.is_public_pool === true || mainVacant || asstVacant) && (mainVacant || asstVacant);
+    }).sort((a, b) => {
+      const dateCompare = (a.session_date || '').localeCompare(b.session_date || '');
+      if (dateCompare !== 0) return dateCompare;
+      return (a.start_time || '').localeCompare(b.start_time || '');
     });
   }, [sessions]);
 
@@ -2067,7 +2079,7 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
   }
 
   return (
-    <div className="flex-1 overflow-y-auto p-4 md:p-8 space-y-6 animate-in fade-in max-w-7xl mx-auto w-full" id="school-courses-module">
+    <div className="space-y-6 animate-in fade-in w-full pb-16" id="school-courses-module">
       {/* Upper header */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-gray-100 dark:border-dark-border pb-6">
         <div>
@@ -2154,7 +2166,7 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         
         {/* Left Side: Dynamic Side Panels */}
-        <div className="lg:col-span-3 space-y-6">
+        <div className="lg:col-span-4 xl:col-span-3 2xl:col-span-2 space-y-6">
           {/* Calendar Controller & Quick info */}
           <div className="bg-white dark:bg-dark-card border border-gray-100 dark:border-dark-border rounded-2xl p-5 shadow-sm space-y-4">
             <div className="flex items-center justify-between">
@@ -2477,7 +2489,7 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
         </div>
 
         {/* Right Side: Google Calendar Render Stage */}
-        <div className="lg:col-span-9 space-y-6">
+        <div className="lg:col-span-8 xl:col-span-9 2xl:col-span-10 space-y-6">
           <div className="bg-white dark:bg-dark-card border border-gray-100 dark:border-dark-border rounded-2xl shadow-sm overflow-hidden">
             
             {/* Calendar Controls (Header of Calendar) */}
@@ -2538,13 +2550,13 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
                 {/* Calendar Grid cells */}
                 <div className="grid grid-cols-7 gap-1 bg-gray-100 dark:bg-dark-border rounded-xl overflow-hidden border border-gray-100 dark:border-dark-border">
                   {monthData.map((cell, index) => {
-                    const cellSessions = filteredSessions.filter(s => s.session_date === cell.dateStr);
+                    const cellSessions = filteredSessions.filter(s => s.session_date === cell.dateStr).sort((a, b) => (a.start_time || '').localeCompare(b.start_time || ''));
                     const isToday = cell.dateStr === new Date().toISOString().split('T')[0];
 
                     return (
                       <div
                         key={index}
-                        className={`min-h-[100px] md:min-h-[120px] bg-white dark:bg-dark-card p-2 flex flex-col justify-between group transition-all hover:bg-gray-50/50 ${
+                        className={`min-h-[120px] sm:min-h-[140px] md:min-h-[160px] xl:min-h-[185px] bg-white dark:bg-dark-card p-2 md:p-3 flex flex-col justify-between group transition-all hover:bg-gray-50/50 ${
                           !cell.isCurrentMonth ? 'opacity-30' : ''
                         }`}
                       >
@@ -2571,7 +2583,7 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
                         </div>
 
                         {/* Cell sessions List */}
-                        <div className="flex-1 space-y-1 overflow-y-auto max-h-[80px] scrollbar-thin">
+                        <div className="flex-1 space-y-1.5 overflow-y-auto max-h-[100px] sm:max-h-[120px] md:max-h-[140px] xl:max-h-[165px] scrollbar-thin">
                           {cellSessions.map(session => {
                             const isMyMain = session.main_tutor_id === user.id;
                             const isMyAsst = session.assistant_tutor_id === user.id;
@@ -2612,7 +2624,7 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
               <div className="p-4">
                 <div className="grid grid-cols-7 gap-2">
                   {weekDays.map((day, idx) => {
-                    const daySessions = filteredSessions.filter(s => s.session_date === day.dateStr);
+                    const daySessions = filteredSessions.filter(s => s.session_date === day.dateStr).sort((a, b) => (a.start_time || '').localeCompare(b.start_time || ''));
                     const isToday = day.dateStr === new Date().toISOString().split('T')[0];
 
                     return (
@@ -2689,7 +2701,11 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-gray-100 dark:divide-dark-border text-xs">
-                        {filteredSessions.sort((a,b) => a.session_date.localeCompare(b.session_date)).map(session => {
+                        {filteredSessions.slice().sort((a,b) => {
+                          const dateCompare = (a.session_date || '').localeCompare(b.session_date || '');
+                          if (dateCompare !== 0) return dateCompare;
+                          return (a.start_time || '').localeCompare(b.start_time || '');
+                        }).map(session => {
                           const mainTutor = tutorUsers.find(u => u.id === session.main_tutor_id);
                           const asstTutor = tutorUsers.find(u => u.id === session.assistant_tutor_id);
                           
