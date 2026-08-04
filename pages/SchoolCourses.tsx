@@ -649,6 +649,8 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
   const [checkInPhotos, setCheckInPhotos] = useState<string[]>([]);
   const [checkInActiveTab, setCheckInActiveTab] = useState<'submit' | 'history'>('submit');
   const [previewPhotoUrl, setPreviewPhotoUrl] = useState<string | null>(null);
+  const [isSubmittingCheckIn, setIsSubmittingCheckIn] = useState<boolean>(false);
+  const [submitProgress, setSubmitProgress] = useState<number>(0);
 
   // 導師選單：所有非離職的導師 / 實習生 / 校長 / 管理員 (含全校各分校)
   const tutorUsers = useMemo(() => {
@@ -761,13 +763,29 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
         throw new Error(courseError?.message || sessionError?.message || 'Database tables missing or unreachable.');
       }
 
+      const localSessions = getLocalSessions();
       const mappedSessions = (dbSessions || []).map(s => {
+        const localS = localSessions.find(ls => ls.id === s.id);
         const assts = getAssistantTutors(s);
         const isMainVacant = s.main_tutor_status === 'vacant' || !s.main_tutor_id;
         const isAsstNotNeeded = s.assistant_tutor_status === 'not_needed' || s.assistant_tutor_id === 'none' || (assts.length > 0 && assts.every(a => a.status === 'not_needed'));
         const isAsstVacant = !isAsstNotNeeded && assts.some(a => (a.status === 'vacant' || !a.tutor_id) && a.status !== 'not_needed');
+
+        const isCheckedIn = s.is_checked_in === true || localS?.is_checked_in === true;
+        const checkInTime = s.check_in_time || localS?.check_in_time || '';
+        const checkInTutorId = s.check_in_tutor_id || localS?.check_in_tutor_id || '';
+        const checkInTutorName = s.check_in_tutor_name || localS?.check_in_tutor_name || '';
+        const progressNote = (s.progress_note && s.progress_note.trim().length > 0) ? s.progress_note : (localS?.progress_note || '');
+        const progressPhotos = (s.progress_photos && s.progress_photos.length > 0) ? s.progress_photos : (localS?.progress_photos || []);
+
         return {
           ...s,
+          is_checked_in: isCheckedIn,
+          check_in_time: checkInTime,
+          check_in_tutor_id: checkInTutorId,
+          check_in_tutor_name: checkInTutorName,
+          progress_note: progressNote,
+          progress_photos: progressPhotos,
           main_tutor_status: isMainVacant ? 'vacant' : (s.main_tutor_status || 'assigned'),
           assistant_tutor_status: isAsstNotNeeded ? 'not_needed' : (isAsstVacant ? 'vacant' : (s.assistant_tutor_status || 'assigned')),
           is_public_pool: s.is_public_pool === true || isMainVacant || isAsstVacant
@@ -776,6 +794,7 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
 
       setCourses(dbCourses || []);
       setSessions(mappedSessions);
+      saveLocalSessions(mappedSessions);
       setIsUsingOffline(false);
     } catch (err: any) {
       console.error(err.message || err);
@@ -1607,9 +1626,12 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
 
   const handleSaveCheckIn = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!checkInSession) return;
+    if (!checkInSession || isSubmittingCheckIn) return;
 
+    setIsSubmittingCheckIn(true);
+    setSubmitProgress(15);
     setLoading(true);
+
     const nowStr = new Date().toLocaleString('zh-HK', { hour12: false });
     const updatedSession: SchoolCourseSession = {
       ...checkInSession,
@@ -1621,8 +1643,18 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
       progress_photos: checkInPhotos
     };
 
+    // 1. Instantly update React state & localStorage
+    setSubmitProgress(35);
+    const updated = sessions.map(s => s.id === checkInSession.id ? updatedSession : s);
+    setSessions(updated);
+    saveLocalSessions(updated);
+    if (selectedSession && selectedSession.id === checkInSession.id) {
+      setSelectedSession(updatedSession);
+    }
+
     if (!isUsingOffline) {
       try {
+        setSubmitProgress(65);
         const { error } = await safeSupabaseUpdate('school_course_sessions', {
           is_checked_in: true,
           check_in_time: updatedSession.check_in_time,
@@ -1633,34 +1665,29 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
         }, 'id', checkInSession.id);
 
         if (error) {
-          // If column missing in db cache, notify and still preserve in local state
           console.warn('Supabase update check-in warn:', error);
         }
 
+        setSubmitProgress(95);
+        await new Promise(r => setTimeout(r, 250));
         notify('課後簽到與教學進度已成功儲存！糧表已同步標註。', 'success');
-        const updated = sessions.map(s => s.id === checkInSession.id ? updatedSession : s);
-        setSessions(updated);
-        saveLocalSessions(updated);
-        if (selectedSession && selectedSession.id === checkInSession.id) {
-          setSelectedSession(updatedSession);
-        }
-        setIsCheckInModalOpen(false);
       } catch (err) {
-        handleSupabaseError(err, notify);
-      } finally {
-        setLoading(false);
+        console.warn('Supabase sync warning:', err);
+        notify('進度已於本機安全儲存（雲端同步提示：已妥善備份至本地紀錄）。', 'info');
       }
     } else {
-      const updated = sessions.map(s => s.id === checkInSession.id ? updatedSession : s);
-      setSessions(updated);
-      saveLocalSessions(updated);
+      setSubmitProgress(95);
+      await new Promise(r => setTimeout(r, 200));
       notify('本地：課後簽到與教學進度已成功儲存！', 'success');
-      if (selectedSession && selectedSession.id === checkInSession.id) {
-        setSelectedSession(updatedSession);
-      }
-      setIsCheckInModalOpen(false);
-      setLoading(false);
     }
+
+    setSubmitProgress(100);
+    setTimeout(() => {
+      setIsCheckInModalOpen(false);
+      setIsSubmittingCheckIn(false);
+      setSubmitProgress(0);
+      setLoading(false);
+    }, 200);
   };
 
   // Filter Sessions based on Role & Selections (Sorted by Date & Start Time)
@@ -5165,7 +5192,7 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
       {/* MODAL: TUTOR CHECK-IN & LESSON PROGRESS REPORTING */}
       {isCheckInModalOpen && checkInSession && (
         <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4 z-50 animate-in fade-in">
-          <div className="bg-white dark:bg-dark-card border border-gray-100 dark:border-dark-border rounded-2xl w-full max-w-lg max-h-[90vh] sm:max-h-[85vh] flex flex-col shadow-2xl animate-in zoom-in-95 my-auto overflow-hidden p-4 sm:p-6 space-y-4">
+          <div className="bg-white dark:bg-dark-card border border-gray-100 dark:border-dark-border rounded-2xl w-full max-w-2xl sm:max-w-3xl max-h-[92vh] sm:max-h-[88vh] flex flex-col shadow-2xl animate-in zoom-in-95 my-auto overflow-hidden p-4 sm:p-6 space-y-4">
             
             {/* Header */}
             <div className="flex items-center justify-between border-b border-gray-100 dark:border-dark-border pb-4 shrink-0">
@@ -5178,8 +5205,9 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
                 </h3>
               </div>
               <button 
-                onClick={() => setIsCheckInModalOpen(false)}
-                className="p-1.5 hover:bg-gray-100 dark:hover:bg-gray-800 rounded-lg text-gray-400"
+                onClick={() => !isSubmittingCheckIn && setIsCheckInModalOpen(false)}
+                disabled={isSubmittingCheckIn}
+                className="p-1.5 hover:bg-gray-100 dark:hover:bg-gray-800 rounded-lg text-gray-400 disabled:opacity-30"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -5216,6 +5244,25 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
               
               {checkInActiveTab === 'submit' && (
                 <div className="space-y-4">
+                  {/* Submission Progress Indicator Banner */}
+                  {isSubmittingCheckIn && (
+                    <div className="bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 p-4 rounded-xl space-y-2.5 animate-in fade-in">
+                      <div className="flex items-center justify-between text-xs font-black text-emerald-800 dark:text-emerald-300">
+                        <span className="flex items-center gap-2">
+                          <RefreshCw className="w-4 h-4 animate-spin text-emerald-600 shrink-0" />
+                          <span>正在上傳相片與寫入課堂紀錄，請稍候... ({submitProgress}%)</span>
+                        </span>
+                        <span className="font-mono">{submitProgress}%</span>
+                      </div>
+                      <div className="w-full h-3 bg-emerald-100 dark:bg-emerald-900/60 rounded-full overflow-hidden p-0.5">
+                        <div 
+                          className="h-full bg-emerald-600 rounded-full transition-all duration-300 ease-out shadow-xs"
+                          style={{ width: `${Math.min(100, Math.max(10, submitProgress))}%` }}
+                        />
+                      </div>
+                    </div>
+                  )}
+
                   {/* Status Banner */}
                   <div className={`p-3 rounded-xl border flex items-center justify-between ${
                     checkInSession.is_checked_in 
@@ -5242,10 +5289,11 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
                     </label>
                     <textarea
                       rows={4}
+                      disabled={isSubmittingCheckIn}
                       value={checkInNote}
                       onChange={(e) => setCheckInNote(e.target.value)}
                       placeholder="請輸入本堂教學進度，例如：完成了 Level 2 機器人結構組裝，說明了齒輪傳動原理，學生小明表現良好..."
-                      className="w-full p-3 bg-gray-50 dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-xl text-xs font-medium focus:outline-none focus:border-green-600 transition-colors"
+                      className="w-full p-3 bg-gray-50 dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-xl text-xs font-medium focus:outline-none focus:border-green-600 transition-colors disabled:opacity-50"
                     />
                   </div>
 
@@ -5273,18 +5321,20 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
                             className="w-full h-full object-cover cursor-pointer"
                             onClick={() => setPreviewPhotoUrl(photo)}
                           />
-                          <button
-                            type="button"
-                            onClick={() => handleRemovePhoto(idx)}
-                            className="absolute top-1 right-1 bg-red-600 text-white rounded-full p-1 opacity-90 hover:opacity-100 shadow-xs transition-opacity"
-                            title="刪除此照片"
-                          >
-                            <X className="w-3 h-3" />
-                          </button>
+                          {!isSubmittingCheckIn && (
+                            <button
+                              type="button"
+                              onClick={() => handleRemovePhoto(idx)}
+                              className="absolute top-1 right-1 bg-red-600 text-white rounded-full p-1 opacity-90 hover:opacity-100 shadow-xs transition-opacity"
+                              title="刪除此照片"
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          )}
                         </div>
                       ))}
 
-                      {checkInPhotos.length < 5 && (
+                      {checkInPhotos.length < 5 && !isSubmittingCheckIn && (
                         <label className="aspect-square border-2 border-dashed border-gray-200 dark:border-dark-border hover:border-green-500 rounded-xl flex flex-col items-center justify-center cursor-pointer text-gray-400 hover:text-green-600 transition-colors p-2 text-center">
                           <Upload className="w-5 h-5 mb-1" />
                           <span className="text-[10px] font-bold">上傳照片</span>
@@ -5375,19 +5425,30 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
             <div className="pt-4 border-t border-gray-100 dark:border-dark-border shrink-0 flex items-center justify-end gap-2 mt-auto">
               <button
                 type="button"
+                disabled={isSubmittingCheckIn}
                 onClick={() => setIsCheckInModalOpen(false)}
-                className="px-4 py-2 rounded-xl border border-gray-200 dark:border-dark-border text-gray-500 hover:bg-gray-50 text-xs font-black"
+                className="px-4 py-2 rounded-xl border border-gray-200 dark:border-dark-border text-gray-500 hover:bg-gray-50 text-xs font-black disabled:opacity-30"
               >
                 關閉
               </button>
               {checkInActiveTab === 'submit' && (
                 <button
                   type="button"
+                  disabled={isSubmittingCheckIn}
                   onClick={handleSaveCheckIn}
-                  className="px-6 py-2 rounded-xl bg-green-600 hover:bg-green-700 text-white text-xs font-black tracking-wider shadow-sm flex items-center gap-1.5 transition-colors"
+                  className="px-6 py-2.5 rounded-xl bg-green-600 hover:bg-green-700 disabled:bg-gray-400 text-white text-xs font-black tracking-wider shadow-sm flex items-center gap-1.5 transition-all cursor-pointer disabled:cursor-not-allowed"
                 >
-                  <CheckCircle2 className="w-4 h-4" />
-                  <span>作實簽到並儲存紀錄</span>
+                  {isSubmittingCheckIn ? (
+                    <>
+                      <RefreshCw className="w-4 h-4 animate-spin" />
+                      <span>提交等候中... ({submitProgress}%)</span>
+                    </>
+                  ) : (
+                    <>
+                      <CheckCircle2 className="w-4 h-4" />
+                      <span>作實簽到並儲存紀錄</span>
+                    </>
+                  )}
                 </button>
               )}
             </div>
