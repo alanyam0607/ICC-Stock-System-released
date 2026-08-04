@@ -685,10 +685,28 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
     });
 
     return candidateList.filter(tutor => {
-      return sessions.some(s => 
+      const tutorSessions = sessions.filter(s => 
         s.session_date?.startsWith(payrollMonth) && 
         (s.main_tutor_id === tutor.id || s.assistant_tutor_id === tutor.id || getAssistantTutors(s).some(a => a.tutor_id === tutor.id))
       );
+      if (tutorSessions.length === 0) return false;
+
+      let monthPay = 0;
+      tutorSessions.forEach(s => {
+        const isMain = s.main_tutor_id === tutor.id;
+        const targetAsst = !isMain ? getAssistantTutors(s).find(a => a.tutor_id === tutor.id) : null;
+        const duration = s.base_duration || 1.0;
+        const mealBreak = s.meal_break_duration || 0;
+        const rate = isMain ? (s.main_tutor_rate || 0) : (targetAsst?.rate || s.assistant_tutor_rate || 0);
+        const hrSub = isMain ? (s.main_tutor_hour_subsidy || 0) : (targetAsst?.hour_subsidy || s.assistant_tutor_hour_subsidy || 0);
+        const rateSub = isMain ? (s.main_tutor_rate_subsidy || 0) : (targetAsst?.rate_subsidy || s.assistant_tutor_rate_subsidy || 0);
+        const extraSub = isMain ? (s.main_tutor_extra_subsidy || 0) : (targetAsst?.extra_subsidy || s.assistant_tutor_extra_subsidy || 0);
+        const rateTiers = isMain ? s.main_tutor_rate_tiers : (targetAsst?.rate_tiers || s.assistant_tutor_rate_tiers);
+        const calc = calculateTutorPayment(duration, rate, hrSub, rateSub, extraSub, mealBreak, rateTiers);
+        monthPay += calc.total;
+      });
+
+      return monthPay > 0;
     });
   }, [users, sessions, payrollMonth]);
 
@@ -2043,6 +2061,8 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
         }
       });
 
+      if (tutorTotalSalary === 0) return;
+
       grandTotalSessions += tutorSessions.length;
       grandTotalCalcHours += tutorCalcHours;
       grandTotalSalary += tutorTotalSalary;
@@ -2167,6 +2187,8 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
           '實收課堂薪酬 ($)': calculation.total
         });
       });
+
+      if (tutorTotalSalary === 0) return;
 
       // Add summary row displaying monthly total salary for this tutor!
       tutorRows.push({
@@ -4795,19 +4817,20 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
                 // Compute month sessions for tab label
                 const tutorMonthSessions = sessions.filter(s => 
                   s.session_date?.startsWith(payrollMonth) && 
-                  (s.main_tutor_id === tutor.id || s.assistant_tutor_id === tutor.id)
+                  (s.main_tutor_id === tutor.id || s.assistant_tutor_id === tutor.id || getAssistantTutors(s).some(a => a.tutor_id === tutor.id))
                 );
                 
                 let tutorMonthPay = 0;
                 tutorMonthSessions.forEach(s => {
                   const isMain = s.main_tutor_id === tutor.id;
+                  const targetAsst = !isMain ? getAssistantTutors(s).find(a => a.tutor_id === tutor.id) : null;
                   const duration = s.base_duration || 1.0;
                   const mealBreak = s.meal_break_duration || 0;
-                  const rate = isMain ? (s.main_tutor_rate || 0) : (s.assistant_tutor_rate || 0);
-                  const hrSub = isMain ? (s.main_tutor_hour_subsidy || 0) : (s.assistant_tutor_hour_subsidy || 0);
-                  const rateSub = isMain ? (s.main_tutor_rate_subsidy || 0) : (s.assistant_tutor_rate_subsidy || 0);
-                  const extraSub = isMain ? (s.main_tutor_extra_subsidy || 0) : (s.assistant_tutor_extra_subsidy || 0);
-                  const rateTiers = isMain ? s.main_tutor_rate_tiers : s.assistant_tutor_rate_tiers;
+                  const rate = isMain ? (s.main_tutor_rate || 0) : (targetAsst?.rate || s.assistant_tutor_rate || 0);
+                  const hrSub = isMain ? (s.main_tutor_hour_subsidy || 0) : (targetAsst?.hour_subsidy || s.assistant_tutor_hour_subsidy || 0);
+                  const rateSub = isMain ? (s.main_tutor_rate_subsidy || 0) : (targetAsst?.rate_subsidy || s.assistant_tutor_rate_subsidy || 0);
+                  const extraSub = isMain ? (s.main_tutor_extra_subsidy || 0) : (targetAsst?.extra_subsidy || s.assistant_tutor_extra_subsidy || 0);
+                  const rateTiers = isMain ? s.main_tutor_rate_tiers : (targetAsst?.rate_tiers || s.assistant_tutor_rate_tiers);
                   const calc = calculateTutorPayment(duration, rate, hrSub, rateSub, extraSub, mealBreak, rateTiers);
                   tutorMonthPay += calc.total;
                 });
@@ -4874,7 +4897,33 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
                           uncheckedCount++;
                         }
                       }
-                      if (s.assistant_tutor_id) {
+
+                      const asstList = getAssistantTutors(s);
+                      if (asstList.length > 0) {
+                        asstList.forEach(a => {
+                          if (a.tutor_id) {
+                            activeTutorIds.add(a.tutor_id);
+                            const calc = calculateTutorPayment(
+                              s.base_duration,
+                              a.rate || s.assistant_tutor_rate || 0,
+                              a.hour_subsidy || s.assistant_tutor_hour_subsidy || 0,
+                              a.rate_subsidy || s.assistant_tutor_rate_subsidy || 0,
+                              a.extra_subsidy || s.assistant_tutor_extra_subsidy || 0,
+                              s.meal_break_duration || 0,
+                              a.rate_tiers || s.assistant_tutor_rate_tiers
+                            );
+                            totalMonthSalary += calc.total;
+                            totalCalcHrs += calc.finalHours;
+                            if (s.is_checked_in) {
+                              checkedInSalary += calc.total;
+                              checkedInCount++;
+                            } else {
+                              pendingUncheckedSalary += calc.total;
+                              uncheckedCount++;
+                            }
+                          }
+                        });
+                      } else if (s.assistant_tutor_id) {
                         activeTutorIds.add(s.assistant_tutor_id);
                         const calc = calculateTutorPayment(
                           s.base_duration,
@@ -4971,7 +5020,7 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
                             const rows = tutorUsers.map(tutor => {
                               const tSessions = sessions.filter(s => 
                                 s.session_date?.startsWith(payrollMonth) && 
-                                (s.main_tutor_id === tutor.id || s.assistant_tutor_id === tutor.id)
+                                (s.main_tutor_id === tutor.id || s.assistant_tutor_id === tutor.id || getAssistantTutors(s).some(a => a.tutor_id === tutor.id))
                               );
                               
                               let mainCount = 0;
@@ -4982,7 +5031,10 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
                               let unsignedCount = 0;
 
                               tSessions.forEach(s => {
-                                if (s.main_tutor_id === tutor.id) {
+                                const isMain = s.main_tutor_id === tutor.id;
+                                const targetAsst = !isMain ? getAssistantTutors(s).find(a => a.tutor_id === tutor.id) : null;
+
+                                if (isMain) {
                                   mainCount++;
                                   const calc = calculateTutorPayment(
                                     s.base_duration,
@@ -4996,17 +5048,16 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
                                   calcHrs += calc.finalHours;
                                   totalPay += calc.total;
                                   if (s.is_checked_in) signedCount++; else unsignedCount++;
-                                }
-                                if (s.assistant_tutor_id === tutor.id) {
+                                } else if (targetAsst || s.assistant_tutor_id === tutor.id) {
                                   asstCount++;
                                   const calc = calculateTutorPayment(
                                     s.base_duration,
-                                    s.assistant_tutor_rate || 0,
-                                    s.assistant_tutor_hour_subsidy || 0,
-                                    s.assistant_tutor_rate_subsidy || 0,
-                                    s.assistant_tutor_extra_subsidy || 0,
+                                    targetAsst?.rate || s.assistant_tutor_rate || 0,
+                                    targetAsst?.hour_subsidy || s.assistant_tutor_hour_subsidy || 0,
+                                    targetAsst?.rate_subsidy || s.assistant_tutor_rate_subsidy || 0,
+                                    targetAsst?.extra_subsidy || s.assistant_tutor_extra_subsidy || 0,
                                     s.meal_break_duration || 0,
-                                    s.assistant_tutor_rate_tiers
+                                    targetAsst?.rate_tiers || s.assistant_tutor_rate_tiers
                                   );
                                   calcHrs += calc.finalHours;
                                   totalPay += calc.total;
@@ -5014,10 +5065,10 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
                                 }
                               });
 
+                              if (tSessions.length === 0 || totalPay === 0) return null;
+
                               grandTotalSalary += totalPay;
                               grandTotalClasses += tSessions.length;
-
-                              if (tSessions.length === 0) return null;
 
                               return (
                                 <tr key={tutor.id} className="hover:bg-gray-50/50 dark:hover:bg-gray-800/30">
@@ -5095,7 +5146,7 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
 
                 const tutorSessions = sessions.filter(s => 
                   s.session_date?.startsWith(payrollMonth) && 
-                  (s.main_tutor_id === targetTutor.id || s.assistant_tutor_id === targetTutor.id)
+                  (s.main_tutor_id === targetTutor.id || s.assistant_tutor_id === targetTutor.id || getAssistantTutors(s).some(a => a.tutor_id === targetTutor.id))
                 ).sort((a, b) => {
                   const dateCompare = (a.session_date || '').localeCompare(b.session_date || '');
                   if (dateCompare !== 0) return dateCompare;
@@ -5111,17 +5162,18 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
 
                 const sessionDetails = tutorSessions.map(session => {
                   const isMain = session.main_tutor_id === targetTutor.id;
+                  const targetAsst = !isMain ? getAssistantTutors(session).find(a => a.tutor_id === targetTutor.id) : null;
                   if (isMain) mainCount++; else asstCount++;
 
                   const duration = session.base_duration || 1.0;
-                  const rate = isMain ? (session.main_tutor_rate || 0) : (session.assistant_tutor_rate || 0);
-                  const hrSub = isMain ? (session.main_tutor_hour_subsidy || 0) : (session.assistant_tutor_hour_subsidy || 0);
-                  const rateSub = isMain ? (session.main_tutor_rate_subsidy || 0) : (session.assistant_tutor_rate_subsidy || 0);
-                  const extraSub = isMain ? (session.main_tutor_extra_subsidy || 0) : (session.assistant_tutor_extra_subsidy || 0);
-                  const reason = isMain ? (session.main_tutor_subsidy_reason || '') : (session.assistant_tutor_subsidy_reason || '');
+                  const rate = isMain ? (session.main_tutor_rate || 0) : (targetAsst?.rate || session.assistant_tutor_rate || 0);
+                  const hrSub = isMain ? (session.main_tutor_hour_subsidy || 0) : (targetAsst?.hour_subsidy || session.assistant_tutor_hour_subsidy || 0);
+                  const rateSub = isMain ? (session.main_tutor_rate_subsidy || 0) : (targetAsst?.rate_subsidy || session.assistant_tutor_rate_subsidy || 0);
+                  const extraSub = isMain ? (session.main_tutor_extra_subsidy || 0) : (targetAsst?.extra_subsidy || session.assistant_tutor_extra_subsidy || 0);
+                  const reason = isMain ? (session.main_tutor_subsidy_reason || '') : (targetAsst?.subsidy_reason || session.assistant_tutor_subsidy_reason || '');
 
                   const mealBreak = session.meal_break_duration || 0;
-                  const rateTiers = isMain ? session.main_tutor_rate_tiers : session.assistant_tutor_rate_tiers;
+                  const rateTiers = isMain ? session.main_tutor_rate_tiers : (targetAsst?.rate_tiers || session.assistant_tutor_rate_tiers);
 
                   const calculation = calculateTutorPayment(duration, rate, hrSub, rateSub, extraSub, mealBreak, rateTiers);
 
