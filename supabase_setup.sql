@@ -301,7 +301,13 @@ CREATE TABLE IF NOT EXISTS school_course_sessions (
     assistant_tutor_rate_tiers JSONB,
     
     is_public_pool BOOLEAN DEFAULT FALSE,
-    notes TEXT
+    notes TEXT,
+    is_checked_in BOOLEAN DEFAULT FALSE,
+    check_in_time VARCHAR(100),
+    check_in_tutor_id VARCHAR(100),
+    check_in_tutor_name VARCHAR(255),
+    progress_note TEXT,
+    progress_photos JSONB
 );
 
 -- Migrations for existing tables
@@ -315,6 +321,12 @@ ALTER TABLE school_course_sessions ADD COLUMN IF NOT EXISTS meal_break_duration 
 ALTER TABLE school_course_sessions ADD COLUMN IF NOT EXISTS main_tutor_rate_tiers JSONB;
 ALTER TABLE school_course_sessions ADD COLUMN IF NOT EXISTS assistant_tutors JSONB;
 ALTER TABLE school_course_sessions ADD COLUMN IF NOT EXISTS assistant_tutor_rate_tiers JSONB;
+ALTER TABLE school_course_sessions ADD COLUMN IF NOT EXISTS is_checked_in BOOLEAN DEFAULT FALSE;
+ALTER TABLE school_course_sessions ADD COLUMN IF NOT EXISTS check_in_time VARCHAR(100);
+ALTER TABLE school_course_sessions ADD COLUMN IF NOT EXISTS check_in_tutor_id VARCHAR(100);
+ALTER TABLE school_course_sessions ADD COLUMN IF NOT EXISTS check_in_tutor_name VARCHAR(255);
+ALTER TABLE school_course_sessions ADD COLUMN IF NOT EXISTS progress_note TEXT;
+ALTER TABLE school_course_sessions ADD COLUMN IF NOT EXISTS progress_photos JSONB;
 
 -- Enable RLS
 ALTER TABLE school_courses ENABLE ROW LEVEL SECURITY;

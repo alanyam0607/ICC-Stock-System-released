@@ -1616,20 +1616,12 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
     }
 
     const fileList: File[] = Array.from(files);
-    const remainingSlots = 5 - checkInPhotos.length;
-    if (remainingSlots <= 0) {
-      notify("最多只可上傳 5 張照片", "warning");
-      e.target.value = '';
-      return;
-    }
-
-    const filesToUpload = fileList.slice(0, remainingSlots);
     setIsUploadingPhoto(true);
 
     let successCount = 0;
-    for (let i = 0; i < filesToUpload.length; i++) {
-      const file: File = filesToUpload[i];
-      setPhotoUploadStatus(`上傳 ImgBB (${i + 1}/${filesToUpload.length})...`);
+    for (let i = 0; i < fileList.length; i++) {
+      const file: File = fileList[i];
+      setPhotoUploadStatus(`上傳 ImgBB (${i + 1}/${fileList.length})...`);
       try {
         const formData = new FormData();
         formData.append('image', file);
@@ -5366,7 +5358,7 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
                         <span>上傳課堂/作品照片</span>
                         <span className="text-[10px] font-bold text-emerald-600 bg-emerald-50 dark:bg-emerald-950/40 px-1.5 py-0.5 rounded border border-emerald-200 dark:border-emerald-800">選填 / 非強制</span>
                       </span>
-                      <span className="text-[10px] font-mono text-gray-400">{checkInPhotos.length} / 5</span>
+                      <span className="text-[10px] font-mono text-gray-400">已上傳 {checkInPhotos.length} 張</span>
                     </label>
                     <p className="text-[11px] text-gray-400 font-medium">
                       註：簽到時上傳照片為選填項目，如無照片可直接點擊下方「作實簽到並儲存紀錄」完成簽到。
@@ -5395,7 +5387,7 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
                         </div>
                       ))}
 
-                      {checkInPhotos.length < 5 && !isSubmittingCheckIn && (
+                      {!isSubmittingCheckIn && (
                         isUploadingPhoto ? (
                           <div className="aspect-square border-2 border-dashed border-emerald-400 bg-emerald-50/50 dark:bg-emerald-950/20 rounded-xl flex flex-col items-center justify-center p-2 text-center animate-pulse">
                             <RefreshCw className="w-5 h-5 text-emerald-600 animate-spin mb-1" />
