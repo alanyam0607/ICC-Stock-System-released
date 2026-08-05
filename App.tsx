@@ -358,51 +358,148 @@ const App: React.FC = () => {
   const [isScrcModalOpen, setIsScrcModalOpen] = useState(false);
   const [scrcUploading, setScrcUploading] = useState(false);
 
+  const compressImage = (file: File, maxWidth = 1200, quality = 0.8): Promise<string> => {
+    return new Promise((resolve, reject) => {
+      if (!file.type || !file.type.startsWith('image/')) {
+        reject(new Error('請選擇有效的圖片檔案 (JPEG/PNG/WebP)'));
+        return;
+      }
+      const reader = new FileReader();
+      reader.onload = (e) => {
+        const img = new Image();
+        img.onload = () => {
+          let width = img.width;
+          let height = img.height;
+          if (width > maxWidth || height > maxWidth) {
+            if (width > height) {
+              height = Math.round((height * maxWidth) / width);
+              width = maxWidth;
+            } else {
+              width = Math.round((width * maxWidth) / height);
+              height = maxWidth;
+            }
+          }
+          const canvas = document.createElement('canvas');
+          canvas.width = width;
+          canvas.height = height;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            resolve(e.target?.result as string);
+            return;
+          }
+          ctx.drawImage(img, 0, 0, width, height);
+          const compressedDataUrl = canvas.toDataURL('image/jpeg', quality);
+          resolve(compressedDataUrl);
+        };
+        img.onerror = () => {
+          reject(new Error('無法讀取圖片內容，請更換圖片'));
+        };
+        img.src = e.target?.result as string;
+      };
+      reader.onerror = () => {
+        reject(new Error('檔案讀取失敗'));
+      };
+      reader.readAsDataURL(file);
+    });
+  };
+
+  const dataURLtoBlob = (dataurl: string): Blob => {
+    const arr = dataurl.split(',');
+    const mimeMatch = arr[0].match(/:(.*?);/);
+    const mime = mimeMatch ? mimeMatch[1] : 'image/jpeg';
+    const bstr = atob(arr[1]);
+    let n = bstr.length;
+    const u8arr = new Uint8Array(n);
+    while (n--) {
+      u8arr[n] = bstr.charCodeAt(n);
+    }
+    return new Blob([u8arr], { type: mime });
+  };
+
   const handleScrcUpload = async (file: File) => {
+    if (!file) return;
     const apiKey = import.meta.env.VITE_IMGBB_API_KEY;
     if (!apiKey) {
-      showNotification('系統尚未設定 ImgBB API Key（請在環境變數配置 VITE_IMGBB_API_KEY）', 'error');
+      showNotification('上傳失敗：系統未設定 ImgBB API Key（請在環境變數配置 VITE_IMGBB_API_KEY）', 'error');
       return;
     }
+
     setScrcUploading(true);
     try {
+      showNotification('正在處理並上傳 SCRC 圖片...', 'info');
+      // 1. Client-side canvas compression
+      const compressedDataUrl = await compressImage(file, 1200, 0.8);
+      const blob = dataURLtoBlob(compressedDataUrl);
+
+      // 2. Upload to ImgBB
       const formData = new FormData();
-      formData.append('image', file);
-      const res = await fetch(`https://api.imgbb.com/1/upload?key=${apiKey}`, {
-        method: 'POST',
-        body: formData
-      });
-      const data = await res.json();
-      if (data.success && data.data?.url) {
-        const newUrl = data.data.url;
-        if (currentUser) {
-          const { error } = await supabase
-            .from('users')
-            .update({ scrc_url: newUrl })
-            .eq('id', currentUser.id);
+      formData.append('image', blob, file.name || 'scrc.jpg');
 
-          if (error) {
-            console.warn('Supabase scrc_url update error:', error);
-          }
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 12000);
 
-          const updatedUser = {
-            ...currentUser,
-            scrcUrl: newUrl,
-            scrc_url: newUrl
-          };
-
-          setCurrentUser(updatedUser);
-          localStorage.setItem('user_session', JSON.stringify(updatedUser));
-          setUsers(prev => prev.map(u => u.id === currentUser.id ? { ...u, scrcUrl: newUrl, scrc_url: newUrl } : u));
-          showNotification('SCRC 性罪行紀錄證明圖片上傳成功！', 'success');
+      let res: Response;
+      try {
+        res = await fetch(`https://api.imgbb.com/1/upload?key=${apiKey}`, {
+          method: 'POST',
+          body: formData,
+          signal: controller.signal
+        });
+      } catch (fetchErr: any) {
+        if (fetchErr.name === 'AbortError') {
+          throw new Error('網路連線超時，ImgBB 上傳失敗（請檢查網路連線）');
         }
-      } else {
-        showNotification('ImgBB 上傳失敗：' + (data.error?.message || '未知錯誤'), 'error');
+        throw new Error('無法連線至 ImgBB 伺服器：' + (fetchErr.message || '網路連線失敗'));
+      } finally {
+        clearTimeout(timeoutId);
+      }
+
+      if (!res.ok) {
+        let errText = '';
+        try {
+          const errData = await res.json();
+          errText = errData.error?.message || '';
+        } catch {}
+        throw new Error(`ImgBB 上傳失敗 (HTTP ${res.status}${errText ? ': ' + errText : ''})`);
+      }
+
+      const data = await res.json();
+      if (!data.success || !data.data?.url) {
+        throw new Error('ImgBB 上傳失敗：' + (data.error?.message || '未取得圖片網址'));
+      }
+
+      const newUrl = data.data.url;
+
+      // 3. Save ImgBB URL to Supabase
+      if (currentUser) {
+        const { error } = await supabase
+          .from('users')
+          .update({ scrc_url: newUrl })
+          .eq('id', currentUser.id);
+
+        if (error) {
+          console.warn('Supabase scrc_url update error:', error);
+          throw new Error('圖片已傳至 ImgBB，但更新用戶資料庫失敗：' + error.message);
+        }
+
+        const updatedUser = {
+          ...currentUser,
+          scrcUrl: newUrl,
+          scrc_url: newUrl
+        };
+
+        setCurrentUser(updatedUser);
+        localStorage.setItem('user_session', JSON.stringify(updatedUser));
+        setUsers(prev => prev.map(u => u.id === currentUser.id ? { ...u, scrcUrl: newUrl, scrc_url: newUrl } : u));
+        showNotification('SCRC 性罪行紀錄證明上傳成功！', 'success');
       }
     } catch (err: any) {
-      showNotification('上傳失敗：' + (err.message || '網路連線錯誤'), 'error');
+      console.error('SCRC Upload failed:', err);
+      showNotification('上傳失敗：' + (err.message || '請確認圖片格式或網路連線後重試'), 'error');
     } finally {
       setScrcUploading(false);
+      const inputEl = document.getElementById('scrc_imgbb_file_input') as HTMLInputElement;
+      if (inputEl) inputEl.value = '';
     }
   };
 
@@ -1516,12 +1613,12 @@ const App: React.FC = () => {
                   {scrcUploading ? (
                     <>
                       <RefreshCw className="w-4 h-4 animate-spin" />
-                      <span>正在上傳至 ImgBB...</span>
+                      <span>正在壓縮並上傳圖片...</span>
                     </>
                   ) : (
                     <>
                       <Upload className="w-4 h-4" />
-                      <span>{currentUser.scrcUrl ? '重新上傳 / 更新 SCRC 圖片' : '選擇圖片並上傳至 ImgBB'}</span>
+                      <span>{currentUser.scrcUrl ? '重新上傳 / 更新 SCRC 圖片' : '選擇圖片並上傳'}</span>
                     </>
                   )}
                 </button>
