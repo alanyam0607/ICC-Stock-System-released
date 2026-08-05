@@ -26,6 +26,7 @@ import {
 } from 'lucide-react';
 import { supabase } from '../supabase';
 import { APP_LOGO } from '../constants';
+import { parseSubSessions, SubSessionsDisplay } from '../components/SubSessions';
 
 interface SchoolCourse {
   id: string;
@@ -76,8 +77,22 @@ export const PublicCourseView: React.FC<PublicCourseViewProps> = ({ courseId, on
   const [copiedLink, setCopiedLink] = useState<boolean>(false);
 
   // Filters & State
-  const [startDate, setStartDate] = useState<string>('');
-  const [endDate, setEndDate] = useState<string>('');
+  const [startDate, setStartDate] = useState<string>(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      return params.get('start_date') || params.get('start') || params.get('startDate') || params.get('from') || '';
+    } catch (e) {
+      return '';
+    }
+  });
+  const [endDate, setEndDate] = useState<string>(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      return params.get('end_date') || params.get('end') || params.get('endDate') || params.get('to') || '';
+    } catch (e) {
+      return '';
+    }
+  });
   const [filterOnlyWithContent, setFilterOnlyWithContent] = useState<boolean>(false);
   const [searchText, setSearchText] = useState<string>('');
   const [viewMode, setViewMode] = useState<'timeline' | 'gallery'>('timeline');
@@ -161,7 +176,11 @@ export const PublicCourseView: React.FC<PublicCourseViewProps> = ({ courseId, on
 
   // Copy shareable link
   const handleCopyShareLink = () => {
-    const url = `${window.location.origin}${window.location.pathname}?public_course=${courseId}`;
+    const params = new URLSearchParams();
+    params.set('public_course', courseId);
+    if (startDate) params.set('start_date', startDate);
+    if (endDate) params.set('end_date', endDate);
+    const url = `${window.location.origin}${window.location.pathname}?${params.toString()}`;
     navigator.clipboard.writeText(url).then(() => {
       setCopiedLink(true);
       setTimeout(() => setCopiedLink(false), 2500);
@@ -200,7 +219,8 @@ export const PublicCourseView: React.FC<PublicCourseViewProps> = ({ courseId, on
       if (endDate && s.session_date > endDate) return false;
 
       if (filterOnlyWithContent) {
-        const hasNote = s.progress_note && s.progress_note.trim().length > 0;
+        const subList = parseSubSessions(s.progress_note, s.progress_photos);
+        const hasNote = subList.some(sub => sub.note && sub.note.trim().length > 0);
         const hasPhotos = s.progress_photos && s.progress_photos.length > 0;
         if (!hasNote && !hasPhotos) return false;
       }
@@ -209,10 +229,11 @@ export const PublicCourseView: React.FC<PublicCourseViewProps> = ({ courseId, on
         const q = searchText.toLowerCase();
         const mainT = getTutorDisplayName(s.main_tutor_id).toLowerCase();
         const asstT = getAssistantTutors(s).map(a => getTutorDisplayName(a.tutor_id).toLowerCase()).join(' ');
-        const note = (s.progress_note || '').toLowerCase();
+        const subList = parseSubSessions(s.progress_note, s.progress_photos);
+        const noteText = subList.map(sub => `${sub.title} ${sub.note}`).join(' ').toLowerCase();
         const dateStr = (s.session_date || '').toLowerCase();
 
-        if (!mainT.includes(q) && !asstT.includes(q) && !note.includes(q) && !dateStr.includes(q)) {
+        if (!mainT.includes(q) && !asstT.includes(q) && !noteText.includes(q) && !dateStr.includes(q)) {
           return false;
         }
       }
@@ -229,7 +250,8 @@ export const PublicCourseView: React.FC<PublicCourseViewProps> = ({ courseId, on
 
     filteredSessions.forEach(s => {
       if (s.is_checked_in) checkedIn++;
-      if (s.progress_note && s.progress_note.trim().length > 0) withNotes++;
+      const subList = parseSubSessions(s.progress_note, s.progress_photos);
+      if (subList.some(sub => sub.note && sub.note.trim().length > 0)) withNotes++;
       if (s.progress_photos && s.progress_photos.length > 0) {
         photoCount += s.progress_photos.length;
       }
@@ -424,6 +446,22 @@ export const PublicCourseView: React.FC<PublicCourseViewProps> = ({ courseId, on
               </p>
             </div>
           </div>
+
+          {(startDate || endDate) && (
+            <div className="bg-amber-50 border border-amber-200 rounded-2xl p-3.5 flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-amber-900 no-print">
+              <div className="flex items-center gap-2">
+                <Calendar className="w-4 h-4 text-amber-600 shrink-0" />
+                <span>已根據日期範圍過濾（已自動排除範圍外的課堂）：<b className="font-mono text-amber-950">{startDate || '全期開始'} 至 {endDate || '全期結束'}</b></span>
+              </div>
+              <button
+                type="button"
+                onClick={() => { setStartDate(''); setEndDate(''); }}
+                className="px-2.5 py-1 bg-white hover:bg-amber-100 border border-amber-300 text-amber-800 rounded-lg text-[11px] font-black transition-all shadow-2xs"
+              >
+                解除日期過濾 (顯示全期課堂)
+              </button>
+            </div>
+          )}
 
           {/* Quick Stats Grid */}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-1">
@@ -681,50 +719,18 @@ export const PublicCourseView: React.FC<PublicCourseViewProps> = ({ courseId, on
                     </div>
                   </div>
 
-                  {/* Teaching Progress Note */}
+                  {/* Teaching Progress Note & Photos */}
                   <div className="space-y-1.5">
-                    <div className="text-xs font-black text-gray-800 flex items-center gap-1.5">
+                    <div className="text-xs font-black text-gray-800 flex items-center gap-1.5 mb-1">
                       <FileText className="w-4 h-4 text-indigo-600" />
-                      <span>教學進度紀錄筆記：</span>
+                      <span>課堂教學進度與照片紀錄：</span>
                     </div>
-                    {s.progress_note && s.progress_note.trim().length > 0 ? (
-                      <div className="p-4 bg-indigo-50/30 border border-indigo-100 rounded-2xl text-xs text-gray-800 whitespace-pre-wrap font-medium leading-relaxed">
-                        {s.progress_note}
-                      </div>
-                    ) : (
-                      <div className="p-3 bg-gray-50 border border-dashed border-gray-200 rounded-2xl text-xs text-gray-400 italic">
-                        導師尚未寫入本堂教學進度內容。
-                      </div>
-                    )}
+                    <SubSessionsDisplay 
+                      progressNote={s.progress_note} 
+                      progressPhotos={s.progress_photos} 
+                      onPreviewPhoto={setPreviewPhotoUrl} 
+                    />
                   </div>
-
-                  {/* Photos */}
-                  {photos.length > 0 && (
-                    <div className="space-y-2 pt-1">
-                      <div className="text-xs font-black text-gray-800 flex items-center gap-1.5">
-                        <Camera className="w-4 h-4 text-amber-600" />
-                        <span>課堂實況照片 ({photos.length} 張)：</span>
-                      </div>
-                      <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 gap-3">
-                        {photos.map((photoUrl, pIdx) => (
-                          <div
-                            key={pIdx}
-                            onClick={() => setPreviewPhotoUrl(photoUrl)}
-                            className="group relative aspect-square rounded-2xl overflow-hidden border border-gray-200 bg-gray-100 cursor-pointer shadow-2xs hover:shadow-md hover:border-indigo-500 transition-all"
-                          >
-                            <img
-                              src={photoUrl}
-                              alt={`Class ${pIdx + 1}`}
-                              className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                            />
-                            <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center text-white no-print">
-                              <Eye className="w-5 h-5 drop-shadow-md" />
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
 
                 </div>
               );

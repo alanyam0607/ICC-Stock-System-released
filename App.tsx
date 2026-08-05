@@ -420,13 +420,13 @@ const App: React.FC = () => {
     if (!file) return;
     const apiKey = import.meta.env.VITE_IMGBB_API_KEY;
     if (!apiKey) {
-      showNotification('上傳失敗：系統未設定 ImgBB API Key（請在環境變數配置 VITE_IMGBB_API_KEY）', 'error');
+      addNotification('上傳失敗：系統未設定 ImgBB API Key（請在環境變數配置 VITE_IMGBB_API_KEY）', 'error');
       return;
     }
 
     setScrcUploading(true);
     try {
-      showNotification('正在處理並上傳 SCRC 圖片...', 'info');
+      addNotification('正在處理並上傳 SCRC 圖片...', 'info');
       // 1. Client-side canvas compression
       const compressedDataUrl = await compressImage(file, 1200, 0.8);
       const blob = dataURLtoBlob(compressedDataUrl);
@@ -491,11 +491,11 @@ const App: React.FC = () => {
         setCurrentUser(updatedUser);
         localStorage.setItem('user_session', JSON.stringify(updatedUser));
         setUsers(prev => prev.map(u => u.id === currentUser.id ? { ...u, scrcUrl: newUrl, scrc_url: newUrl } : u));
-        showNotification('SCRC 性罪行紀錄證明上傳成功！', 'success');
+        addNotification('SCRC 性罪行紀錄證明上傳成功！', 'success');
       }
     } catch (err: any) {
       console.error('SCRC Upload failed:', err);
-      showNotification('上傳失敗：' + (err.message || '請確認圖片格式或網路連線後重試'), 'error');
+      addNotification('上傳失敗：' + (err.message || '請確認圖片格式或網路連線後重試'), 'error');
     } finally {
       setScrcUploading(false);
       const inputEl = document.getElementById('scrc_imgbb_file_input') as HTMLInputElement;

@@ -40,6 +40,7 @@ import {
 import * as XLSX from 'xlsx';
 import { User, UserRole, Branch, BranchType } from '../types';
 import { supabase, handleSupabaseError, getNowTimestamp, safeSupabaseInsert, safeSupabaseUpsert, safeSupabaseUpdate } from '../supabase';
+import { SubSessionBlock, parseSubSessions, SubSessionsDisplay } from '../components/SubSessions';
 
 interface SchoolCoursesProps {
   user: User;
@@ -509,19 +510,32 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
   // Master Share Public Course Link Modal State
   const [isShareLinkModalOpen, setIsShareLinkModalOpen] = useState<boolean>(false);
   const [shareCourseId, setShareCourseId] = useState<string>('');
+  const [shareStartDate, setShareStartDate] = useState<string>('');
+  const [shareEndDate, setShareEndDate] = useState<string>('');
 
-  const handleCopyPublicCourseLink = (cId: string, cName?: string) => {
+  const handleCopyPublicCourseLink = (cId: string, cName?: string, sDate?: string, eDate?: string) => {
     const targetCourse = courses.find(c => c.id === cId);
     const name = cName || targetCourse?.course_name || '該課程';
-    const url = `${window.location.origin}${window.location.pathname}?public_course=${cId}`;
+    
+    const params = new URLSearchParams();
+    params.set('public_course', cId);
+    if (sDate) params.set('start_date', sDate);
+    if (eDate) params.set('end_date', eDate);
+
+    const url = `${window.location.origin}${window.location.pathname}?${params.toString()}`;
+
+    let dateInfo = '';
+    if (sDate || eDate) {
+      dateInfo = ` (日期範圍: ${sDate || '始'} 至 ${eDate || '終'})`;
+    }
     
     if (navigator.clipboard && navigator.clipboard.writeText) {
       navigator.clipboard.writeText(url).then(() => {
-        notify(`已成功複製《${name}》學校負責人免登入監察連結！`, 'success');
+        notify(`已成功複製《${name}》${dateInfo} 學校負責人免登入監察連結！`, 'success');
       }).catch(() => {
         showModal({
           title: "🔗 學校負責人免登入監察連結",
-          message: `請複製以下專用連結並發送給學校負責人，無須登入即可檢視《${name}》的教學進度與照片：\n\n${url}`,
+          message: `請複製以下專用連結並發送給學校負責人，無須登入即可檢視《${name}》${dateInfo} 的教學進度與照片：\n\n${url}`,
           confirmLabel: "確定",
           hideCancel: true,
           onConfirm: () => true
@@ -530,7 +544,7 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
     } else {
       showModal({
         title: "🔗 學校負責人免登入監察連結",
-        message: `請複製以下專用連結並發送給學校負責人，無須登入即可檢視《${name}》的教學進度與照片：\n\n${url}`,
+        message: `請複製以下專用連結並發送給學校負責人，無須登入即可檢視《${name}》${dateInfo} 的教學進度與照片：\n\n${url}`,
         confirmLabel: "確定",
         hideCancel: true,
         onConfirm: () => true
@@ -569,7 +583,8 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
       if (progressEndDate && s.session_date > progressEndDate) return false;
       
       if (progressFilterOnlyWithContent) {
-        const hasNote = s.progress_note && s.progress_note.trim().length > 0;
+        const subList = parseSubSessions(s.progress_note, s.progress_photos);
+        const hasNote = subList.some(sub => sub.note && sub.note.trim().length > 0);
         const hasPhotos = s.progress_photos && s.progress_photos.length > 0;
         if (!hasNote && !hasPhotos) return false;
       }
@@ -578,10 +593,11 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
         const query = progressSearchText.toLowerCase();
         const mainTutorName = (users.find(u => u.id === s.main_tutor_id)?.fullName || s.main_tutor_id || '').toLowerCase();
         const asstTutorNames = getAssistantTutors(s).map(a => (users.find(u => u.id === a.tutor_id)?.fullName || a.tutor_id || '').toLowerCase()).join(' ');
-        const note = (s.progress_note || '').toLowerCase();
+        const subList = parseSubSessions(s.progress_note, s.progress_photos);
+        const noteText = subList.map(sub => `${sub.title} ${sub.note}`).join(' ').toLowerCase();
         const dateStr = (s.session_date || '').toLowerCase();
         
-        if (!mainTutorName.includes(query) && !asstTutorNames.includes(query) && !note.includes(query) && !dateStr.includes(query)) {
+        if (!mainTutorName.includes(query) && !asstTutorNames.includes(query) && !noteText.includes(query) && !dateStr.includes(query)) {
           return false;
         }
       }
@@ -597,7 +613,8 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
     
     filteredProgressSessions.forEach(s => {
       if (s.is_checked_in) checkedInCount++;
-      if (s.progress_note && s.progress_note.trim().length > 0) withNoteCount++;
+      const subList = parseSubSessions(s.progress_note, s.progress_photos);
+      if (subList.some(sub => sub.note && sub.note.trim().length > 0)) withNoteCount++;
       if (s.progress_photos && s.progress_photos.length > 0) {
         totalPhotos += s.progress_photos.length;
       }
@@ -650,6 +667,8 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
   const [checkInSession, setCheckInSession] = useState<SchoolCourseSession | null>(null);
   const [checkInNote, setCheckInNote] = useState<string>('');
   const [checkInPhotos, setCheckInPhotos] = useState<string[]>([]);
+  const [checkInSubSessions, setCheckInSubSessions] = useState<SubSessionBlock[]>([]);
+  const [uploadingSubIndex, setUploadingSubIndex] = useState<number | null>(null);
   const [checkInActiveTab, setCheckInActiveTab] = useState<'submit' | 'history'>('submit');
   const [previewPhotoUrl, setPreviewPhotoUrl] = useState<string | null>(null);
   const [isSubmittingCheckIn, setIsSubmittingCheckIn] = useState<boolean>(false);
@@ -1675,13 +1694,72 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
   // Check-In & Lesson Progress Handlers
   const openCheckInModal = (session: SchoolCourseSession, defaultTab: 'submit' | 'history' = 'submit') => {
     setCheckInSession(session);
+    const parsedSubs = parseSubSessions(session.progress_note, session.progress_photos);
+    setCheckInSubSessions(parsedSubs);
     setCheckInNote(session.progress_note || '');
     setCheckInPhotos(session.progress_photos || []);
     setCheckInActiveTab(defaultTab);
     setIsCheckInModalOpen(true);
   };
 
-  const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleAddSubSession = () => {
+    setCheckInSubSessions(prev => [
+      ...prev,
+      {
+        id: `sub_${Date.now()}_${prev.length + 1}`,
+        title: `Session ${prev.length + 1}`,
+        note: '',
+        photos: []
+      }
+    ]);
+    notify(`已新增 Session ${checkInSubSessions.length + 1}！`, 'success');
+  };
+
+  const handleDuplicateSubSession = (index: number) => {
+    const target = checkInSubSessions[index];
+    if (!target) return;
+    const newSub: SubSessionBlock = {
+      id: `sub_${Date.now()}`,
+      title: target.title ? `${target.title} (沿用)` : `Session ${checkInSubSessions.length + 1}`,
+      note: target.note || '', // reuse/copy note structure/format
+      photos: [] // reset photos for new session
+    };
+    setCheckInSubSessions(prev => [
+      ...prev.slice(0, index + 1),
+      newSub,
+      ...prev.slice(index + 1)
+    ]);
+    notify(`已沿用此 Session 的內容格式，成功新增下一個 Session！`, 'success');
+  };
+
+  const handleDeleteSubSession = (index: number) => {
+    if (checkInSubSessions.length <= 1) {
+      notify("至少需保留一個 Session！", "warning");
+      return;
+    }
+    setCheckInSubSessions(prev => prev.filter((_, i) => i !== index));
+    notify(`已刪除該 Session！`, 'info');
+  };
+
+  const handleSubSessionTitleChange = (index: number, newTitle: string) => {
+    setCheckInSubSessions(prev => prev.map((s, i) => i === index ? { ...s, title: newTitle } : s));
+  };
+
+  const handleSubSessionNoteChange = (index: number, newNote: string) => {
+    setCheckInSubSessions(prev => prev.map((s, i) => i === index ? { ...s, note: newNote } : s));
+  };
+
+  const handleRemoveSubSessionPhoto = (subIndex: number, photoIndex: number) => {
+    setCheckInSubSessions(prev => prev.map((s, i) => {
+      if (i !== subIndex) return s;
+      return {
+        ...s,
+        photos: s.photos.filter((_, pi) => pi !== photoIndex)
+      };
+    }));
+  };
+
+  const handleSubSessionPhotoUpload = async (subIndex: number, e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files;
     if (!files || files.length === 0) return;
 
@@ -1694,8 +1772,11 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
 
     const fileList: File[] = Array.from(files);
     setIsUploadingPhoto(true);
+    setUploadingSubIndex(subIndex);
 
     let successCount = 0;
+    const newUploadedUrls: string[] = [];
+
     for (let i = 0; i < fileList.length; i++) {
       const file: File = fileList[i];
       setPhotoUploadStatus(`上傳 ImgBB (${i + 1}/${fileList.length})...`);
@@ -1715,7 +1796,7 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
         const resJson = await response.json();
         if (resJson && resJson.success && resJson.data && (resJson.data.url || resJson.data.display_url)) {
           const imageUrl = resJson.data.url || resJson.data.display_url;
-          setCheckInPhotos(prev => [...prev, imageUrl]);
+          newUploadedUrls.push(imageUrl);
           successCount++;
         } else {
           throw new Error(resJson?.error?.message || "無法解析 ImgBB 回應資料");
@@ -1726,17 +1807,21 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
       }
     }
 
-    if (successCount > 0) {
-      notify(`已成功上傳 ${successCount} 張照片至 ImgBB！`, "success");
+    if (newUploadedUrls.length > 0) {
+      setCheckInSubSessions(prev => prev.map((s, i) => {
+        if (i !== subIndex) return s;
+        return {
+          ...s,
+          photos: [...(s.photos || []), ...newUploadedUrls]
+        };
+      }));
+      notify(`已成功上傳 ${successCount} 張照片至此 Session！`, "success");
     }
 
     setIsUploadingPhoto(false);
+    setUploadingSubIndex(null);
     setPhotoUploadStatus('');
     e.target.value = '';
-  };
-
-  const handleRemovePhoto = (index: number) => {
-    setCheckInPhotos(prev => prev.filter((_, i) => i !== index));
   };
 
   const handleSaveCheckIn = async (e: React.FormEvent) => {
@@ -1748,13 +1833,27 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
     setLoading(true);
 
     const nowStr = new Date().toLocaleString('zh-HK', { hour12: false });
+
+    // Format progress_note and progress_photos from checkInSubSessions
+    let finalNote = '';
+    const allPhotos = checkInSubSessions.flatMap(s => s.photos || []);
+
+    if (checkInSubSessions.length === 1 && (checkInSubSessions[0].title === 'Session 1' || !checkInSubSessions[0].title.trim())) {
+      finalNote = checkInSubSessions[0].note || '';
+    } else {
+      finalNote = JSON.stringify({
+        version: 'multi_session_v1',
+        sessions: checkInSubSessions
+      });
+    }
+
     const checkInPayload = {
       is_checked_in: true,
       check_in_time: checkInSession.check_in_time || nowStr,
       check_in_tutor_id: user.id,
       check_in_tutor_name: user.fullName || user.username,
-      progress_note: checkInNote || '',
-      progress_photos: checkInPhotos || []
+      progress_note: finalNote,
+      progress_photos: allPhotos
     };
 
     if (!isUsingOffline) {
@@ -3779,35 +3878,12 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
                   </div>
                 </div>
 
-                {/* Progress note snippet */}
-                {selectedSession.progress_note ? (
-                  <div className="bg-white dark:bg-dark-bg p-2.5 rounded-lg border border-emerald-100 dark:border-dark-border text-[11px] text-gray-700 dark:text-gray-300">
-                    <div className="text-[10px] text-gray-400 font-bold mb-0.5">📝 教學進度備註：</div>
-                    <p className="whitespace-pre-wrap font-medium">{selectedSession.progress_note}</p>
-                  </div>
-                ) : (
-                  <div className="text-[10px] text-gray-400 font-medium italic">
-                    尚未填寫本堂教學進度或上傳課堂照片。
-                  </div>
-                )}
-
-                {/* Progress photos thumbnail row */}
-                {selectedSession.progress_photos && selectedSession.progress_photos.length > 0 && (
-                  <div className="space-y-1 pt-1">
-                    <div className="text-[10px] text-gray-400 font-bold">📷 課堂照片 ({selectedSession.progress_photos.length} 張)：</div>
-                    <div className="flex items-center gap-2 overflow-x-auto pb-1">
-                      {selectedSession.progress_photos.map((p, pIdx) => (
-                        <img
-                          key={pIdx}
-                          src={p}
-                          alt="Class photo"
-                          onClick={() => setPreviewPhotoUrl(p)}
-                          className="w-12 h-12 object-cover rounded-lg border border-gray-200 dark:border-dark-border cursor-pointer hover:opacity-80 transition-opacity shrink-0"
-                        />
-                      ))}
-                    </div>
-                  </div>
-                )}
+                {/* Progress note snippet & photos */}
+                <SubSessionsDisplay 
+                  progressNote={selectedSession.progress_note} 
+                  progressPhotos={selectedSession.progress_photos} 
+                  onPreviewPhoto={setPreviewPhotoUrl} 
+                />
               </div>
 
               {/* Roles Breakdown */}
@@ -5456,83 +5532,165 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
                     </div>
                   </div>
 
-                  {/* Lesson Progress Notes */}
-                  <div className="space-y-1.5">
-                    <label className="font-bold text-gray-700 dark:text-gray-300 flex items-center justify-between">
-                      <span>教學進度與備註事項</span>
-                      <span className="text-[10px] text-gray-400 font-normal">記錄課堂授課單元、學生表現或特別狀況</span>
-                    </label>
-                    <textarea
-                      rows={4}
-                      disabled={isSubmittingCheckIn}
-                      value={checkInNote}
-                      onChange={(e) => setCheckInNote(e.target.value)}
-                      placeholder="請輸入本堂教學進度，例如：完成了 Level 2 機器人結構組裝，說明了齒輪傳動原理，學生小明表現良好..."
-                      className="w-full p-3 bg-gray-50 dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-xl text-xs font-medium focus:outline-none focus:border-green-600 transition-colors disabled:opacity-50"
-                    />
-                  </div>
+                  {/* Sub-Sessions Management Area */}
+                  <div className="space-y-4">
+                    <div className="flex items-center justify-between border-b border-gray-100 dark:border-dark-border pb-2">
+                      <div>
+                        <div className="font-bold text-gray-800 dark:text-gray-100 text-xs flex items-center gap-1.5">
+                          <FileText className="w-4 h-4 text-indigo-600" />
+                          <span>教學進度與相片紀錄 ({checkInSubSessions.length} 個 Session)</span>
+                        </div>
+                        <p className="text-[10px] text-gray-400 font-normal mt-0.5">
+                          導師可在當中新增多個 Session，為不同 Session 填寫各自進度和上傳照片；分開後可隨時沿用格式或刪除。
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={isSubmittingCheckIn}
+                        onClick={handleAddSubSession}
+                        className="flex items-center gap-1 px-3 py-1.5 bg-indigo-50 dark:bg-indigo-950/40 hover:bg-indigo-100 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 rounded-xl text-xs font-black transition-all shrink-0 cursor-pointer"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>新增 Session</span>
+                      </button>
+                    </div>
 
-                  {/* Photo Upload Section */}
-                  <div className="space-y-2">
-                    <label className="font-bold text-gray-700 dark:text-gray-300 flex items-center justify-between">
-                      <span className="flex items-center gap-1.5">
-                        <Camera className="w-3.5 h-3.5 text-gray-500" />
-                        <span>上傳課堂/作品照片</span>
-                        <span className="text-[10px] font-bold text-emerald-600 bg-emerald-50 dark:bg-emerald-950/40 px-1.5 py-0.5 rounded border border-emerald-200 dark:border-emerald-800">選填 / 非強制</span>
-                      </span>
-                      <span className="text-[10px] font-mono text-gray-400">已上傳 {checkInPhotos.length} 張</span>
-                    </label>
-                    <p className="text-[11px] text-gray-400 font-medium">
-                      註：簽到時上傳照片為選填項目，如無照片可直接點擊下方「作實簽到並儲存紀錄」完成簽到。
-                    </p>
+                    {/* SubSession Blocks List */}
+                    <div className="space-y-4">
+                      {checkInSubSessions.map((sub, sIdx) => (
+                        <div 
+                          key={sub.id || sIdx}
+                          className="p-3.5 bg-gray-50/80 dark:bg-dark-bg/60 border border-gray-200 dark:border-dark-border rounded-2xl space-y-3 relative group"
+                        >
+                          {/* Header bar of the subsession card */}
+                          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-gray-200/80 dark:border-dark-border pb-2.5">
+                            <div className="flex items-center gap-2 flex-1 min-w-[180px]">
+                              <span className="w-5 h-5 rounded-full bg-indigo-600 text-white font-black text-[10px] flex items-center justify-center shrink-0">
+                                {sIdx + 1}
+                              </span>
+                              <input
+                                type="text"
+                                disabled={isSubmittingCheckIn}
+                                value={sub.title}
+                                onChange={(e) => handleSubSessionTitleChange(sIdx, e.target.value)}
+                                placeholder={`Session ${sIdx + 1} 名稱 (例如: 上半堂 / 單元一)`}
+                                className="bg-white dark:bg-dark-card border border-gray-200 dark:border-dark-border rounded-xl px-2.5 py-1 text-xs font-black text-gray-900 dark:text-white focus:outline-none focus:border-indigo-500 flex-1"
+                              />
+                            </div>
 
-                    {/* Photo Grid */}
-                    <div className="grid grid-cols-3 sm:grid-cols-5 gap-2">
-                      {checkInPhotos.map((photo, idx) => (
-                        <div key={idx} className="relative group aspect-square rounded-xl overflow-hidden border border-gray-200 dark:border-dark-border bg-gray-100">
-                          <img 
-                            src={photo} 
-                            alt={`Upload ${idx + 1}`} 
-                            className="w-full h-full object-cover cursor-pointer"
-                            onClick={() => setPreviewPhotoUrl(photo)}
-                          />
-                          {!isSubmittingCheckIn && (
-                            <button
-                              type="button"
-                              onClick={() => handleRemovePhoto(idx)}
-                              className="absolute top-1 right-1 bg-red-600 text-white rounded-full p-1 opacity-90 hover:opacity-100 shadow-xs transition-opacity"
-                              title="刪除此照片"
-                            >
-                              <X className="w-3 h-3" />
-                            </button>
-                          )}
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              {/* Reuse / Duplicate Format Button */}
+                              <button
+                                type="button"
+                                disabled={isSubmittingCheckIn}
+                                onClick={() => handleDuplicateSubSession(sIdx)}
+                                title="沿用此 Session 的內容格式，快速新增下一節"
+                                className="flex items-center gap-1 px-2.5 py-1 bg-white dark:bg-dark-card hover:bg-indigo-50 dark:hover:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 rounded-lg text-[11px] font-bold transition-all cursor-pointer shadow-2xs"
+                              >
+                                <Copy className="w-3 h-3 text-indigo-600" />
+                                <span>沿用此格式</span>
+                              </button>
+
+                              {/* Delete Session Button */}
+                              <button
+                                type="button"
+                                disabled={isSubmittingCheckIn || checkInSubSessions.length <= 1}
+                                onClick={() => handleDeleteSubSession(sIdx)}
+                                title={checkInSubSessions.length <= 1 ? "至少需保留一個 Session" : "刪除此 Session"}
+                                className="flex items-center gap-1 px-2.5 py-1 bg-white dark:bg-dark-card hover:bg-red-50 dark:hover:bg-red-950/40 text-red-600 dark:text-red-400 border border-gray-200 dark:border-dark-border hover:border-red-200 rounded-lg text-[11px] font-bold transition-all disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
+                              >
+                                <Trash2 className="w-3 h-3 text-red-500" />
+                                <span>刪除</span>
+                              </button>
+                            </div>
+                          </div>
+
+                          {/* Note Textarea for this Session */}
+                          <div className="space-y-1">
+                            <label className="text-[11px] font-bold text-gray-600 dark:text-gray-400 block">
+                              進度與備註內容
+                            </label>
+                            <textarea
+                              rows={3}
+                              disabled={isSubmittingCheckIn}
+                              value={sub.note}
+                              onChange={(e) => handleSubSessionNoteChange(sIdx, e.target.value)}
+                              placeholder={`請輸入 ${sub.title || `Session ${sIdx + 1}`} 的教學進度，例如：完成了 Level 2 結構組裝，說明了齒輪傳動原理...`}
+                              className="w-full p-2.5 bg-white dark:bg-dark-card border border-gray-200 dark:border-dark-border rounded-xl text-xs font-medium focus:outline-none focus:border-indigo-500 transition-colors disabled:opacity-50"
+                            />
+                          </div>
+
+                          {/* Photo Upload Section for this Session */}
+                          <div className="space-y-2 pt-1">
+                            <div className="flex items-center justify-between text-[11px] font-bold text-gray-600 dark:text-gray-400">
+                              <span className="flex items-center gap-1.5">
+                                <Camera className="w-3.5 h-3.5 text-amber-600" />
+                                <span>此 Session 照片</span>
+                              </span>
+                              <span className="font-mono text-gray-400">已上傳 {sub.photos ? sub.photos.length : 0} 張</span>
+                            </div>
+
+                            <div className="grid grid-cols-3 sm:grid-cols-5 gap-2">
+                              {sub.photos && sub.photos.map((photo, pIdx) => (
+                                <div key={pIdx} className="relative group aspect-square rounded-xl overflow-hidden border border-gray-200 dark:border-dark-border bg-gray-100">
+                                  <img 
+                                    src={photo} 
+                                    alt={`Session photo ${pIdx + 1}`} 
+                                    className="w-full h-full object-cover cursor-pointer"
+                                    onClick={() => setPreviewPhotoUrl(photo)}
+                                  />
+                                  {!isSubmittingCheckIn && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleRemoveSubSessionPhoto(sIdx, pIdx)}
+                                      className="absolute top-1 right-1 bg-red-600 text-white rounded-full p-1 opacity-90 hover:opacity-100 shadow-xs transition-opacity"
+                                      title="刪除此照片"
+                                    >
+                                      <X className="w-3 h-3" />
+                                    </button>
+                                  )}
+                                </div>
+                              ))}
+
+                              {!isSubmittingCheckIn && (
+                                isUploadingPhoto && uploadingSubIndex === sIdx ? (
+                                  <div className="aspect-square border-2 border-dashed border-emerald-400 bg-emerald-50/50 dark:bg-emerald-950/20 rounded-xl flex flex-col items-center justify-center p-2 text-center animate-pulse">
+                                    <RefreshCw className="w-5 h-5 text-emerald-600 animate-spin mb-1" />
+                                    <span className="text-[9px] font-bold text-emerald-700 dark:text-emerald-400 leading-tight">
+                                      {photoUploadStatus || '上傳 ImgBB...'}
+                                    </span>
+                                  </div>
+                                ) : (
+                                  <label className="aspect-square border-2 border-dashed border-gray-200 dark:border-dark-border hover:border-indigo-500 rounded-xl flex flex-col items-center justify-center cursor-pointer text-gray-400 hover:text-indigo-600 transition-colors p-2 text-center bg-white dark:bg-dark-card">
+                                    <Upload className="w-4 h-4 mb-1" />
+                                    <span className="text-[10px] font-bold">上傳照片</span>
+                                    <input
+                                      type="file"
+                                      accept="image/*"
+                                      multiple
+                                      disabled={isUploadingPhoto}
+                                      onChange={(e) => handleSubSessionPhotoUpload(sIdx, e)}
+                                      className="hidden"
+                                    />
+                                  </label>
+                                )
+                              )}
+                            </div>
+                          </div>
                         </div>
                       ))}
-
-                      {!isSubmittingCheckIn && (
-                        isUploadingPhoto ? (
-                          <div className="aspect-square border-2 border-dashed border-emerald-400 bg-emerald-50/50 dark:bg-emerald-950/20 rounded-xl flex flex-col items-center justify-center p-2 text-center animate-pulse">
-                            <RefreshCw className="w-5 h-5 text-emerald-600 animate-spin mb-1" />
-                            <span className="text-[9px] font-bold text-emerald-700 dark:text-emerald-400 leading-tight">
-                              {photoUploadStatus || '上傳 ImgBB 中...'}
-                            </span>
-                          </div>
-                        ) : (
-                          <label className="aspect-square border-2 border-dashed border-gray-200 dark:border-dark-border hover:border-green-500 rounded-xl flex flex-col items-center justify-center cursor-pointer text-gray-400 hover:text-green-600 transition-colors p-2 text-center">
-                            <Upload className="w-5 h-5 mb-1" />
-                            <span className="text-[10px] font-bold">上傳照片 (ImgBB)</span>
-                            <input
-                              type="file"
-                              accept="image/*"
-                              multiple
-                              disabled={isUploadingPhoto}
-                              onChange={handlePhotoUpload}
-                              className="hidden"
-                            />
-                          </label>
-                        )
-                      )}
                     </div>
+
+                    {/* Bottom Add Session Button */}
+                    <button
+                      type="button"
+                      disabled={isSubmittingCheckIn}
+                      onClick={handleAddSubSession}
+                      className="w-full py-2.5 border-2 border-dashed border-indigo-200 dark:border-indigo-800 hover:border-indigo-400 bg-indigo-50/30 dark:bg-indigo-950/20 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 rounded-2xl text-xs font-black transition-all flex items-center justify-center gap-2 cursor-pointer"
+                    >
+                      <Plus className="w-4 h-4" />
+                      <span>新增下一個 Session (現有 {checkInSubSessions.length} 個)</span>
+                    </button>
                   </div>
                 </div>
               )}
@@ -5577,27 +5735,11 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
                           )}
                         </div>
 
-                        {ps.progress_note ? (
-                          <p className="text-xs text-gray-700 dark:text-gray-300 whitespace-pre-wrap font-medium bg-white dark:bg-dark-card p-2 rounded-lg border border-gray-100 dark:border-dark-border">
-                            {ps.progress_note}
-                          </p>
-                        ) : (
-                          <div className="text-[10px] text-gray-400 italic">未填寫進度備註</div>
-                        )}
-
-                        {ps.progress_photos && ps.progress_photos.length > 0 && (
-                          <div className="flex gap-2 overflow-x-auto pt-1">
-                            {ps.progress_photos.map((img, i) => (
-                              <img
-                                key={i}
-                                src={img}
-                                alt="Class photo"
-                                onClick={() => setPreviewPhotoUrl(img)}
-                                className="w-12 h-12 object-cover rounded-lg border border-gray-200 dark:border-dark-border cursor-pointer hover:opacity-80 transition-opacity shrink-0"
-                              />
-                            ))}
-                          </div>
-                        )}
+                        <SubSessionsDisplay 
+                          progressNote={ps.progress_note} 
+                          progressPhotos={ps.progress_photos} 
+                          onPreviewPhoto={setPreviewPhotoUrl} 
+                        />
                       </div>
                     ));
                   })()}
@@ -5832,7 +5974,7 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
                 {selectedProgressCourse && (
                   <button
                     type="button"
-                    onClick={() => handleCopyPublicCourseLink(selectedProgressCourse.id, selectedProgressCourse.course_name)}
+                    onClick={() => handleCopyPublicCourseLink(selectedProgressCourse.id, selectedProgressCourse.course_name, progressStartDate, progressEndDate)}
                     className="flex items-center gap-1.5 px-3 py-1 bg-amber-600 hover:bg-amber-700 text-white rounded-lg text-xs font-black transition-all shadow-2xs ml-1"
                   >
                     <Share2 className="w-3.5 h-3.5" />
@@ -5926,7 +6068,7 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
                             </div>
                             <div className="flex items-center gap-2 flex-wrap font-black text-gray-900 dark:text-white text-xs">
                               <span>{mainTutorName}</span>
-                              {mainTutor && mainTutor.role !== UserRole.MASTER && mainTutor.role !== UserRole.ADMIN && mainTutor.role !== 'master' && mainTutor.role !== 'admin' && (
+                              {mainTutor && (mainTutor.role as any) !== UserRole.MASTER && (mainTutor.role as any) !== UserRole.ADMIN && (mainTutor.role as any) !== 'master' && (mainTutor.role as any) !== 'admin' && (
                                 <button
                                   type="button"
                                   onClick={() => setScrcPreviewUser(mainTutor)}
@@ -5958,7 +6100,7 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
                                   return (
                                     <span key={aIdx} className="inline-flex items-center gap-1.5 mr-2 mb-1 bg-white dark:bg-dark-card px-2 py-1 rounded-lg border border-gray-200 dark:border-dark-border text-[11px]">
                                       <span>#{aIdx + 1}: <b>{name}</b></span>
-                                      {asstUser && asstUser.role !== UserRole.MASTER && asstUser.role !== UserRole.ADMIN && asstUser.role !== 'master' && asstUser.role !== 'admin' && (
+                                      {asstUser && (asstUser.role as any) !== UserRole.MASTER && (asstUser.role as any) !== UserRole.ADMIN && (asstUser.role as any) !== 'master' && (asstUser.role as any) !== 'admin' && (
                                         <button
                                           type="button"
                                           onClick={() => setScrcPreviewUser(asstUser)}
@@ -5981,50 +6123,18 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
                           </div>
                         </div>
 
-                        {/* Progress Note Box */}
+                        {/* Progress Note & Photos Box */}
                         <div className="space-y-1">
-                          <div className="text-[11px] font-black text-gray-700 dark:text-gray-300 flex items-center gap-1.5">
+                          <div className="text-[11px] font-black text-gray-700 dark:text-gray-300 flex items-center gap-1.5 mb-1">
                             <FileText className="w-3.5 h-3.5 text-indigo-600" />
-                            <span>課堂教學進度筆記：</span>
+                            <span>課堂教學進度與照片紀錄：</span>
                           </div>
-                          {session.progress_note && session.progress_note.trim().length > 0 ? (
-                            <div className="p-3 bg-indigo-50/20 dark:bg-dark-bg border border-indigo-100 dark:border-dark-border rounded-xl text-xs text-gray-800 dark:text-gray-200 whitespace-pre-wrap font-medium leading-relaxed">
-                              {session.progress_note}
-                            </div>
-                          ) : (
-                            <div className="p-2.5 bg-gray-50 dark:bg-dark-bg/20 border border-dashed border-gray-200 dark:border-dark-border rounded-xl text-xs text-gray-400 italic">
-                              導師暫未填寫本堂教學進度內容。
-                            </div>
-                          )}
+                          <SubSessionsDisplay 
+                            progressNote={session.progress_note} 
+                            progressPhotos={session.progress_photos} 
+                            onPreviewPhoto={setPreviewPhotoUrl} 
+                          />
                         </div>
-
-                        {/* Photos Gallery Row */}
-                        {photos.length > 0 && (
-                          <div className="space-y-1.5 pt-1">
-                            <div className="text-[11px] font-black text-gray-700 dark:text-gray-300 flex items-center gap-1.5">
-                              <Camera className="w-3.5 h-3.5 text-amber-600" />
-                              <span>課堂上載照片 ({photos.length} 張)：</span>
-                            </div>
-                            <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 gap-2.5">
-                              {photos.map((pUrl, pIdx) => (
-                                <div
-                                  key={pIdx}
-                                  onClick={() => setPreviewPhotoUrl(pUrl)}
-                                  className="group relative aspect-square rounded-xl overflow-hidden border border-gray-200 dark:border-dark-border bg-gray-100 dark:bg-dark-bg cursor-pointer shadow-2xs hover:shadow-md hover:border-indigo-500 transition-all"
-                                >
-                                  <img
-                                    src={pUrl}
-                                    alt={`Progress photo ${pIdx + 1}`}
-                                    className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                                  />
-                                  <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center text-white">
-                                    <Eye className="w-5 h-5 drop-shadow-md" />
-                                  </div>
-                                </div>
-                              ))}
-                            </div>
-                          </div>
-                        )}
 
                       </div>
                     );
@@ -6173,35 +6283,89 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
                 </select>
               </div>
 
+              {/* Date Range Selection to Exclude/Filter Sessions */}
+              <div className="space-y-2 p-3.5 bg-gray-50 dark:bg-dark-bg/60 border border-gray-200 dark:border-dark-border rounded-2xl">
+                <div className="flex items-center justify-between">
+                  <label className="text-xs font-black text-gray-800 dark:text-gray-200 flex items-center gap-1.5">
+                    <CalendarIcon className="w-4 h-4 text-amber-600" />
+                    <span>日期範圍過濾 (可選 - 排除範圍外課堂)</span>
+                  </label>
+                  {(shareStartDate || shareEndDate) && (
+                    <button
+                      type="button"
+                      onClick={() => { setShareStartDate(''); setShareEndDate(''); }}
+                      className="text-[11px] font-bold text-amber-600 hover:underline"
+                    >
+                      清除日期 (顯示全期)
+                    </button>
+                  )}
+                </div>
+                <p className="text-[11px] text-gray-500 dark:text-gray-400 font-medium">
+                  設定日期後，產生的監察連結會<b>自動先排除範圍外的課堂</b>，校方只會看到指定日期內的進度與相片。
+                </p>
+                <div className="grid grid-cols-2 gap-2 pt-1">
+                  <div>
+                    <label className="text-[10px] font-bold text-gray-500 block mb-1">開始日期</label>
+                    <input
+                      type="date"
+                      value={shareStartDate}
+                      onChange={(e) => setShareStartDate(e.target.value)}
+                      className="w-full bg-white dark:bg-dark-card border border-gray-200 dark:border-dark-border rounded-xl px-2.5 py-1.5 text-xs font-bold text-gray-800 dark:text-gray-200"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[10px] font-bold text-gray-500 block mb-1">結束日期</label>
+                    <input
+                      type="date"
+                      value={shareEndDate}
+                      onChange={(e) => setShareEndDate(e.target.value)}
+                      className="w-full bg-white dark:bg-dark-card border border-gray-200 dark:border-dark-border rounded-xl px-2.5 py-1.5 text-xs font-bold text-gray-800 dark:text-gray-200"
+                    />
+                  </div>
+                </div>
+              </div>
+
               {shareCourseId && (
                 <div className="p-4 bg-amber-500/5 border border-amber-500/20 rounded-2xl space-y-3">
                   <div className="text-xs text-gray-700 dark:text-gray-300 font-medium leading-relaxed">
-                    校方負責人開啟此連結後，可即時檢視該課程所有課堂的<b>導師簽到狀態、教學進度筆記與課堂現場相片</b>。
+                    校方負責人開啟此連結後，可即時檢視該課程{shareStartDate || shareEndDate ? ` (${shareStartDate || '始'} 至 ${shareEndDate || '終'})` : '所有'} 課堂的<b>導師簽到狀態、教學進度筆記與課堂現場相片</b>。
                   </div>
 
-                  <div className="bg-white dark:bg-dark-card border border-gray-200 dark:border-dark-border rounded-xl p-2.5 flex items-center justify-between gap-2 font-mono text-[11px] text-gray-600 dark:text-gray-300 break-all select-all">
-                    <span>{`${window.location.origin}${window.location.pathname}?public_course=${shareCourseId}`}</span>
-                  </div>
+                  {(() => {
+                    const params = new URLSearchParams();
+                    params.set('public_course', shareCourseId);
+                    if (shareStartDate) params.set('start_date', shareStartDate);
+                    if (shareEndDate) params.set('end_date', shareEndDate);
+                    const constructedUrl = `${window.location.origin}${window.location.pathname}?${params.toString()}`;
 
-                  <div className="flex items-center gap-2 pt-1">
-                    <button
-                      type="button"
-                      onClick={() => handleCopyPublicCourseLink(shareCourseId)}
-                      className="flex-1 flex items-center justify-center gap-2 py-2.5 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-xs font-black shadow-md transition-all"
-                    >
-                      <Copy className="w-4 h-4" />
-                      <span>複製連結至剪貼簿</span>
-                    </button>
-                    <a
-                      href={`${window.location.origin}${window.location.pathname}?public_course=${shareCourseId}`}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="flex items-center justify-center gap-1.5 px-3.5 py-2.5 bg-gray-100 dark:bg-dark-bg text-gray-700 dark:text-gray-300 hover:bg-gray-200 rounded-xl text-xs font-black transition-all"
-                    >
-                      <ExternalLink className="w-4 h-4" />
-                      <span>預覽開啟</span>
-                    </a>
-                  </div>
+                    return (
+                      <>
+                        <div className="bg-white dark:bg-dark-card border border-gray-200 dark:border-dark-border rounded-xl p-2.5 flex items-center justify-between gap-2 font-mono text-[11px] text-gray-600 dark:text-gray-300 break-all select-all">
+                          <span>{constructedUrl}</span>
+                        </div>
+
+                        <div className="flex items-center gap-2 pt-1">
+                          <button
+                            type="button"
+                            onClick={() => handleCopyPublicCourseLink(shareCourseId, undefined, shareStartDate, shareEndDate)}
+                            className="flex-1 flex items-center justify-center gap-2 py-2.5 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-xs font-black shadow-md transition-all"
+                          >
+                            <Copy className="w-4 h-4" />
+                            <span>複製專用連結至剪貼簿</span>
+                          </button>
+                          <a
+                            href={constructedUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="flex items-center justify-center gap-1.5 px-3.5 py-2.5 bg-gray-100 dark:bg-dark-bg text-gray-700 dark:text-gray-300 hover:bg-gray-200 rounded-xl text-xs font-black transition-all"
+                          >
+                            <ExternalLink className="w-4 h-4" />
+                            <span>預覽開啟</span>
+                          </a>
+                        </div>
+                      </>
+                    );
+                  })()}
                 </div>
               )}
             </div>
