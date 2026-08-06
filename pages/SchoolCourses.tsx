@@ -86,7 +86,7 @@ export function getAssistantTutors(item: {
   if (item.assistant_tutor_status === 'not_needed') {
     return [];
   }
-  if (item.assistant_tutor_id || item.assistant_tutor_rate || item.assistant_tutor_status) {
+  if (item.assistant_tutor_id || item.assistant_tutor_rate !== undefined || item.assistant_tutor_status) {
     return [{
       id: 'asst_1',
       tutor_id: item.assistant_tutor_id,
@@ -1247,7 +1247,7 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
       updatedSession.main_tutor_id = targetTutorId || undefined;
       updatedSession.main_tutor_status = targetTutorId ? 'assigned' : 'vacant';
       const parentCourse = courses.find(c => c.id === session.course_id);
-      if (parentCourse) {
+      if (parentCourse && (updatedSession.main_tutor_rate === undefined || updatedSession.main_tutor_rate === null)) {
         updatedSession.main_tutor_rate = parentCourse.main_tutor_rate;
         updatedSession.main_tutor_hour_subsidy = parentCourse.main_tutor_hour_subsidy;
         updatedSession.main_tutor_rate_subsidy = parentCourse.main_tutor_rate_subsidy;
@@ -1270,7 +1270,7 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
           assts[asstIndex].tutor_id = targetTutorId || undefined;
           assts[asstIndex].status = targetTutorId ? 'assigned' : 'vacant';
           const parentCourse = courses.find(c => c.id === session.course_id);
-          if (parentCourse) {
+          if (parentCourse && (assts[asstIndex].rate === undefined || assts[asstIndex].rate === null)) {
             const parentAsst = getAssistantTutors(parentCourse)[asstIndex] || getAssistantTutors(parentCourse)[0];
             if (parentAsst) {
               assts[asstIndex].rate = parentAsst.rate;
@@ -1537,7 +1537,7 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
       if (salaryData.use_tiered_rate) {
         updatedSession.main_tutor_rate_tiers = salaryData.rate_tiers && salaryData.rate_tiers.length > 0 ? salaryData.rate_tiers : (updatedSession.main_tutor_rate_tiers || []);
       } else {
-        updatedSession.main_tutor_rate_tiers = undefined;
+        updatedSession.main_tutor_rate_tiers = null as any;
       }
     } else {
       let assts = [...getAssistantTutors(session)];
@@ -1551,7 +1551,7 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
           assts[asstIndex].rate_tiers = salaryData.rate_tiers && salaryData.rate_tiers.length > 0 ? salaryData.rate_tiers : (assts[asstIndex].rate_tiers || []);
           assts[asstIndex].use_tiered_rate = true;
         } else {
-          assts[asstIndex].rate_tiers = undefined;
+          assts[asstIndex].rate_tiers = null as any;
           assts[asstIndex].use_tiered_rate = false;
         }
       }
@@ -4065,7 +4065,7 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
                               } else {
                                 setEditingSessionSalaryRole('main');
                                 setSessionSalaryForm({
-                                  rate: selectedSession.main_tutor_rate || 0,
+                                  rate: selectedSession.main_tutor_rate !== undefined && selectedSession.main_tutor_rate !== null ? selectedSession.main_tutor_rate : 0,
                                   hour_subsidy: selectedSession.main_tutor_hour_subsidy || 0,
                                   rate_subsidy: selectedSession.main_tutor_rate_subsidy || 0,
                                   extra_subsidy: selectedSession.main_tutor_extra_subsidy || 0,
@@ -4523,7 +4523,7 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
                                           setEditingSessionSalaryRole('assistant');
                                           setEditingSessionSalaryAsstIndex(asstIdx);
                                           setSessionSalaryForm({
-                                            rate: asst.rate || 0,
+                                            rate: asst.rate !== undefined && asst.rate !== null ? asst.rate : 0,
                                             hour_subsidy: asst.hour_subsidy || 0,
                                             rate_subsidy: asst.rate_subsidy || 0,
                                             extra_subsidy: asst.extra_subsidy || 0,
