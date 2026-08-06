@@ -235,6 +235,8 @@ export interface TutorShift {
   availableEndTime: string;     // e.g. "18:00"
   approvedStartTime?: string;  // e.g. "10:00"
   approvedEndTime?: string;    // e.g. "17:00"
+  requestedWorkTypes?: ('teaching' | 'misc')[]; // 導師意向：上課 / 雜務 (可多選)
+  approvedWorkType?: 'teaching' | 'misc' | 'both'; // Master 批準決定的類型：上課 / 雜務 / 兩者皆是
   status: 'pending' | 'approved' | 'declined' | 'cancelled';
   tutorNote?: string;
   adminNote?: string;

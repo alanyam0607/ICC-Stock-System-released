@@ -96,6 +96,72 @@ const generateDatesFromRange = (
   return result.sort((a, b) => a.date.localeCompare(b.date));
 };
 
+// Helper to parse requested work types safely
+const parseRequestedWorkTypes = (val: any): ('teaching' | 'misc')[] => {
+  if (!val) return ['teaching', 'misc'];
+  if (Array.isArray(val)) return val;
+  if (typeof val === 'string') {
+    try {
+      if (val.startsWith('[')) {
+        const parsed = JSON.parse(val);
+        if (Array.isArray(parsed)) return parsed;
+      }
+      const res: ('teaching' | 'misc')[] = [];
+      if (val.includes('teaching') || val.includes('上課')) res.push('teaching');
+      if (val.includes('misc') || val.includes('雜務')) res.push('misc');
+      if (res.length > 0) return res;
+    } catch (e) {
+      // fallback
+    }
+  }
+  return ['teaching', 'misc'];
+};
+
+// Render Badge for Requested Work Types (導師報更意向)
+const renderRequestedWorkTypesBadge = (types?: ('teaching' | 'misc')[]) => {
+  const parsed = parseRequestedWorkTypes(types);
+  const hasTeaching = parsed.includes('teaching');
+  const hasMisc = parsed.includes('misc');
+  return (
+    <div className="inline-flex items-center gap-1 font-bold">
+      {hasTeaching && (
+        <span className="bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800 px-1.5 py-0.5 rounded-md text-[10px]">
+          📚 上課
+        </span>
+      )}
+      {hasMisc && (
+        <span className="bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800 px-1.5 py-0.5 rounded-md text-[10px]">
+          🧹 雜務
+        </span>
+      )}
+    </div>
+  );
+};
+
+// Render Badge for Approved Work Type (Master 批準決定)
+const renderApprovedWorkTypeBadge = (type?: 'teaching' | 'misc' | 'both') => {
+  if (!type) return null;
+  if (type === 'teaching') {
+    return (
+      <span className="bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 font-black px-2 py-0.5 rounded-md text-[10px] inline-flex items-center gap-1">
+        📚 批準：回來上課
+      </span>
+    );
+  }
+  if (type === 'misc') {
+    return (
+      <span className="bg-purple-500/10 text-purple-600 dark:text-purple-400 border border-purple-500/20 font-black px-2 py-0.5 rounded-md text-[10px] inline-flex items-center gap-1">
+        🧹 批準：負責雜務
+      </span>
+    );
+  }
+  return (
+    <span className="bg-teal-500/10 text-teal-600 dark:text-teal-400 border border-teal-500/20 font-black px-2 py-0.5 rounded-md text-[10px] inline-flex items-center gap-1">
+      ⚡ 批準：上課及雜務
+    </span>
+  );
+};
+
 export default function TutorShifts({ user, users, branches, notify, showModal }: TutorShiftsProps) {
   const isMasterOrAdmin = user.role === UserRole.MASTER || user.role === UserRole.ADMIN;
 
@@ -143,6 +209,7 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
   const [submitBranchId, setSubmitBranchId] = useState<string>(user.branchId || branches[0]?.id || 'main');
   const [defaultBatchStartTime, setDefaultBatchStartTime] = useState<string>('09:00');
   const [defaultBatchEndTime, setDefaultBatchEndTime] = useState<string>('18:00');
+  const [submitWorkTypes, setSubmitWorkTypes] = useState<('teaching' | 'misc')[]>(['teaching', 'misc']);
   const [submitNote, setSubmitNote] = useState<string>('');
   const [selectedTutorForAdmin, setSelectedTutorForAdmin] = useState<string>(user.id);
 
@@ -152,6 +219,7 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
   const [reviewAction, setReviewAction] = useState<'approved' | 'declined'>('approved');
   const [approvedStartTime, setApprovedStartTime] = useState<string>('09:00');
   const [approvedEndTime, setApprovedEndTime] = useState<string>('18:00');
+  const [reviewApprovedWorkType, setReviewApprovedWorkType] = useState<'teaching' | 'misc' | 'both'>('teaching');
   const [adminNote, setAdminNote] = useState<string>('');
 
   // Direct Schedule Modal (Admin / Master creates approved shift)
@@ -161,6 +229,7 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
   const [directBranchId, setDirectBranchId] = useState<string>(branches[0]?.id || 'main');
   const [directStartTime, setDirectStartTime] = useState<string>('10:00');
   const [directEndTime, setDirectEndTime] = useState<string>('17:00');
+  const [directWorkType, setDirectWorkType] = useState<'teaching' | 'misc' | 'both'>('teaching');
   const [directNote, setDirectNote] = useState<string>('');
 
   // Save shifts to local & supabase
@@ -207,6 +276,8 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
           availableEndTime: d.available_end_time || d.availableEndTime,
           approvedStartTime: d.approved_start_time || d.approvedStartTime,
           approvedEndTime: d.approved_end_time || d.approvedEndTime,
+          requestedWorkTypes: parseRequestedWorkTypes(d.requested_work_types || d.requestedWorkTypes),
+          approvedWorkType: d.approved_work_type || d.approvedWorkType || undefined,
           status: d.status,
           tutorNote: d.tutor_note || d.tutorNote,
           adminNote: d.admin_note || d.adminNote,
@@ -245,6 +316,8 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
         available_end_time: shiftItem.availableEndTime,
         approved_start_time: shiftItem.approvedStartTime || null,
         approved_end_time: shiftItem.approvedEndTime || null,
+        requested_work_types: JSON.stringify(shiftItem.requestedWorkTypes || ['teaching', 'misc']),
+        approved_work_type: shiftItem.approvedWorkType || null,
         status: shiftItem.status,
         tutor_note: shiftItem.tutorNote || null,
         admin_note: shiftItem.adminNote || null,
@@ -526,6 +599,12 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
   const handleSubmitAvailability = async () => {
     let itemsToSubmit = submitDateItems;
 
+    // Validate work types
+    if (submitWorkTypes.length === 0) {
+      notify('請至少選擇一種報更工作意向 (上課 或 雜務)', 'error');
+      return;
+    }
+
     // If in range mode, ensure itemsToSubmit includes all valid dates in range
     if (submitDateMode === 'range' && rangeStartDate && rangeEndDate && rangeStartDate <= rangeEndDate) {
       const rangeGenerated = generateDatesFromRange(
@@ -570,6 +649,7 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
       shiftDate: item.date,
       availableStartTime: item.startTime,
       availableEndTime: item.endTime,
+      requestedWorkTypes: submitWorkTypes,
       status: 'pending',
       tutorNote: submitNote,
       createdAt: getNowTimestamp(),
@@ -592,6 +672,8 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
         available_end_time: shiftItem.availableEndTime,
         approved_start_time: shiftItem.approvedStartTime || null,
         approved_end_time: shiftItem.approvedEndTime || null,
+        requested_work_types: JSON.stringify(shiftItem.requestedWorkTypes || ['teaching', 'misc']),
+        approved_work_type: shiftItem.approvedWorkType || null,
         status: shiftItem.status,
         tutor_note: shiftItem.tutorNote || null,
         admin_note: shiftItem.adminNote || null,
@@ -606,7 +688,7 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
       console.error('Failed to sync tutor shifts to Supabase:', e);
     }
 
-    notify(`已成功提交 ${newItems.length} 個日期的報更意向 (包含個別時段設定)！`, 'success');
+    notify(`已成功提交 ${newItems.length} 個日期的報更意向 (包含工作類型設定)！`, 'success');
     setIsSubmitModalOpen(false);
     setSubmitNote('');
   };
@@ -618,6 +700,22 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
     setApprovedStartTime(shiftItem.availableStartTime || '09:00');
     setApprovedEndTime(shiftItem.availableEndTime || '18:00');
     setAdminNote(shiftItem.adminNote || '');
+
+    if (shiftItem.approvedWorkType) {
+      setReviewApprovedWorkType(shiftItem.approvedWorkType);
+    } else if (shiftItem.requestedWorkTypes) {
+      const parsed = parseRequestedWorkTypes(shiftItem.requestedWorkTypes);
+      if (parsed.includes('teaching') && parsed.includes('misc')) {
+        setReviewApprovedWorkType('both');
+      } else if (parsed.includes('misc')) {
+        setReviewApprovedWorkType('misc');
+      } else {
+        setReviewApprovedWorkType('teaching');
+      }
+    } else {
+      setReviewApprovedWorkType('both');
+    }
+
     setIsReviewModalOpen(true);
   };
 
@@ -641,6 +739,7 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
       status: reviewAction,
       approvedStartTime: reviewAction === 'approved' ? approvedStartTime : undefined,
       approvedEndTime: reviewAction === 'approved' ? approvedEndTime : undefined,
+      approvedWorkType: reviewAction === 'approved' ? reviewApprovedWorkType : undefined,
       adminNote,
       updatedAt: getNowTimestamp(),
       updatedBy: user.username
@@ -683,6 +782,8 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
       availableEndTime: directEndTime,
       approvedStartTime: directStartTime,
       approvedEndTime: directEndTime,
+      requestedWorkTypes: directWorkType === 'both' ? ['teaching', 'misc'] : [directWorkType],
+      approvedWorkType: directWorkType,
       status: 'approved',
       adminNote: directNote,
       createdAt: getNowTimestamp(),
@@ -726,14 +827,20 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
     const rows = filteredShifts.map((s, idx) => {
       const branchName = branches.find(b => b.id === s.branchId)?.name || s.branchId;
       const statusText = s.status === 'approved' ? '已批准排班' : s.status === 'declined' ? '未採納' : s.status === 'cancelled' ? '已撤回' : '待審核';
+      
+      const parsedReq = parseRequestedWorkTypes(s.requestedWorkTypes);
+      const reqText = parsedReq.length === 2 ? '上課、雜務' : parsedReq.includes('misc') ? '雜務' : '上課';
+      const appText = s.approvedWorkType === 'teaching' ? '上課' : s.approvedWorkType === 'misc' ? '雜務' : s.approvedWorkType === 'both' ? '上課及雜務' : '--';
 
       return {
         "序號": idx + 1,
         "報更日期": s.shiftDate,
         "導師姓名": s.tutorName,
         "所屬/目標分校": branchName,
+        "報更工作意向": reqText,
         "導師報更時段": `${s.availableStartTime} - ${s.availableEndTime}`,
         "審核狀態": statusText,
+        "批準工作類型": appText,
         "管理員批准上班時段": s.status === 'approved' ? `${s.approvedStartTime || s.availableStartTime} - ${s.approvedEndTime || s.availableEndTime}` : '--',
         "導師備註": s.tutorNote || '',
         "管理員備註": s.adminNote || '',
@@ -1134,7 +1241,12 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
                             title={`${s.tutorName} (${branchName})\n報更時段: ${s.availableStartTime}-${s.availableEndTime}\n狀態: ${s.status}`}
                           >
                             <div className="flex items-center justify-between">
-                              <span className="truncate font-black">{s.tutorName}</span>
+                              <span className="truncate font-black flex items-center gap-0.5">
+                                <span>{s.tutorName}</span>
+                                {isApproved && s.approvedWorkType === 'teaching' && <span title="批準工作：回來上課">📚</span>}
+                                {isApproved && s.approvedWorkType === 'misc' && <span title="批準工作：負責雜務">🧹</span>}
+                                {isApproved && s.approvedWorkType === 'both' && <span title="批準工作：上課及雜務">⚡</span>}
+                              </span>
                               <span className="text-[8px] opacity-80">{branchName}</span>
                             </div>
                             <div className="text-[9px] font-mono mt-0.5">
@@ -1231,6 +1343,10 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
                                     ? `${s.approvedStartTime || s.availableStartTime} - ${s.approvedEndTime || s.availableEndTime}`
                                     : `${s.availableStartTime} - ${s.availableEndTime}`}
                                 </span>
+                              </div>
+
+                              <div className="pt-0.5">
+                                {isApproved ? renderApprovedWorkTypeBadge(s.approvedWorkType) : renderRequestedWorkTypesBadge(s.requestedWorkTypes)}
                               </div>
 
                               {s.tutorNote && (
@@ -1361,10 +1477,22 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
                             <span>報更有空時間：{s.availableStartTime} - {s.availableEndTime}</span>
                           </div>
 
+                          <div className="flex items-center gap-1.5 text-gray-700 dark:text-gray-300 font-bold">
+                            <Layers className="w-3.5 h-3.5 text-purple-500 shrink-0" />
+                            <span>申報工作意向：</span>
+                            {renderRequestedWorkTypesBadge(s.requestedWorkTypes)}
+                          </div>
+
                           {isApproved && (
-                            <div className="flex items-center gap-1.5 text-green-700 dark:text-green-300 font-black bg-green-50 dark:bg-green-950/30 p-2 rounded-xl">
-                              <CheckCircle2 className="w-4 h-4 shrink-0 text-green-600" />
-                              <span>批准上班時段：{s.approvedStartTime || s.availableStartTime} - {s.approvedEndTime || s.availableEndTime}</span>
+                            <div className="space-y-1">
+                              <div className="flex items-center gap-1.5 text-green-700 dark:text-green-300 font-black bg-green-50 dark:bg-green-950/30 p-2 rounded-xl">
+                                <CheckCircle2 className="w-4 h-4 shrink-0 text-green-600" />
+                                <span>批准上班時段：{s.approvedStartTime || s.availableStartTime} - {s.approvedEndTime || s.availableEndTime}</span>
+                              </div>
+                              <div className="flex items-center gap-1.5 px-1 pt-0.5">
+                                <span className="font-bold text-gray-600 dark:text-gray-400">最終確認類別：</span>
+                                {renderApprovedWorkTypeBadge(s.approvedWorkType)}
+                              </div>
                             </div>
                           )}
 
@@ -1435,8 +1563,9 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
                   <th className="px-4 py-2.5">報更日期</th>
                   <th className="px-4 py-2.5">導師</th>
                   <th className="px-4 py-2.5">排班分校</th>
+                  <th className="px-4 py-2.5">報更工作意向</th>
                   <th className="px-4 py-2.5">報更有空時段</th>
-                  <th className="px-4 py-2.5">審核狀況 / 批准上班時段</th>
+                  <th className="px-4 py-2.5">審核狀況 / 批准詳情</th>
                   <th className="px-4 py-2.5">備註說明</th>
                   <th className="px-4 py-2.5 text-center">操作</th>
                 </tr>
@@ -1444,7 +1573,7 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
               <tbody className="divide-y divide-gray-100 dark:divide-dark-border font-medium">
                 {filteredShifts.length === 0 ? (
                   <tr>
-                    <td colSpan={7} className="px-4 py-12 text-center text-gray-400 font-medium">
+                    <td colSpan={8} className="px-4 py-12 text-center text-gray-400 font-medium">
                       沒有找到符合篩選條件的報更紀錄
                     </td>
                   </tr>
@@ -1466,17 +1595,24 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
                             {branchName}
                           </span>
                         </td>
-                        <td className="px-4 py-3 font-mono text-gray-600 dark:text-gray-400">
+                        <td className="px-4 py-3 whitespace-nowrap">
+                          {renderRequestedWorkTypesBadge(s.requestedWorkTypes)}
+                        </td>
+                        <td className="px-4 py-3 font-mono text-gray-600 dark:text-gray-400 whitespace-nowrap">
                           {s.availableStartTime} - {s.availableEndTime}
                         </td>
                         <td className="px-4 py-3">
                           {s.status === 'approved' && (
-                            <div className="space-y-0.5">
+                            <div className="space-y-1">
                               <span className="bg-green-500/10 text-green-600 dark:text-green-400 border border-green-500/20 font-black px-2 py-0.5 rounded text-[10px] inline-flex items-center gap-1">
                                 <CheckCircle2 className="w-3 h-3" /> 已批准排班
                               </span>
                               <div className="text-[11px] font-mono font-bold text-green-700 dark:text-green-300">
                                 ⏰ 班表時間：{s.approvedStartTime || s.availableStartTime} - {s.approvedEndTime || s.availableEndTime}
+                              </div>
+                              <div className="flex items-center gap-1">
+                                <span className="text-[10px] text-gray-400">類別:</span>
+                                {renderApprovedWorkTypeBadge(s.approvedWorkType)}
                               </div>
                             </div>
                           )}
@@ -1597,6 +1733,10 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
                         <Clock className="w-4 h-4 shrink-0" />
                         <span>上班時段：{s.approvedStartTime || s.availableStartTime} - {s.approvedEndTime || s.availableEndTime}</span>
                       </div>
+                      <div className="flex items-center gap-1.5 bg-gray-50 dark:bg-dark-bg p-2 rounded-xl border border-gray-100 dark:border-dark-border">
+                        <span className="font-bold text-gray-600 dark:text-gray-400 text-xs">工作項目：</span>
+                        {renderApprovedWorkTypeBadge(s.approvedWorkType)}
+                      </div>
                       {s.adminNote && (
                         <div className="text-[11px] text-gray-500 dark:text-gray-400 bg-gray-50 dark:bg-dark-bg p-2 rounded-lg border border-gray-100 dark:border-dark-border">
                           📝 管理員備註：{s.adminNote}
@@ -1667,6 +1807,61 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
                     <option key={b.id} value={b.id}>{b.name}</option>
                   ))}
                 </select>
+              </div>
+
+              {/* Work Types Selection (Multi-select) */}
+              <div className="space-y-1.5 bg-blue-50/60 dark:bg-brand-blue/10 p-3 rounded-2xl border border-blue-200 dark:border-blue-800/40">
+                <label className="font-black text-gray-900 dark:text-white flex items-center justify-between text-xs">
+                  <span>報更工作意向 (可多選)：</span>
+                  <span className="text-[10px] text-gray-500 font-normal">導師可選擇「上課」及/或「雜務」</span>
+                </label>
+                <div className="grid grid-cols-2 gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (submitWorkTypes.includes('teaching')) {
+                        if (submitWorkTypes.length > 1) {
+                          setSubmitWorkTypes(submitWorkTypes.filter(t => t !== 'teaching'));
+                        } else {
+                          notify('請至少保留一種工作類別', 'warning');
+                        }
+                      } else {
+                        setSubmitWorkTypes([...submitWorkTypes, 'teaching']);
+                      }
+                    }}
+                    className={`p-2.5 rounded-xl border font-bold text-xs flex items-center justify-center gap-2 transition-all ${
+                      submitWorkTypes.includes('teaching')
+                        ? 'bg-blue-600 text-white border-blue-600 shadow-2xs'
+                        : 'bg-white dark:bg-dark-card border-gray-200 dark:border-dark-border text-gray-600 dark:text-gray-300'
+                    }`}
+                  >
+                    <span>📚</span>
+                    <span>回來上課 (Teaching)</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (submitWorkTypes.includes('misc')) {
+                        if (submitWorkTypes.length > 1) {
+                          setSubmitWorkTypes(submitWorkTypes.filter(t => t !== 'misc'));
+                        } else {
+                          notify('請至少保留一種工作類別', 'warning');
+                        }
+                      } else {
+                        setSubmitWorkTypes([...submitWorkTypes, 'misc']);
+                      }
+                    }}
+                    className={`p-2.5 rounded-xl border font-bold text-xs flex items-center justify-center gap-2 transition-all ${
+                      submitWorkTypes.includes('misc')
+                        ? 'bg-purple-600 text-white border-purple-600 shadow-2xs'
+                        : 'bg-white dark:bg-dark-card border-gray-200 dark:border-dark-border text-gray-600 dark:text-gray-300'
+                    }`}
+                  >
+                    <span>🧹</span>
+                    <span>處理雜務 (Misc)</span>
+                  </button>
+                </div>
               </div>
 
               {/* Default / Batch Time Template controls */}
@@ -2081,7 +2276,7 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
             <div className="space-y-4 text-xs">
               
               {/* Summary Card */}
-              <div className="bg-blue-50/70 dark:bg-brand-blue/10 p-3.5 rounded-xl border border-blue-200/60 dark:border-blue-800/40 space-y-1">
+              <div className="bg-blue-50/70 dark:bg-brand-blue/10 p-3.5 rounded-xl border border-blue-200/60 dark:border-blue-800/40 space-y-1.5">
                 <div className="font-black text-sm text-gray-900 dark:text-white flex items-center justify-between">
                   <span>{reviewShift.tutorName}</span>
                   <span className="text-brand-blue">{reviewShift.shiftDate}</span>
@@ -2091,6 +2286,10 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
                 </div>
                 <div className="text-gray-600 dark:text-gray-300 font-mono">
                   導師報更有空時間：<b>{reviewShift.availableStartTime} - {reviewShift.availableEndTime}</b>
+                </div>
+                <div className="flex items-center gap-1.5 pt-1">
+                  <span className="text-gray-500 font-bold">導師報更意向：</span>
+                  {renderRequestedWorkTypesBadge(reviewShift.requestedWorkTypes)}
                 </div>
                 {reviewShift.tutorNote && (
                   <div className="text-[11px] text-gray-500 italic mt-1">
@@ -2130,6 +2329,52 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
                   </button>
                 </div>
               </div>
+
+              {/* If Approved: Master chooses final work type */}
+              {reviewAction === 'approved' && (
+                <div className="space-y-2 bg-amber-50/60 dark:bg-amber-950/20 p-3 rounded-xl border border-amber-200 dark:border-amber-800">
+                  <label className="font-black text-amber-900 dark:text-amber-200 text-xs block">
+                    決定導師最終工作類別 (Master Confirmation)：
+                  </label>
+                  <div className="grid grid-cols-3 gap-2 pt-0.5">
+                    <button
+                      type="button"
+                      onClick={() => setReviewApprovedWorkType('teaching')}
+                      className={`py-2 px-1 rounded-xl font-bold text-[11px] border transition-all text-center ${
+                        reviewApprovedWorkType === 'teaching'
+                          ? 'bg-blue-600 text-white border-blue-600 shadow-2xs'
+                          : 'bg-white dark:bg-dark-card border-gray-200 dark:border-dark-border text-gray-600'
+                      }`}
+                    >
+                      📚 回來上課
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setReviewApprovedWorkType('misc')}
+                      className={`py-2 px-1 rounded-xl font-bold text-[11px] border transition-all text-center ${
+                        reviewApprovedWorkType === 'misc'
+                          ? 'bg-purple-600 text-white border-purple-600 shadow-2xs'
+                          : 'bg-white dark:bg-dark-card border-gray-200 dark:border-dark-border text-gray-600'
+                      }`}
+                    >
+                      🧹 負責雜務
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setReviewApprovedWorkType('both')}
+                      className={`py-2 px-1 rounded-xl font-bold text-[11px] border transition-all text-center ${
+                        reviewApprovedWorkType === 'both'
+                          ? 'bg-emerald-600 text-white border-emerald-600 shadow-2xs'
+                          : 'bg-white dark:bg-dark-card border-gray-200 dark:border-dark-border text-gray-600'
+                      }`}
+                    >
+                      ⚡ 上課及雜務
+                    </button>
+                  </div>
+                </div>
+              )}
 
               {/* If Approved: Specify Working Hours */}
               {reviewAction === 'approved' && (
@@ -2276,6 +2521,48 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
                     onChange={(e) => setDirectEndTime(e.target.value)}
                     className="w-full p-2.5 bg-gray-50 dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-xl font-bold"
                   />
+                </div>
+              </div>
+
+              {/* Work Type Selection */}
+              <div className="space-y-1.5">
+                <label className="font-bold text-gray-700 dark:text-gray-300">指定工作類別：</label>
+                <div className="grid grid-cols-3 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setDirectWorkType('teaching')}
+                    className={`py-2 px-1 rounded-xl font-bold text-xs border transition-all text-center ${
+                      directWorkType === 'teaching'
+                        ? 'bg-blue-600 text-white border-blue-600 shadow-2xs'
+                        : 'bg-gray-50 dark:bg-dark-bg border-gray-200 dark:border-dark-border text-gray-600'
+                    }`}
+                  >
+                    📚 回來上課
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setDirectWorkType('misc')}
+                    className={`py-2 px-1 rounded-xl font-bold text-xs border transition-all text-center ${
+                      directWorkType === 'misc'
+                        ? 'bg-purple-600 text-white border-purple-600 shadow-2xs'
+                        : 'bg-gray-50 dark:bg-dark-bg border-gray-200 dark:border-dark-border text-gray-600'
+                    }`}
+                  >
+                    🧹 負責雜務
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setDirectWorkType('both')}
+                    className={`py-2 px-1 rounded-xl font-bold text-xs border transition-all text-center ${
+                      directWorkType === 'both'
+                        ? 'bg-emerald-600 text-white border-emerald-600 shadow-2xs'
+                        : 'bg-gray-50 dark:bg-dark-bg border-gray-200 dark:border-dark-border text-gray-600'
+                    }`}
+                  >
+                    ⚡ 上課及雜務
+                  </button>
                 </div>
               </div>
 

@@ -582,7 +582,7 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
                             <p className="text-[9px] font-bold text-gray-400 dark:text-gray-500 uppercase tracking-widest">
                               {groupBranch.name} • {u.role === UserRole.TUTOR && u.tutorId ? `導師編號: ${u.tutorId}` : '管理組員'}
                             </p>
-                             {u.role !== UserRole.MASTER && u.role !== UserRole.ADMIN && (
+                             {u.role !== UserRole.MASTER && u.role !== UserRole.ADMIN && u.role !== UserRole.TERMINAL && (
                               <div>
                                 <button
                                   type="button"

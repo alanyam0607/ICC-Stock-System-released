@@ -1566,12 +1566,17 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
       }
     }
 
+    // Synchronously update local state and localStorage
+    const updated = sessions.map(s => s.id === session.id ? updatedSession : s);
+    setSessions(updated);
+    saveLocalSessions(updated);
+    setSelectedSession(updatedSession);
+
     if (!isUsingOffline) {
       try {
         const { error } = await safeSupabaseUpdate('school_course_sessions', updatedSession, 'id', session.id);
         if (error) throw error;
         notify('已成功獨立更新此堂課薪酬與貼金設定！', 'success');
-        setSelectedSession(updatedSession);
         loadData();
       } catch (err) {
         handleSupabaseError(err, notify);
@@ -1579,11 +1584,7 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
         setLoading(false);
       }
     } else {
-      const updated = sessions.map(s => s.id === session.id ? updatedSession : s);
-      setSessions(updated);
-      saveLocalSessions(updated);
       notify('本地：已成功獨立更新此堂課薪酬與貼金設定！', 'success');
-      setSelectedSession(updatedSession);
       setLoading(false);
     }
   };
@@ -4128,7 +4129,7 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
                               <div className="flex items-center gap-1">
                                 <button
                                   type="button"
-                                  onClick={() => setSessionSalaryForm(f => ({ ...f, use_tiered_rate: false, rate: 0, subsidy_reason: '月薪同事代課' }))}
+                                  onClick={() => setSessionSalaryForm(f => ({ ...f, use_tiered_rate: false, rate: 0, hour_subsidy: 0, rate_subsidy: 0, extra_subsidy: 0, subsidy_reason: '月薪同事代課' }))}
                                   className="text-[10px] bg-amber-500/10 hover:bg-amber-500/20 text-amber-800 dark:text-amber-200 font-bold px-2 py-0.5 rounded-md border border-amber-500/20"
                                 >
                                   ⚡ 月薪同事 ($0)
@@ -4586,7 +4587,7 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
                                         <div className="flex items-center gap-1">
                                           <button
                                             type="button"
-                                            onClick={() => setSessionSalaryForm(f => ({ ...f, use_tiered_rate: false, rate: 0, subsidy_reason: '月薪同事代課' }))}
+                                            onClick={() => setSessionSalaryForm(f => ({ ...f, use_tiered_rate: false, rate: 0, hour_subsidy: 0, rate_subsidy: 0, extra_subsidy: 0, subsidy_reason: '月薪同事代課' }))}
                                             className="text-[10px] bg-teal-500/10 hover:bg-teal-500/20 text-teal-800 dark:text-teal-200 font-bold px-2 py-0.5 rounded-md border border-teal-500/20"
                                           >
                                             ⚡ 月薪同事 ($0)
