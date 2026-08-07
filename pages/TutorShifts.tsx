@@ -235,7 +235,16 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
   // Helper to extract tutor full name and username
   const getTutorInfo = useCallback((shift: { tutorId?: string; tutorName?: string } | null | undefined) => {
     if (!shift) return { fullName: '導師', username: '' };
-    const tutorUser = users.find(u => u.id === shift.tutorId || u.fullName === shift.tutorName || u.username === shift.tutorName);
+    let tutorUser = users.find(u =>
+      (shift.tutorId && u.id === shift.tutorId) ||
+      (shift.tutorName && (u.fullName === shift.tutorName || u.username === shift.tutorName))
+    );
+    if (!tutorUser && shift.tutorName) {
+      tutorUser = users.find(u =>
+        (u.fullName && shift.tutorName!.includes(u.fullName)) ||
+        (u.username && shift.tutorName!.includes(u.username))
+      );
+    }
     if (tutorUser) {
       const fullName = tutorUser.fullName || tutorUser.username;
       const username = tutorUser.username;
@@ -244,7 +253,14 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
         username: (username && username !== fullName) ? username : ''
       };
     }
-    return { fullName: shift.tutorName || '導師', username: '' };
+    if (shift.tutorName) {
+      const match = shift.tutorName.match(/^(.*?)\s*\((.*?)\)$/);
+      if (match) {
+        return { fullName: match[1].trim(), username: match[2].trim() };
+      }
+      return { fullName: shift.tutorName, username: '' };
+    }
+    return { fullName: '導師', username: '' };
   }, [users]);
 
   const getTutorDisplayName = useCallback((shift: { tutorId?: string; tutorName?: string } | null | undefined) => {
@@ -265,17 +281,20 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
   // Load shifts
   const loadShifts = useCallback(async () => {
     setLoading(true);
-    let loaded: TutorShift[] = [];
+    let localShifts: TutorShift[] = [];
 
     // 1. Try local storage first
     try {
       const stored = localStorage.getItem(STORAGE_KEY);
       if (stored) {
-        loaded = JSON.parse(stored);
+        localShifts = JSON.parse(stored);
       }
     } catch (e) {
       console.error('Error reading localStorage shifts:', e);
     }
+
+    let remoteShifts: TutorShift[] = [];
+    let fetchSuccess = false;
 
     // 2. Try Supabase
     try {
@@ -285,7 +304,8 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
         .order('shift_date', { ascending: true });
 
       if (!error && data && Array.isArray(data)) {
-        const mapped: TutorShift[] = data.map((d: any) => ({
+        fetchSuccess = true;
+        remoteShifts = data.map((d: any) => ({
           id: d.id,
           tutorId: d.tutor_id || d.tutorId,
           tutorName: d.tutor_name || d.tutorName,
@@ -304,19 +324,78 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
           updatedAt: d.updated_at || d.updatedAt,
           updatedBy: d.updated_by || d.updatedBy
         }));
-
-        if (mapped.length > 0) {
-          loaded = mapped;
-          localStorage.setItem(STORAGE_KEY, JSON.stringify(mapped));
-        }
       }
     } catch (err) {
       console.log('Supabase tutor_shifts fetch notice:', err);
     }
 
-    setShifts(loaded);
+    // Merge strategy:
+    // Combine localShifts and remoteShifts into a single Map by ID.
+    // Preserves local shifts that may not yet have landed in Supabase.
+    const shiftMap = new Map<string, TutorShift>();
+
+    // Load local items first
+    localShifts.forEach(s => {
+      if (s && s.id) shiftMap.set(s.id, s);
+    });
+
+    // Merge remote items
+    remoteShifts.forEach(s => {
+      if (!s || !s.id) return;
+      if (!shiftMap.has(s.id)) {
+        shiftMap.set(s.id, s);
+      } else {
+        const local = shiftMap.get(s.id)!;
+        const localTime = new Date(local.updatedAt || local.createdAt || 0).getTime();
+        const remoteTime = new Date(s.updatedAt || s.createdAt || 0).getTime();
+        if (remoteTime >= localTime || s.status !== local.status) {
+          shiftMap.set(s.id, s);
+        }
+      }
+    });
+
+    const merged = Array.from(shiftMap.values()).sort((a, b) => (a.shiftDate || '').localeCompare(b.shiftDate || ''));
+
+    // Save merged array back to local storage so local shifts are never lost
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(merged));
+    } catch (e) {
+      console.error('Failed to save merged shifts to localStorage:', e);
+    }
+
+    // Sync any local-only shifts up to Supabase
+    if (fetchSuccess) {
+      const unsynced = merged.filter(s => !remoteShifts.some(r => r.id === s.id));
+      if (unsynced.length > 0) {
+        console.log(`Syncing ${unsynced.length} local-only shifts to Supabase...`);
+        const payloads = unsynced.map(shiftItem => ({
+          id: shiftItem.id,
+          tutor_id: shiftItem.tutorId,
+          tutor_name: shiftItem.tutorName,
+          branch_id: shiftItem.branchId,
+          shift_date: shiftItem.shiftDate,
+          available_start_time: shiftItem.availableStartTime,
+          available_end_time: shiftItem.availableEndTime,
+          approved_start_time: shiftItem.approvedStartTime || null,
+          approved_end_time: shiftItem.approvedEndTime || null,
+          requested_work_types: JSON.stringify(shiftItem.requestedWorkTypes || ['teaching', 'misc']),
+          approved_work_type: shiftItem.approvedWorkType || null,
+          status: shiftItem.status,
+          tutor_note: shiftItem.tutorNote || null,
+          admin_note: shiftItem.adminNote || null,
+          created_at: shiftItem.createdAt || getNowTimestamp(),
+          updated_at: getNowTimestamp(),
+          updated_by: user.username
+        }));
+        supabase.from('tutor_shifts').upsert(payloads).then(({ error }) => {
+          if (error) console.error('Error syncing unsynced shifts to Supabase:', error.message);
+        });
+      }
+    }
+
+    setShifts(merged);
     setLoading(false);
-  }, []);
+  }, [user.username]);
 
   useEffect(() => {
     loadShifts();
@@ -366,7 +445,14 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
     return shifts.filter(s => {
       // Role permission filter: tutors can only see their own shifts
       if (!isMasterOrAdmin) {
-        const isMine = s.tutorId === user.id || s.tutorName === user.fullName || s.tutorName === user.username;
+        const isMine =
+          (s.tutorId && user.id && s.tutorId === user.id) ||
+          (s.tutorName && (
+            s.tutorName === user.fullName ||
+            s.tutorName === user.username ||
+            (user.fullName && s.tutorName.includes(user.fullName)) ||
+            (user.username && s.tutorName.includes(user.username))
+          ));
         if (!isMine) return false;
       }
 
