@@ -233,6 +233,20 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
   const [directNote, setDirectNote] = useState<string>('');
 
   // Save shifts to local & supabase
+  const getTutorDisplayName = useCallback((shift: { tutorId?: string; tutorName?: string } | null | undefined) => {
+    if (!shift) return '';
+    const tutorUser = users.find(u => u.id === shift.tutorId || u.fullName === shift.tutorName || u.username === shift.tutorName);
+    if (tutorUser) {
+      const fullName = tutorUser.fullName || tutorUser.username;
+      const username = tutorUser.username;
+      if (username && username !== fullName) {
+        return `${fullName} (${username})`;
+      }
+      return fullName;
+    }
+    return shift.tutorName || '導師';
+  }, [users]);
+
   const saveShiftsState = useCallback((newShifts: TutorShift[]) => {
     setShifts(newShifts);
     try {
@@ -365,7 +379,8 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
       if (searchTerm.trim() !== '') {
         const term = searchTerm.toLowerCase();
         const branchName = branches.find(b => b.id === s.branchId)?.name || '';
-        const matchName = s.tutorName.toLowerCase().includes(term);
+        const displayName = getTutorDisplayName(s);
+        const matchName = displayName.toLowerCase().includes(term) || s.tutorName.toLowerCase().includes(term);
         const matchBranch = branchName.toLowerCase().includes(term);
         const matchNote = (s.tutorNote || '').toLowerCase().includes(term) || (s.adminNote || '').toLowerCase().includes(term);
         if (!matchName && !matchBranch && !matchNote) return false;
@@ -1238,11 +1253,11 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
                                 ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-200'
                                 : 'bg-gray-100 dark:bg-gray-800/60 border-gray-200 dark:border-gray-700 text-gray-400 line-through'
                             }`}
-                            title={`${s.tutorName} (${branchName})\n報更時段: ${s.availableStartTime}-${s.availableEndTime}\n狀態: ${s.status}`}
+                            title={`${getTutorDisplayName(s)} (${branchName})\n報更時段: ${s.availableStartTime}-${s.availableEndTime}\n狀態: ${s.status}`}
                           >
                             <div className="flex items-center justify-between">
                               <span className="truncate font-black flex items-center gap-0.5">
-                                <span>{s.tutorName}</span>
+                                <span>{getTutorDisplayName(s)}</span>
                                 {isApproved && s.approvedWorkType === 'teaching' && <span title="批準工作：回來上課">📚</span>}
                                 {isApproved && s.approvedWorkType === 'misc' && <span title="批準工作：負責雜務">🧹</span>}
                                 {isApproved && s.approvedWorkType === 'both' && <span title="批準工作：上課及雜務">⚡</span>}
@@ -1332,7 +1347,7 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
                               }`}
                             >
                               <div className="flex items-center justify-between font-black">
-                                <span>{s.tutorName}</span>
+                                <span>{getTutorDisplayName(s)}</span>
                                 <span className="text-[9px] bg-white/60 dark:bg-black/30 px-1.5 py-0.5 rounded font-bold">{branchName}</span>
                               </div>
 
@@ -1453,7 +1468,7 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
                         <div className="flex items-center justify-between border-b border-gray-100 dark:border-dark-border pb-2">
                           <div className="flex items-center gap-2">
                             <User className="w-4 h-4 text-brand-blue" />
-                            <span className="font-black text-sm text-gray-900 dark:text-white">{s.tutorName}</span>
+                            <span className="font-black text-sm text-gray-900 dark:text-white">{getTutorDisplayName(s)}</span>
                           </div>
                           <span className={`px-2 py-0.5 rounded-full text-[10px] font-black ${
                             isApproved
@@ -1588,7 +1603,7 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
                           {s.shiftDate}
                         </td>
                         <td className="px-4 py-3 font-bold text-gray-800 dark:text-gray-200">
-                          {s.tutorName}
+                          {getTutorDisplayName(s)}
                         </td>
                         <td className="px-4 py-3">
                           <span className="bg-gray-100 dark:bg-dark-bg px-2 py-0.5 rounded text-[11px] font-bold text-gray-700 dark:text-gray-300">
@@ -1722,7 +1737,7 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
                     <div className="space-y-1.5 text-xs">
                       {isMasterOrAdmin && (
                         <div className="font-bold text-gray-800 dark:text-gray-200">
-                          👤 導師：<span className="text-brand-blue font-black">{s.tutorName}</span>
+                          👤 導師：<span className="text-brand-blue font-black">{getTutorDisplayName(s)}</span>
                         </div>
                       )}
                       <div className="flex items-center gap-1.5 text-gray-700 dark:text-gray-300 font-bold">
@@ -1789,7 +1804,9 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
                     className="w-full p-2.5 bg-gray-50 dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-xl font-bold"
                   >
                     {users.map(u => (
-                      <option key={u.id} value={u.id}>{u.fullName || u.username} ({u.role})</option>
+                      <option key={u.id} value={u.id}>
+                        {u.fullName && u.fullName !== u.username ? `${u.fullName} (${u.username})` : (u.fullName || u.username)} ({u.role})
+                      </option>
                     ))}
                   </select>
                 </div>
@@ -2278,7 +2295,7 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
               {/* Summary Card */}
               <div className="bg-blue-50/70 dark:bg-brand-blue/10 p-3.5 rounded-xl border border-blue-200/60 dark:border-blue-800/40 space-y-1.5">
                 <div className="font-black text-sm text-gray-900 dark:text-white flex items-center justify-between">
-                  <span>{reviewShift.tutorName}</span>
+                  <span>{getTutorDisplayName(reviewShift)}</span>
                   <span className="text-brand-blue">{reviewShift.shiftDate}</span>
                 </div>
                 <div className="text-gray-600 dark:text-gray-300">
@@ -2473,7 +2490,9 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
                   className="w-full p-2.5 bg-gray-50 dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-xl font-bold"
                 >
                   {users.map(u => (
-                    <option key={u.id} value={u.id}>{u.fullName || u.username} ({u.role})</option>
+                    <option key={u.id} value={u.id}>
+                      {u.fullName && u.fullName !== u.username ? `${u.fullName} (${u.username})` : (u.fullName || u.username)} ({u.role})
+                    </option>
                   ))}
                 </select>
               </div>

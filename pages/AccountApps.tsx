@@ -212,8 +212,8 @@ const AccountApps: React.FC<AccountAppsProps> = ({
         expectedDate: 'N/A'
       };
     } else {
-      if (!selectedItemId || !studentName.trim() || !metaDate) {
-        notify("請填寫所有必填欄位", "error");
+      if (!selectedItemId || !studentName.trim() || !metaDate || !expectedDate) {
+        notify("請填寫所有必填欄位（包含預計領取日期）", "error");
         return;
       }
       const item = items.find(i => i.id === selectedItemId);
@@ -226,7 +226,7 @@ const AccountApps: React.FC<AccountAppsProps> = ({
         studentName: studentName.trim(),
         metaDate: metaDate,
         isPhysical: activeSubTab === 'Certificate' ? isPhysical : false,
-        expectedDate: expectedDate || '未定'
+        expectedDate: expectedDate
       };
     }
 
@@ -596,21 +596,21 @@ const AccountApps: React.FC<AccountAppsProps> = ({
             </div>
           </div>
           <div className="space-y-4">
-            <CustomSelect label={`選擇報考課程/項目`} options={(activeSubTab === 'Exam' ? examItems : filteredItems).map(i => ({ value: i.id, label: i.name }))} value={selectedItemId} onChange={setSelectedItemId} />
+            <CustomSelect label="選擇報考課程/項目 *" options={(activeSubTab === 'Exam' ? examItems : filteredItems).map(i => ({ value: i.id, label: i.name }))} value={selectedItemId} onChange={setSelectedItemId} />
             
             {activeSubTab === 'Exam' ? (
               <>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                    <div className="space-y-1.5">
-                     <label className="text-[10px] font-black uppercase text-gray-400 ml-1">學生英文名</label>
+                     <label className="text-[10px] font-black uppercase text-gray-400 ml-1">學生英文名 *</label>
                      <input type="text" className="w-full px-4 py-3 bg-gray-50 dark:bg-dark-bg border-2 border-gray-100 dark:border-dark-border rounded-xl text-sm font-bold outline-none focus:border-brand-teal transition-colors uppercase" placeholder="CHAN TAI MAN" value={studentEnName} onChange={(e) => setStudentEnName(e.target.value.toUpperCase())} />
                    </div>
                    <div className="space-y-1.5">
-                     <label className="text-[10px] font-black uppercase text-gray-400 ml-1">CODING ADVENTURE 帳號</label>
+                     <label className="text-[10px] font-black uppercase text-gray-400 ml-1">CODING ADVENTURE 帳號 *</label>
                      <input type="text" className="w-full px-4 py-3 bg-gray-50 dark:bg-dark-bg border-2 border-gray-100 dark:border-dark-border rounded-xl text-sm font-bold outline-none focus:border-brand-teal transition-colors" placeholder="Username" value={adventureAccount} onChange={(e) => setAdventureAccount(e.target.value)} />
                    </div>
                    <div className="sm:col-span-2">
-                     <CustomDatePicker label="考試日期" value={metaDate} onChange={setMetaDate} />
+                     <CustomDatePicker label="考試日期 *" value={metaDate} onChange={setMetaDate} />
                    </div>
                 </div>
               </>
@@ -618,12 +618,12 @@ const AccountApps: React.FC<AccountAppsProps> = ({
               <>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div className="space-y-1.5">
-                    <label className="text-[10px] font-black uppercase text-gray-400 ml-1">學生姓名</label>
+                    <label className="text-[10px] font-black uppercase text-gray-400 ml-1">學生姓名 *</label>
                     <input type="text" className="w-full px-4 py-3 bg-gray-50 dark:bg-dark-bg border-2 border-gray-100 dark:border-dark-border rounded-xl text-sm font-bold outline-none focus:border-brand-blue transition-colors" placeholder="學生姓名" value={studentName} onChange={(e) => setStudentName(e.target.value)} />
                   </div>
-                  <CustomDatePicker label={activeSubTab === 'Certificate' ? "完成日期" : "生效日期"} value={metaDate} onChange={setMetaDate} />
+                  <CustomDatePicker label={`${activeSubTab === 'Certificate' ? "完成日期" : "生效日期"} *`} value={metaDate} onChange={setMetaDate} />
                   <div className="sm:col-span-2">
-                    <CustomDatePicker label="預計領取日期" value={expectedDate} onChange={setExpectedDate} />
+                    <CustomDatePicker label="預計領取日期 *" value={expectedDate} onChange={setExpectedDate} />
                   </div>
                 </div>
                 {activeSubTab === 'Certificate' && (
