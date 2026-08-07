@@ -29,7 +29,7 @@ import {
   Layers
 } from 'lucide-react';
 import { User as UserType, UserRole, Branch, TutorShift } from '../types';
-import { supabase, handleSupabaseError, getNowTimestamp } from '../supabase';
+import { supabase, handleSupabaseError, getNowTimestamp, safeSupabaseUpsert } from '../supabase';
 
 interface TutorShiftsProps {
   user: UserType;
@@ -232,41 +232,45 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
   const [directWorkType, setDirectWorkType] = useState<'teaching' | 'misc' | 'both'>('teaching');
   const [directNote, setDirectNote] = useState<string>('');
 
-  // Helper to extract tutor full name and username
-  const getTutorInfo = useCallback((shift: { tutorId?: string; tutorName?: string } | null | undefined) => {
+  // Get tutor name & username info
+  const getTutorNameInfo = useCallback((shift: { tutorId?: string; tutorName?: string } | null | undefined) => {
     if (!shift) return { fullName: '導師', username: '' };
-    let tutorUser = users.find(u =>
-      (shift.tutorId && u.id === shift.tutorId) ||
-      (shift.tutorName && (u.fullName === shift.tutorName || u.username === shift.tutorName))
-    );
-    if (!tutorUser && shift.tutorName) {
-      tutorUser = users.find(u =>
-        (u.fullName && shift.tutorName!.includes(u.fullName)) ||
-        (u.username && shift.tutorName!.includes(u.username))
-      );
-    }
+    const tutorUser = users.find(u => u.id === shift.tutorId || u.fullName === shift.tutorName || u.username === shift.tutorName);
     if (tutorUser) {
-      const fullName = tutorUser.fullName || tutorUser.username;
-      const username = tutorUser.username;
-      return {
-        fullName,
-        username: (username && username !== fullName) ? username : ''
-      };
+      const fullName = tutorUser.fullName || tutorUser.username || '導師';
+      const username = tutorUser.username && tutorUser.username !== fullName ? tutorUser.username : '';
+      return { fullName, username };
     }
-    if (shift.tutorName) {
-      const match = shift.tutorName.match(/^(.*?)\s*\((.*?)\)$/);
-      if (match) {
-        return { fullName: match[1].trim(), username: match[2].trim() };
-      }
-      return { fullName: shift.tutorName, username: '' };
+    const raw = shift.tutorName || '導師';
+    const match = raw.match(/^(.+?)\s*\((.+?)\)$/);
+    if (match) {
+      return { fullName: match[1].trim(), username: match[2].trim() };
     }
-    return { fullName: '導師', username: '' };
+    return { fullName: raw, username: '' };
   }, [users]);
 
+  const renderTutorName = useCallback((shift: { tutorId?: string; tutorName?: string } | null | undefined, options?: { nameClassName?: string; usernameClassName?: string }) => {
+    const { fullName, username } = getTutorNameInfo(shift);
+    return (
+      <div className="flex flex-col leading-tight">
+        <span className={options?.nameClassName || "font-black text-gray-900 dark:text-white"}>{fullName}</span>
+        {username && (
+          <span className={options?.usernameClassName || "text-[10px] text-gray-500 dark:text-gray-400 font-mono font-medium"}>
+            @{username}
+          </span>
+        )}
+      </div>
+    );
+  }, [getTutorNameInfo]);
+
   const getTutorDisplayName = useCallback((shift: { tutorId?: string; tutorName?: string } | null | undefined) => {
-    const { fullName, username } = getTutorInfo(shift);
-    return username ? `${fullName} (${username})` : fullName;
-  }, [getTutorInfo]);
+    if (!shift) return '';
+    const { fullName, username } = getTutorNameInfo(shift);
+    if (username) {
+      return `${fullName} (${username})`;
+    }
+    return fullName;
+  }, [getTutorNameInfo]);
 
   const saveShiftsState = useCallback((newShifts: TutorShift[]) => {
     setShifts(newShifts);
@@ -281,20 +285,17 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
   // Load shifts
   const loadShifts = useCallback(async () => {
     setLoading(true);
-    let localShifts: TutorShift[] = [];
+    let loaded: TutorShift[] = [];
 
     // 1. Try local storage first
     try {
       const stored = localStorage.getItem(STORAGE_KEY);
       if (stored) {
-        localShifts = JSON.parse(stored);
+        loaded = JSON.parse(stored);
       }
     } catch (e) {
       console.error('Error reading localStorage shifts:', e);
     }
-
-    let remoteShifts: TutorShift[] = [];
-    let fetchSuccess = false;
 
     // 2. Try Supabase
     try {
@@ -304,8 +305,7 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
         .order('shift_date', { ascending: true });
 
       if (!error && data && Array.isArray(data)) {
-        fetchSuccess = true;
-        remoteShifts = data.map((d: any) => ({
+        const mapped: TutorShift[] = data.map((d: any) => ({
           id: d.id,
           tutorId: d.tutor_id || d.tutorId,
           tutorName: d.tutor_name || d.tutorName,
@@ -324,78 +324,25 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
           updatedAt: d.updated_at || d.updatedAt,
           updatedBy: d.updated_by || d.updatedBy
         }));
+
+        // Merge local storage items with Supabase items so locally created shifts are preserved
+        const shiftMap = new Map<string, TutorShift>();
+        loaded.forEach(s => shiftMap.set(s.id, s));
+        mapped.forEach(s => shiftMap.set(s.id, s));
+
+        const merged = Array.from(shiftMap.values()).sort((a, b) => a.shiftDate.localeCompare(b.shiftDate));
+        loaded = merged;
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(merged));
+      } else if (error) {
+        console.warn('Supabase fetch tutor_shifts warning:', error.message);
       }
     } catch (err) {
       console.log('Supabase tutor_shifts fetch notice:', err);
     }
 
-    // Merge strategy:
-    // Combine localShifts and remoteShifts into a single Map by ID.
-    // Preserves local shifts that may not yet have landed in Supabase.
-    const shiftMap = new Map<string, TutorShift>();
-
-    // Load local items first
-    localShifts.forEach(s => {
-      if (s && s.id) shiftMap.set(s.id, s);
-    });
-
-    // Merge remote items
-    remoteShifts.forEach(s => {
-      if (!s || !s.id) return;
-      if (!shiftMap.has(s.id)) {
-        shiftMap.set(s.id, s);
-      } else {
-        const local = shiftMap.get(s.id)!;
-        const localTime = new Date(local.updatedAt || local.createdAt || 0).getTime();
-        const remoteTime = new Date(s.updatedAt || s.createdAt || 0).getTime();
-        if (remoteTime >= localTime || s.status !== local.status) {
-          shiftMap.set(s.id, s);
-        }
-      }
-    });
-
-    const merged = Array.from(shiftMap.values()).sort((a, b) => (a.shiftDate || '').localeCompare(b.shiftDate || ''));
-
-    // Save merged array back to local storage so local shifts are never lost
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(merged));
-    } catch (e) {
-      console.error('Failed to save merged shifts to localStorage:', e);
-    }
-
-    // Sync any local-only shifts up to Supabase
-    if (fetchSuccess) {
-      const unsynced = merged.filter(s => !remoteShifts.some(r => r.id === s.id));
-      if (unsynced.length > 0) {
-        console.log(`Syncing ${unsynced.length} local-only shifts to Supabase...`);
-        const payloads = unsynced.map(shiftItem => ({
-          id: shiftItem.id,
-          tutor_id: shiftItem.tutorId,
-          tutor_name: shiftItem.tutorName,
-          branch_id: shiftItem.branchId,
-          shift_date: shiftItem.shiftDate,
-          available_start_time: shiftItem.availableStartTime,
-          available_end_time: shiftItem.availableEndTime,
-          approved_start_time: shiftItem.approvedStartTime || null,
-          approved_end_time: shiftItem.approvedEndTime || null,
-          requested_work_types: JSON.stringify(shiftItem.requestedWorkTypes || ['teaching', 'misc']),
-          approved_work_type: shiftItem.approvedWorkType || null,
-          status: shiftItem.status,
-          tutor_note: shiftItem.tutorNote || null,
-          admin_note: shiftItem.adminNote || null,
-          created_at: shiftItem.createdAt || getNowTimestamp(),
-          updated_at: getNowTimestamp(),
-          updated_by: user.username
-        }));
-        supabase.from('tutor_shifts').upsert(payloads).then(({ error }) => {
-          if (error) console.error('Error syncing unsynced shifts to Supabase:', error.message);
-        });
-      }
-    }
-
-    setShifts(merged);
+    setShifts(loaded);
     setLoading(false);
-  }, [user.username]);
+  }, []);
 
   useEffect(() => {
     loadShifts();
@@ -414,18 +361,23 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
         available_end_time: shiftItem.availableEndTime,
         approved_start_time: shiftItem.approvedStartTime || null,
         approved_end_time: shiftItem.approvedEndTime || null,
-        requested_work_types: JSON.stringify(shiftItem.requestedWorkTypes || ['teaching', 'misc']),
+        requested_work_types: typeof shiftItem.requestedWorkTypes === 'string'
+          ? shiftItem.requestedWorkTypes
+          : JSON.stringify(shiftItem.requestedWorkTypes || ['teaching', 'misc']),
         approved_work_type: shiftItem.approvedWorkType || null,
         status: shiftItem.status,
         tutor_note: shiftItem.tutorNote || null,
         admin_note: shiftItem.adminNote || null,
         created_at: shiftItem.createdAt || getNowTimestamp(),
         updated_at: getNowTimestamp(),
-        updated_by: user.username
+        updated_by: user.username || 'System'
       };
 
-      const { error } = await supabase.from('tutor_shifts').upsert([payload]);
-      if (error) console.error('Supabase tutor_shifts upsert error:', error.message);
+      const { error } = await safeSupabaseUpsert('tutor_shifts', payload);
+      if (error) {
+        console.error('Supabase tutor_shifts upsert error:', error);
+        handleSupabaseError(error, notify);
+      }
     } catch (e) {
       console.error('Failed to sync tutor shift to Supabase:', e);
     }
@@ -434,26 +386,32 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
   // Delete shift from Supabase
   const deleteShiftFromSupabase = async (shiftId: string) => {
     try {
-      await supabase.from('tutor_shifts').delete().eq('id', shiftId);
+      const { error } = await supabase.from('tutor_shifts').delete().eq('id', shiftId);
+      if (error) {
+        console.error('Failed to delete shift from Supabase:', error);
+        handleSupabaseError(error, notify);
+      }
     } catch (e) {
       console.error('Failed to delete shift from Supabase:', e);
     }
   };
 
+  const isMyShift = useCallback((s: TutorShift) => {
+    if (!user) return false;
+    return (
+      (s.tutorId && s.tutorId === user.id) ||
+      (user.tutorId && s.tutorId === user.tutorId) ||
+      (user.fullName && s.tutorName?.toLowerCase() === user.fullName.toLowerCase()) ||
+      (user.username && s.tutorName?.toLowerCase() === user.username.toLowerCase())
+    );
+  }, [user]);
+
   // Filtered Shifts list
   const filteredShifts = useMemo(() => {
     return shifts.filter(s => {
-      // Role permission filter: tutors can only see their own shifts
+      // 導師報更私隱控管：非 Master / Admin 的角色 (導師) 只能看到自己報的更，不能看到其他人的報更
       if (!isMasterOrAdmin) {
-        const isMine =
-          (s.tutorId && user.id && s.tutorId === user.id) ||
-          (s.tutorName && (
-            s.tutorName === user.fullName ||
-            s.tutorName === user.username ||
-            (user.fullName && s.tutorName.includes(user.fullName)) ||
-            (user.username && s.tutorName.includes(user.username))
-          ));
-        if (!isMine) return false;
+        if (!isMyShift(s)) return false;
       }
 
       // Month filter (only applies if we are matching selected month)
@@ -477,7 +435,7 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
         const term = searchTerm.toLowerCase();
         const branchName = branches.find(b => b.id === s.branchId)?.name || '';
         const displayName = getTutorDisplayName(s);
-        const matchName = displayName.toLowerCase().includes(term) || s.tutorName.toLowerCase().includes(term);
+        const matchName = displayName.toLowerCase().includes(term) || (s.tutorName || '').toLowerCase().includes(term);
         const matchBranch = branchName.toLowerCase().includes(term);
         const matchNote = (s.tutorNote || '').toLowerCase().includes(term) || (s.adminNote || '').toLowerCase().includes(term);
         if (!matchName && !matchBranch && !matchNote) return false;
@@ -485,7 +443,7 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
 
       return true;
     });
-  }, [shifts, isMasterOrAdmin, user, selectedMonth, selectedBranchId, statusFilter, searchTerm, branches, calendarViewMode, getTutorDisplayName]);
+  }, [shifts, selectedMonth, selectedBranchId, statusFilter, searchTerm, branches, calendarViewMode, isMasterOrAdmin, isMyShift, getTutorDisplayName]);
 
   // Statistics
   const stats = useMemo(() => {
@@ -794,8 +752,11 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
         updated_by: user.username
       }));
 
-      const { error } = await supabase.from('tutor_shifts').upsert(payloads);
-      if (error) console.error('Supabase batch tutor_shifts upsert error:', error.message);
+      const { error } = await safeSupabaseUpsert('tutor_shifts', payloads);
+      if (error) {
+        console.error('Supabase batch tutor_shifts upsert error:', error);
+        handleSupabaseError(error, notify);
+      }
     } catch (e) {
       console.error('Failed to sync tutor shifts to Supabase:', e);
     }
@@ -1003,7 +964,11 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
             導師報更與中心排班管理
           </h2>
           <p className="text-xs text-blue-100/80 font-medium max-w-3xl leading-relaxed">
-            導師可在此報名中心有空上班之時段 (支援批量日期區間報更)。Admin / Master 審核後可指定正式批准上班時間。
+            {isMasterOrAdmin ? (
+              <>導師可在此報名中心有空上班之時段 (支援批量日期區間報更)。Admin / Master 審核後可指定正式批准上班時間。</>
+            ) : (
+              <>導師可在此報名中心有空上班之時段 (支援批量日期區間報更)。提交後僅供您個人及管理員查閱與審核。</>
+            )}
             <strong className="text-amber-200 underline ml-1">注意：此處報更僅作中心運作排班用途，不納入到校或中心課程薪酬計算。</strong>
           </p>
         </div>
@@ -1058,7 +1023,7 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
         <div className="bg-white dark:bg-dark-card border border-gray-150 dark:border-dark-border p-3.5 rounded-2xl shadow-2xs space-y-1">
           <div className="text-[10px] font-black uppercase text-gray-400 flex items-center justify-between">
-            <span>{selectedMonth} 總報更人次</span>
+            <span>{isMasterOrAdmin ? `${selectedMonth} 總報更人次` : `${selectedMonth} 我的報更次數`}</span>
             <Calendar className="w-3.5 h-3.5 text-blue-500" />
           </div>
           <div className="text-2xl font-black text-gray-900 dark:text-white">{stats.total} <span className="text-xs font-normal text-gray-400">次</span></div>
@@ -1116,7 +1081,7 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
               }`}
             >
               <FileText className="w-3.5 h-3.5" />
-              <span>報更與審核列表 ({filteredShifts.length})</span>
+              <span>{isMasterOrAdmin ? `報更與審核列表 (${filteredShifts.length})` : `我的報更紀錄 (${filteredShifts.length})`}</span>
             </button>
 
             <button
@@ -1334,50 +1299,42 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
                         const isPending = s.status === 'pending';
                         const branchName = branches.find(b => b.id === s.branchId)?.name || s.branchId;
 
-                        return (() => {
-                          const { fullName, username } = getTutorInfo(s);
-                          return (
-                            <div
-                              key={s.id}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                if (isMasterOrAdmin && isPending) {
-                                  openReviewModal(s, 'approved');
-                                }
-                              }}
-                              className={`p-1 rounded-lg border text-[10px] font-bold leading-tight hover:scale-[1.02] transition-all ${
-                                isApproved
-                                  ? 'bg-green-50 dark:bg-green-950/40 border-green-300 dark:border-green-800 text-green-900 dark:text-green-200'
-                                  : isPending
-                                  ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-200'
-                                  : 'bg-gray-100 dark:bg-gray-800/60 border-gray-200 dark:border-gray-700 text-gray-400 line-through'
-                              }`}
-                              title={`${getTutorDisplayName(s)} (${branchName})\n報更時段: ${s.availableStartTime}-${s.availableEndTime}\n狀態: ${s.status}`}
-                            >
-                              <div className="flex items-start justify-between gap-1">
-                                <div className="truncate font-black flex flex-col min-w-0">
-                                  <span className="truncate flex items-center gap-0.5">
-                                    <span>{fullName}</span>
-                                    {isApproved && s.approvedWorkType === 'teaching' && <span title="批準工作：回來上課">📚</span>}
-                                    {isApproved && s.approvedWorkType === 'misc' && <span title="批準工作：負責雜務">🧹</span>}
-                                    {isApproved && s.approvedWorkType === 'both' && <span title="批準工作：上課及雜務">⚡</span>}
-                                  </span>
-                                  {username && (
-                                    <span className="text-[8px] font-normal text-gray-500 dark:text-gray-400 truncate leading-none mt-0.5 font-mono">
-                                      ({username})
-                                    </span>
-                                  )}
-                                </div>
-                                <span className="text-[8px] opacity-80 shrink-0">{branchName}</span>
+                        return (
+                          <div
+                            key={s.id}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (isMasterOrAdmin && isPending) {
+                                openReviewModal(s, 'approved');
+                              }
+                            }}
+                            className={`p-1 rounded-lg border text-[10px] font-bold leading-tight hover:scale-[1.02] transition-all ${
+                              isApproved
+                                ? 'bg-green-50 dark:bg-green-950/40 border-green-300 dark:border-green-800 text-green-900 dark:text-green-200'
+                                : isPending
+                                ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-200'
+                                : 'bg-gray-100 dark:bg-gray-800/60 border-gray-200 dark:border-gray-700 text-gray-400 line-through'
+                            }`}
+                            title={`${getTutorDisplayName(s)} (${branchName})\n報更時段: ${s.availableStartTime}-${s.availableEndTime}\n狀態: ${s.status}`}
+                          >
+                            <div className="flex items-center justify-between">
+                              <div className="truncate flex flex-col leading-tight">
+                                {renderTutorName(s, { nameClassName: "font-black text-[10px] truncate", usernameClassName: "text-[8px] opacity-80 font-mono truncate" })}
                               </div>
-                              <div className="text-[9px] font-mono mt-0.5">
-                                {isApproved
-                                  ? `${s.approvedStartTime || s.availableStartTime} - ${s.approvedEndTime || s.availableEndTime}`
-                                  : `${s.availableStartTime} - ${s.availableEndTime}`}
+                              <div className="flex items-center gap-0.5 shrink-0 ml-1">
+                                {isApproved && s.approvedWorkType === 'teaching' && <span title="批準工作：回來上課">📚</span>}
+                                {isApproved && s.approvedWorkType === 'misc' && <span title="批準工作：負責雜務">🧹</span>}
+                                {isApproved && s.approvedWorkType === 'both' && <span title="批準工作：上課及雜務">⚡</span>}
+                                <span className="text-[8px] opacity-80 ml-0.5">{branchName}</span>
                               </div>
                             </div>
-                          );
-                        })();
+                            <div className="text-[9px] font-mono mt-0.5">
+                              {isApproved
+                                ? `${s.approvedStartTime || s.availableStartTime} - ${s.approvedEndTime || s.availableEndTime}`
+                                : `${s.availableStartTime} - ${s.availableEndTime}`}
+                            </div>
+                          </div>
+                        );
                       })}
                     </div>
                   </div>
@@ -1429,7 +1386,6 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
                           const isApproved = s.status === 'approved';
                           const isPending = s.status === 'pending';
                           const branchName = branches.find(b => b.id === s.branchId)?.name || s.branchId;
-                          const { fullName, username } = getTutorInfo(s);
 
                           return (
                             <div
@@ -1449,16 +1405,9 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
                                   : 'bg-gray-100 dark:bg-gray-800 border-gray-200 dark:border-gray-700 text-gray-400 line-through'
                               }`}
                             >
-                              <div className="flex items-start justify-between font-black gap-1">
-                                <div className="flex flex-col min-w-0">
-                                  <span className="truncate">{fullName}</span>
-                                  {username && (
-                                    <span className="text-[9px] font-normal text-gray-500 dark:text-gray-400 truncate leading-none mt-0.5 font-mono">
-                                      ({username})
-                                    </span>
-                                  )}
-                                </div>
-                                <span className="text-[9px] bg-white/60 dark:bg-black/30 px-1.5 py-0.5 rounded font-bold shrink-0">{branchName}</span>
+                              <div className="flex items-start justify-between">
+                                {renderTutorName(s, { nameClassName: "font-black text-xs text-gray-900 dark:text-white", usernameClassName: "text-[10px] text-gray-500 dark:text-gray-400 font-mono font-medium" })}
+                                <span className="text-[9px] bg-white/60 dark:bg-black/30 px-1.5 py-0.5 rounded font-bold shrink-0 ml-1">{branchName}</span>
                               </div>
 
                               <div className="flex items-center gap-1 font-mono text-[10px] font-bold">
@@ -1558,7 +1507,6 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
                     const isPending = s.status === 'pending';
                     const branchName = branches.find(b => b.id === s.branchId)?.name || s.branchId;
                     const isMine = s.tutorId === user.id;
-                    const { fullName, username } = getTutorInfo(s);
 
                     return (
                       <div
@@ -1574,14 +1522,7 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
                         <div className="flex items-center justify-between border-b border-gray-100 dark:border-dark-border pb-2">
                           <div className="flex items-center gap-2">
                             <User className="w-4 h-4 text-brand-blue shrink-0" />
-                            <div className="flex flex-col">
-                              <span className="font-black text-sm text-gray-900 dark:text-white">{fullName}</span>
-                              {username && (
-                                <span className="text-xs font-normal text-gray-500 dark:text-gray-400 font-mono">
-                                  ({username})
-                                </span>
-                              )}
-                            </div>
+                            {renderTutorName(s, { nameClassName: "font-black text-sm text-gray-900 dark:text-white", usernameClassName: "text-[11px] text-gray-500 dark:text-gray-400 font-mono font-medium" })}
                           </div>
                           <span className={`px-2 py-0.5 rounded-full text-[10px] font-black ${
                             isApproved
@@ -1666,7 +1607,7 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
 
                 {filteredShifts.filter(s => s.shiftDate === focusedDate).length === 0 && (
                   <div className="col-span-full bg-white dark:bg-dark-card border border-gray-200 dark:border-dark-border p-8 text-center rounded-2xl text-gray-400 font-medium">
-                    {focusedDate} 暫無任何導師報更紀錄
+                    {focusedDate} {isMasterOrAdmin ? '暫無任何導師報更紀錄' : '您在此日期暫無報更紀錄'}
                   </div>
                 )}
               </div>
@@ -1715,20 +1656,8 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
                         <td className="px-4 py-3 font-black text-gray-900 dark:text-white whitespace-nowrap">
                           {s.shiftDate}
                         </td>
-                        <td className="px-4 py-3 font-bold text-gray-800 dark:text-gray-200">
-                          {(() => {
-                            const { fullName, username } = getTutorInfo(s);
-                            return (
-                              <div className="flex flex-col">
-                                <span className="font-bold text-gray-900 dark:text-gray-100">{fullName}</span>
-                                {username && (
-                                  <span className="text-xs font-normal text-gray-500 dark:text-gray-400 font-mono">
-                                    ({username})
-                                  </span>
-                                )}
-                              </div>
-                            );
-                          })()}
+                        <td className="px-4 py-3">
+                          {renderTutorName(s, { nameClassName: "font-black text-xs text-gray-900 dark:text-white", usernameClassName: "text-[10px] text-gray-500 dark:text-gray-400 font-mono font-medium" })}
                         </td>
                         <td className="px-4 py-3">
                           <span className="bg-gray-100 dark:bg-dark-bg px-2 py-0.5 rounded text-[11px] font-bold text-gray-700 dark:text-gray-300">
@@ -1860,19 +1789,12 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
                     </div>
 
                     <div className="space-y-1.5 text-xs">
-                      {isMasterOrAdmin && (() => {
-                        const { fullName, username } = getTutorInfo(s);
-                        return (
-                          <div className="font-bold text-gray-800 dark:text-gray-200">
-                            <div>👤 導師：<span className="text-brand-blue font-black">{fullName}</span></div>
-                            {username && (
-                              <div className="text-[11px] font-normal text-gray-500 dark:text-gray-400 pl-6 font-mono">
-                                ({username})
-                              </div>
-                            )}
-                          </div>
-                        );
-                      })()}
+                      {isMasterOrAdmin && (
+                        <div className="flex items-start gap-1.5 font-bold text-gray-800 dark:text-gray-200">
+                          <span className="shrink-0 pt-0.5">👤 導師：</span>
+                          {renderTutorName(s, { nameClassName: "font-black text-xs text-brand-blue", usernameClassName: "text-[10px] text-gray-500 dark:text-gray-400 font-mono font-medium" })}
+                        </div>
+                      )}
                       <div className="flex items-center gap-1.5 text-gray-700 dark:text-gray-300 font-bold">
                         <MapPin className="w-3.5 h-3.5 text-brand-blue shrink-0" />
                         <span>上班分校：{branchName}</span>
@@ -2427,21 +2349,9 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
               
               {/* Summary Card */}
               <div className="bg-blue-50/70 dark:bg-brand-blue/10 p-3.5 rounded-xl border border-blue-200/60 dark:border-blue-800/40 space-y-1.5">
-                <div className="font-black text-sm text-gray-900 dark:text-white flex items-center justify-between">
-                  {(() => {
-                    const { fullName, username } = getTutorInfo(reviewShift);
-                    return (
-                      <div className="flex flex-col">
-                        <span>{fullName}</span>
-                        {username && (
-                          <span className="text-xs font-normal text-gray-500 dark:text-gray-400 font-mono">
-                            ({username})
-                          </span>
-                        )}
-                      </div>
-                    );
-                  })()}
-                  <span className="text-brand-blue">{reviewShift.shiftDate}</span>
+                <div className="font-black text-sm text-gray-900 dark:text-white flex items-start justify-between">
+                  {renderTutorName(reviewShift, { nameClassName: "font-black text-sm text-gray-900 dark:text-white", usernameClassName: "text-[11px] text-gray-500 dark:text-gray-400 font-mono font-medium" })}
+                  <span className="text-brand-blue font-bold">{reviewShift.shiftDate}</span>
                 </div>
                 <div className="text-gray-600 dark:text-gray-300">
                   分校：<b>{branches.find(b => b.id === reviewShift.branchId)?.name || reviewShift.branchId}</b>

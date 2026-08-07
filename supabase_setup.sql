@@ -344,5 +344,39 @@ CREATE POLICY "Enable public access for school_course_sessions"
 ON school_course_sessions FOR ALL USING (true) WITH CHECK (true);
 
 
+-- --------------------------------------------------------------------
+-- 12. TUTOR SHIFTS TABLE (導師報更與中心排班表)
+-- --------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS tutor_shifts (
+    id VARCHAR(100) PRIMARY KEY,
+    tutor_id VARCHAR(100) NOT NULL,
+    tutor_name VARCHAR(255) NOT NULL,
+    branch_id VARCHAR(100) NOT NULL,
+    shift_date VARCHAR(50) NOT NULL,
+    available_start_time VARCHAR(50) NOT NULL,
+    available_end_time VARCHAR(50) NOT NULL,
+    approved_start_time VARCHAR(50),
+    approved_end_time VARCHAR(50),
+    requested_work_types TEXT,
+    approved_work_type VARCHAR(50),
+    status VARCHAR(50) NOT NULL DEFAULT 'pending',
+    tutor_note TEXT,
+    admin_note TEXT,
+    created_at VARCHAR(100) NOT NULL,
+    updated_at VARCHAR(100) NOT NULL,
+    updated_by VARCHAR(255) NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS tutor_shifts_tutor_idx ON tutor_shifts(tutor_id);
+CREATE INDEX IF NOT EXISTS tutor_shifts_date_idx ON tutor_shifts(shift_date);
+CREATE INDEX IF NOT EXISTS tutor_shifts_branch_idx ON tutor_shifts(branch_id);
+
+ALTER TABLE tutor_shifts ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "Enable public access for tutor_shifts" ON tutor_shifts;
+CREATE POLICY "Enable public access for tutor_shifts" 
+ON tutor_shifts FOR ALL USING (true) WITH CHECK (true);
+
+
 
 
