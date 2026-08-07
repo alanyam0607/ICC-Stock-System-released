@@ -232,20 +232,25 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
   const [directWorkType, setDirectWorkType] = useState<'teaching' | 'misc' | 'both'>('teaching');
   const [directNote, setDirectNote] = useState<string>('');
 
-  // Save shifts to local & supabase
-  const getTutorDisplayName = useCallback((shift: { tutorId?: string; tutorName?: string } | null | undefined) => {
-    if (!shift) return '';
+  // Helper to extract tutor full name and username
+  const getTutorInfo = useCallback((shift: { tutorId?: string; tutorName?: string } | null | undefined) => {
+    if (!shift) return { fullName: '導師', username: '' };
     const tutorUser = users.find(u => u.id === shift.tutorId || u.fullName === shift.tutorName || u.username === shift.tutorName);
     if (tutorUser) {
       const fullName = tutorUser.fullName || tutorUser.username;
       const username = tutorUser.username;
-      if (username && username !== fullName) {
-        return `${fullName} (${username})`;
-      }
-      return fullName;
+      return {
+        fullName,
+        username: (username && username !== fullName) ? username : ''
+      };
     }
-    return shift.tutorName || '導師';
+    return { fullName: shift.tutorName || '導師', username: '' };
   }, [users]);
+
+  const getTutorDisplayName = useCallback((shift: { tutorId?: string; tutorName?: string } | null | undefined) => {
+    const { fullName, username } = getTutorInfo(shift);
+    return username ? `${fullName} (${username})` : fullName;
+  }, [getTutorInfo]);
 
   const saveShiftsState = useCallback((newShifts: TutorShift[]) => {
     setShifts(newShifts);
@@ -359,6 +364,12 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
   // Filtered Shifts list
   const filteredShifts = useMemo(() => {
     return shifts.filter(s => {
+      // Role permission filter: tutors can only see their own shifts
+      if (!isMasterOrAdmin) {
+        const isMine = s.tutorId === user.id || s.tutorName === user.fullName || s.tutorName === user.username;
+        if (!isMine) return false;
+      }
+
       // Month filter (only applies if we are matching selected month)
       if (s.shiftDate && !s.shiftDate.startsWith(selectedMonth)) {
         // When in day/week mode, if view mode requires broader matching or month matching
@@ -388,7 +399,7 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
 
       return true;
     });
-  }, [shifts, selectedMonth, selectedBranchId, statusFilter, searchTerm, branches, calendarViewMode]);
+  }, [shifts, isMasterOrAdmin, user, selectedMonth, selectedBranchId, statusFilter, searchTerm, branches, calendarViewMode, getTutorDisplayName]);
 
   // Statistics
   const stats = useMemo(() => {
@@ -1237,40 +1248,50 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
                         const isPending = s.status === 'pending';
                         const branchName = branches.find(b => b.id === s.branchId)?.name || s.branchId;
 
-                        return (
-                          <div
-                            key={s.id}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              if (isMasterOrAdmin && isPending) {
-                                openReviewModal(s, 'approved');
-                              }
-                            }}
-                            className={`p-1 rounded-lg border text-[10px] font-bold leading-tight hover:scale-[1.02] transition-all ${
-                              isApproved
-                                ? 'bg-green-50 dark:bg-green-950/40 border-green-300 dark:border-green-800 text-green-900 dark:text-green-200'
-                                : isPending
-                                ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-200'
-                                : 'bg-gray-100 dark:bg-gray-800/60 border-gray-200 dark:border-gray-700 text-gray-400 line-through'
-                            }`}
-                            title={`${getTutorDisplayName(s)} (${branchName})\n報更時段: ${s.availableStartTime}-${s.availableEndTime}\n狀態: ${s.status}`}
-                          >
-                            <div className="flex items-center justify-between">
-                              <span className="truncate font-black flex items-center gap-0.5">
-                                <span>{getTutorDisplayName(s)}</span>
-                                {isApproved && s.approvedWorkType === 'teaching' && <span title="批準工作：回來上課">📚</span>}
-                                {isApproved && s.approvedWorkType === 'misc' && <span title="批準工作：負責雜務">🧹</span>}
-                                {isApproved && s.approvedWorkType === 'both' && <span title="批準工作：上課及雜務">⚡</span>}
-                              </span>
-                              <span className="text-[8px] opacity-80">{branchName}</span>
+                        return (() => {
+                          const { fullName, username } = getTutorInfo(s);
+                          return (
+                            <div
+                              key={s.id}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                if (isMasterOrAdmin && isPending) {
+                                  openReviewModal(s, 'approved');
+                                }
+                              }}
+                              className={`p-1 rounded-lg border text-[10px] font-bold leading-tight hover:scale-[1.02] transition-all ${
+                                isApproved
+                                  ? 'bg-green-50 dark:bg-green-950/40 border-green-300 dark:border-green-800 text-green-900 dark:text-green-200'
+                                  : isPending
+                                  ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-200'
+                                  : 'bg-gray-100 dark:bg-gray-800/60 border-gray-200 dark:border-gray-700 text-gray-400 line-through'
+                              }`}
+                              title={`${getTutorDisplayName(s)} (${branchName})\n報更時段: ${s.availableStartTime}-${s.availableEndTime}\n狀態: ${s.status}`}
+                            >
+                              <div className="flex items-start justify-between gap-1">
+                                <div className="truncate font-black flex flex-col min-w-0">
+                                  <span className="truncate flex items-center gap-0.5">
+                                    <span>{fullName}</span>
+                                    {isApproved && s.approvedWorkType === 'teaching' && <span title="批準工作：回來上課">📚</span>}
+                                    {isApproved && s.approvedWorkType === 'misc' && <span title="批準工作：負責雜務">🧹</span>}
+                                    {isApproved && s.approvedWorkType === 'both' && <span title="批準工作：上課及雜務">⚡</span>}
+                                  </span>
+                                  {username && (
+                                    <span className="text-[8px] font-normal text-gray-500 dark:text-gray-400 truncate leading-none mt-0.5 font-mono">
+                                      ({username})
+                                    </span>
+                                  )}
+                                </div>
+                                <span className="text-[8px] opacity-80 shrink-0">{branchName}</span>
+                              </div>
+                              <div className="text-[9px] font-mono mt-0.5">
+                                {isApproved
+                                  ? `${s.approvedStartTime || s.availableStartTime} - ${s.approvedEndTime || s.availableEndTime}`
+                                  : `${s.availableStartTime} - ${s.availableEndTime}`}
+                              </div>
                             </div>
-                            <div className="text-[9px] font-mono mt-0.5">
-                              {isApproved
-                                ? `${s.approvedStartTime || s.availableStartTime} - ${s.approvedEndTime || s.availableEndTime}`
-                                : `${s.availableStartTime} - ${s.availableEndTime}`}
-                            </div>
-                          </div>
-                        );
+                          );
+                        })();
                       })}
                     </div>
                   </div>
@@ -1283,12 +1304,7 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
           {calendarViewMode === 'week' && (
             <div className="grid grid-cols-1 md:grid-cols-7 gap-2">
               {calendarWeekDays.map((wd, idx) => {
-                const dayShifts = shifts.filter(s => {
-                  if (s.shiftDate !== wd.dateStr) return false;
-                  if (selectedBranchId !== 'ALL' && s.branchId !== selectedBranchId) return false;
-                  if (statusFilter !== 'ALL' && s.status !== statusFilter) return false;
-                  return true;
-                });
+                const dayShifts = filteredShifts.filter(s => s.shiftDate === wd.dateStr);
 
                 return (
                   <div
@@ -1327,6 +1343,7 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
                           const isApproved = s.status === 'approved';
                           const isPending = s.status === 'pending';
                           const branchName = branches.find(b => b.id === s.branchId)?.name || s.branchId;
+                          const { fullName, username } = getTutorInfo(s);
 
                           return (
                             <div
@@ -1346,9 +1363,16 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
                                   : 'bg-gray-100 dark:bg-gray-800 border-gray-200 dark:border-gray-700 text-gray-400 line-through'
                               }`}
                             >
-                              <div className="flex items-center justify-between font-black">
-                                <span>{getTutorDisplayName(s)}</span>
-                                <span className="text-[9px] bg-white/60 dark:bg-black/30 px-1.5 py-0.5 rounded font-bold">{branchName}</span>
+                              <div className="flex items-start justify-between font-black gap-1">
+                                <div className="flex flex-col min-w-0">
+                                  <span className="truncate">{fullName}</span>
+                                  {username && (
+                                    <span className="text-[9px] font-normal text-gray-500 dark:text-gray-400 truncate leading-none mt-0.5 font-mono">
+                                      ({username})
+                                    </span>
+                                  )}
+                                </div>
+                                <span className="text-[9px] bg-white/60 dark:bg-black/30 px-1.5 py-0.5 rounded font-bold shrink-0">{branchName}</span>
                               </div>
 
                               <div className="flex items-center gap-1 font-mono text-[10px] font-bold">
@@ -1441,18 +1465,14 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
 
               {/* Day Shifts Detailed Cards */}
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-                {shifts
-                  .filter(s => {
-                    if (s.shiftDate !== focusedDate) return false;
-                    if (selectedBranchId !== 'ALL' && s.branchId !== selectedBranchId) return false;
-                    if (statusFilter !== 'ALL' && s.status !== statusFilter) return false;
-                    return true;
-                  })
+                {filteredShifts
+                  .filter(s => s.shiftDate === focusedDate)
                   .map(s => {
                     const isApproved = s.status === 'approved';
                     const isPending = s.status === 'pending';
                     const branchName = branches.find(b => b.id === s.branchId)?.name || s.branchId;
                     const isMine = s.tutorId === user.id;
+                    const { fullName, username } = getTutorInfo(s);
 
                     return (
                       <div
@@ -1467,8 +1487,15 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
                       >
                         <div className="flex items-center justify-between border-b border-gray-100 dark:border-dark-border pb-2">
                           <div className="flex items-center gap-2">
-                            <User className="w-4 h-4 text-brand-blue" />
-                            <span className="font-black text-sm text-gray-900 dark:text-white">{getTutorDisplayName(s)}</span>
+                            <User className="w-4 h-4 text-brand-blue shrink-0" />
+                            <div className="flex flex-col">
+                              <span className="font-black text-sm text-gray-900 dark:text-white">{fullName}</span>
+                              {username && (
+                                <span className="text-xs font-normal text-gray-500 dark:text-gray-400 font-mono">
+                                  ({username})
+                                </span>
+                              )}
+                            </div>
                           </div>
                           <span className={`px-2 py-0.5 rounded-full text-[10px] font-black ${
                             isApproved
@@ -1551,7 +1578,7 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
                     );
                   })}
 
-                {shifts.filter(s => s.shiftDate === focusedDate).length === 0 && (
+                {filteredShifts.filter(s => s.shiftDate === focusedDate).length === 0 && (
                   <div className="col-span-full bg-white dark:bg-dark-card border border-gray-200 dark:border-dark-border p-8 text-center rounded-2xl text-gray-400 font-medium">
                     {focusedDate} 暫無任何導師報更紀錄
                   </div>
@@ -1603,7 +1630,19 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
                           {s.shiftDate}
                         </td>
                         <td className="px-4 py-3 font-bold text-gray-800 dark:text-gray-200">
-                          {getTutorDisplayName(s)}
+                          {(() => {
+                            const { fullName, username } = getTutorInfo(s);
+                            return (
+                              <div className="flex flex-col">
+                                <span className="font-bold text-gray-900 dark:text-gray-100">{fullName}</span>
+                                {username && (
+                                  <span className="text-xs font-normal text-gray-500 dark:text-gray-400 font-mono">
+                                    ({username})
+                                  </span>
+                                )}
+                              </div>
+                            );
+                          })()}
                         </td>
                         <td className="px-4 py-3">
                           <span className="bg-gray-100 dark:bg-dark-bg px-2 py-0.5 rounded text-[11px] font-bold text-gray-700 dark:text-gray-300">
@@ -1735,11 +1774,19 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
                     </div>
 
                     <div className="space-y-1.5 text-xs">
-                      {isMasterOrAdmin && (
-                        <div className="font-bold text-gray-800 dark:text-gray-200">
-                          👤 導師：<span className="text-brand-blue font-black">{getTutorDisplayName(s)}</span>
-                        </div>
-                      )}
+                      {isMasterOrAdmin && (() => {
+                        const { fullName, username } = getTutorInfo(s);
+                        return (
+                          <div className="font-bold text-gray-800 dark:text-gray-200">
+                            <div>👤 導師：<span className="text-brand-blue font-black">{fullName}</span></div>
+                            {username && (
+                              <div className="text-[11px] font-normal text-gray-500 dark:text-gray-400 pl-6 font-mono">
+                                ({username})
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
                       <div className="flex items-center gap-1.5 text-gray-700 dark:text-gray-300 font-bold">
                         <MapPin className="w-3.5 h-3.5 text-brand-blue shrink-0" />
                         <span>上班分校：{branchName}</span>
@@ -2295,7 +2342,19 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
               {/* Summary Card */}
               <div className="bg-blue-50/70 dark:bg-brand-blue/10 p-3.5 rounded-xl border border-blue-200/60 dark:border-blue-800/40 space-y-1.5">
                 <div className="font-black text-sm text-gray-900 dark:text-white flex items-center justify-between">
-                  <span>{getTutorDisplayName(reviewShift)}</span>
+                  {(() => {
+                    const { fullName, username } = getTutorInfo(reviewShift);
+                    return (
+                      <div className="flex flex-col">
+                        <span>{fullName}</span>
+                        {username && (
+                          <span className="text-xs font-normal text-gray-500 dark:text-gray-400 font-mono">
+                            ({username})
+                          </span>
+                        )}
+                      </div>
+                    );
+                  })()}
                   <span className="text-brand-blue">{reviewShift.shiftDate}</span>
                 </div>
                 <div className="text-gray-600 dark:text-gray-300">
