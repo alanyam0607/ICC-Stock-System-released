@@ -287,7 +287,7 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
     setLoading(true);
     let loaded: TutorShift[] = [];
 
-    // 1. Try local storage first
+    // 1. Try local storage first as initial fast fallback
     try {
       const stored = localStorage.getItem(STORAGE_KEY);
       if (stored) {
@@ -297,7 +297,7 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
       console.error('Error reading localStorage shifts:', e);
     }
 
-    // 2. Try Supabase
+    // 2. Fetch from Supabase as authoritative source of truth
     try {
       const { data, error } = await supabase
         .from('tutor_shifts')
@@ -325,14 +325,9 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
           updatedBy: d.updated_by || d.updatedBy
         }));
 
-        // Merge local storage items with Supabase items so locally created shifts are preserved
-        const shiftMap = new Map<string, TutorShift>();
-        loaded.forEach(s => shiftMap.set(s.id, s));
-        mapped.forEach(s => shiftMap.set(s.id, s));
-
-        const merged = Array.from(shiftMap.values()).sort((a, b) => a.shiftDate.localeCompare(b.shiftDate));
-        loaded = merged;
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(merged));
+        // Supabase is authoritative; directly update state and localStorage
+        loaded = mapped;
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(mapped));
       } else if (error) {
         console.warn('Supabase fetch tutor_shifts warning:', error.message);
       }
@@ -346,10 +341,34 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
 
   useEffect(() => {
     loadShifts();
+
+    const handleUpdateEvent = () => {
+      loadShifts();
+    };
+    window.addEventListener('tutor-shifts-updated', handleUpdateEvent);
+    window.addEventListener('storage', handleUpdateEvent);
+
+    const channel = supabase
+      .channel('public:tutor_shifts')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'tutor_shifts' }, () => {
+        loadShifts();
+      })
+      .subscribe();
+
+    const interval = setInterval(() => {
+      loadShifts();
+    }, 15000);
+
+    return () => {
+      window.removeEventListener('tutor-shifts-updated', handleUpdateEvent);
+      window.removeEventListener('storage', handleUpdateEvent);
+      supabase.removeChannel(channel);
+      clearInterval(interval);
+    };
   }, [loadShifts]);
 
   // Sync single shift to Supabase
-  const syncShiftToSupabase = async (shiftItem: TutorShift) => {
+  const syncShiftToSupabase = async (shiftItem: TutorShift): Promise<{ success: boolean; error?: any }> => {
     try {
       const payload = {
         id: shiftItem.id,
@@ -377,22 +396,28 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
       if (error) {
         console.error('Supabase tutor_shifts upsert error:', error);
         handleSupabaseError(error, notify);
+        return { success: false, error };
       }
+      return { success: true };
     } catch (e) {
       console.error('Failed to sync tutor shift to Supabase:', e);
+      return { success: false, error: e };
     }
   };
 
   // Delete shift from Supabase
-  const deleteShiftFromSupabase = async (shiftId: string) => {
+  const deleteShiftFromSupabase = async (shiftId: string): Promise<{ success: boolean; error?: any }> => {
     try {
       const { error } = await supabase.from('tutor_shifts').delete().eq('id', shiftId);
       if (error) {
         console.error('Failed to delete shift from Supabase:', error);
         handleSupabaseError(error, notify);
+        return { success: false, error };
       }
+      return { success: true };
     } catch (e) {
       console.error('Failed to delete shift from Supabase:', e);
+      return { success: false, error: e };
     }
   };
 
@@ -727,10 +752,7 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
       updatedBy: user.username
     }));
 
-    const updatedShifts = [...newItems, ...shifts];
-    saveShiftsState(updatedShifts);
-
-    // Sync all in batch to Supabase
+    // Sync all in batch to Supabase FIRST
     try {
       const payloads = newItems.map(shiftItem => ({
         id: shiftItem.id,
@@ -742,7 +764,9 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
         available_end_time: shiftItem.availableEndTime,
         approved_start_time: shiftItem.approvedStartTime || null,
         approved_end_time: shiftItem.approvedEndTime || null,
-        requested_work_types: JSON.stringify(shiftItem.requestedWorkTypes || ['teaching', 'misc']),
+        requested_work_types: typeof shiftItem.requestedWorkTypes === 'string'
+          ? shiftItem.requestedWorkTypes
+          : JSON.stringify(shiftItem.requestedWorkTypes || ['teaching', 'misc']),
         approved_work_type: shiftItem.approvedWorkType || null,
         status: shiftItem.status,
         tutor_note: shiftItem.tutorNote || null,
@@ -756,14 +780,22 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
       if (error) {
         console.error('Supabase batch tutor_shifts upsert error:', error);
         handleSupabaseError(error, notify);
+        notify('報更失敗：無法寫入資料庫，已取消儲存！', 'error');
+        return; // Do NOT update local state if DB write fails
       }
-    } catch (e) {
-      console.error('Failed to sync tutor shifts to Supabase:', e);
-    }
 
-    notify(`已成功提交 ${newItems.length} 個日期的報更意向 (包含工作類型設定)！`, 'success');
-    setIsSubmitModalOpen(false);
-    setSubmitNote('');
+      // Success -> Save to local state & localStorage
+      const updatedShifts = [...newItems, ...shifts];
+      saveShiftsState(updatedShifts);
+
+      notify(`已成功提交 ${newItems.length} 個日期的報更意向 (包含工作類型設定)！`, 'success');
+      setIsSubmitModalOpen(false);
+      setSubmitNote('');
+    } catch (e: any) {
+      console.error('Failed to sync tutor shifts to Supabase:', e);
+      notify(`報更失敗：${e?.message || '資料庫連線或寫入錯誤'}`, 'error');
+      return;
+    }
   };
 
   // Handler: Open Review Modal for Admin / Master
@@ -818,9 +850,14 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
       updatedBy: user.username
     };
 
+    const res = await syncShiftToSupabase(updated);
+    if (!res.success) {
+      notify("審核失敗：無法更新資料庫", "error");
+      return;
+    }
+
     const nextList = shifts.map(s => s.id === reviewShift.id ? updated : s);
     saveShiftsState(nextList);
-    await syncShiftToSupabase(updated);
 
     notify(`已成功${reviewAction === 'approved' ? '批准排班' : '設為未採納'}：${updated.tutorName} (${updated.shiftDate})`, 'success');
     setIsReviewModalOpen(false);
@@ -864,9 +901,14 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
       updatedBy: user.username
     };
 
+    const res = await syncShiftToSupabase(newShift);
+    if (!res.success) {
+      notify("排班失敗：無法寫入資料庫", "error");
+      return;
+    }
+
     const nextList = [newShift, ...shifts];
     saveShiftsState(nextList);
-    await syncShiftToSupabase(newShift);
 
     notify(`已直接為 ${targetUser.username} 排班：${directDate} (${directStartTime} - ${directEndTime})`, 'success');
     setIsDirectModalOpen(false);
@@ -881,9 +923,13 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
       confirmLabel: "確定刪除",
       confirmVariant: "danger",
       onConfirm: async () => {
+        const res = await deleteShiftFromSupabase(shiftItem.id);
+        if (!res.success) {
+          notify("刪除失敗：無法於資料庫中刪除該紀錄", "error");
+          return false;
+        }
         const nextList = shifts.filter(s => s.id !== shiftItem.id);
         saveShiftsState(nextList);
-        await deleteShiftFromSupabase(shiftItem.id);
         notify("已成功刪除該筆報更紀錄", "info");
         return true;
       }
