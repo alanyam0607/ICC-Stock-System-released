@@ -4,10 +4,10 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
-    "dev": "vite",
+    "dev": "tsx server.ts",
     "lint": "tsc --noEmit",
-    "build": "vite build",
-    "preview": "vite preview"
+    "build": "vite build && esbuild server.ts --bundle --platform=node --format=cjs --packages=external --sourcemap --outfile=dist/server.cjs",
+    "start": "node dist/server.cjs"
   },
   "dependencies": {
     "@google/genai": "^1.41.0",
@@ -27,6 +27,7 @@
     "react": "^19.2.3",
     "react-dom": "^19.2.3",
     "recharts": "^3.6.0",
+    "resend": "^6.18.1",
     "tsx": "^4.21.0",
     "vite": "^6.2.0",
     "xlsx": "^0.18.5"
@@ -36,6 +37,7 @@
     "@types/express": "^5.0.6",
     "@types/jszip": "^3.4.1",
     "@types/node": "^22.14.0",
+    "esbuild": "^0.28.2",
     "typescript": "~5.8.2"
   }
 }

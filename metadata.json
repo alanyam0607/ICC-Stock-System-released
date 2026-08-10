@@ -3,5 +3,8 @@
   "description": "一個為 ICanCode 打造的專業 Portal 庫存管理系統，支持多校區、多角色權限及詳盡的盤點與物流追蹤功能。",
   "requestFramePermissions": [
     "camera"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
   ]
 }
