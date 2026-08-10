@@ -26,7 +26,9 @@ import {
   AlertTriangle,
   History,
   FileText,
-  Layers
+  Layers,
+  Eye,
+  CalendarCheck
 } from 'lucide-react';
 import { User as UserType, UserRole, Branch, TutorShift } from '../types';
 import { supabase, handleSupabaseError, getNowTimestamp, safeSupabaseUpsert } from '../supabase';
@@ -138,17 +140,69 @@ const renderRequestedWorkTypesBadge = (types?: ('teaching' | 'misc')[]) => {
   );
 };
 
+// Helper to encode approvedWorkType into adminNote string
+const encodeAdminNoteWithWorkType = (note?: string | null, workType?: 'teaching' | 'misc' | 'both'): string => {
+  const baseNote = (note || '').replace(/\[APPROVED_WORK_TYPE:(teaching|misc|both)\]/g, '').trim();
+  if (!workType) return baseNote;
+  return baseNote ? `[APPROVED_WORK_TYPE:${workType}] ${baseNote}` : `[APPROVED_WORK_TYPE:${workType}]`;
+};
+
+// Helper to decode approvedWorkType and clean adminNote from raw DB or stored data
+const decodeAdminNoteAndWorkType = (rawNote?: string | null, rawApprovedWorkType?: string | null) => {
+  let approvedWorkType: 'teaching' | 'misc' | 'both' | undefined = undefined;
+  
+  if (rawApprovedWorkType === 'teaching' || rawApprovedWorkType === 'misc' || rawApprovedWorkType === 'both') {
+    approvedWorkType = rawApprovedWorkType;
+  }
+
+  let adminNote = rawNote || '';
+  if (adminNote) {
+    const match = adminNote.match(/\[APPROVED_WORK_TYPE:(teaching|misc|both)\]/);
+    if (match) {
+      if (!approvedWorkType) {
+        approvedWorkType = match[1] as 'teaching' | 'misc' | 'both';
+      }
+      adminNote = adminNote.replace(/\[APPROVED_WORK_TYPE:(teaching|misc|both)\]/g, '').trim();
+    }
+  }
+
+  return { approvedWorkType, adminNote };
+};
+
+// Get effective approved work type with fallback
+const getEffectiveApprovedWorkType = (shift?: TutorShift | null): 'teaching' | 'misc' | 'both' => {
+  if (!shift) return 'teaching';
+  if (shift.approvedWorkType === 'teaching' || shift.approvedWorkType === 'misc' || shift.approvedWorkType === 'both') {
+    return shift.approvedWorkType;
+  }
+  if (shift.adminNote) {
+    const match = shift.adminNote.match(/\[APPROVED_WORK_TYPE:(teaching|misc|both)\]/);
+    if (match) {
+      return match[1] as 'teaching' | 'misc' | 'both';
+    }
+  }
+  if (shift.requestedWorkTypes) {
+    const parsed = parseRequestedWorkTypes(shift.requestedWorkTypes);
+    if (parsed.length === 1) return parsed[0];
+    if (parsed.includes('teaching') && parsed.includes('misc')) return 'both';
+    if (parsed.includes('misc')) return 'misc';
+    if (parsed.includes('teaching')) return 'teaching';
+  }
+  return 'teaching';
+};
+
 // Render Badge for Approved Work Type (Master 批準決定)
-const renderApprovedWorkTypeBadge = (type?: 'teaching' | 'misc' | 'both') => {
-  if (!type) return null;
-  if (type === 'teaching') {
+const renderApprovedWorkTypeBadge = (type?: 'teaching' | 'misc' | 'both', shiftFallback?: TutorShift) => {
+  const finalType = type || (shiftFallback ? getEffectiveApprovedWorkType(shiftFallback) : undefined);
+  if (!finalType) return null;
+  if (finalType === 'teaching') {
     return (
       <span className="bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 font-black px-2 py-0.5 rounded-md text-[10px] inline-flex items-center gap-1">
         📚 批準：回來上課
       </span>
     );
   }
-  if (type === 'misc') {
+  if (finalType === 'misc') {
     return (
       <span className="bg-purple-500/10 text-purple-600 dark:text-purple-400 border border-purple-500/20 font-black px-2 py-0.5 rounded-md text-[10px] inline-flex items-center gap-1">
         🧹 批準：負責雜務
@@ -222,6 +276,9 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
   const [reviewApprovedWorkType, setReviewApprovedWorkType] = useState<'teaching' | 'misc' | 'both'>('teaching');
   const [adminNote, setAdminNote] = useState<string>('');
 
+  // View Shift Details Modal
+  const [viewDetailShift, setViewDetailShift] = useState<TutorShift | null>(null);
+
   // Direct Schedule Modal (Admin / Master creates approved shift)
   const [isDirectModalOpen, setIsDirectModalOpen] = useState<boolean>(false);
   const [directTutorId, setDirectTutorId] = useState<string>('');
@@ -231,6 +288,41 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
   const [directEndTime, setDirectEndTime] = useState<string>('17:00');
   const [directWorkType, setDirectWorkType] = useState<'teaching' | 'misc' | 'both'>('teaching');
   const [directNote, setDirectNote] = useState<string>('');
+
+  // Sorted users list by full name, filtered by user's own branch
+  const sortedUsers = useMemo(() => {
+    // Target branch: if MASTER/ADMIN explicitly selected a branch filter other than ALL, use it, otherwise use user's own branchId
+    const targetBranchId = (isMasterOrAdmin && selectedBranchId !== 'ALL')
+      ? selectedBranchId
+      : user.branchId;
+
+    return users.filter(u => {
+      if (targetBranchId && targetBranchId !== 'ALL') {
+        const uBranch = (u.branchId || '').toLowerCase().trim();
+        const tBranch = (targetBranchId || '').toLowerCase().trim();
+        if (uBranch !== tBranch) {
+          return false;
+        }
+      }
+      return true;
+    }).sort((a, b) => {
+      const nameA = a.fullName || a.username || '';
+      const nameB = b.fullName || b.username || '';
+      return nameA.localeCompare(nameB, 'zh-HK', { numeric: true });
+    });
+  }, [users, user.branchId, selectedBranchId, isMasterOrAdmin]);
+
+  // Keep tutor selection state valid when branch or user list changes
+  useEffect(() => {
+    if (sortedUsers.length > 0) {
+      if (!sortedUsers.some(u => u.id === selectedTutorForAdmin)) {
+        setSelectedTutorForAdmin(sortedUsers[0].id);
+      }
+      if (!sortedUsers.some(u => u.id === directTutorId)) {
+        setDirectTutorId(sortedUsers[0].id);
+      }
+    }
+  }, [sortedUsers]);
 
   // Get tutor name & username info
   const getTutorNameInfo = useCallback((shift: { tutorId?: string; tutorName?: string } | null | undefined) => {
@@ -291,7 +383,17 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
     try {
       const stored = localStorage.getItem(STORAGE_KEY);
       if (stored) {
-        loaded = JSON.parse(stored);
+        const parsedStored = JSON.parse(stored);
+        if (Array.isArray(parsedStored)) {
+          loaded = parsedStored.map((item: any) => {
+            const { approvedWorkType, adminNote } = decodeAdminNoteAndWorkType(item.adminNote, item.approvedWorkType);
+            return {
+              ...item,
+              approvedWorkType: item.status === 'approved' ? (approvedWorkType || item.approvedWorkType) : item.approvedWorkType,
+              adminNote
+            };
+          });
+        }
       }
     } catch (e) {
       console.error('Error reading localStorage shifts:', e);
@@ -305,25 +407,34 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
         .order('shift_date', { ascending: true });
 
       if (!error && data && Array.isArray(data)) {
-        const mapped: TutorShift[] = data.map((d: any) => ({
-          id: d.id,
-          tutorId: d.tutor_id || d.tutorId,
-          tutorName: d.tutor_name || d.tutorName,
-          branchId: d.branch_id || d.branchId,
-          shiftDate: d.shift_date || d.shiftDate,
-          availableStartTime: d.available_start_time || d.availableStartTime,
-          availableEndTime: d.available_end_time || d.availableEndTime,
-          approvedStartTime: d.approved_start_time || d.approvedStartTime,
-          approvedEndTime: d.approved_end_time || d.approvedEndTime,
-          requestedWorkTypes: parseRequestedWorkTypes(d.requested_work_types || d.requestedWorkTypes),
-          approvedWorkType: d.approved_work_type || d.approvedWorkType || undefined,
-          status: d.status,
-          tutorNote: d.tutor_note || d.tutorNote,
-          adminNote: d.admin_note || d.adminNote,
-          createdAt: d.created_at || d.createdAt,
-          updatedAt: d.updated_at || d.updatedAt,
-          updatedBy: d.updated_by || d.updatedBy
-        }));
+        const mapped: TutorShift[] = data.map((d: any) => {
+          const { approvedWorkType, adminNote } = decodeAdminNoteAndWorkType(
+            d.admin_note || d.adminNote,
+            d.approved_work_type || d.approvedWorkType
+          );
+
+          return {
+            id: d.id,
+            tutorId: d.tutor_id || d.tutorId,
+            tutorName: d.tutor_name || d.tutorName,
+            branchId: d.branch_id || d.branchId,
+            shiftDate: d.shift_date || d.shiftDate,
+            availableStartTime: d.available_start_time || d.availableStartTime,
+            availableEndTime: d.available_end_time || d.availableEndTime,
+            approvedStartTime: d.approved_start_time || d.approvedStartTime,
+            approvedEndTime: d.approved_end_time || d.approvedEndTime,
+            requestedWorkTypes: parseRequestedWorkTypes(d.requested_work_types || d.requestedWorkTypes),
+            approvedWorkType,
+            status: d.status,
+            tutorNote: d.tutor_note || d.tutorNote,
+            adminNote,
+            createdAt: d.created_at || d.createdAt,
+            updatedAt: d.updated_at || d.updatedAt,
+            updatedBy: d.updated_by || d.updatedBy,
+            reviewedBy: d.reviewed_by || d.reviewedBy || (d.status !== 'pending' ? (d.updated_by || d.updatedBy) : undefined),
+            reviewedAt: d.reviewed_at || d.reviewedAt || (d.status !== 'pending' ? (d.updated_at || d.updatedAt) : undefined)
+          };
+        });
 
         // Supabase is authoritative; directly update state and localStorage
         loaded = mapped;
@@ -370,6 +481,9 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
   // Sync single shift to Supabase
   const syncShiftToSupabase = async (shiftItem: TutorShift): Promise<{ success: boolean; error?: any }> => {
     try {
+      const finalApprovedWorkType = shiftItem.status === 'approved' ? (shiftItem.approvedWorkType || 'teaching') : shiftItem.approvedWorkType;
+      const encodedAdminNote = encodeAdminNoteWithWorkType(shiftItem.adminNote, finalApprovedWorkType);
+
       const payload = {
         id: shiftItem.id,
         tutor_id: shiftItem.tutorId,
@@ -383,10 +497,12 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
         requested_work_types: typeof shiftItem.requestedWorkTypes === 'string'
           ? shiftItem.requestedWorkTypes
           : JSON.stringify(shiftItem.requestedWorkTypes || ['teaching', 'misc']),
-        approved_work_type: shiftItem.approvedWorkType || null,
+        approved_work_type: finalApprovedWorkType || null,
         status: shiftItem.status,
         tutor_note: shiftItem.tutorNote || null,
-        admin_note: shiftItem.adminNote || null,
+        admin_note: encodedAdminNote || null,
+        reviewed_by: shiftItem.reviewedBy || null,
+        reviewed_at: shiftItem.reviewedAt || null,
         created_at: shiftItem.createdAt || getNowTimestamp(),
         updated_at: getNowTimestamp(),
         updated_by: user.username || 'System'
@@ -771,6 +887,8 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
         status: shiftItem.status,
         tutor_note: shiftItem.tutorNote || null,
         admin_note: shiftItem.adminNote || null,
+        reviewed_by: shiftItem.reviewedBy || null,
+        reviewed_at: shiftItem.reviewedAt || null,
         created_at: shiftItem.createdAt || getNowTimestamp(),
         updated_at: getNowTimestamp(),
         updated_by: user.username
@@ -799,11 +917,12 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
   };
 
   // Handler: Open Review Modal for Admin / Master
-  const openReviewModal = (shiftItem: TutorShift, action: 'approved' | 'declined') => {
+  const openReviewModal = (shiftItem: TutorShift, action?: 'approved' | 'declined') => {
     setReviewShift(shiftItem);
-    setReviewAction(action);
-    setApprovedStartTime(shiftItem.availableStartTime || '09:00');
-    setApprovedEndTime(shiftItem.availableEndTime || '18:00');
+    const initialAction = action || (shiftItem.status === 'declined' ? 'declined' : 'approved');
+    setReviewAction(initialAction);
+    setApprovedStartTime(shiftItem.approvedStartTime || shiftItem.availableStartTime || '09:00');
+    setApprovedEndTime(shiftItem.approvedEndTime || shiftItem.availableEndTime || '18:00');
     setAdminNote(shiftItem.adminNote || '');
 
     if (shiftItem.approvedWorkType) {
@@ -839,6 +958,8 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
       }
     }
 
+    const reviewerDisplayName = user.fullName ? `${user.fullName} (${user.username})` : (user.username || 'Admin');
+
     const updated: TutorShift = {
       ...reviewShift,
       status: reviewAction,
@@ -846,20 +967,22 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
       approvedEndTime: reviewAction === 'approved' ? approvedEndTime : undefined,
       approvedWorkType: reviewAction === 'approved' ? reviewApprovedWorkType : undefined,
       adminNote,
+      reviewedBy: reviewerDisplayName,
+      reviewedAt: getNowTimestamp(),
       updatedAt: getNowTimestamp(),
       updatedBy: user.username
     };
 
     const res = await syncShiftToSupabase(updated);
     if (!res.success) {
-      notify("審核失敗：無法更新資料庫", "error");
+      notify("儲存失敗：無法更新資料庫", "error");
       return;
     }
 
     const nextList = shifts.map(s => s.id === reviewShift.id ? updated : s);
     saveShiftsState(nextList);
 
-    notify(`已成功${reviewAction === 'approved' ? '批准排班' : '設為未採納'}：${updated.tutorName} (${updated.shiftDate})`, 'success');
+    notify(`已成功更新排班審核紀錄：${updated.tutorName} (${updated.shiftDate}) [審核者: ${reviewerDisplayName}]`, 'success');
     setIsReviewModalOpen(false);
     setReviewShift(null);
   };
@@ -882,6 +1005,8 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
     const targetUser = users.find(u => u.id === directTutorId);
     if (!targetUser) return;
 
+    const reviewerDisplayName = user.fullName ? `${user.fullName} (${user.username})` : (user.username || 'Admin');
+
     const newShift: TutorShift = {
       id: 'SHIFT-' + Math.random().toString(36).substr(2, 9).toUpperCase(),
       tutorId: targetUser.id,
@@ -896,6 +1021,8 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
       approvedWorkType: directWorkType,
       status: 'approved',
       adminNote: directNote,
+      reviewedBy: reviewerDisplayName,
+      reviewedAt: getNowTimestamp(),
       createdAt: getNowTimestamp(),
       updatedAt: getNowTimestamp(),
       updatedBy: user.username
@@ -949,7 +1076,8 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
       
       const parsedReq = parseRequestedWorkTypes(s.requestedWorkTypes);
       const reqText = parsedReq.length === 2 ? '上課、雜務' : parsedReq.includes('misc') ? '雜務' : '上課';
-      const appText = s.approvedWorkType === 'teaching' ? '上課' : s.approvedWorkType === 'misc' ? '雜務' : s.approvedWorkType === 'both' ? '上課及雜務' : '--';
+      const effAppType = s.status === 'approved' ? getEffectiveApprovedWorkType(s) : undefined;
+      const appText = effAppType === 'teaching' ? '上課' : effAppType === 'misc' ? '雜務' : effAppType === 'both' ? '上課及雜務' : '--';
 
       return {
         "序號": idx + 1,
@@ -1053,7 +1181,7 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
           {isMasterOrAdmin && (
             <button
               onClick={() => {
-                setDirectTutorId(users.find(u => u.role === UserRole.TUTOR)?.id || users[0]?.id || '');
+                setDirectTutorId(sortedUsers.find(u => u.role === UserRole.TUTOR)?.id || sortedUsers[0]?.id || '');
                 setIsDirectModalOpen(true);
               }}
               className="flex-1 md:flex-initial bg-brand-blue hover:bg-blue-600 text-white px-4 py-2.5 rounded-xl font-black text-xs shadow-md transition-all flex items-center justify-center gap-1.5"
@@ -1344,34 +1472,43 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
                         const isApproved = s.status === 'approved';
                         const isPending = s.status === 'pending';
                         const branchName = branches.find(b => b.id === s.branchId)?.name || s.branchId;
+                        const effType = isApproved ? getEffectiveApprovedWorkType(s) : undefined;
 
                         return (
                           <div
                             key={s.id}
                             onClick={(e) => {
                               e.stopPropagation();
-                              if (isMasterOrAdmin && isPending) {
-                                openReviewModal(s, 'approved');
+                              if (isMasterOrAdmin) {
+                                openReviewModal(s);
+                              } else {
+                                setViewDetailShift(s);
                               }
                             }}
-                            className={`p-1 rounded-lg border text-[10px] font-bold leading-tight hover:scale-[1.02] transition-all ${
+                            className={`p-1 rounded-lg border text-[10px] font-bold leading-tight transition-all cursor-pointer hover:scale-[1.02] ${
                               isApproved
                                 ? 'bg-green-50 dark:bg-green-950/40 border-green-300 dark:border-green-800 text-green-900 dark:text-green-200'
                                 : isPending
                                 ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-200'
                                 : 'bg-gray-100 dark:bg-gray-800/60 border-gray-200 dark:border-gray-700 text-gray-400 line-through'
                             }`}
-                            title={`${getTutorDisplayName(s)} (${branchName})\n報更時段: ${s.availableStartTime}-${s.availableEndTime}\n狀態: ${s.status}`}
+                            title={`${getTutorDisplayName(s)} (${branchName})\n時段: ${isApproved ? `${s.approvedStartTime || s.availableStartTime}-${s.approvedEndTime || s.availableEndTime}` : `${s.availableStartTime}-${s.availableEndTime}`}\n狀態: ${s.status}${s.reviewedBy ? `\n審核者: ${s.reviewedBy}` : ''}`}
                           >
                             <div className="flex items-center justify-between">
                               <div className="truncate flex flex-col leading-tight">
                                 {renderTutorName(s, { nameClassName: "font-black text-[10px] truncate", usernameClassName: "text-[8px] opacity-80 font-mono truncate" })}
                               </div>
                               <div className="flex items-center gap-0.5 shrink-0 ml-1">
-                                {isApproved && s.approvedWorkType === 'teaching' && <span title="批準工作：回來上課">📚</span>}
-                                {isApproved && s.approvedWorkType === 'misc' && <span title="批準工作：負責雜務">🧹</span>}
-                                {isApproved && s.approvedWorkType === 'both' && <span title="批準工作：上課及雜務">⚡</span>}
-                                <span className="text-[8px] opacity-80 ml-0.5">{branchName}</span>
+                                {isApproved && effType === 'teaching' && (
+                                  <span className="bg-emerald-100 dark:bg-emerald-950/80 text-emerald-700 dark:text-emerald-300 px-1 py-0.2 rounded font-black text-[8px] shrink-0" title="批準工作：回來上課">📚 上課</span>
+                                )}
+                                {isApproved && effType === 'misc' && (
+                                  <span className="bg-purple-100 dark:bg-purple-950/80 text-purple-700 dark:text-purple-300 px-1 py-0.2 rounded font-black text-[8px] shrink-0" title="批準工作：負責雜務">🧹 雜務</span>
+                                )}
+                                {isApproved && effType === 'both' && (
+                                  <span className="bg-teal-100 dark:bg-teal-950/80 text-teal-700 dark:text-teal-300 px-1 py-0.2 rounded font-black text-[8px] shrink-0" title="批準工作：上課及雜務">⚡ 雙項</span>
+                                )}
+                                <span className="text-[8px] opacity-80 shrink-0">{branchName}</span>
                               </div>
                             </div>
                             <div className="text-[9px] font-mono mt-0.5">
@@ -1437,13 +1574,13 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
                             <div
                               key={s.id}
                               onClick={() => {
-                                if (isMasterOrAdmin && isPending) {
-                                  openReviewModal(s, 'approved');
+                                if (isMasterOrAdmin) {
+                                  openReviewModal(s);
+                                } else {
+                                  setViewDetailShift(s);
                                 }
                               }}
-                              className={`p-2 rounded-xl border text-xs space-y-1 transition-all ${
-                                isMasterOrAdmin && isPending ? 'cursor-pointer hover:shadow-xs' : ''
-                              } ${
+                              className={`p-2 rounded-xl border text-xs space-y-1 transition-all cursor-pointer hover:shadow-md hover:border-brand-blue/60 ${
                                 isApproved
                                   ? 'bg-green-50 dark:bg-green-950/40 border-green-300 dark:border-green-800 text-green-900 dark:text-green-200'
                                   : isPending
@@ -1465,8 +1602,14 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
                                 </span>
                               </div>
 
+                              {(s.reviewedBy || (s.status !== 'pending' && s.updatedBy)) && (
+                                <div className="text-[9px] text-purple-700 dark:text-purple-300 font-bold truncate">
+                                  👮 審核者: {s.reviewedBy || s.updatedBy}
+                                </div>
+                              )}
+
                               <div className="pt-0.5">
-                                {isApproved ? renderApprovedWorkTypeBadge(s.approvedWorkType) : renderRequestedWorkTypesBadge(s.requestedWorkTypes)}
+                                {isApproved ? renderApprovedWorkTypeBadge(s.approvedWorkType, s) : renderRequestedWorkTypesBadge(s.requestedWorkTypes)}
                               </div>
 
                               {s.tutorNote && (
@@ -1606,7 +1749,7 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
                               </div>
                               <div className="flex items-center gap-1.5 px-1 pt-0.5">
                                 <span className="font-bold text-gray-600 dark:text-gray-400">最終確認類別：</span>
-                                {renderApprovedWorkTypeBadge(s.approvedWorkType)}
+                                {renderApprovedWorkTypeBadge(s.approvedWorkType, s)}
                               </div>
                             </div>
                           )}
@@ -1622,17 +1765,40 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
                               📝 管理員備註：{s.adminNote}
                             </div>
                           )}
+
+                          {(s.reviewedBy || (s.status !== 'pending' && s.updatedBy)) && (
+                            <div className="text-[11px] text-purple-700 dark:text-purple-300 bg-purple-50 dark:bg-purple-950/30 p-2 rounded-lg border border-purple-100 dark:border-purple-900/30 flex items-center justify-between">
+                              <span className="font-bold flex items-center gap-1">
+                                <UserCheck className="w-3.5 h-3.5 text-purple-600 shrink-0" />
+                                <span>審核管理員：{s.reviewedBy || s.updatedBy}</span>
+                              </span>
+                              {s.reviewedAt && (
+                                <span className="text-[10px] text-gray-500 font-mono">
+                                  {s.reviewedAt.split('T')[0]}
+                                </span>
+                              )}
+                            </div>
+                          )}
                         </div>
 
                         {/* Action buttons */}
                         <div className="flex items-center justify-end gap-2 pt-2 border-t border-gray-100 dark:border-dark-border">
-                          {isMasterOrAdmin && isPending && (
+                          <button
+                            type="button"
+                            onClick={() => setViewDetailShift(s)}
+                            className="bg-gray-100 hover:bg-gray-200 dark:bg-dark-bg text-gray-700 dark:text-gray-300 px-3 py-1 rounded-lg font-bold text-xs transition-colors flex items-center gap-1"
+                          >
+                            <Eye className="w-3.5 h-3.5" />
+                            <span>查看詳情</span>
+                          </button>
+
+                          {isMasterOrAdmin && (
                             <button
-                              onClick={() => openReviewModal(s, 'approved')}
-                              className="bg-green-600 hover:bg-green-700 text-white px-3 py-1 rounded-lg font-bold text-xs transition-colors flex items-center gap-1"
+                              onClick={() => openReviewModal(s)}
+                              className="bg-brand-blue/10 hover:bg-brand-blue/20 text-brand-blue border border-brand-blue/30 px-3 py-1 rounded-lg font-bold text-xs transition-colors flex items-center gap-1"
                             >
-                              <Check className="w-3.5 h-3.5" />
-                              <span>審核排班</span>
+                              <Edit3 className="w-3.5 h-3.5" />
+                              <span>{s.status === 'pending' ? '審核排班' : '修改排班/審核'}</span>
                             </button>
                           )}
 
@@ -1727,7 +1893,7 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
                               </div>
                               <div className="flex items-center gap-1">
                                 <span className="text-[10px] text-gray-400">類別:</span>
-                                {renderApprovedWorkTypeBadge(s.approvedWorkType)}
+                                {renderApprovedWorkTypeBadge(s.approvedWorkType, s)}
                               </div>
                             </div>
                           )}
@@ -1746,6 +1912,12 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
                               已撤回
                             </span>
                           )}
+                          {(s.reviewedBy || (s.status !== 'pending' && s.updatedBy)) && (
+                            <div className="text-[10px] text-purple-700 dark:text-purple-300 font-bold flex items-center gap-1 mt-1">
+                              <UserCheck className="w-3 h-3 text-purple-600 shrink-0" />
+                              <span>審核者: {s.reviewedBy || s.updatedBy}</span>
+                            </div>
+                          )}
                         </td>
                         <td className="px-4 py-3 text-gray-600 dark:text-gray-400 max-w-xs">
                           {s.tutorNote && <div className="text-[11px]"><span className="text-gray-400 font-bold">導師：</span>{s.tutorNote}</div>}
@@ -1754,24 +1926,29 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
                         </td>
                         <td className="px-4 py-3 text-center whitespace-nowrap">
                           <div className="flex items-center justify-center gap-1.5">
-                            {isMasterOrAdmin && s.status === 'pending' && (
-                              <>
-                                <button
-                                  type="button"
-                                  onClick={() => openReviewModal(s, 'approved')}
-                                  className="bg-green-600 hover:bg-green-700 text-white px-2.5 py-1 rounded-lg font-bold text-[10px] transition-colors flex items-center gap-1 shadow-2xs"
-                                >
-                                  <Check className="w-3 h-3" />
-                                  <span>批准排班</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => openReviewModal(s, 'declined')}
-                                  className="bg-red-50 hover:bg-red-100 text-red-600 border border-red-200 px-2 py-1 rounded-lg font-bold text-[10px] transition-colors"
-                                >
-                                  不採納
-                                </button>
-                              </>
+                            <button
+                              type="button"
+                              onClick={() => setViewDetailShift(s)}
+                              className="px-2 py-1 rounded-lg font-bold text-[10px] bg-gray-100 dark:bg-dark-bg text-gray-600 dark:text-gray-300 hover:bg-gray-200 transition-colors flex items-center gap-0.5"
+                              title="查看完整排班資訊"
+                            >
+                              <Eye className="w-3 h-3" />
+                              <span>詳情</span>
+                            </button>
+
+                            {isMasterOrAdmin && (
+                              <button
+                                type="button"
+                                onClick={() => openReviewModal(s)}
+                                className={`px-2.5 py-1 rounded-lg font-bold text-[10px] transition-colors flex items-center gap-1 shadow-2xs ${
+                                  s.status === 'pending'
+                                    ? 'bg-green-600 hover:bg-green-700 text-white'
+                                    : 'bg-brand-blue hover:bg-blue-700 text-white'
+                                }`}
+                              >
+                                <Edit3 className="w-3 h-3" />
+                                <span>{s.status === 'pending' ? '審核排班' : '修改審核/排班'}</span>
+                              </button>
                             )}
 
                             {(isMasterOrAdmin || isMine) && (
@@ -1851,14 +2028,45 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
                       </div>
                       <div className="flex items-center gap-1.5 bg-gray-50 dark:bg-dark-bg p-2 rounded-xl border border-gray-100 dark:border-dark-border">
                         <span className="font-bold text-gray-600 dark:text-gray-400 text-xs">工作項目：</span>
-                        {renderApprovedWorkTypeBadge(s.approvedWorkType)}
+                        {renderApprovedWorkTypeBadge(s.approvedWorkType, s)}
                       </div>
                       {s.adminNote && (
                         <div className="text-[11px] text-gray-500 dark:text-gray-400 bg-gray-50 dark:bg-dark-bg p-2 rounded-lg border border-gray-100 dark:border-dark-border">
                           📝 管理員備註：{s.adminNote}
                         </div>
                       )}
+                      {(s.reviewedBy || s.updatedBy) && (
+                        <div className="flex items-center justify-between text-[11px] text-purple-700 dark:text-purple-300 font-bold bg-purple-50/70 dark:bg-purple-950/30 p-2 rounded-xl">
+                          <div className="flex items-center gap-1.5">
+                            <UserCheck className="w-3.5 h-3.5 text-purple-600 shrink-0" />
+                            <span>審核管理員：{s.reviewedBy || s.updatedBy}</span>
+                          </div>
+                          {s.reviewedAt && (
+                            <span className="text-[10px] text-gray-500 font-mono font-normal">
+                              {s.reviewedAt.split('T')[0]}
+                            </span>
+                          )}
+                        </div>
+                      )}
                     </div>
+                    <button
+                      type="button"
+                      onClick={() => setViewDetailShift(s)}
+                      className="w-full py-1.5 mt-2 bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100 text-emerald-700 dark:text-emerald-300 border border-emerald-300/40 rounded-xl font-bold text-xs transition-colors flex items-center justify-center gap-1"
+                    >
+                      <Eye className="w-3.5 h-3.5" />
+                      <span>查看詳細工作類別與備註</span>
+                    </button>
+                    {isMasterOrAdmin && (
+                      <button
+                        type="button"
+                        onClick={() => openReviewModal(s)}
+                        className="w-full py-1.5 mt-2 bg-brand-blue/10 hover:bg-brand-blue/20 text-brand-blue border border-brand-blue/30 rounded-xl font-bold text-xs transition-colors flex items-center justify-center gap-1"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                        <span>修改排班時間 / 類別 / 備註</span>
+                      </button>
+                    )}
                   </div>
                 );
               })}
@@ -1904,7 +2112,7 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
                     onChange={(e) => setSelectedTutorForAdmin(e.target.value)}
                     className="w-full p-2.5 bg-gray-50 dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-xl font-bold"
                   >
-                    {users.map(u => (
+                    {sortedUsers.map(u => (
                       <option key={u.id} value={u.id}>
                         {u.fullName && u.fullName !== u.username ? `${u.fullName} (${u.username})` : (u.fullName || u.username)} ({u.role})
                       </option>
@@ -2383,7 +2591,7 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
                   Admin Shift Approval
                 </span>
                 <h3 className="text-base font-black text-gray-900 dark:text-white">
-                  審核導師報更與排班設定
+                  {reviewShift.status === 'pending' ? '審核導師報更與排班設定' : '修改與審核導師報更與排班設定'}
                 </h3>
               </div>
               <button onClick={() => setIsReviewModalOpen(false)} className="p-1 text-gray-400 hover:text-gray-600">
@@ -2412,6 +2620,19 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
                 {reviewShift.tutorNote && (
                   <div className="text-[11px] text-gray-500 italic mt-1">
                     導師備註：「{reviewShift.tutorNote}」
+                  </div>
+                )}
+                {(reviewShift.reviewedBy || (reviewShift.status !== 'pending' && reviewShift.updatedBy)) && (
+                  <div className="text-[11px] font-bold text-purple-700 dark:text-purple-300 bg-purple-50 dark:bg-purple-950/40 p-2 rounded-lg border border-purple-200 dark:border-purple-800 flex items-center justify-between mt-1">
+                    <span className="flex items-center gap-1">
+                      <UserCheck className="w-3.5 h-3.5 text-purple-600" />
+                      <span>前次審核管理員：{reviewShift.reviewedBy || reviewShift.updatedBy}</span>
+                    </span>
+                    {reviewShift.reviewedAt && (
+                      <span className="text-[10px] text-gray-500 font-mono font-normal">
+                        ({reviewShift.reviewedAt.split('T')[0]})
+                      </span>
+                    )}
                   </div>
                 )}
               </div>
@@ -2590,7 +2811,7 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
                   onChange={(e) => setDirectTutorId(e.target.value)}
                   className="w-full p-2.5 bg-gray-50 dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-xl font-bold"
                 >
-                  {users.map(u => (
+                  {sortedUsers.map(u => (
                     <option key={u.id} value={u.id}>
                       {u.fullName && u.fullName !== u.username ? `${u.fullName} (${u.username})` : (u.fullName || u.username)} ({u.role})
                     </option>
@@ -2718,6 +2939,122 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
               </button>
             </div>
 
+          </div>
+        </div>
+      )}
+
+      {/* VIEW SHIFT DETAILS MODAL FOR TUTORS / ALL USERS */}
+      {viewDetailShift && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-dark-card border border-gray-200 dark:border-dark-border w-full max-w-lg rounded-2xl shadow-2xl overflow-hidden space-y-4 p-6 animate-in fade-in zoom-in-95 duration-150">
+            <div className="flex items-center justify-between border-b border-gray-100 dark:border-dark-border pb-3">
+              <div className="flex items-center gap-2">
+                <div className="p-2 bg-brand-blue/10 text-brand-blue rounded-xl">
+                  <CalendarCheck className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-base font-black text-gray-900 dark:text-white">排班詳細資訊</h3>
+                  <p className="text-xs text-gray-400 font-mono">{viewDetailShift.shiftDate}</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setViewDetailShift(null)}
+                className="p-1.5 text-gray-400 hover:text-gray-600 rounded-lg hover:bg-gray-100 dark:hover:bg-dark-bg"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="space-y-3 text-xs">
+              <div className="grid grid-cols-2 gap-3 bg-gray-50 dark:bg-dark-bg p-3 rounded-xl border border-gray-100 dark:border-dark-border">
+                <div>
+                  <span className="text-gray-400 font-bold block mb-0.5">導師姓名</span>
+                  <span className="font-black text-sm text-gray-900 dark:text-white">
+                    {viewDetailShift.tutorName}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-gray-400 font-bold block mb-0.5">排班分校</span>
+                  <span className="font-bold text-gray-800 dark:text-gray-200">
+                    {branches.find(b => b.id === viewDetailShift.branchId)?.name || viewDetailShift.branchId}
+                  </span>
+                </div>
+              </div>
+
+              <div className="bg-gray-50 dark:bg-dark-bg p-3 rounded-xl border border-gray-100 dark:border-dark-border space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-gray-500 font-bold">審核狀況</span>
+                  <span className={`px-2.5 py-0.5 rounded-full font-black text-xs ${
+                    viewDetailShift.status === 'approved' ? 'bg-green-500/10 text-green-600' : viewDetailShift.status === 'declined' ? 'bg-red-500/10 text-red-600' : 'bg-amber-500/10 text-amber-600'
+                  }`}>
+                    {viewDetailShift.status === 'approved' ? '已批准上班' : viewDetailShift.status === 'declined' ? '未採納' : '待審核'}
+                  </span>
+                </div>
+
+                {viewDetailShift.status === 'approved' && (
+                  <>
+                    <div className="pt-1">
+                      <span className="text-gray-400 font-bold block mb-1">⏰ 批准上班時段</span>
+                      <span className="font-black text-sm text-green-700 dark:text-green-300 font-mono">
+                        {viewDetailShift.approvedStartTime || viewDetailShift.availableStartTime} - {viewDetailShift.approvedEndTime || viewDetailShift.availableEndTime}
+                      </span>
+                    </div>
+
+                    <div className="pt-1">
+                      <span className="text-gray-400 font-bold block mb-1">🎯 批准工作類別</span>
+                      {renderApprovedWorkTypeBadge(viewDetailShift.approvedWorkType, viewDetailShift)}
+                    </div>
+                  </>
+                )}
+
+                <div className="pt-1 border-t border-gray-200/60 dark:border-dark-border">
+                  <span className="text-gray-400 font-bold block mb-1">申報意向時段與類型</span>
+                  <div className="flex items-center justify-between">
+                    <span className="font-mono text-gray-600 dark:text-gray-300">
+                      {viewDetailShift.availableStartTime} - {viewDetailShift.availableEndTime}
+                    </span>
+                    {renderRequestedWorkTypesBadge(viewDetailShift.requestedWorkTypes)}
+                  </div>
+                </div>
+              </div>
+
+              {viewDetailShift.adminNote && (
+                <div className="bg-blue-50/50 dark:bg-brand-blue/10 p-3 rounded-xl border border-blue-100 dark:border-blue-900/30">
+                  <span className="font-bold text-brand-blue block mb-1">📝 管理員備註說明：</span>
+                  <p className="text-gray-700 dark:text-gray-200 whitespace-pre-wrap">{viewDetailShift.adminNote}</p>
+                </div>
+              )}
+
+              {viewDetailShift.tutorNote && (
+                <div className="bg-gray-50 dark:bg-dark-bg p-3 rounded-xl border border-gray-100 dark:border-dark-border">
+                  <span className="font-bold text-gray-500 block mb-1">💬 導師申報備註：</span>
+                  <p className="text-gray-700 dark:text-gray-300 whitespace-pre-wrap">{viewDetailShift.tutorNote}</p>
+                </div>
+              )}
+
+              {(viewDetailShift.reviewedBy || viewDetailShift.updatedBy) && (
+                <div className="text-[11px] text-purple-700 dark:text-purple-300 bg-purple-50 dark:bg-purple-950/30 p-2.5 rounded-xl flex items-center justify-between">
+                  <span className="font-bold flex items-center gap-1">
+                    <UserCheck className="w-3.5 h-3.5 text-purple-600 shrink-0" />
+                    <span>審核人員：{viewDetailShift.reviewedBy || viewDetailShift.updatedBy}</span>
+                  </span>
+                  {viewDetailShift.reviewedAt && (
+                    <span className="font-mono text-gray-500">{viewDetailShift.reviewedAt.split('T')[0]}</span>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div className="pt-2 border-t border-gray-100 dark:border-dark-border flex justify-end">
+              <button
+                type="button"
+                onClick={() => setViewDetailShift(null)}
+                className="px-5 py-2 bg-gray-100 dark:bg-dark-bg hover:bg-gray-200 text-gray-700 dark:text-gray-300 rounded-xl font-bold text-xs transition-colors"
+              >
+                關閉
+              </button>
+            </div>
           </div>
         </div>
       )}

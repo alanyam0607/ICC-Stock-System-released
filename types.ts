@@ -243,4 +243,6 @@ export interface TutorShift {
   createdAt: string;
   updatedAt: string;
   updatedBy?: string;
+  reviewedBy?: string;
+  reviewedAt?: string;
 }

@@ -676,13 +676,32 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
   const [isUploadingPhoto, setIsUploadingPhoto] = useState<boolean>(false);
   const [photoUploadStatus, setPhotoUploadStatus] = useState<string>('');
 
-  // 導師選單：所有非離職的導師 / 實習生 / 校長 / 管理員 (含全校各分校)
+  // 導師選單：所有非離職的導師 / 實習生 / 校長 / 管理員 (僅限總校＋炮台山分校)，按全名排序
   const tutorUsers = useMemo(() => {
     return users.filter(u => {
       if (u.role === UserRole.RESIGNED) return false;
-      return u.role === UserRole.TUTOR || u.role === UserRole.TRAINEE || u.role === UserRole.MASTER || u.role === UserRole.ADMIN;
+      const isTargetRole = u.role === UserRole.TUTOR || u.role === UserRole.TRAINEE || u.role === UserRole.MASTER || u.role === UserRole.ADMIN;
+      if (!isTargetRole) return false;
+
+      // 校長 (MASTER) 或無指定分校者預設允許
+      if (u.role === UserRole.MASTER) return true;
+      if (!u.branchId) return true;
+
+      const userBranch = branches.find(b => b.id === u.branchId);
+      const bId = (u.branchId || '').toLowerCase();
+      const bName = userBranch?.name || '';
+      const bType = userBranch?.type;
+
+      const isHeadOffice = bId === 'main' || bType === BranchType.MAIN || bName.includes('總校') || bName.includes('MAIN');
+      const isFortressHill = bId === 'fortress-hill' || bId === 'fortress_hill' || bName.includes('炮台山') || bName.includes('FORTRESS');
+
+      return isHeadOffice || isFortressHill;
+    }).sort((a, b) => {
+      const nameA = a.fullName || a.username || '';
+      const nameB = b.fullName || b.username || '';
+      return nameA.localeCompare(nameB, 'zh-HK', { numeric: true });
     });
-  }, [users]);
+  }, [users, branches]);
 
   // Active tutors with sessions in selected payroll month (includes any user assigned to sessions in payrollMonth)
   const activeTutorsInPayrollMonth = useMemo(() => {
@@ -726,6 +745,10 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
       });
 
       return monthPay > 0;
+    }).sort((a, b) => {
+      const nameA = a.fullName || a.username || '';
+      const nameB = b.fullName || b.username || '';
+      return nameA.localeCompare(nameB, 'zh-HK', { numeric: true });
     });
   }, [users, sessions, payrollMonth]);
 

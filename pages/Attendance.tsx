@@ -606,7 +606,7 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
           id: 'userId', 
           label: '選擇導師', 
           type: 'select', 
-          options: allTutors.map(t => ({ value: t.id, label: t.username })),
+          options: allTutors.map(t => ({ value: t.id, label: t.fullName && t.fullName !== t.username ? `${t.fullName} (${t.username})` : (t.fullName || t.username) })),
           placeholder: '請選擇導師...'
         },
         { 
