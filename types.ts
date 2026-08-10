@@ -100,7 +100,6 @@ export interface User {
   fullName?: string;
   scrcUrl?: string;
   scrc_url?: string;
-  email?: string;
 }
 
 export interface DistributionRecord {

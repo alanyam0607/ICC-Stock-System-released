@@ -45,8 +45,7 @@ import {
   ShieldCheck,
   Upload,
   ExternalLink,
-  Eye,
-  Mail
+  Eye
 } from 'lucide-react';
 import { User, UserRole, Branch, BranchType, Stock, ApplicationRequest, InventoryItem, StockMovement, DistributionRecord, Competition, CompetitionRegistration } from './types';
 import { APP_LOGO } from './constants';
@@ -501,49 +500,6 @@ const App: React.FC = () => {
       setScrcUploading(false);
       const inputEl = document.getElementById('scrc_imgbb_file_input') as HTMLInputElement;
       if (inputEl) inputEl.value = '';
-    }
-  };
-
-  const [userEmailInput, setUserEmailInput] = useState<string>('');
-
-  useEffect(() => {
-    if (currentUser) {
-      setUserEmailInput(currentUser.email || '');
-    }
-  }, [currentUser]);
-
-  const handleUpdateUserEmail = async (emailInput: string) => {
-    if (!currentUser) return false;
-    const cleanEmail = emailInput.trim();
-    if (cleanEmail && !cleanEmail.includes('@')) {
-      addNotification('請輸入有效的 Email 地址（需包含 @）', 'error');
-      return false;
-    }
-
-    try {
-      const { error } = await supabase
-        .from('users')
-        .update({ email: cleanEmail })
-        .eq('id', currentUser.id);
-
-      if (error) {
-        console.warn('Supabase email update warning:', error);
-      }
-
-      const updatedUser = {
-        ...currentUser,
-        email: cleanEmail
-      };
-
-      setCurrentUser(updatedUser);
-      localStorage.setItem('user_session', JSON.stringify(updatedUser));
-      setUsers(prev => prev.map(u => u.id === currentUser.id ? { ...u, email: cleanEmail } : u));
-      addNotification('個人 Email 電子郵箱已成功更新！', 'success');
-      return true;
-    } catch (err: any) {
-      console.error('Failed to update email:', err);
-      addNotification('Email 更新失敗：' + (err.message || '請重試'), 'error');
-      return false;
     }
   };
 
@@ -1481,46 +1437,21 @@ const App: React.FC = () => {
                 <div className="flex-1 min-w-0">
                   <p className="text-sm font-black truncate">{currentUser.fullName || currentUser.username}</p>
                   <p className="text-[10px] font-bold text-gray-400 uppercase tracking-tight">{branches.find(b => b.id === currentUser.branchId)?.name}</p>
-                  {!isTerminalMode && currentUser.role !== UserRole.MASTER && currentUser.role !== UserRole.ADMIN && (() => {
-                    const hasScrc = !!(currentUser.scrcUrl || currentUser.scrc_url);
-                    const hasEmail = !!(currentUser.email && currentUser.email.trim().includes('@'));
-                    const isComplete = hasScrc && hasEmail;
-
-                    return (
-                      <button
-                        type="button"
-                        onClick={() => setIsScrcModalOpen(true)}
-                        className={`mt-1.5 w-full inline-flex items-center justify-between gap-1 text-[10px] font-extrabold px-2 py-1 rounded-lg border transition-all ${
-                          isComplete
-                            ? 'bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-500 shadow-sm shadow-emerald-600/20'
-                            : 'bg-amber-50 hover:bg-amber-100 text-amber-800 border-amber-300 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-700'
-                        }`}
-                        title={isComplete ? "SCRC 證明與 Email 已全部設定完成 (點擊修改)" : "點擊上傳 SCRC 或填寫 Email"}
-                      >
-                        <div className="flex items-center gap-1 truncate">
-                          {isComplete ? (
-                            <Check className="w-3.5 h-3.5 text-white stroke-[3] shrink-0" />
-                          ) : (
-                            <ShieldCheck className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
-                          )}
-                          <span className="truncate">
-                            {isComplete
-                              ? 'SCRC & Email 已完成'
-                              : !hasScrc && !hasEmail
-                              ? '需上傳 SCRC & 填 Email'
-                              : !hasScrc
-                              ? '需上傳 SCRC 證明'
-                              : '需填寫個人 Email'}
-                          </span>
-                        </div>
-                        {isComplete ? (
-                          <span className="bg-emerald-700 text-white font-black px-1 rounded text-[9px]">✓</span>
-                        ) : (
-                          <span className="text-[9px] text-amber-600 dark:text-amber-400 font-bold shrink-0">未完成</span>
-                        )}
-                      </button>
-                    );
-                  })()}
+                  {!isTerminalMode && currentUser.role !== UserRole.MASTER && currentUser.role !== UserRole.ADMIN && (
+                    <button
+                      type="button"
+                      onClick={() => setIsScrcModalOpen(true)}
+                      className={`mt-1 inline-flex items-center gap-1 text-[10px] font-extrabold px-2 py-0.5 rounded-md border transition-all ${
+                        currentUser.scrcUrl
+                          ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-400 dark:border-emerald-800 hover:bg-emerald-100'
+                          : 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-400 dark:border-amber-800 hover:bg-amber-100'
+                      }`}
+                      title="點擊管理 / 上傳 SCRC 性罪行紀錄證明圖片"
+                    >
+                      <ShieldCheck className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
+                      <span>{currentUser.scrcUrl ? 'SCRC 已上傳' : '上傳 SCRC 證明'}</span>
+                    </button>
+                  )}
                 </div>
               </div>
               
@@ -1534,32 +1465,6 @@ const App: React.FC = () => {
                     <span>安裝至主畫面</span>
                   </button>
                 )}
-                {!isTerminalMode && (() => {
-                  const hasScrc = !!(currentUser.scrcUrl || currentUser.scrc_url);
-                  const hasEmail = !!(currentUser.email && currentUser.email.trim().includes('@'));
-                  const isComplete = hasScrc && hasEmail;
-
-                  return (
-                    <button 
-                      onClick={() => setIsScrcModalOpen(true)} 
-                      className={`flex items-center justify-center space-x-1 py-3 px-1.5 rounded-xl transition-all border font-black text-[10px] ${
-                        isComplete
-                          ? 'bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-500 shadow-md shadow-emerald-600/20'
-                          : 'bg-gray-100 dark:bg-dark-bg text-gray-500 hover:text-brand-blue border-gray-200 dark:border-dark-border'
-                      }`}
-                      title="管理 SCRC 性罪行紀錄證明與個人 Email"
-                    >
-                      {isComplete ? (
-                        <Check className="w-3.5 h-3.5 text-white stroke-[3]" />
-                      ) : (
-                        <Mail className="w-3.5 h-3.5" />
-                      )}
-                      <span className="truncate">
-                        {isComplete ? 'SCRC & Email ✓' : 'SCRC / Email'}
-                      </span>
-                    </button>
-                  );
-                })()}
                 {!isTerminalMode && (
                   <button onClick={handleManualPasswordChange} className="flex items-center justify-center space-x-1.5 py-3 bg-gray-100 dark:bg-dark-bg text-gray-500 hover:text-brand-blue rounded-xl transition-all border dark:border-dark-border group">
                     <KeyRound className="w-3.5 h-3.5 group-hover:rotate-12 transition-transform" />
@@ -1632,10 +1537,10 @@ const App: React.FC = () => {
       </div>
       {modalConfig && <CustomModal config={modalConfig} />}
 
-      {/* SCRC Upload & View / Email Modal */}
+      {/* SCRC Upload & View Modal */}
       {isScrcModalOpen && currentUser && (
         <div className="fixed inset-0 z-[150] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-in fade-in duration-200">
-          <div className="bg-white dark:bg-dark-card rounded-3xl max-w-lg w-full p-6 shadow-2xl border dark:border-dark-border space-y-5 relative max-h-[90vh] overflow-y-auto custom-scrollbar">
+          <div className="bg-white dark:bg-dark-card rounded-3xl max-w-md w-full p-6 shadow-2xl border dark:border-dark-border space-y-5 relative">
             <button 
               type="button"
               onClick={() => setIsScrcModalOpen(false)}
@@ -1649,92 +1554,14 @@ const App: React.FC = () => {
                 <ShieldCheck className="w-6 h-6" />
               </div>
               <div>
-                <h3 className="font-black text-lg text-gray-900 dark:text-gray-100">SCRC 證明與個人 Email 設定</h3>
+                <h3 className="font-black text-lg text-gray-900 dark:text-gray-100">SCRC 性罪行紀錄證明</h3>
                 <p className="text-xs text-gray-400 font-bold mt-0.5">
                   {currentUser.fullName || currentUser.username} ({currentUser.tutorId ? `導師編號: ${currentUser.tutorId}` : currentUser.role})
                 </p>
               </div>
             </div>
 
-            {/* Overall Status Banner */}
-            {(() => {
-              const hasScrc = !!(currentUser.scrcUrl || currentUser.scrc_url);
-              const hasEmail = !!(currentUser.email && currentUser.email.trim().includes('@'));
-              const isComplete = hasScrc && hasEmail;
-
-              return (
-                <div className={`p-4 rounded-2xl border flex items-center justify-between text-xs font-bold transition-all ${
-                  isComplete
-                    ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-300 dark:border-emerald-800 text-emerald-900 dark:text-emerald-200 shadow-sm'
-                    : 'bg-amber-50 dark:bg-amber-950/40 border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-200'
-                }`}>
-                  <div className="flex items-center gap-2.5">
-                    {isComplete ? (
-                      <Check className="w-6 h-6 text-emerald-600 dark:text-emerald-400 shrink-0 stroke-[3]" />
-                    ) : (
-                      <AlertTriangle className="w-6 h-6 text-amber-600 dark:text-amber-400 shrink-0" />
-                    )}
-                    <div>
-                      <p className="font-black text-sm">
-                        {isComplete ? 'SCRC 證明與 Email 已全部完成！' : '資料設定尚未完整'}
-                      </p>
-                      <p className="text-[11px] opacity-80 mt-0.5">
-                        SCRC 狀態：{hasScrc ? '已上傳 ✓' : '未上傳 ❌'} ｜ 電子郵箱：{hasEmail ? '已填寫 ✓' : '未填寫 ❌'}
-                      </p>
-                    </div>
-                  </div>
-                  {isComplete && (
-                    <span className="bg-emerald-600 text-white font-black px-2.5 py-1 rounded-lg text-xs flex items-center gap-1 shadow-sm shrink-0">
-                      <span>已完成</span>
-                      <Check className="w-3.5 h-3.5 stroke-[3]" />
-                    </span>
-                  )}
-                </div>
-              );
-            })()}
-
-            {/* Email Edit Section */}
-            <div className="bg-gray-50 dark:bg-dark-bg/40 p-4 rounded-2xl border border-gray-200 dark:border-dark-border space-y-3">
-              <div className="flex items-center justify-between">
-                <label className="font-black text-xs text-gray-900 dark:text-gray-100 flex items-center gap-1.5">
-                  <Mail className="w-4 h-4 text-brand-blue" />
-                  <span>電子郵箱 (Email)</span>
-                </label>
-                {currentUser.email && currentUser.email.includes('@') && (
-                  <span className="text-[10px] bg-emerald-100 text-emerald-800 dark:bg-emerald-950/80 dark:text-emerald-300 font-extrabold px-2 py-0.5 rounded-full flex items-center gap-1">
-                    <Check className="w-3 h-3 stroke-[3]" />
-                    已設置
-                  </span>
-                )}
-              </div>
-              <p className="text-[11px] text-gray-400 font-medium">
-                用於接收 Master/Admin 發送的班表與重要排班郵件通知
-              </p>
-              <div className="flex gap-2">
-                <input
-                  type="email"
-                  value={userEmailInput}
-                  onChange={(e) => setUserEmailInput(e.target.value)}
-                  placeholder="輸入你的 Email 地址，例如 tutor@icancode.app"
-                  className="flex-1 p-2.5 bg-white dark:bg-dark-card border border-gray-200 dark:border-dark-border rounded-xl text-xs font-bold outline-none focus:ring-2 focus:ring-brand-blue"
-                />
-                <button
-                  type="button"
-                  onClick={() => handleUpdateUserEmail(userEmailInput)}
-                  className="px-4 py-2.5 bg-brand-blue hover:bg-blue-600 text-white font-black text-xs rounded-xl shadow-md transition-all flex items-center gap-1 shrink-0"
-                >
-                  <span>儲存 Email</span>
-                </button>
-              </div>
-            </div>
-
-            {/* SCRC Image Upload Section */}
-            <div className="space-y-4 pt-1 border-t dark:border-dark-border">
-              <h4 className="font-black text-xs text-gray-900 dark:text-gray-100 flex items-center gap-1.5">
-                <ShieldCheck className="w-4 h-4 text-emerald-600" />
-                <span>SCRC 性罪行紀錄證明文件圖片</span>
-              </h4>
-
+            <div className="space-y-4">
               {currentUser.scrcUrl ? (
                 <div className="space-y-3">
                   <div className="relative rounded-2xl overflow-hidden border-2 border-emerald-200 dark:border-emerald-900 bg-gray-900/5">
@@ -1754,7 +1581,7 @@ const App: React.FC = () => {
                     </a>
                   </div>
                   <p className="text-xs text-emerald-600 dark:text-emerald-400 font-bold flex items-center gap-1.5">
-                    <Check className="w-4 h-4 stroke-[3]" />
+                    <Check className="w-4 h-4" />
                     <span>SCRC 性罪行紀錄證明圖片已在系統中核實保存</span>
                   </p>
                 </div>
@@ -1766,7 +1593,7 @@ const App: React.FC = () => {
                 </div>
               )}
 
-              <div className="pt-1">
+              <div className="pt-2">
                 <input
                   type="file"
                   id="scrc_imgbb_file_input"
@@ -1781,7 +1608,7 @@ const App: React.FC = () => {
                   type="button"
                   disabled={scrcUploading}
                   onClick={() => document.getElementById('scrc_imgbb_file_input')?.click()}
-                  className="w-full py-3 bg-brand-blue hover:bg-blue-600 text-white rounded-2xl font-black text-xs transition-all shadow-md flex items-center justify-center gap-2 disabled:opacity-50"
+                  className="w-full py-3.5 bg-brand-blue hover:bg-blue-600 text-white rounded-2xl font-black text-xs transition-all shadow-md flex items-center justify-center gap-2 disabled:opacity-50"
                 >
                   {scrcUploading ? (
                     <>
@@ -1791,7 +1618,7 @@ const App: React.FC = () => {
                   ) : (
                     <>
                       <Upload className="w-4 h-4" />
-                      <span>{currentUser.scrcUrl ? '重新上傳 / 更新 SCRC 圖片' : '選擇圖片並上傳 SCRC'}</span>
+                      <span>{currentUser.scrcUrl ? '重新上傳 / 更新 SCRC 圖片' : '選擇圖片並上傳'}</span>
                     </>
                   )}
                 </button>
