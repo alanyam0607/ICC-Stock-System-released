@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { 
   Calendar as CalendarIcon, 
   ChevronLeft, 
@@ -506,6 +506,295 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
     `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, '0')}`
   );
   const [payrollActiveTab, setPayrollActiveTab] = useState<string>('all');
+
+  // Email School Course Payroll Report Modal State
+  const [isSendPayrollEmailModalOpen, setIsSendPayrollEmailModalOpen] = useState<boolean>(false);
+  const [emailPayrollMonth, setEmailPayrollMonth] = useState<string>(
+    `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, '0')}`
+  );
+  const [customResendApiKey, setCustomResendApiKey] = useState<string>(() => {
+    return localStorage.getItem('resend_api_key') || '';
+  });
+  const [selectedTutorIdsForPayrollEmail, setSelectedTutorIdsForPayrollEmail] = useState<string[]>([]);
+  const [isSendingPayrollEmails, setIsSendingPayrollEmails] = useState<boolean>(false);
+  const [payrollEmailResult, setPayrollEmailResult] = useState<{
+    sentCount: number;
+    failedCount: number;
+    details: Array<{ tutorName: string; email: string; success: boolean; error?: string }>;
+  } | null>(null);
+
+  // Auto School Course Payroll Reminder Settings
+  const [autoSchoolPayrollEnabled, setAutoSchoolPayrollEnabled] = useState<boolean>(() => {
+    return localStorage.getItem('auto_school_payroll_reminder_enabled') === 'true';
+  });
+  const [autoSchoolPayrollDay, setAutoSchoolPayrollDay] = useState<string>(() => {
+    return localStorage.getItem('auto_school_payroll_reminder_day') || '28';
+  });
+  const [autoSchoolPayrollTime, setAutoSchoolPayrollTime] = useState<string>(() => {
+    return localStorage.getItem('auto_school_payroll_reminder_time') || '20:00';
+  });
+
+  useEffect(() => {
+    fetch('/api/auto-reminder-settings')
+      .then(res => res.json())
+      .then(data => {
+        if (data && data.autoSchoolPayrollReminder) {
+          if (data.autoSchoolPayrollReminder.enabled !== undefined) setAutoSchoolPayrollEnabled(data.autoSchoolPayrollReminder.enabled);
+          if (data.autoSchoolPayrollReminder.day) setAutoSchoolPayrollDay(String(data.autoSchoolPayrollReminder.day));
+          if (data.autoSchoolPayrollReminder.time) setAutoSchoolPayrollTime(data.autoSchoolPayrollReminder.time);
+        }
+        if (data && data.resendApiKey && !customResendApiKey) {
+          setCustomResendApiKey(data.resendApiKey);
+        }
+      })
+      .catch(err => console.warn('Failed to load auto reminder settings from server:', err));
+  }, []);
+
+  const [isTestingAutoPayrollSend, setIsTestingAutoPayrollSend] = useState<boolean>(false);
+
+  const handleTestAutoSchoolPayrollSendNow = useCallback(async () => {
+    setIsTestingAutoPayrollSend(true);
+    try {
+      const resp = await fetch('/api/trigger-auto-reminder-now', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          type: 'school_payroll',
+          customResendApiKey: customResendApiKey.trim() || undefined
+        })
+      });
+      const data = await resp.json();
+      if (!resp.ok || data.error) {
+        notify(`測試自動發送失敗: ${data.error || '伺服器錯誤'}`, 'error');
+      } else {
+        notify(`測試自動觸發成功！已成功發送 ${data.sentCount || 0} 封到校支薪報告提醒 Email。`, 'success');
+        if (data.details) {
+          setPayrollEmailResult(data);
+        }
+      }
+    } catch (err: any) {
+      notify(`測試發送異常: ${err.message || '連線失敗'}`, 'error');
+    } finally {
+      setIsTestingAutoPayrollSend(false);
+    }
+  }, [customResendApiKey, notify]);
+
+  // Shortcut for Current Month & Last Month
+  const setCurrentMonthForPayrollEmail = useCallback(() => {
+    const now = new Date();
+    const y = now.getFullYear();
+    const m = String(now.getMonth() + 1).padStart(2, '0');
+    setEmailPayrollMonth(`${y}-${m}`);
+  }, []);
+
+  const setLastMonthForPayrollEmail = useCallback(() => {
+    const now = new Date();
+    now.setMonth(now.getMonth() - 1);
+    const y = now.getFullYear();
+    const m = String(now.getMonth() + 1).padStart(2, '0');
+    setEmailPayrollMonth(`${y}-${m}`);
+  }, []);
+
+  const handleSaveAutoSchoolPayrollSetting = useCallback(async () => {
+    localStorage.setItem('auto_school_payroll_reminder_enabled', autoSchoolPayrollEnabled ? 'true' : 'false');
+    localStorage.setItem('auto_school_payroll_reminder_day', autoSchoolPayrollDay);
+    localStorage.setItem('auto_school_payroll_reminder_time', autoSchoolPayrollTime);
+
+    try {
+      await fetch('/api/auto-reminder-settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          resendApiKey: customResendApiKey.trim() || undefined,
+          autoSchoolPayrollReminder: {
+            enabled: autoSchoolPayrollEnabled,
+            day: autoSchoolPayrollDay,
+            time: autoSchoolPayrollTime
+          }
+        })
+      });
+    } catch (err) {
+      console.error('Failed to sync auto reminder setting to server:', err);
+    }
+
+    if (autoSchoolPayrollEnabled) {
+      notify(`已成功設定並同步至伺服器！系統將於每月【${autoSchoolPayrollDay} 號 ${autoSchoolPayrollTime}】由背景服務自動傳送當月到校課程支薪報告給需支薪導師。`, 'success');
+    } else {
+      notify('每月自動到校課程支薪報告提醒功能已關閉。', 'info');
+    }
+  }, [autoSchoolPayrollEnabled, autoSchoolPayrollDay, autoSchoolPayrollTime, customResendApiKey, notify]);
+
+  // Compute tutors with payroll in selected email month
+  const activeTutorsInEmailMonth = useMemo(() => {
+    const monthSessions = sessions.filter(s => s.session_date?.startsWith(emailPayrollMonth));
+    const tutorMap = new Map<string, { tutor: User; sessionCount: number; signedInCount: number; totalPay: number; totalHours: number }>();
+
+    monthSessions.forEach(s => {
+      if (s.main_tutor_id) {
+        const mainTutor = users.find(u => u.id === s.main_tutor_id);
+        if (mainTutor) {
+          const calc = calculateTutorPayment(
+            s.base_duration,
+            s.main_tutor_rate || 0,
+            s.main_tutor_hour_subsidy || 0,
+            s.main_tutor_rate_subsidy || 0,
+            s.main_tutor_extra_subsidy || 0,
+            s.meal_break_duration || 0,
+            s.main_tutor_rate_tiers
+          );
+          const existing = tutorMap.get(mainTutor.id) || { tutor: mainTutor, sessionCount: 0, signedInCount: 0, totalPay: 0, totalHours: 0 };
+          existing.sessionCount += 1;
+          if (s.is_checked_in) existing.signedInCount += 1;
+          existing.totalPay += calc.total;
+          existing.totalHours += calc.finalHours;
+          tutorMap.set(mainTutor.id, existing);
+        }
+      }
+
+      const asstList = getAssistantTutors(s);
+      asstList.forEach(a => {
+        if (a.tutor_id) {
+          const asstTutor = users.find(u => u.id === a.tutor_id);
+          if (asstTutor) {
+            const calc = calculateTutorPayment(
+              s.base_duration,
+              a.rate || s.assistant_tutor_rate || 0,
+              a.hour_subsidy || s.assistant_tutor_hour_subsidy || 0,
+              a.rate_subsidy || s.assistant_tutor_rate_subsidy || 0,
+              a.extra_subsidy || s.assistant_tutor_extra_subsidy || 0,
+              s.meal_break_duration || 0,
+              a.rate_tiers || s.assistant_tutor_rate_tiers
+            );
+            const existing = tutorMap.get(asstTutor.id) || { tutor: asstTutor, sessionCount: 0, signedInCount: 0, totalPay: 0, totalHours: 0 };
+            existing.sessionCount += 1;
+            if (s.is_checked_in) existing.signedInCount += 1;
+            existing.totalPay += calc.total;
+            existing.totalHours += calc.finalHours;
+            tutorMap.set(asstTutor.id, existing);
+          }
+        }
+      });
+    });
+
+    return Array.from(tutorMap.values());
+  }, [sessions, emailPayrollMonth, users]);
+
+  // Auto-select all active tutors when modal opens or active tutors list changes
+  useEffect(() => {
+    if (isSendPayrollEmailModalOpen) {
+      setSelectedTutorIdsForPayrollEmail(activeTutorsInEmailMonth.map(item => item.tutor.id));
+    }
+  }, [isSendPayrollEmailModalOpen, activeTutorsInEmailMonth]);
+
+  const handleSendSchoolPayrollEmails = async () => {
+    if (selectedTutorIdsForPayrollEmail.length === 0) {
+      notify('請先選擇至少一位需發送支薪報告的導師', 'warning');
+      return;
+    }
+
+    if (customResendApiKey) {
+      localStorage.setItem('resend_api_key', customResendApiKey);
+    }
+
+    setIsSendingPayrollEmails(true);
+    setPayrollEmailResult(null);
+
+    const monthSessions = sessions.filter(s => s.session_date?.startsWith(emailPayrollMonth));
+
+    const payloadPayrolls = selectedTutorIdsForPayrollEmail.map(tutorId => {
+      const tutor = users.find(u => u.id === tutorId);
+      if (!tutor) return null;
+
+      const tutorSessions = monthSessions.filter(s =>
+        s.main_tutor_id === tutor.id ||
+        s.assistant_tutor_id === tutor.id ||
+        getAssistantTutors(s).some(a => a.tutor_id === tutor.id)
+      ).sort((a, b) => {
+        const dateCompare = (a.session_date || '').localeCompare(b.session_date || '');
+        if (dateCompare !== 0) return dateCompare;
+        return (a.start_time || '').localeCompare(b.start_time || '');
+      });
+
+      let totalPay = 0;
+      let totalHours = 0;
+      let checkedInCount = 0;
+
+      const sessionItems = tutorSessions.map(session => {
+        const isMain = session.main_tutor_id === tutor.id;
+        const targetAsst = !isMain ? getAssistantTutors(session).find(a => a.tutor_id === tutor.id) : null;
+
+        const duration = session.base_duration || 1.0;
+        const mealBreak = session.meal_break_duration || 0;
+        const rate = isMain ? (session.main_tutor_rate || 0) : (targetAsst?.rate || session.assistant_tutor_rate || 0);
+        const hrSub = isMain ? (session.main_tutor_hour_subsidy || 0) : (targetAsst?.hour_subsidy || session.assistant_tutor_hour_subsidy || 0);
+        const rateSub = isMain ? (session.main_tutor_rate_subsidy || 0) : (targetAsst?.rate_subsidy || session.assistant_tutor_rate_subsidy || 0);
+        const extraSub = isMain ? (session.main_tutor_extra_subsidy || 0) : (targetAsst?.extra_subsidy || session.assistant_tutor_extra_subsidy || 0);
+        const rateTiers = isMain ? session.main_tutor_rate_tiers : (targetAsst?.rate_tiers || session.assistant_tutor_rate_tiers);
+
+        const calc = calculateTutorPayment(duration, rate, hrSub, rateSub, extraSub, mealBreak, rateTiers);
+
+        totalPay += calc.total;
+        totalHours += calc.finalHours;
+        if (session.is_checked_in) checkedInCount++;
+
+        const reason = isMain ? (session.main_tutor_subsidy_reason || '') : (targetAsst?.subsidy_reason || session.assistant_tutor_subsidy_reason || '');
+
+        return {
+          sessionDate: session.session_date,
+          courseName: session.course_name,
+          roleText: isMain ? '主教' : '助教',
+          timeSlot: `${session.start_time} - ${session.end_time}`,
+          hours: Number(calc.finalHours.toFixed(1)),
+          rate: rate,
+          hourSubsidy: hrSub,
+          rateSubsidy: rateSub,
+          extraSubsidy: extraSub,
+          subsidyReason: reason,
+          isTiered: !!calc.isTiered,
+          rateTiersText: calc.isTiered ? calc.rateTiers?.map(t => `${t.hours}h@$${t.rate}`).join(' + ') : '',
+          isCheckedIn: !!session.is_checked_in,
+          calculatedPay: calc.total
+        };
+      });
+
+      return {
+        tutorId: tutor.id,
+        tutorName: tutor.fullName || tutor.username,
+        email: tutor.email || '',
+        sessions: sessionItems,
+        totalPay,
+        totalHours: Number(totalHours.toFixed(1)),
+        checkedInCount,
+        totalCount: tutorSessions.length
+      };
+    }).filter(Boolean);
+
+    try {
+      const response = await fetch('/api/send-school-payroll-emails', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          month: emailPayrollMonth,
+          payrolls: payloadPayrolls,
+          customResendApiKey: customResendApiKey || undefined
+        })
+      });
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(data.error || '發送失敗');
+      }
+
+      setPayrollEmailResult(data);
+      notify(`發送完成！成功: ${data.sentCount} 封，失敗: ${data.failedCount} 封`, data.failedCount === 0 ? 'success' : 'warning');
+    } catch (err: any) {
+      console.error(err);
+      notify(err.message || '發送郵件時發生錯誤', 'error');
+    } finally {
+      setIsSendingPayrollEmails(false);
+    }
+  };
 
   // Master Share Public Course Link Modal State
   const [isShareLinkModalOpen, setIsShareLinkModalOpen] = useState<boolean>(false);
@@ -2413,6 +2702,17 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
               >
                 <FileSpreadsheet className="w-4 h-4" />
                 <span>到校課程出糧統計表</span>
+              </button>
+              <button
+                onClick={() => {
+                  setEmailPayrollMonth(payrollMonth || `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, '0')}`);
+                  setIsSendPayrollEmailModalOpen(true);
+                }}
+                className="flex items-center gap-2 px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-black tracking-wide shadow-sm transition-all"
+                title="發送今月到校課程支薪報告郵件給需支薪導師"
+              >
+                <Send className="w-4 h-4" />
+                <span>發送今月支薪報告郵件</span>
               </button>
               <button
                 onClick={() => setIsFormOpen(true)}
@@ -4879,6 +5179,20 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
                   />
                 </div>
 
+                {isMaster && (
+                  <button
+                    onClick={() => {
+                      setEmailPayrollMonth(payrollMonth);
+                      setIsSendPayrollEmailModalOpen(true);
+                    }}
+                    className="flex items-center gap-1.5 px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-black transition-all shadow-sm"
+                    title="發送該月到校課程支薪報告給需支薪導師核對"
+                  >
+                    <Send className="w-3.5 h-3.5" />
+                    <span>發送 {payrollMonth} 支薪報告郵件</span>
+                  </button>
+                )}
+
                 <button
                   onClick={() => handleExportPayrollExcel(payrollMonth)}
                   className="flex items-center gap-1.5 px-3.5 py-1.5 bg-green-600 hover:bg-green-700 text-white rounded-xl text-xs font-black transition-all shadow-sm"
@@ -6473,6 +6787,284 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
                 關閉預覽
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Send School Course Payroll Report Email (Master Only) */}
+      {isSendPayrollEmailModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/60 backdrop-blur-sm animate-in fade-in">
+          <div className="bg-white dark:bg-dark-card border border-gray-100 dark:border-dark-border rounded-2xl shadow-2xl max-w-2xl w-full max-h-[90vh] flex flex-col overflow-hidden my-auto">
+            
+            {/* Modal Header */}
+            <div className="p-4 sm:p-5 border-b border-gray-100 dark:border-dark-border shrink-0 flex items-center justify-between bg-gray-50/50 dark:bg-dark-bg/50">
+              <div className="flex items-center gap-3">
+                <div className="p-2.5 bg-emerald-500/10 text-emerald-600 rounded-xl">
+                  <Send className="w-6 h-6" />
+                </div>
+                <div>
+                  <h2 className="text-lg font-black text-gray-900 dark:text-white flex items-center gap-2">
+                    <span>發送到校課程月度支薪報告郵件</span>
+                  </h2>
+                  <p className="text-xs text-gray-500 dark:text-gray-400 font-medium">
+                    向該月份有到校課程堂數之導師發送個人支薪報告明細郵件以供核對
+                  </p>
+                </div>
+              </div>
+
+              <button
+                onClick={() => setIsSendPayrollEmailModalOpen(false)}
+                className="p-1.5 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Modal Content */}
+            <div className="p-4 sm:p-6 overflow-y-auto flex-1 space-y-5 touch-pan-y">
+              
+              {/* Month Picker & Shortcuts */}
+              <div className="p-4 bg-emerald-50/50 dark:bg-emerald-950/20 border border-emerald-100 dark:border-emerald-900/40 rounded-xl space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <label className="text-xs font-black text-gray-700 dark:text-gray-300 flex items-center gap-1.5">
+                    <CalendarIcon className="w-4 h-4 text-emerald-600" />
+                    <span>選擇核對月份：</span>
+                  </label>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={setCurrentMonthForPayrollEmail}
+                      className="px-2.5 py-1 bg-white dark:bg-dark-bg border border-emerald-200 text-emerald-700 dark:text-emerald-400 rounded-lg text-xs font-bold hover:bg-emerald-50 transition-all shadow-xs"
+                    >
+                      今月
+                    </button>
+                    <button
+                      type="button"
+                      onClick={setLastMonthForPayrollEmail}
+                      className="px-2.5 py-1 bg-white dark:bg-dark-bg border border-gray-200 text-gray-700 dark:text-gray-300 rounded-lg text-xs font-bold hover:bg-gray-50 transition-all shadow-xs"
+                    >
+                      上月
+                    </button>
+                    <input
+                      type="month"
+                      value={emailPayrollMonth}
+                      onChange={(e) => setEmailPayrollMonth(e.target.value)}
+                      className="px-3 py-1.5 bg-white dark:bg-dark-bg border border-emerald-300 dark:border-emerald-700 rounded-xl text-xs font-black text-emerald-800 dark:text-emerald-300 outline-none"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* Auto Reminder Settings Card */}
+              <div className="p-4 bg-gray-50 dark:bg-dark-bg/60 border border-gray-200 dark:border-dark-border rounded-xl space-y-3">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <Clock className="w-4 h-4 text-indigo-600" />
+                    <span className="text-xs font-black text-gray-800 dark:text-gray-200">每月自動傳送支薪報告提醒排程</span>
+                  </div>
+                  <label className="relative inline-flex items-center cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={autoSchoolPayrollEnabled}
+                      onChange={(e) => setAutoSchoolPayrollEnabled(e.target.checked)}
+                      className="sr-only peer"
+                    />
+                    <div className="w-9 h-5 bg-gray-200 peer-focus:outline-none rounded-full peer dark:bg-gray-700 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-emerald-600"></div>
+                  </label>
+                </div>
+
+                {autoSchoolPayrollEnabled && (
+                  <div className="pt-2 border-t border-gray-200 dark:border-dark-border flex flex-wrap items-center justify-between gap-3 text-xs">
+                    <div className="flex items-center gap-2">
+                      <span className="font-bold text-gray-500">每月發送日期:</span>
+                      <select
+                        value={autoSchoolPayrollDay}
+                        onChange={(e) => setAutoSchoolPayrollDay(e.target.value)}
+                        className="px-2.5 py-1 bg-white dark:bg-dark-bg border border-gray-300 dark:border-dark-border rounded-lg font-bold outline-none"
+                      >
+                        <option value="25">25 號</option>
+                        <option value="28">28 號</option>
+                        <option value="30">30 號</option>
+                        <option value="01">次月 01 號</option>
+                      </select>
+                      <span className="font-bold text-gray-500 ml-2">發送時間:</span>
+                      <input
+                        type="time"
+                        value={autoSchoolPayrollTime}
+                        onChange={(e) => setAutoSchoolPayrollTime(e.target.value)}
+                        className="px-2 py-1 bg-white dark:bg-dark-bg border border-gray-300 dark:border-dark-border rounded-lg font-bold outline-none"
+                      />
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={handleSaveAutoSchoolPayrollSetting}
+                        className="px-3 py-1 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-black transition-all shadow-xs"
+                      >
+                        儲存排程
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isTestingAutoPayrollSend}
+                        onClick={handleTestAutoSchoolPayrollSendNow}
+                        className="px-3 py-1 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-lg text-xs font-black transition-all shadow-xs flex items-center gap-1"
+                        title="立即觸發月度到校支薪報告自動發送測試"
+                      >
+                        {isTestingAutoPayrollSend ? (
+                          <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Send className="w-3.5 h-3.5" />
+                        )}
+                        <span>即時測試</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Tutor Selection Section */}
+              <div className="space-y-3">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <Users className="w-4 h-4 text-gray-600 dark:text-gray-400" />
+                    <span className="text-xs font-black text-gray-800 dark:text-gray-200">
+                      選擇接收支薪報告之導師 ({emailPayrollMonth} 月份共 {activeTutorsInEmailMonth.length} 位有課堂)
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2 text-xs font-bold">
+                    <button
+                      type="button"
+                      onClick={() => setSelectedTutorIdsForPayrollEmail(activeTutorsInEmailMonth.map(item => item.tutor.id))}
+                      className="text-emerald-600 hover:underline"
+                    >
+                      全選
+                    </button>
+                    <span className="text-gray-300">|</span>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedTutorIdsForPayrollEmail([])}
+                      className="text-gray-500 hover:underline"
+                    >
+                      全不選
+                    </button>
+                  </div>
+                </div>
+
+                {activeTutorsInEmailMonth.length === 0 ? (
+                  <div className="p-6 border-2 border-dashed border-gray-200 dark:border-dark-border rounded-xl text-center text-xs font-medium text-gray-400">
+                    在 {emailPayrollMonth} 月份尚無任何導師有到校課程紀錄。
+                  </div>
+                ) : (
+                  <div className="max-h-60 overflow-y-auto border border-gray-150 dark:border-dark-border rounded-xl divide-y divide-gray-100 dark:divide-dark-border">
+                    {activeTutorsInEmailMonth.map(({ tutor, sessionCount, signedInCount, totalPay, totalHours }) => {
+                      const isSelected = selectedTutorIdsForPayrollEmail.includes(tutor.id);
+                      return (
+                        <div
+                          key={tutor.id}
+                          onClick={() => {
+                            if (isSelected) {
+                              setSelectedTutorIdsForPayrollEmail(selectedTutorIdsForPayrollEmail.filter(id => id !== tutor.id));
+                            } else {
+                              setSelectedTutorIdsForPayrollEmail([...selectedTutorIdsForPayrollEmail, tutor.id]);
+                            }
+                          }}
+                          className={`p-3 flex items-center justify-between cursor-pointer transition-colors ${
+                            isSelected ? 'bg-emerald-50/40 dark:bg-emerald-950/20' : 'hover:bg-gray-50 dark:hover:bg-dark-bg/40'
+                          }`}
+                        >
+                          <div className="flex items-center gap-3">
+                            <input
+                              type="checkbox"
+                              checked={isSelected}
+                              onChange={() => {}}
+                              className="w-4 h-4 text-emerald-600 rounded border-gray-300 focus:ring-emerald-500"
+                            />
+                            <div>
+                              <div className="flex items-center gap-2">
+                                <span className="text-xs font-black text-gray-800 dark:text-gray-200">
+                                  {tutor.fullName || tutor.username}
+                                </span>
+                                <span className="text-[10px] text-gray-400 font-mono">
+                                  ({tutor.email || '無 Email'})
+                                </span>
+                              </div>
+                              <div className="text-[11px] text-gray-500 dark:text-gray-400 mt-0.5">
+                                共 {sessionCount} 堂課堂 ({signedInCount} 堂已簽到) · {totalHours.toFixed(1)} 小時
+                              </div>
+                            </div>
+                          </div>
+                          <div className="text-right">
+                            <span className="text-xs font-black text-emerald-600 dark:text-emerald-400">
+                              ${totalPay} HKD
+                            </span>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* Execution Results Summary */}
+              {payrollEmailResult && (
+                <div className="p-4 border border-gray-200 dark:border-dark-border rounded-xl space-y-3 bg-gray-50 dark:bg-dark-bg">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-black text-gray-800 dark:text-gray-200 flex items-center gap-1.5">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                      郵件發送結果統計
+                    </span>
+                    <span className="text-xs font-bold text-gray-500">
+                      成功: <strong className="text-emerald-600">{payrollEmailResult.sentCount}</strong> / 失敗: <strong className="text-red-500">{payrollEmailResult.failedCount}</strong>
+                    </span>
+                  </div>
+                  <div className="max-h-40 overflow-y-auto space-y-1.5 text-xs">
+                    {payrollEmailResult.details.map((detail, idx) => (
+                      <div
+                        key={idx}
+                        className={`p-2 rounded-lg flex items-center justify-between ${
+                          detail.success ? 'bg-emerald-100/50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300' : 'bg-red-100/50 dark:bg-red-950/40 text-red-800 dark:text-red-300'
+                        }`}
+                      >
+                        <span className="font-bold">{detail.tutorName} ({detail.email})</span>
+                        <span className="font-black">{detail.success ? '✓ 已成功發送' : `✕ 失敗: ${detail.error}`}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+            </div>
+
+            {/* Modal Footer */}
+            <div className="p-4 border-t border-gray-100 dark:border-dark-border bg-gray-50/50 dark:bg-dark-bg/50 flex items-center justify-between gap-3 shrink-0">
+              <button
+                type="button"
+                onClick={() => setIsSendPayrollEmailModalOpen(false)}
+                className="px-4 py-2 border border-gray-200 dark:border-dark-border hover:bg-gray-100 dark:hover:bg-dark-bg text-gray-700 dark:text-gray-300 font-black text-xs rounded-xl transition-all"
+              >
+                關閉
+              </button>
+
+              <button
+                type="button"
+                onClick={handleSendSchoolPayrollEmails}
+                disabled={isSendingPayrollEmails || selectedTutorIdsForPayrollEmail.length === 0}
+                className="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:bg-gray-300 text-white font-black text-xs rounded-xl shadow-md transition-all flex items-center gap-2"
+              >
+                {isSendingPayrollEmails ? (
+                  <>
+                    <RefreshCw className="w-4 h-4 animate-spin" />
+                    <span>正在發送支薪報告郵件...</span>
+                  </>
+                ) : (
+                  <>
+                    <Send className="w-4 h-4" />
+                    <span>即時發送 {emailPayrollMonth} 支薪報告 ({selectedTutorIdsForPayrollEmail.length} 位導師)</span>
+                  </>
+                )}
+              </button>
+            </div>
+
           </div>
         </div>
       )}

@@ -221,6 +221,7 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
     const fields: any[] = [
       { id: 'username', label: '用戶名稱 (Login ID)', type: 'text', placeholder: '輸入登入名稱' },
       { id: 'fullName', label: '成員全名', type: 'text', placeholder: '輸入真實全名' },
+      { id: 'email', label: '電子郵箱 (Email)', type: 'text', placeholder: '例如 name@icancode.hk' },
       { id: 'role', label: '身份組權限', type: 'select', placeholder: '選擇身份', options: roleOptions },
       { id: 'tutorId', label: '導師編號 (僅導師需填)', type: 'text', placeholder: '例如: T001' }
     ];
@@ -244,7 +245,7 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
       fields: fields,
       confirmLabel: '確認創建',
       onConfirm: async (vals: Record<string, string>) => {
-        const { username, role, targetBranchId, tutorId, fullName } = vals;
+        const { username, role, targetBranchId, tutorId, fullName, email } = vals;
         if (!username?.trim() || !role) { notify("資料不完整", "error"); return; }
         
         const finalBranchId = (isMaster || user.role === UserRole.ADMIN) ? (targetBranchId || branch.id) : branch.id;
@@ -257,7 +258,8 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
           role: role as UserRole, 
           branchId: finalBranchId,
           tutor_id: role === UserRole.TUTOR ? tutorId : undefined,
-          full_name: fullName?.trim() || undefined
+          full_name: fullName?.trim() || undefined,
+          email: email?.trim() || undefined
         };
 
         const { error } = await supabase.from('users').insert([newUser]);
@@ -333,6 +335,7 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
     const fields: any[] = [
       { id: 'username', label: '用戶名稱 (Login ID)', type: 'text', defaultValue: targetUser.username },
       { id: 'fullName', label: '成員全名', type: 'text', defaultValue: targetUser.fullName || '' },
+      { id: 'email', label: '電子郵箱 (Email)', type: 'text', defaultValue: targetUser.email || '' },
       { id: 'role', label: '身份組權限', type: 'select', defaultValue: targetUser.role, options: roleOptions },
       { id: 'tutorId', label: '導師編號 (僅導師需填)', type: 'text', defaultValue: targetUser.tutorId || '' }
     ];
@@ -353,7 +356,7 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
       fields: fields,
       confirmLabel: '確認修改',
       onConfirm: async (vals: Record<string, string>) => {
-        const { username, role, branchId, tutorId, fullName } = vals;
+        const { username, role, branchId, tutorId, fullName, email } = vals;
         if (!username?.trim() || !role) { notify("資料不完整", "error"); return; }
         
         const updatedUser: any = {
@@ -361,7 +364,8 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
           role: role as UserRole,
           full_name: fullName?.trim() || undefined,
           tutor_id: role === UserRole.TUTOR ? tutorId : null as any,
-          branchId: branchId || targetUser.branchId
+          branchId: branchId || targetUser.branchId,
+          email: email?.trim() || null
         };
 
         const { error } = await supabase.from('users').update(updatedUser).eq('id', targetUser.id);
@@ -369,7 +373,8 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
           const userToState: Partial<User> = {
             ...updatedUser,
             fullName: updatedUser.full_name,
-            tutorId: updatedUser.tutor_id
+            tutorId: updatedUser.tutor_id,
+            email: updatedUser.email
           };
           setUsers(prev => prev.map(u => u.id === targetUser.id ? { ...u, ...userToState } : u));
           notify(`成員「${targetUser.username}」資料已更新`, "success");
