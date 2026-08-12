@@ -669,14 +669,14 @@ export const PublicCourseView: React.FC<PublicCourseViewProps> = ({ courseId, on
                               type="button"
                               onClick={() => setScrcPreviewUser(mainTutorObj)}
                               className={`inline-flex items-center gap-1 text-[10px] font-extrabold px-2 py-0.5 rounded-md border transition-colors ${
-                                (mainTutorObj.scrcUrl || mainTutorObj.scrc_url)
+                                mainTutorObj.scrcUrl
                                   ? 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100'
                                   : 'bg-amber-50 text-amber-700 border-amber-200 hover:bg-amber-100'
                               }`}
                               title="點擊檢視導師 SCRC 查核證明"
                             >
                               <ShieldCheck className="w-3 h-3 text-emerald-600" />
-                              <span>{(mainTutorObj.scrcUrl || mainTutorObj.scrc_url) ? 'SCRC 已核實' : 'SCRC 未上傳'}</span>
+                              <span>{mainTutorObj.scrcUrl ? 'SCRC 已核實' : 'SCRC 未上傳'}</span>
                             </button>
                           );
                         })()}
@@ -701,14 +701,14 @@ export const PublicCourseView: React.FC<PublicCourseViewProps> = ({ courseId, on
                                     type="button"
                                     onClick={() => setScrcPreviewUser(asstUser)}
                                     className={`inline-flex items-center gap-0.5 text-[9px] font-extrabold px-1.5 py-0.5 rounded border transition-colors ${
-                                      (asstUser.scrcUrl || asstUser.scrc_url)
+                                      asstUser.scrcUrl
                                         ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
                                         : 'bg-amber-50 text-amber-700 border-amber-200'
                                     }`}
                                     title="點擊檢視 SCRC 查核證明"
                                   >
                                     <ShieldCheck className="w-2.5 h-2.5 text-emerald-600" />
-                                    <span>{(asstUser.scrcUrl || asstUser.scrc_url) ? 'SCRC已核實' : 'SCRC未傳'}</span>
+                                    <span>{asstUser.scrcUrl ? 'SCRC已核實' : 'SCRC未傳'}</span>
                                   </button>
                                 )}
                               </span>
@@ -841,16 +841,16 @@ export const PublicCourseView: React.FC<PublicCourseViewProps> = ({ courseId, on
             </div>
 
             <div className="space-y-4">
-              {(scrcPreviewUser.scrcUrl || scrcPreviewUser.scrc_url) ? (
+              {scrcPreviewUser.scrcUrl ? (
                 <div className="space-y-3">
                   <div className="relative rounded-2xl overflow-hidden border-2 border-emerald-200 bg-gray-900/5">
                     <img 
-                      src={scrcPreviewUser.scrcUrl || scrcPreviewUser.scrc_url} 
+                      src={scrcPreviewUser.scrcUrl} 
                       alt="SCRC Document" 
                       className="w-full max-h-80 object-contain mx-auto bg-black/5" 
                     />
                     <a
-                      href={scrcPreviewUser.scrcUrl || scrcPreviewUser.scrc_url}
+                      href={scrcPreviewUser.scrcUrl}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="absolute top-3 right-3 bg-black/70 hover:bg-black text-white p-2.5 rounded-xl text-xs font-bold flex items-center gap-1.5 backdrop-blur-md transition-all shadow-lg"

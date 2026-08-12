@@ -628,14 +628,14 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
                                     type="button"
                                     onClick={() => setViewingScrcUser(u)}
                                     className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[10px] font-extrabold border transition-all ${
-                                      (u.scrcUrl || u.scrc_url)
+                                      u.scrcUrl
                                         ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-400 dark:border-emerald-800 hover:bg-emerald-100'
                                         : 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-400 dark:border-amber-800 hover:bg-amber-100'
                                     }`}
                                     title="按下查看 SCRC 性罪行紀錄證明"
                                   >
                                     <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                                    <span>{(u.scrcUrl || u.scrc_url) ? 'SCRC 紀錄已核實 (點擊查看)' : 'SCRC 尚未上傳 (點擊查看/代傳)'}</span>
+                                    <span>{u.scrcUrl ? 'SCRC 紀錄已核實 (點擊查看)' : 'SCRC 尚未上傳 (點擊查看/代傳)'}</span>
                                   </button>
                                 </div>
                                 <div className="flex flex-wrap items-center gap-1.5 text-[9px] font-extrabold pt-1">
@@ -801,16 +801,16 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
             </div>
 
             <div className="space-y-4">
-              {(viewingScrcUser.scrcUrl || viewingScrcUser.scrc_url) ? (
+              {viewingScrcUser.scrcUrl ? (
                 <div className="space-y-3">
                   <div className="relative rounded-2xl overflow-hidden border-2 border-emerald-200 dark:border-emerald-900 bg-gray-900/5">
                     <img 
-                      src={viewingScrcUser.scrcUrl || viewingScrcUser.scrc_url} 
+                      src={viewingScrcUser.scrcUrl} 
                       alt="SCRC Document" 
                       className="w-full max-h-80 object-contain mx-auto bg-black/5" 
                     />
                     <a
-                      href={viewingScrcUser.scrcUrl || viewingScrcUser.scrc_url}
+                      href={viewingScrcUser.scrcUrl}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="absolute top-3 right-3 bg-black/70 hover:bg-black text-white p-2 rounded-xl text-xs font-bold flex items-center gap-1 backdrop-blur-md transition-all shadow-lg"
@@ -858,7 +858,7 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
                     ) : (
                       <>
                         <Upload className="w-4 h-4" />
-                        <span>{(viewingScrcUser.scrcUrl || viewingScrcUser.scrc_url) ? '代為更新 / 覆蓋 SCRC 圖片' : '代成員上傳 SCRC 圖片 (ImgBB)'}</span>
+                        <span>{viewingScrcUser.scrcUrl ? '代為更新 / 覆蓋 SCRC 圖片' : '代成員上傳 SCRC 圖片 (ImgBB)'}</span>
                       </>
                     )}
                   </button>

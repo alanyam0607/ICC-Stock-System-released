@@ -126,11 +126,7 @@ const Movements: React.FC<MovementsProps> = ({ movements, setMovements, items, u
         if (targetBranch !== 'All' && m.branchId !== targetBranch) return false;
         const mDate = parseDateString(m.date);
         if (startDate) { const sDate = parseDateString(startDate); if (mDate < sDate) return false; }
-        if (endDate) { 
-          const eDate = parseDateString(endDate); 
-          eDate.setHours(23, 59, 59, 999);
-          if (mDate > eDate) return false; 
-        }
+        if (endDate) { const eDate = parseDateString(endDate); if (mDate > eDate) return false; }
         if (typeFilter !== 'All' && m.type !== typeFilter) return false;
         const item = items.find(i => i.id === m.itemId);
         return item?.name.toLowerCase().includes(searchTerm.toLowerCase()) || 

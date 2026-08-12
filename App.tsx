@@ -278,11 +278,6 @@ const App: React.FC = () => {
           localStorage.removeItem('user_session');
           return null;
         }
-        if (u) {
-          const scrc = u.scrc_url || u.scrcUrl;
-          u.scrcUrl = scrc;
-          u.scrc_url = scrc;
-        }
         return u;
       } catch (e) {
         return null;
@@ -718,12 +713,12 @@ const App: React.FC = () => {
         supabase.from('branches').select('*'),
         supabase.from('users').select('*'),
         supabase.from('inventory_items').select('*'),
-        supabase.from('applications').select('*').order('created_at', { ascending: false }).limit(3000),
-        supabase.from('distribution_records').select('*').order('created_at', { ascending: false }).limit(2000),
-        supabase.from('stock_movements').select('*').order('date', { ascending: false }),
-        supabase.from('competitions').select('*').order('created_at', { ascending: false }),
-        supabase.from('competition_registrations').select('*').order('created_at', { ascending: false }).limit(3000),
-        supabase.from('attendance_logs').select('*').order('timestamp', { ascending: false }).limit(2000),
+        supabase.from('applications').select('*').limit(2000),
+        supabase.from('distribution_records').select('*').limit(1000),
+        supabase.from('stock_movements').select('*').limit(2000),
+        supabase.from('competitions').select('*'),
+        supabase.from('competition_registrations').select('*').limit(2000),
+        supabase.from('attendance_logs').select('*').limit(1000),
         supabase.from('announcements').select('content').eq('id', 'latest').maybeSingle(),
         supabase.from('stocks').select('*')
       ]);
@@ -743,7 +738,6 @@ const App: React.FC = () => {
           fullName: u.full_name,
           tutorId: u.tutor_id,
           scrcUrl: u.scrc_url || u.scrcUrl,
-          scrc_url: u.scrc_url || u.scrcUrl,
           teachingRate: u.teaching_rate !== undefined ? Number(u.teaching_rate) : (u.teachingRate !== undefined ? Number(u.teachingRate) : 0),
           adminRate: u.admin_rate !== undefined ? Number(u.admin_rate) : (u.adminRate !== undefined ? Number(u.adminRate) : 0)
         }));
@@ -961,7 +955,6 @@ const App: React.FC = () => {
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'users' }, (payload) => {
         if (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') {
-          const scrc = payload.new.scrc_url || payload.new.scrcUrl;
           const mapped: User = {
             id: payload.new.id,
             username: payload.new.username,
@@ -969,21 +962,14 @@ const App: React.FC = () => {
             role: payload.new.role,
             branchId: payload.new.branchId || payload.new.branch_id,
             fullName: payload.new.full_name || payload.new.fullName,
-            tutorId: payload.new.tutor_id || payload.new.tutorId,
-            scrcUrl: scrc,
-            scrc_url: scrc,
-            email: payload.new.email,
-            teachingRate: payload.new.teaching_rate !== undefined ? Number(payload.new.teaching_rate) : (payload.new.teachingRate !== undefined ? Number(payload.new.teachingRate) : 0),
-            adminRate: payload.new.admin_rate !== undefined ? Number(payload.new.admin_rate) : (payload.new.adminRate !== undefined ? Number(payload.new.adminRate) : 0),
-            teaching_rate: payload.new.teaching_rate !== undefined ? Number(payload.new.teaching_rate) : (payload.new.teachingRate !== undefined ? Number(payload.new.teachingRate) : 0),
-            admin_rate: payload.new.admin_rate !== undefined ? Number(payload.new.admin_rate) : (payload.new.adminRate !== undefined ? Number(payload.new.adminRate) : 0)
+            tutorId: payload.new.tutor_id || payload.new.tutorId
           };
           
           setUsers(prev => {
             const idx = prev.findIndex(u => u.id === mapped.id);
             if (idx !== -1) {
               const next = [...prev];
-              next[idx] = { ...next[idx], ...mapped };
+              next[idx] = mapped;
               return next;
             }
             return [...prev, mapped];
@@ -995,8 +981,8 @@ const App: React.FC = () => {
               localStorage.removeItem('user_session');
               window.location.reload(); // Force refresh to redirect to login
             } else {
-              setCurrentUser(prev => prev ? { ...prev, ...mapped } : mapped);
-              localStorage.setItem('user_session', JSON.stringify({ ...currentUserRef.current, ...mapped }));
+              setCurrentUser(mapped);
+              localStorage.setItem('user_session', JSON.stringify(mapped));
             }
           }
         }
@@ -1038,22 +1024,6 @@ const App: React.FC = () => {
         }
         if (payload.eventType === 'DELETE') {
           setAttendanceLogs(prev => prev.filter(l => l.id !== payload.old.id));
-        }
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'stock_movements' }, (payload) => {
-        if (payload.eventType === 'INSERT') {
-          const mapped = mapMovement(payload.new);
-          setMovements(prev => {
-            if (prev.some(m => m.id === mapped.id)) return prev;
-            return [mapped, ...prev];
-          });
-        }
-        if (payload.eventType === 'UPDATE') {
-          const mapped = mapMovement(payload.new);
-          setMovements(prev => prev.map(m => m.id === mapped.id ? mapped : m));
-        }
-        if (payload.eventType === 'DELETE') {
-          setMovements(prev => prev.filter(m => m.id !== payload.old.id));
         }
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'competitions' }, (payload) => {
@@ -1170,8 +1140,6 @@ const App: React.FC = () => {
       result_qty: movement.resultQty,
       note: movement.note
     });
-    const mapped = mapMovement(newMovementPayload);
-    setMovements(prev => [mapped, ...prev]);
     const { error } = await supabase.from('stock_movements').insert([newMovementPayload]);
     if (error) handleSupabaseError(error, addNotification);
   }, [currentUser, addNotification]);
@@ -1190,8 +1158,6 @@ const App: React.FC = () => {
       result_qty: m.resultQty,
       note: m.note
     }));
-    const mappedList = payloads.map(mapMovement);
-    setMovements(prev => [...mappedList, ...prev]);
     const { error } = await supabase.from('stock_movements').insert(payloads);
     if (error) handleSupabaseError(error, addNotification);
   }, [currentUser, addNotification]);
@@ -1775,16 +1741,16 @@ const App: React.FC = () => {
                 <span>SCRC 性罪行紀錄證明文件圖片</span>
               </h4>
 
-              {(currentUser.scrcUrl || currentUser.scrc_url) ? (
+              {currentUser.scrcUrl ? (
                 <div className="space-y-3">
                   <div className="relative rounded-2xl overflow-hidden border-2 border-emerald-200 dark:border-emerald-900 bg-gray-900/5">
                     <img 
-                      src={currentUser.scrcUrl || currentUser.scrc_url} 
+                      src={currentUser.scrcUrl} 
                       alt="SCRC Document" 
                       className="w-full max-h-64 object-contain mx-auto bg-black/5" 
                     />
                     <a
-                      href={currentUser.scrcUrl || currentUser.scrc_url}
+                      href={currentUser.scrcUrl}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="absolute top-3 right-3 bg-black/70 hover:bg-black text-white p-2 rounded-xl text-xs font-bold flex items-center gap-1 backdrop-blur-md transition-all shadow-lg"
@@ -1831,7 +1797,7 @@ const App: React.FC = () => {
                   ) : (
                     <>
                       <Upload className="w-4 h-4" />
-                      <span>{(currentUser.scrcUrl || currentUser.scrc_url) ? '重新上傳 / 更新 SCRC 圖片' : '選擇圖片並上傳 SCRC'}</span>
+                      <span>{currentUser.scrcUrl ? '重新上傳 / 更新 SCRC 圖片' : '選擇圖片並上傳 SCRC'}</span>
                     </>
                   )}
                 </button>
