@@ -718,12 +718,12 @@ const App: React.FC = () => {
         supabase.from('branches').select('*'),
         supabase.from('users').select('*'),
         supabase.from('inventory_items').select('*'),
-        supabase.from('applications').select('*').limit(2000),
-        supabase.from('distribution_records').select('*').limit(1000),
-        supabase.from('stock_movements').select('*').limit(2000),
-        supabase.from('competitions').select('*'),
-        supabase.from('competition_registrations').select('*').limit(2000),
-        supabase.from('attendance_logs').select('*').limit(1000),
+        supabase.from('applications').select('*').order('created_at', { ascending: false }).limit(3000),
+        supabase.from('distribution_records').select('*').order('created_at', { ascending: false }).limit(2000),
+        supabase.from('stock_movements').select('*').order('date', { ascending: false }),
+        supabase.from('competitions').select('*').order('created_at', { ascending: false }),
+        supabase.from('competition_registrations').select('*').order('created_at', { ascending: false }).limit(3000),
+        supabase.from('attendance_logs').select('*').order('timestamp', { ascending: false }).limit(2000),
         supabase.from('announcements').select('content').eq('id', 'latest').maybeSingle(),
         supabase.from('stocks').select('*')
       ]);
@@ -1040,6 +1040,22 @@ const App: React.FC = () => {
           setAttendanceLogs(prev => prev.filter(l => l.id !== payload.old.id));
         }
       })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'stock_movements' }, (payload) => {
+        if (payload.eventType === 'INSERT') {
+          const mapped = mapMovement(payload.new);
+          setMovements(prev => {
+            if (prev.some(m => m.id === mapped.id)) return prev;
+            return [mapped, ...prev];
+          });
+        }
+        if (payload.eventType === 'UPDATE') {
+          const mapped = mapMovement(payload.new);
+          setMovements(prev => prev.map(m => m.id === mapped.id ? mapped : m));
+        }
+        if (payload.eventType === 'DELETE') {
+          setMovements(prev => prev.filter(m => m.id !== payload.old.id));
+        }
+      })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'competitions' }, (payload) => {
         if (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') {
           const mapped = mapCompetition(payload.new);
@@ -1154,6 +1170,8 @@ const App: React.FC = () => {
       result_qty: movement.resultQty,
       note: movement.note
     });
+    const mapped = mapMovement(newMovementPayload);
+    setMovements(prev => [mapped, ...prev]);
     const { error } = await supabase.from('stock_movements').insert([newMovementPayload]);
     if (error) handleSupabaseError(error, addNotification);
   }, [currentUser, addNotification]);
@@ -1172,6 +1190,8 @@ const App: React.FC = () => {
       result_qty: m.resultQty,
       note: m.note
     }));
+    const mappedList = payloads.map(mapMovement);
+    setMovements(prev => [...mappedList, ...prev]);
     const { error } = await supabase.from('stock_movements').insert(payloads);
     if (error) handleSupabaseError(error, addNotification);
   }, [currentUser, addNotification]);
