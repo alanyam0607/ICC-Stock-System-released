@@ -101,6 +101,10 @@ export interface User {
   scrcUrl?: string;
   scrc_url?: string;
   email?: string;
+  teachingRate?: number;
+  adminRate?: number;
+  teaching_rate?: number;
+  admin_rate?: number;
 }
 
 export interface DistributionRecord {

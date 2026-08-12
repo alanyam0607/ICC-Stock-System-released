@@ -46,7 +46,8 @@ import {
   Upload,
   ExternalLink,
   Eye,
-  Mail
+  Mail,
+  FileCheck
 } from 'lucide-react';
 import { User, UserRole, Branch, BranchType, Stock, ApplicationRequest, InventoryItem, StockMovement, DistributionRecord, Competition, CompetitionRegistration } from './types';
 import { APP_LOGO } from './constants';
@@ -70,6 +71,7 @@ import CertSplitter from './pages/CertSplitter';
 import SchoolCourses from './pages/SchoolCourses';
 import PublicCourseView from './pages/PublicCourseView';
 import TutorShifts from './pages/TutorShifts';
+import PayrollAudit from './pages/PayrollAudit';
 import Login from './pages/Login';
 import DemoAssets from './pages/DemoAssets';
 import { ResourceLibrary } from './pages/ResourceLibrary';
@@ -275,6 +277,11 @@ const App: React.FC = () => {
         if (u && u.role === UserRole.RESIGNED) {
           localStorage.removeItem('user_session');
           return null;
+        }
+        if (u) {
+          const scrc = u.scrc_url || u.scrcUrl;
+          u.scrcUrl = scrc;
+          u.scrc_url = scrc;
         }
         return u;
       } catch (e) {
@@ -735,7 +742,10 @@ const App: React.FC = () => {
           ...u,
           fullName: u.full_name,
           tutorId: u.tutor_id,
-          scrcUrl: u.scrc_url || u.scrcUrl
+          scrcUrl: u.scrc_url || u.scrcUrl,
+          scrc_url: u.scrc_url || u.scrcUrl,
+          teachingRate: u.teaching_rate !== undefined ? Number(u.teaching_rate) : (u.teachingRate !== undefined ? Number(u.teachingRate) : 0),
+          adminRate: u.admin_rate !== undefined ? Number(u.admin_rate) : (u.adminRate !== undefined ? Number(u.adminRate) : 0)
         }));
         setUsers(mappedUsers);
         
@@ -951,6 +961,7 @@ const App: React.FC = () => {
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'users' }, (payload) => {
         if (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') {
+          const scrc = payload.new.scrc_url || payload.new.scrcUrl;
           const mapped: User = {
             id: payload.new.id,
             username: payload.new.username,
@@ -958,14 +969,21 @@ const App: React.FC = () => {
             role: payload.new.role,
             branchId: payload.new.branchId || payload.new.branch_id,
             fullName: payload.new.full_name || payload.new.fullName,
-            tutorId: payload.new.tutor_id || payload.new.tutorId
+            tutorId: payload.new.tutor_id || payload.new.tutorId,
+            scrcUrl: scrc,
+            scrc_url: scrc,
+            email: payload.new.email,
+            teachingRate: payload.new.teaching_rate !== undefined ? Number(payload.new.teaching_rate) : (payload.new.teachingRate !== undefined ? Number(payload.new.teachingRate) : 0),
+            adminRate: payload.new.admin_rate !== undefined ? Number(payload.new.admin_rate) : (payload.new.adminRate !== undefined ? Number(payload.new.adminRate) : 0),
+            teaching_rate: payload.new.teaching_rate !== undefined ? Number(payload.new.teaching_rate) : (payload.new.teachingRate !== undefined ? Number(payload.new.teachingRate) : 0),
+            admin_rate: payload.new.admin_rate !== undefined ? Number(payload.new.admin_rate) : (payload.new.adminRate !== undefined ? Number(payload.new.adminRate) : 0)
           };
           
           setUsers(prev => {
             const idx = prev.findIndex(u => u.id === mapped.id);
             if (idx !== -1) {
               const next = [...prev];
-              next[idx] = mapped;
+              next[idx] = { ...next[idx], ...mapped };
               return next;
             }
             return [...prev, mapped];
@@ -977,8 +995,8 @@ const App: React.FC = () => {
               localStorage.removeItem('user_session');
               window.location.reload(); // Force refresh to redirect to login
             } else {
-              setCurrentUser(mapped);
-              localStorage.setItem('user_session', JSON.stringify(mapped));
+              setCurrentUser(prev => prev ? { ...prev, ...mapped } : mapped);
+              localStorage.setItem('user_session', JSON.stringify({ ...currentUserRef.current, ...mapped }));
             }
           }
         }
@@ -1314,6 +1332,7 @@ const App: React.FC = () => {
         { name: '變動流水帳', id: 'movements', icon: History, roles: [UserRole.MASTER, UserRole.ADMIN] },
         { name: '物資主控', id: 'itemManagement', icon: Settings, roles: [UserRole.MASTER] },
         { name: '權限與分校', id: 'userManagement', icon: Users, roles: [UserRole.MASTER, UserRole.ADMIN] },
+        { name: '月度薪資與打卡審計', id: 'payrollAudit', icon: FileCheck, roles: [UserRole.MASTER] },
         { name: '電子證書拆分打包', id: 'certSplitter', icon: FolderArchive, roles: [UserRole.MASTER], allowedBranchIds: ['main'] },
       ]
     }
@@ -1385,6 +1404,7 @@ const App: React.FC = () => {
       case 'movements': return <Movements {...props} />;
       case 'itemManagement': return <ItemManagement {...props} />;
       case 'userManagement': return <UserManagement {...props} />;
+      case 'payrollAudit': return <PayrollAudit user={currentUser} users={users} branches={branches} notify={addNotification} showModal={showModal} />;
       case 'certSplitter': return <CertSplitter user={currentUser} notify={addNotification} />;
       default: return <Dashboard {...props} records={[]} applications={[]} announcement={announcement} setAnnouncement={setAnnouncement} notify={addNotification} showModal={showModal} />;
     }
@@ -1735,16 +1755,16 @@ const App: React.FC = () => {
                 <span>SCRC 性罪行紀錄證明文件圖片</span>
               </h4>
 
-              {currentUser.scrcUrl ? (
+              {(currentUser.scrcUrl || currentUser.scrc_url) ? (
                 <div className="space-y-3">
                   <div className="relative rounded-2xl overflow-hidden border-2 border-emerald-200 dark:border-emerald-900 bg-gray-900/5">
                     <img 
-                      src={currentUser.scrcUrl} 
+                      src={currentUser.scrcUrl || currentUser.scrc_url} 
                       alt="SCRC Document" 
                       className="w-full max-h-64 object-contain mx-auto bg-black/5" 
                     />
                     <a
-                      href={currentUser.scrcUrl}
+                      href={currentUser.scrcUrl || currentUser.scrc_url}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="absolute top-3 right-3 bg-black/70 hover:bg-black text-white p-2 rounded-xl text-xs font-bold flex items-center gap-1 backdrop-blur-md transition-all shadow-lg"
@@ -1791,7 +1811,7 @@ const App: React.FC = () => {
                   ) : (
                     <>
                       <Upload className="w-4 h-4" />
-                      <span>{currentUser.scrcUrl ? '重新上傳 / 更新 SCRC 圖片' : '選擇圖片並上傳 SCRC'}</span>
+                      <span>{(currentUser.scrcUrl || currentUser.scrc_url) ? '重新上傳 / 更新 SCRC 圖片' : '選擇圖片並上傳 SCRC'}</span>
                     </>
                   )}
                 </button>

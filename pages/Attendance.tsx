@@ -878,12 +878,24 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
     allSessions.forEach(s => {
       if (!map[s.user_id]) {
         const u = users.find(user => user.id === s.user_id);
+        const tRate = u?.teachingRate !== undefined ? Number(u.teachingRate) : (u?.teaching_rate !== undefined ? Number(u.teaching_rate) : 0);
+        const aRate = u?.adminRate !== undefined ? Number(u.adminRate) : (u?.admin_rate !== undefined ? Number(u.admin_rate) : 0);
         map[s.user_id] = { 
           id: s.user_id, 
           username: s.username, 
           tutorId: u?.tutorId,
           fullName: u?.fullName,
+          teachingRate: tRate,
+          adminRate: aRate,
+          sundryRate: 70,
           totalMinutes: 0, 
+          teachingMinutes: 0,
+          adminMinutes: 0,
+          sundryMinutes: 0,
+          teachingPay: 0,
+          adminPay: 0,
+          sundryPay: 0,
+          totalPay: 0,
           sessionCount: 0, 
           incompleteCount: 0,
           verifiedCount: 0
@@ -895,7 +907,24 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
         tutor.verifiedCount++;
       }
       if (s.isComplete) {
-        tutor.totalMinutes += (s.durationMinutes || 0);
+        const dur = s.durationMinutes || 0;
+        tutor.totalMinutes += dur;
+
+        const purpose = (s.in.purpose || '').trim();
+        const purposeLower = purpose.toLowerCase();
+
+        if (purposeLower.includes('admin') || purposeLower.includes('行政')) {
+          tutor.adminMinutes += dur;
+          tutor.adminPay += (dur / 60) * tutor.adminRate;
+        } else if (purpose.includes('雜務') || purpose.includes('雜項') || purpose.includes('雜物')) {
+          tutor.sundryMinutes += dur;
+          tutor.sundryPay += (dur / 60) * 70;
+        } else {
+          // Default to 上課 / 實習 / 教學
+          tutor.teachingMinutes += dur;
+          tutor.teachingPay += (dur / 60) * tutor.teachingRate;
+        }
+        tutor.totalPay = tutor.teachingPay + tutor.adminPay + tutor.sundryPay;
       } else {
         tutor.incompleteCount++;
       }
@@ -923,7 +952,11 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
       const wb = XLSX.utils.book_new();
       
       // 1. Summary Sheet
-      const summaryHeaders = ["導師編號", "導師全名", "帳號", "總對數", "已確認對數", "異常次數", "本月淨工時"];
+      const summaryHeaders = [
+        "導師編號", "導師全名", "帳號", "總對數", "已確認對數", "異常次數", 
+        "上課時數", "ADMIN時數", "雜務時數", "總淨工時", 
+        "上課時薪 ($/h)", "ADMIN時薪 ($/h)", "雜務時薪 ($/h)", "預計發薪總額 (HK$)"
+      ];
       const summaryRows = tutorList.map(t => [
         t.tutorId || "",
         t.fullName || t.username,
@@ -931,7 +964,14 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
         t.sessionCount.toString(), 
         t.verifiedCount.toString(),
         t.incompleteCount.toString(), 
-        formatDuration(t.totalMinutes)
+        formatDuration(t.teachingMinutes),
+        formatDuration(t.adminMinutes),
+        formatDuration(t.sundryMinutes),
+        formatDuration(t.totalMinutes),
+        `$${t.teachingRate}`,
+        `$${t.adminRate}`,
+        "$70",
+        `HK$ ${Math.round(t.totalPay).toLocaleString()}`
       ]);
       const applyAutoColumnWidthsAOA = (ws: XLSX.WorkSheet, matrix: any[][]) => {
         if (!matrix || matrix.length === 0) return;
@@ -995,7 +1035,7 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
       tutorList.forEach(t => {
         try {
           const tutorSessions = allSessions.filter(s => s.user_id === t.id);
-          const detailHeaders = ["導師編號", "導師全名", "日期", "目的", "結算簽到時間", "簽到時間", "結算簽退時間", "簽退時間", "午餐扣除", "淨工時", "分校", "確認狀態", "確認者", "確認時間"];
+          const detailHeaders = ["導師編號", "導師全名", "日期", "目的", "時薪類別", "時薪 ($/h)", "估算薪金 (HK$)", "結算簽到時間", "簽到時間", "結算簽退時間", "簽退時間", "午餐扣除", "淨工時", "分校", "確認狀態", "確認者", "確認時間"];
           const detailRows = tutorSessions.map(s => {
             let dateStr = "---";
             let inTimeStr = "---";
@@ -1003,6 +1043,22 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
             let outTimeStr = "未離開";
             let originalOutTimeStr = "";
             let verifiedAtStr = "";
+
+            const purpose = (s.in?.purpose || '').trim();
+            const purposeLower = purpose.toLowerCase();
+            let sessionRate = 0;
+            let categoryLabel = '上課';
+            if (purposeLower.includes('admin') || purposeLower.includes('行政')) {
+              sessionRate = t.adminRate;
+              categoryLabel = 'ADMIN';
+            } else if (purpose.includes('雜務') || purpose.includes('雜項') || purpose.includes('雜物')) {
+              sessionRate = 70;
+              categoryLabel = '雜務';
+            } else {
+              sessionRate = t.teachingRate;
+              categoryLabel = '上課';
+            }
+            const sessionPay = s.isComplete ? ((s.durationMinutes || 0) / 60) * sessionRate : 0;
             
             try {
               if (s.in && s.in.timestamp) {
@@ -1075,6 +1131,9 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
               t.fullName || t.username || "",
               dateStr, 
               (s.in && s.in.purpose) || "", 
+              categoryLabel,
+              `$${sessionRate}`,
+              s.isComplete ? `HK$ ${Math.round(sessionPay)}` : "未結算",
               inTimeStr, 
               originalInTimeStr,
               outTimeStr, 
@@ -1160,15 +1219,35 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
       if (!targetUser) return notify("無可匯出數據", "error");
       
       filename = `Attendance_Detail_${targetUser.username}_${selectedMonth}.csv`;
-      headers = ["導師編號", "導師全名", "帳號", "日期", "目的", "結算簽到時間", "簽到時間", "結算簽退時間", "簽退時間", "午餐扣除", "淨工時", "分校", "確認狀態", "確認者", "確認時間"];
+      headers = ["導師編號", "導師全名", "帳號", "日期", "目的", "時薪類別", "時薪 ($/h)", "估算薪金 (HK$)", "結算簽到時間", "簽到時間", "結算簽退時間", "簽退時間", "午餐扣除", "淨工時", "分校", "確認狀態", "確認者", "確認時間"];
       rows = tutorSessions.map(s => {
         const u = users.find(user => user.id === s.user_id);
+        const purpose = (s.in?.purpose || '').trim();
+        const purposeLower = purpose.toLowerCase();
+        let sessionRate = 0;
+        let categoryLabel = '上課';
+        const tRate = u?.teachingRate !== undefined ? Number(u.teachingRate) : (u?.teaching_rate !== undefined ? Number(u.teaching_rate) : 0);
+        const aRate = u?.adminRate !== undefined ? Number(u.adminRate) : (u?.admin_rate !== undefined ? Number(u.admin_rate) : 0);
+        if (purposeLower.includes('admin') || purposeLower.includes('行政')) {
+          sessionRate = aRate;
+          categoryLabel = 'ADMIN';
+        } else if (purpose.includes('雜務') || purpose.includes('雜項') || purpose.includes('雜物')) {
+          sessionRate = 70;
+          categoryLabel = '雜務';
+        } else {
+          sessionRate = tRate;
+          categoryLabel = '上課';
+        }
+        const sessionPay = s.isComplete ? ((s.durationMinutes || 0) / 60) * sessionRate : 0;
         return [
           u?.tutorId || "",
           u?.fullName || s.username,
           s.username,
           new Date(s.in.timestamp).toLocaleDateString('zh-HK'), 
           s.in.purpose, 
+          categoryLabel,
+          `$${sessionRate}`,
+          s.isComplete ? `HK$ ${Math.round(sessionPay)}` : "未結算",
           new Date(s.in.timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' }), 
           s.in.original_timestamp ? new Date(s.in.original_timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' }) : new Date(s.in.timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' }),
           s.out ? new Date(s.out.timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' }) : "未離開", 
@@ -1630,64 +1709,114 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
               </div>
             )}
             {viewMode === 'monthly' && canSeeSummary && selectedTutorId === 'all' ? (
-              <div className="overflow-x-auto">
-                <table className="w-full text-left">
-                  <thead className="bg-gray-50/50 dark:bg-dark-bg/40 text-[10px] font-black text-gray-400 uppercase tracking-widest border-b-2 dark:border-dark-border">
-                    <tr>
-                      <th className="px-10 py-5">導師編號</th>
-                      <th className="px-10 py-5">導師全名 (帳號)</th>
-                      <th className="px-10 py-5 text-center">總簽到對數</th>
-                      <th className="px-10 py-5 text-center">確認進度</th>
-                      <th className="px-10 py-5 text-center">異常狀態</th>
-                      <th className="px-10 py-5 text-center">本月淨工時</th>
-                      <th className="px-10 py-5 text-right">管理操作</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y-2 divide-gray-100 dark:divide-dark-border">
-                    {tutorList.map(t => (
-                      <tr key={t.id} className="group hover:bg-gray-50/50 transition-colors">
-                        <td className="px-10 py-6"><span className="font-mono text-xs font-black text-brand-blue">{t.tutorId || '---'}</span></td>
-                        <td className="px-10 py-6">
-                          <div className="flex flex-col">
-                            <span className="font-black text-gray-900 dark:text-gray-100">{t.fullName || t.username}</span>
-                            {t.fullName && <span className="text-[9px] text-gray-400 font-bold">@{t.username}</span>}
-                          </div>
-                        </td>
-                        <td className="px-10 py-6 text-center text-sm font-black text-gray-500">{t.sessionCount} 次</td>
-                        <td className="px-10 py-6 text-center">
-                          <div className="flex flex-col items-center space-y-1">
-                            <div className="w-24 h-1.5 bg-gray-100 dark:bg-dark-bg rounded-full overflow-hidden">
-                              <div 
-                                className={`h-full transition-all duration-500 ${t.verifiedCount === t.sessionCount ? 'bg-brand-teal' : 'bg-brand-blue'}`} 
-                                style={{ width: `${(t.verifiedCount / t.sessionCount) * 100}%` }}
-                              />
-                            </div>
-                            <span className={`text-[9px] font-black uppercase ${t.verifiedCount === t.sessionCount ? 'text-brand-teal' : 'text-gray-400'}`}>
-                              {t.verifiedCount} / {t.sessionCount} 已確認
-                            </span>
-                          </div>
-                        </td>
-                        <td className="px-10 py-6 text-center">
-                          {t.incompleteCount > 0 ? (
-                            <span className="px-3 py-1 bg-brand-pink/10 text-brand-pink rounded-lg text-[10px] font-black uppercase flex items-center justify-center w-fit mx-auto"><AlertCircle className="w-3 h-3 mr-1.5" /> {t.incompleteCount} 次異常</span>
-                          ) : (
-                            <span className="px-3 py-1 bg-brand-teal/10 text-brand-teal rounded-lg text-[10px] font-black uppercase flex items-center justify-center w-fit mx-auto"><CheckCircle2 className="w-3 h-3 mr-1.5" /> 正常</span>
-                          )}
-                        </td>
-                        <td className="px-10 py-6 text-center"><span className="text-xl font-black text-brand-teal tabular-nums">{formatDuration(t.totalMinutes)}</span></td>
-                        <td className="px-10 py-6 text-right">
-                          <button 
-                            onClick={() => setSelectedTutorId(t.id)} 
-                            className="px-4 py-2 bg-brand-blue/10 text-brand-blue rounded-xl text-[10px] font-black uppercase hover:bg-brand-blue hover:text-white transition-all flex items-center gap-2 ml-auto"
-                          >
-                            <Edit3 className="w-3.5 h-3.5" />
-                            <span>查看明細</span>
-                          </button>
-                        </td>
+              <div>
+                <div className="p-6 bg-gradient-to-r from-brand-blue/10 via-brand-teal/10 to-brand-pink/10 border-b-2 dark:border-dark-border grid grid-cols-2 md:grid-cols-5 gap-4">
+                  <div className="flex flex-col">
+                    <span className="text-[10px] font-black uppercase text-gray-400 tracking-wider">本月預計發薪總額</span>
+                    <span className="text-2xl font-black text-brand-blue tabular-nums">
+                      HK$ {Math.round(tutorList.reduce((acc, t) => acc + (t.totalPay || 0), 0)).toLocaleString()}
+                    </span>
+                  </div>
+                  <div className="flex flex-col">
+                    <span className="text-[10px] font-black uppercase text-gray-400 tracking-wider">總上課時數 / 薪金</span>
+                    <span className="text-sm font-black text-brand-blue">
+                      {formatDuration(tutorList.reduce((acc, t) => acc + t.teachingMinutes, 0))}
+                      <span className="text-xs ml-1 text-gray-500 font-bold">(HK${Math.round(tutorList.reduce((acc, t) => acc + t.teachingPay, 0)).toLocaleString()})</span>
+                    </span>
+                  </div>
+                  <div className="flex flex-col">
+                    <span className="text-[10px] font-black uppercase text-gray-400 tracking-wider">總 ADMIN 時數 / 薪金</span>
+                    <span className="text-sm font-black text-brand-pink">
+                      {formatDuration(tutorList.reduce((acc, t) => acc + t.adminMinutes, 0))}
+                      <span className="text-xs ml-1 text-gray-500 font-bold">(HK${Math.round(tutorList.reduce((acc, t) => acc + t.adminPay, 0)).toLocaleString()})</span>
+                    </span>
+                  </div>
+                  <div className="flex flex-col">
+                    <span className="text-[10px] font-black uppercase text-gray-400 tracking-wider">總雜務時數 / 薪金 ($70/h)</span>
+                    <span className="text-sm font-black text-amber-600 dark:text-amber-400">
+                      {formatDuration(tutorList.reduce((acc, t) => acc + t.sundryMinutes, 0))}
+                      <span className="text-xs ml-1 text-gray-500 font-bold">(HK${Math.round(tutorList.reduce((acc, t) => acc + t.sundryPay, 0)).toLocaleString()})</span>
+                    </span>
+                  </div>
+                  <div className="flex flex-col col-span-2 md:col-span-1">
+                    <span className="text-[10px] font-black uppercase text-gray-400 tracking-wider">全月總淨工時</span>
+                    <span className="text-lg font-black text-brand-teal tabular-nums">
+                      {formatDuration(tutorList.reduce((acc, t) => acc + t.totalMinutes, 0))}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left">
+                    <thead className="bg-gray-50/50 dark:bg-dark-bg/40 text-[10px] font-black text-gray-400 uppercase tracking-widest border-b-2 dark:border-dark-border">
+                      <tr>
+                        <th className="px-6 py-5">導師編號</th>
+                        <th className="px-6 py-5">導師全名 (帳號)</th>
+                        <th className="px-6 py-5 text-center">時數拆解 (上課/ADMIN/雜務)</th>
+                        <th className="px-6 py-5 text-center">設定時薪</th>
+                        <th className="px-6 py-5 text-center">總淨工時</th>
+                        <th className="px-6 py-5 text-center">預計月度人工</th>
+                        <th className="px-6 py-5 text-center">簽到確認</th>
+                        <th className="px-6 py-5 text-right">管理操作</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
+                    </thead>
+                    <tbody className="divide-y-2 divide-gray-100 dark:divide-dark-border">
+                      {tutorList.map(t => (
+                        <tr key={t.id} className="group hover:bg-gray-50/50 transition-colors">
+                          <td className="px-6 py-6"><span className="font-mono text-xs font-black text-brand-blue">{t.tutorId || '---'}</span></td>
+                          <td className="px-6 py-6">
+                            <div className="flex flex-col">
+                              <span className="font-black text-gray-900 dark:text-gray-100">{t.fullName || t.username}</span>
+                              {t.fullName && <span className="text-[9px] text-gray-400 font-bold">@{t.username}</span>}
+                            </div>
+                          </td>
+                          <td className="px-6 py-6 text-center">
+                            <div className="flex flex-col items-center space-y-0.5 text-[10px] font-extrabold">
+                              <span className="text-brand-blue">上課: {formatDuration(t.teachingMinutes)}</span>
+                              <span className="text-brand-pink">ADMIN: {formatDuration(t.adminMinutes)}</span>
+                              <span className="text-amber-600 dark:text-amber-400">雜務: {formatDuration(t.sundryMinutes)}</span>
+                            </div>
+                          </td>
+                          <td className="px-6 py-6 text-center">
+                            <div className="flex flex-col items-center space-y-0.5 text-[10px] font-extrabold">
+                              <span className="text-brand-blue">上課: ${t.teachingRate}/h</span>
+                              <span className="text-brand-pink">ADMIN: ${t.adminRate}/h</span>
+                              <span className="text-amber-600 dark:text-amber-400">雜務: $70/h</span>
+                            </div>
+                          </td>
+                          <td className="px-6 py-6 text-center"><span className="text-base font-black text-brand-teal tabular-nums">{formatDuration(t.totalMinutes)}</span></td>
+                          <td className="px-6 py-6 text-center">
+                            <span className="text-lg font-black text-brand-blue tabular-nums bg-brand-blue/10 px-3 py-1.5 rounded-xl border border-brand-blue/20">
+                              HK$ {Math.round(t.totalPay).toLocaleString()}
+                            </span>
+                          </td>
+                          <td className="px-6 py-6 text-center">
+                            <div className="flex flex-col items-center space-y-1">
+                              <div className="w-20 h-1.5 bg-gray-100 dark:bg-dark-bg rounded-full overflow-hidden">
+                                <div 
+                                  className={`h-full transition-all duration-500 ${t.verifiedCount === t.sessionCount ? 'bg-brand-teal' : 'bg-brand-blue'}`} 
+                                  style={{ width: `${(t.verifiedCount / (t.sessionCount || 1)) * 100}%` }}
+                                />
+                              </div>
+                              <span className={`text-[9px] font-black uppercase ${t.verifiedCount === t.sessionCount ? 'text-brand-teal' : 'text-gray-400'}`}>
+                                {t.verifiedCount} / {t.sessionCount} 已確認
+                              </span>
+                            </div>
+                          </td>
+                          <td className="px-6 py-6 text-right">
+                            <button 
+                              onClick={() => setSelectedTutorId(t.id)} 
+                              className="px-4 py-2 bg-brand-blue/10 text-brand-blue rounded-xl text-[10px] font-black uppercase hover:bg-brand-blue hover:text-white transition-all flex items-center gap-2 ml-auto"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                              <span>查看明細</span>
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
               </div>
             ) : viewMode === 'monthly' && (selectedTutorId !== 'all' || isTutor) ? (
               <div className="flex flex-col">
@@ -1702,39 +1831,95 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
                             return u ? `${u.fullName || u.username}${u.tutorId ? ` (${u.tutorId})` : ''}` : '未知導師';
                           })()}
                         </h3>
-                        <p className="text-[10px] font-black text-gray-400 uppercase mt-1">{selectedMonth} 考勤統計</p>
+                        <p className="text-[10px] font-black text-gray-400 uppercase mt-1">{selectedMonth} 考勤與出糧統計</p>
                       </div>
                    </div>
                 </div>
+
+                {(() => {
+                  const targetId = isTutor ? user.id : selectedTutorId;
+                  const tutorObj = tutorList.find(t => t.id === targetId);
+                  if (!tutorObj) return null;
+                  return (
+                    <div className="px-8 py-4 bg-gray-50 dark:bg-dark-bg/60 border-b dark:border-dark-border flex flex-wrap items-center justify-between gap-4">
+                      <div className="flex items-center gap-2 text-[11px] font-black">
+                        <span className="px-3 py-1 rounded-xl bg-brand-blue/10 text-brand-blue border border-brand-blue/20">
+                          上課: HK${tutorObj.teachingRate}/h
+                        </span>
+                        <span className="px-3 py-1 rounded-xl bg-brand-pink/10 text-brand-pink border border-brand-pink/20">
+                          ADMIN: HK${tutorObj.adminRate}/h
+                        </span>
+                        <span className="px-3 py-1 rounded-xl bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20">
+                          雜務: HK$70/h (固定)
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-4 text-xs font-black">
+                        <span className="text-gray-500">上課: {formatDuration(tutorObj.teachingMinutes)} (HK${Math.round(tutorObj.teachingPay)})</span>
+                        <span className="text-gray-500">ADMIN: {formatDuration(tutorObj.adminMinutes)} (HK${Math.round(tutorObj.adminPay)})</span>
+                        <span className="text-gray-500">雜務: {formatDuration(tutorObj.sundryMinutes)} (HK${Math.round(tutorObj.sundryPay)})</span>
+                        <span className="text-sm font-black text-brand-blue bg-brand-blue/10 px-3.5 py-1.5 rounded-xl border border-brand-blue/30">
+                          預計月度人工: HK$ {Math.round(tutorObj.totalPay).toLocaleString()}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })()}
+
                 <div className="overflow-x-auto">
                   <table className="w-full text-left">
                     <thead className="bg-gray-50/50 dark:bg-dark-bg/40 text-[10px] font-black text-gray-400 uppercase tracking-widest border-b-2 dark:border-dark-border">
                       <tr>
-                        <th className="px-10 py-4">日期</th>
-                        <th className="px-10 py-4">工作目的</th>
-                        <th className="px-10 py-4 text-center">結算簽到 (IN)</th>
-                        <th className="px-10 py-4 text-center">簽到時間</th>
-                        <th className="px-10 py-4 text-center">結算簽退 (OUT)</th>
-                        <th className="px-10 py-4 text-center">簽退時間</th>
-                        <th className="px-10 py-4 text-center">淨工時</th>
-                        <th className="px-10 py-4 text-center">確認狀態</th>
-                        {isManagement && <th className="px-10 py-4 text-right">管理操作</th>}
+                        <th className="px-8 py-4">日期</th>
+                        <th className="px-8 py-4">工作目的</th>
+                        <th className="px-8 py-4 text-center">時薪類別 / 估算薪金</th>
+                        <th className="px-8 py-4 text-center">結算簽到 (IN)</th>
+                        <th className="px-8 py-4 text-center">簽到時間</th>
+                        <th className="px-8 py-4 text-center">結算簽退 (OUT)</th>
+                        <th className="px-8 py-4 text-center">簽退時間</th>
+                        <th className="px-8 py-4 text-center">淨工時</th>
+                        <th className="px-8 py-4 text-center">確認狀態</th>
+                        {isManagement && <th className="px-8 py-4 text-right">管理操作</th>}
                       </tr>
                     </thead>
                     <tbody className="divide-y-2 divide-gray-100 dark:divide-dark-border">
                       {allSessions.filter(s => s.user_id === (isTutor ? user.id : selectedTutorId)).map((session, idx) => {
                         const isVerified = !!session.in.verified_by;
+                        const targetId = isTutor ? user.id : selectedTutorId;
+                        const tutorObj = tutorList.find(t => t.id === targetId);
+                        const tRate = tutorObj?.teachingRate || 0;
+                        const aRate = tutorObj?.adminRate || 0;
+                        const purpose = (session.in?.purpose || '').trim();
+                        const purposeLower = purpose.toLowerCase();
+                        let rate = tRate;
+                        let label = '上課';
+                        if (purposeLower.includes('admin') || purposeLower.includes('行政')) {
+                          rate = aRate;
+                          label = 'ADMIN';
+                        } else if (purpose.includes('雜務') || purpose.includes('雜項') || purpose.includes('雜物')) {
+                          rate = 70;
+                          label = '雜務';
+                        }
+                        const pay = session.isComplete ? ((session.durationMinutes || 0) / 60) * rate : 0;
+
                         return (
                           <tr key={idx} className={`hover:bg-gray-50/30 transition-colors animate-in fade-in duration-500 ${isVerified ? 'bg-brand-teal/5' : ''}`}>
-                            <td className="px-10 py-5 font-black text-gray-900 dark:text-white">{new Date(session.in.timestamp).toLocaleDateString('zh-HK')}</td>
-                            <td className="px-10 py-5"><span className="px-3 py-1 bg-gray-100 dark:bg-dark-bg border rounded-lg text-[10px] font-black uppercase text-gray-400">{session.in.purpose}</span></td>
-                            <td className="px-10 py-5 text-center font-black text-brand-blue">
+                            <td className="px-8 py-5 font-black text-gray-900 dark:text-white">{new Date(session.in.timestamp).toLocaleDateString('zh-HK')}</td>
+                            <td className="px-8 py-5"><span className="px-3 py-1 bg-gray-100 dark:bg-dark-bg border rounded-lg text-[10px] font-black uppercase text-gray-400">{session.in.purpose}</span></td>
+                            <td className="px-8 py-5 text-center">
+                              <div className="flex flex-col items-center">
+                                <span className="text-[10px] font-bold text-gray-400">{label} (${rate}/h)</span>
+                                <span className="text-xs font-mono text-brand-blue font-black">
+                                  {session.isComplete ? `HK$ ${Math.round(pay)}` : '---'}
+                                </span>
+                              </div>
+                            </td>
+                            <td className="px-8 py-5 text-center font-black text-brand-blue">
                               <span>{new Date(session.in.timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' })}</span>
                             </td>
-                            <td className="px-10 py-5 text-center font-black text-gray-400">
+                            <td className="px-8 py-5 text-center font-black text-gray-400">
                               <span>{new Date(session.in.original_timestamp || session.in.timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' })}</span>
                             </td>
-                            <td className="px-10 py-5 text-center font-black text-brand-pink">
+                            <td className="px-8 py-5 text-center font-black text-brand-pink">
                               {session.out ? (
                                 <span>{new Date(session.out.timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' })}</span>
                               ) : (

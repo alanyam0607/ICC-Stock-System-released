@@ -25,7 +25,8 @@ import {
   ExternalLink,
   Upload,
   X,
-  Check
+  Check,
+  Coins
 } from 'lucide-react';
 import { User, UserRole, Branch, BranchType, InventoryItem } from '../types';
 import { supabase, handleSupabaseError } from '../supabase';
@@ -223,7 +224,9 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
       { id: 'fullName', label: '成員全名', type: 'text', placeholder: '輸入真實全名' },
       { id: 'email', label: '電子郵箱 (Email)', type: 'text', placeholder: '例如 name@icancode.hk' },
       { id: 'role', label: '身份組權限', type: 'select', placeholder: '選擇身份', options: roleOptions },
-      { id: 'tutorId', label: '導師編號 (僅導師需填)', type: 'text', placeholder: '例如: T001' }
+      { id: 'tutorId', label: '導師編號 (僅導師需填)', type: 'text', placeholder: '例如: T001' },
+      { id: 'teachingRate', label: '上課時薪 (HK$ / 小時)', type: 'text', placeholder: '例如: 120 (可稍後設定)' },
+      { id: 'adminRate', label: 'ADMIN 時薪 (HK$ / 小時)', type: 'text', placeholder: '例如: 80 (可稍後設定)' }
     ];
 
     if (isMaster || user.role === UserRole.ADMIN) {
@@ -245,11 +248,13 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
       fields: fields,
       confirmLabel: '確認創建',
       onConfirm: async (vals: Record<string, string>) => {
-        const { username, role, targetBranchId, tutorId, fullName, email } = vals;
+        const { username, role, targetBranchId, tutorId, fullName, email, teachingRate, adminRate } = vals;
         if (!username?.trim() || !role) { notify("資料不完整", "error"); return; }
         
         const finalBranchId = (isMaster || user.role === UserRole.ADMIN) ? (targetBranchId || branch.id) : branch.id;
         const targetBranchName = branches.find(b => b.id === finalBranchId)?.name || "未知校區";
+        const tRate = teachingRate ? Math.max(0, parseFloat(teachingRate) || 0) : 0;
+        const aRate = adminRate ? Math.max(0, parseFloat(adminRate) || 0) : 0;
 
         const newUser: any = { 
           id: `u-${Date.now()}`, 
@@ -259,15 +264,27 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
           branchId: finalBranchId,
           tutor_id: role === UserRole.TUTOR ? tutorId : undefined,
           full_name: fullName?.trim() || undefined,
-          email: email?.trim() || undefined
+          email: email?.trim() || undefined,
+          teaching_rate: tRate,
+          admin_rate: aRate
         };
 
-        const { error } = await supabase.from('users').insert([newUser]);
+        let { error } = await supabase.from('users').insert([newUser]);
+        if (error && (error.code === '42703' || error.message?.includes('column') || error.message?.includes('teaching_rate'))) {
+          delete newUser.teaching_rate;
+          delete newUser.admin_rate;
+          const retry = await supabase.from('users').insert([newUser]);
+          error = retry.error;
+        }
         if (!handleSupabaseError(error, notify)) {
           const userToState: User = {
             ...newUser,
             fullName: newUser.full_name,
-            tutorId: newUser.tutor_id
+            tutorId: newUser.tutor_id,
+            teachingRate: tRate,
+            teaching_rate: tRate,
+            adminRate: aRate,
+            admin_rate: aRate
           };
           setUsers(prev => [...prev, userToState]);
           notify(`成員「${username}」已成功加入 ${targetBranchName}。`, "success");
@@ -337,7 +354,9 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
       { id: 'fullName', label: '成員全名', type: 'text', defaultValue: targetUser.fullName || '' },
       { id: 'email', label: '電子郵箱 (Email)', type: 'text', defaultValue: targetUser.email || '' },
       { id: 'role', label: '身份組權限', type: 'select', defaultValue: targetUser.role, options: roleOptions },
-      { id: 'tutorId', label: '導師編號 (僅導師需填)', type: 'text', defaultValue: targetUser.tutorId || '' }
+      { id: 'tutorId', label: '導師編號 (僅導師/實習導師需填)', type: 'text', defaultValue: targetUser.tutorId || '' },
+      { id: 'teachingRate', label: '上課時薪 (HK$ / 小時)', type: 'text', defaultValue: targetUser.teachingRate !== undefined ? String(targetUser.teachingRate) : '0' },
+      { id: 'adminRate', label: 'ADMIN 時薪 (HK$ / 小時)', type: 'text', defaultValue: targetUser.adminRate !== undefined ? String(targetUser.adminRate) : '0' }
     ];
 
     if (isMaster || user.role === UserRole.ADMIN) {
@@ -352,32 +371,47 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
 
     showModal({
       title: `修改用戶資料 - ${targetUser.username}`,
-      message: `請更新成員「${targetUser.username}」的資訊：`,
+      message: `請更新成員「${targetUser.username}」的資訊（設定上課與 ADMIN 時薪以自動計算員工每月出糧）：`,
       fields: fields,
       confirmLabel: '確認修改',
       onConfirm: async (vals: Record<string, string>) => {
-        const { username, role, branchId, tutorId, fullName, email } = vals;
+        const { username, role, branchId, tutorId, fullName, email, teachingRate, adminRate } = vals;
         if (!username?.trim() || !role) { notify("資料不完整", "error"); return; }
         
+        const tRate = teachingRate ? Math.max(0, parseFloat(teachingRate) || 0) : 0;
+        const aRate = adminRate ? Math.max(0, parseFloat(adminRate) || 0) : 0;
+
         const updatedUser: any = {
           username: username.trim(),
           role: role as UserRole,
           full_name: fullName?.trim() || undefined,
-          tutor_id: role === UserRole.TUTOR ? tutorId : null as any,
+          tutor_id: (role === UserRole.TUTOR || role === UserRole.TRAINEE) ? tutorId : null as any,
           branchId: branchId || targetUser.branchId,
-          email: email?.trim() || null
+          email: email?.trim() || null,
+          teaching_rate: tRate,
+          admin_rate: aRate
         };
 
-        const { error } = await supabase.from('users').update(updatedUser).eq('id', targetUser.id);
+        let { error } = await supabase.from('users').update(updatedUser).eq('id', targetUser.id);
+        if (error && (error.code === '42703' || error.message?.includes('column') || error.message?.includes('teaching_rate'))) {
+          delete updatedUser.teaching_rate;
+          delete updatedUser.admin_rate;
+          const retry = await supabase.from('users').update(updatedUser).eq('id', targetUser.id);
+          error = retry.error;
+        }
         if (!handleSupabaseError(error, notify)) {
           const userToState: Partial<User> = {
             ...updatedUser,
             fullName: updatedUser.full_name,
             tutorId: updatedUser.tutor_id,
-            email: updatedUser.email
+            email: updatedUser.email,
+            teachingRate: tRate,
+            teaching_rate: tRate,
+            adminRate: aRate,
+            admin_rate: aRate
           };
           setUsers(prev => prev.map(u => u.id === targetUser.id ? { ...u, ...userToState } : u));
-          notify(`成員「${targetUser.username}」資料已更新`, "success");
+          notify(`成員「${targetUser.username}」資料及時薪已更新`, "success");
         }
       }
     });
@@ -588,20 +622,33 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
                               {groupBranch.name} • {u.role === UserRole.TUTOR && u.tutorId ? `導師編號: ${u.tutorId}` : '管理組員'}
                             </p>
                              {u.role !== UserRole.MASTER && u.role !== UserRole.ADMIN && u.role !== UserRole.TERMINAL && (
-                              <div>
-                                <button
-                                  type="button"
-                                  onClick={() => setViewingScrcUser(u)}
-                                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[10px] font-extrabold border transition-all ${
-                                    u.scrcUrl
-                                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-400 dark:border-emerald-800 hover:bg-emerald-100'
-                                      : 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-400 dark:border-amber-800 hover:bg-amber-100'
-                                  }`}
-                                  title="按下查看 SCRC 性罪行紀錄證明"
-                                >
-                                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                                  <span>{u.scrcUrl ? 'SCRC 紀錄已核實 (點擊查看)' : 'SCRC 尚未上傳 (點擊查看/代傳)'}</span>
-                                </button>
+                              <div className="space-y-1.5">
+                                <div>
+                                  <button
+                                    type="button"
+                                    onClick={() => setViewingScrcUser(u)}
+                                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[10px] font-extrabold border transition-all ${
+                                      (u.scrcUrl || u.scrc_url)
+                                        ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-400 dark:border-emerald-800 hover:bg-emerald-100'
+                                        : 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-400 dark:border-amber-800 hover:bg-amber-100'
+                                    }`}
+                                    title="按下查看 SCRC 性罪行紀錄證明"
+                                  >
+                                    <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                                    <span>{(u.scrcUrl || u.scrc_url) ? 'SCRC 紀錄已核實 (點擊查看)' : 'SCRC 尚未上傳 (點擊查看/代傳)'}</span>
+                                  </button>
+                                </div>
+                                <div className="flex flex-wrap items-center gap-1.5 text-[9px] font-extrabold pt-1">
+                                  <span className="px-2 py-0.5 rounded-md bg-brand-blue/10 text-brand-blue border border-brand-blue/20" title="上課時薪">
+                                    上課: ${u.teachingRate ?? u.teaching_rate ?? 0}/h
+                                  </span>
+                                  <span className="px-2 py-0.5 rounded-md bg-brand-pink/10 text-brand-pink border border-brand-pink/20" title="ADMIN 時薪">
+                                    ADMIN: ${u.adminRate ?? u.admin_rate ?? 0}/h
+                                  </span>
+                                  <span className="px-2 py-0.5 rounded-md bg-brand-yellow/10 text-brand-yellow border border-brand-yellow/20" title="雜務時薪 (統一 70)">
+                                    雜務: $70/h
+                                  </span>
+                                </div>
                               </div>
                             )}
                           </div>
@@ -754,16 +801,16 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
             </div>
 
             <div className="space-y-4">
-              {viewingScrcUser.scrcUrl ? (
+              {(viewingScrcUser.scrcUrl || viewingScrcUser.scrc_url) ? (
                 <div className="space-y-3">
                   <div className="relative rounded-2xl overflow-hidden border-2 border-emerald-200 dark:border-emerald-900 bg-gray-900/5">
                     <img 
-                      src={viewingScrcUser.scrcUrl} 
+                      src={viewingScrcUser.scrcUrl || viewingScrcUser.scrc_url} 
                       alt="SCRC Document" 
                       className="w-full max-h-80 object-contain mx-auto bg-black/5" 
                     />
                     <a
-                      href={viewingScrcUser.scrcUrl}
+                      href={viewingScrcUser.scrcUrl || viewingScrcUser.scrc_url}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="absolute top-3 right-3 bg-black/70 hover:bg-black text-white p-2 rounded-xl text-xs font-bold flex items-center gap-1 backdrop-blur-md transition-all shadow-lg"
@@ -811,7 +858,7 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
                     ) : (
                       <>
                         <Upload className="w-4 h-4" />
-                        <span>{viewingScrcUser.scrcUrl ? '代為更新 / 覆蓋 SCRC 圖片' : '代成員上傳 SCRC 圖片 (ImgBB)'}</span>
+                        <span>{(viewingScrcUser.scrcUrl || viewingScrcUser.scrc_url) ? '代為更新 / 覆蓋 SCRC 圖片' : '代成員上傳 SCRC 圖片 (ImgBB)'}</span>
                       </>
                     )}
                   </button>
