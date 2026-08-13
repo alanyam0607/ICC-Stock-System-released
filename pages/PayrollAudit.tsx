@@ -564,7 +564,7 @@ export default function PayrollAudit({
       });
 
       const wsAtt = XLSX.utils.aoa_to_sheet([attHeaders, ...attRows]);
-      XLSX.utils.book_append_sheet(wb, wsAtt, "員工簽到明細");
+      XLSX.utils.book_append_sheet(wb, wsAtt, "全體簽到明細");
 
       // Sheet 3: School Course Details
       const schHeaders = ["導師編號", "導師全名", "日期", "到校課程名稱", "角色", "課堂時數", "時薪 ($/h)", "補貼額 ($)", "堂數薪金 (HK$)"];
@@ -587,7 +587,107 @@ export default function PayrollAudit({
       });
 
       const wsSch = XLSX.utils.aoa_to_sheet([schHeaders, ...schRows]);
-      XLSX.utils.book_append_sheet(wb, wsSch, "到校課程明細");
+      XLSX.utils.book_append_sheet(wb, wsSch, "全體到校明細");
+
+      // Individual Sheet Per Employee
+      const usedSheetNames = new Set<string>(["月度審計總覽", "全體簽到明細", "全體到校明細"]);
+
+      exportList.forEach(t => {
+        let rawName = `${t.tutorId || '導師'}-${t.fullName || t.username}`.replace(/[\\/?*:[\]]/g, '').trim();
+        if (!rawName) rawName = '導師對帳單';
+        let sheetName = rawName.substring(0, 31);
+        
+        let counter = 1;
+        while (usedSheetNames.has(sheetName)) {
+          const suffix = `_${counter}`;
+          sheetName = rawName.substring(0, 31 - suffix.length) + suffix;
+          counter++;
+        }
+        usedSheetNames.add(sheetName);
+
+        const empRows: any[][] = [];
+        empRows.push(["iCANCODE Education - 導師個人薪資與打卡對帳單"]);
+        empRows.push(["審計月份:", selectedMonth, "", "產出日期:", new Date().toLocaleDateString('zh-HK')]);
+        empRows.push([]);
+
+        empRows.push(["導師編號:", t.tutorId, "導師全名:", t.fullName, "帳號:", `@${t.username}`]);
+        empRows.push([
+          "今月應發總金額:",
+          `HK$ ${Math.round(t.combinedPay).toLocaleString()}`,
+          "簽到薪金:",
+          `HK$ ${Math.round(t.attendanceTotalPay)}`,
+          "到校薪金:",
+          `HK$ ${Math.round(t.schoolCoursePay)}`
+        ]);
+        empRows.push([]);
+
+        // Attendance Table
+        empRows.push([
+          "1. 員工簽到打卡記錄",
+          `共 ${t.attendanceSessions.length} 次`,
+          "",
+          `總工時: ${(t.attendanceTotalMins / 60).toFixed(1)} 小時`,
+          "",
+          `簽到薪金: HK$ ${Math.round(t.attendanceTotalPay)}`
+        ]);
+        empRows.push(["日期", "工作目的 / 說明", "類別", "時薪 ($/h)", "簽到時間", "簽退時間", "淨工時", "小計薪金 (HK$)"]);
+
+        if (t.attendanceSessions.length > 0) {
+          t.attendanceSessions.forEach(s => {
+            empRows.push([
+              s.date,
+              s.purpose,
+              s.category,
+              `$${s.rate}`,
+              s.inTime,
+              s.outTime,
+              `${s.durationMinutes} 分鐘`,
+              `HK$ ${Math.round(s.pay)}`
+            ]);
+          });
+        } else {
+          empRows.push(["本月無員工簽到打卡紀錄"]);
+        }
+
+        empRows.push([]);
+
+        // School Course Table
+        empRows.push([
+          "2. 到校課程派遣記錄",
+          `共 ${t.schoolCourseCount} 堂`,
+          "",
+          `到校時數: ${(t.schoolCourseMins / 60).toFixed(1)} 小時`,
+          "",
+          `到校薪金: HK$ ${Math.round(t.schoolCoursePay)}`
+        ]);
+        empRows.push(["日期", "到校課程名稱", "角色", "課堂時數", "時薪 ($/h)", "補貼額 ($)", "堂數薪金 (HK$)"]);
+
+        if (t.schoolCourseSessions.length > 0) {
+          t.schoolCourseSessions.forEach(s => {
+            empRows.push([
+              s.date,
+              s.courseName,
+              s.role,
+              `${s.duration} 小時`,
+              `$${s.rate}`,
+              `$${s.subsidies}`,
+              `HK$ ${Math.round(s.totalPay)}`
+            ]);
+          });
+        } else {
+          empRows.push(["本月無到校課程派遣紀錄"]);
+        }
+
+        empRows.push([]);
+        empRows.push(["【核對與簽署資料】"]);
+        empRows.push(["僱員簽名: ____________________________", "僱主簽名: ____________________________"]);
+        empRows.push(["核對人員: ____________________________", "薪酬支付支票號碼: ____________________________"]);
+        empRows.push(["支票簽發日期: ______________________", "現金支票簽名: ___________________________________"]);
+        empRows.push(["備註: ___________________________________"]);
+
+        const wsEmp = XLSX.utils.aoa_to_sheet(empRows);
+        XLSX.utils.book_append_sheet(wb, wsEmp, sheetName);
+      });
 
       const fileName = `iCANCODE_月度薪資與打卡審計報告_${selectedMonth}.xlsx`;
       XLSX.writeFile(wb, fileName);
@@ -1254,17 +1354,37 @@ export default function PayrollAudit({
               )}
             </div>
 
-            {/* Signature */}
-            <div className="pt-6 border-t border-gray-200 grid grid-cols-2 gap-8 text-xs font-bold text-gray-600">
-              <div>
-                <p className="mb-8">導師簽核確認 (Tutor Confirmation):</p>
-                <div className="border-b-2 border-gray-400 w-48"></div>
-                <p className="text-[10px] text-gray-400 mt-1">日期: ____年____月____日</p>
+            {/* Signature Block */}
+            <div className="pt-4 border-t-2 border-gray-300 space-y-2.5 text-[11px] font-bold text-gray-800 bg-gray-50/60 p-3.5 rounded-lg border border-gray-200">
+              <div className="grid grid-cols-2 gap-x-6 gap-y-3">
+                <div>
+                  <span className="text-gray-800">僱員簽名:</span>
+                  <span className="font-mono text-gray-400 font-normal"> ____________________________</span>
+                </div>
+                <div>
+                  <span className="text-gray-800">僱主簽名:</span>
+                  <span className="font-mono text-gray-400 font-normal"> ____________________________</span>
+                </div>
+                <div>
+                  <span className="text-gray-800">核對人員:</span>
+                  <span className="font-mono text-gray-400 font-normal"> ____________________________</span>
+                </div>
+                <div>
+                  <span className="text-gray-800">薪酬支付支票號碼:</span>
+                  <span className="font-mono text-gray-400 font-normal"> ____________________________</span>
+                </div>
+                <div>
+                  <span className="text-gray-800">支票簽發日期:</span>
+                  <span className="font-mono text-gray-400 font-normal"> ______________________</span>
+                </div>
+                <div>
+                  <span className="text-gray-800">現金支票簽名:</span>
+                  <span className="font-mono text-gray-400 font-normal"> ___________________________________</span>
+                </div>
               </div>
-              <div>
-                <p className="mb-8">總校審核蓋印 (HQ Stamp):</p>
-                <div className="border-b-2 border-gray-400 w-48"></div>
-                <p className="text-[10px] text-gray-400 mt-1">iCANCODE 總校行政中心印</p>
+              <div className="pt-1 border-t border-gray-200/60">
+                <span className="text-gray-800">備註:</span>
+                <span className="font-mono text-gray-400 font-normal"> ______________________________________________________________________</span>
               </div>
             </div>
           </div>
@@ -1497,15 +1617,37 @@ export default function PayrollAudit({
                 )}
               </div>
 
-              {/* Individual Verification Signatures */}
-              <div className="pt-4 border-t border-gray-200 grid grid-cols-2 gap-6 text-[10px] font-bold text-gray-600">
-                <div>
-                  <p className="mb-6">審核人簽署 (Authorized Signature):</p>
-                  <div className="border-b border-gray-400 w-40"></div>
+              {/* Individual Verification Signatures & Payment Details */}
+              <div className="pt-3 border-t-2 border-gray-300 space-y-2 text-[10px] font-bold text-gray-800 bg-gray-50/80 p-3 rounded-lg border border-gray-200">
+                <div className="grid grid-cols-2 gap-x-6 gap-y-2.5">
+                  <div>
+                    <span className="text-gray-800">僱員簽名:</span>
+                    <span className="font-mono text-gray-400 font-normal"> ____________________________</span>
+                  </div>
+                  <div>
+                    <span className="text-gray-800">僱主簽名:</span>
+                    <span className="font-mono text-gray-400 font-normal"> ____________________________</span>
+                  </div>
+                  <div>
+                    <span className="text-gray-800">核對人員:</span>
+                    <span className="font-mono text-gray-400 font-normal"> ____________________________</span>
+                  </div>
+                  <div>
+                    <span className="text-gray-800">薪酬支付支票號碼:</span>
+                    <span className="font-mono text-gray-400 font-normal"> ____________________________</span>
+                  </div>
+                  <div>
+                    <span className="text-gray-800">支票簽發日期:</span>
+                    <span className="font-mono text-gray-400 font-normal"> ______________________</span>
+                  </div>
+                  <div>
+                    <span className="text-gray-800">現金支票簽名:</span>
+                    <span className="font-mono text-gray-400 font-normal"> ___________________________________</span>
+                  </div>
                 </div>
-                <div>
-                  <p className="mb-6">員工核實確認 (Employee Confirmation):</p>
-                  <div className="border-b border-gray-400 w-40"></div>
+                <div className="pt-1 border-t border-gray-200">
+                  <span className="text-gray-800">備註:</span>
+                  <span className="font-mono text-gray-400 font-normal"> ______________________________________________________________________</span>
                 </div>
               </div>
 
