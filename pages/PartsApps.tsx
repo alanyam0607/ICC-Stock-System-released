@@ -778,7 +778,9 @@ const PartsApps: React.FC<PartsAppsProps> = ({
                         )}
                       </div>
                       <div className="flex-1 min-w-0">
-                        <p className="font-black text-[11px] text-gray-800 dark:text-gray-200 truncate leading-none mb-1">{part?.name}</p>
+                        <p className="font-black text-[11px] text-gray-800 dark:text-gray-200 truncate leading-none mb-1" title={part ? (part.series ? `${part.series}: ${part.name}` : part.name) : '未知零件'}>
+                          {part ? (part.series ? `${part.series}: ${part.name}` : part.name) : '未知零件'}
+                        </p>
                         <p className="text-[9px] font-bold text-gray-400 uppercase tracking-tighter">價格: ${part?.unitPrice ?? 0}</p>
                       </div>
                       <div className="flex items-center space-x-2">
@@ -902,7 +904,9 @@ const PartsApps: React.FC<PartsAppsProps> = ({
                             )}
                           </div>
                           <div className="flex-1 min-w-0">
-                            <p className="font-black text-[11px] text-gray-800 dark:text-gray-200 truncate mb-0.5">{part?.name || '未知零件'}</p>
+                            <p className="font-black text-[11px] text-gray-800 dark:text-gray-200 truncate mb-0.5" title={part ? (part.series ? `${part.series}: ${part.name}` : part.name) : '未知零件'}>
+                              {part ? (part.series ? `${part.series}: ${part.name}` : part.name) : '未知零件'}
+                            </p>
                             <div className="flex flex-col">
                               <p className="text-[9px] font-black text-brand-blue uppercase tracking-tighter">
                                 {isMain && app.status === 'Pending' ? (

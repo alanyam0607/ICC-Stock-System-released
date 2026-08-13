@@ -46,6 +46,9 @@ interface AttendanceSessionDetail {
   inTime: string;
   outTime: string;
   durationMinutes: number;
+  lunchMinutes: number;
+  timeBreakdown: string;
+  calculationNote: string;
   pay: number;
 }
 
@@ -54,8 +57,15 @@ interface SchoolSessionDetail {
   courseName: string;
   role: '主教' | '助教';
   duration: number;
+  baseDuration: number;
+  mealBreakDuration: number;
   rate: number;
   subsidies: number;
+  subsidyReason: string;
+  timeBreakdown: string;
+  subsidyNote: string;
+  isTiered: boolean;
+  rateTiers?: any[];
   totalPay: number;
 }
 
@@ -80,6 +90,8 @@ interface TutorAuditData {
   schoolCoursePay: number;
   schoolCourseSubsidies: number;
   schoolCourseSessions: SchoolSessionDetail[];
+  // Summary explanation
+  segmentedAndSubsidySummary: string;
   // Combined
   combinedPay: number;
 }
@@ -316,6 +328,9 @@ export default function PayrollAudit({
               inTime: start.toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' }),
               outTime: end.toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' }),
               durationMinutes: durMins,
+              lunchMinutes: lunch,
+              timeBreakdown: lunch > 0 ? `${durMins} 分鐘 (扣除 ${lunch}分鐘午休)` : `${durMins} 分鐘`,
+              calculationNote: `${category} ($${rate}/h) x ${(durMins / 60).toFixed(2)}h = HK$ ${Math.round(pay)}`,
               pay
             });
             i++;
@@ -395,15 +410,52 @@ export default function PayrollAudit({
           const extraSub = isMain ? (s.main_tutor_extra_subsidy || 0) : (targetAsst?.extra_subsidy || s.assistant_tutor_extra_subsidy || 0);
           const rateTiers = isMain ? s.main_tutor_rate_tiers : (targetAsst?.rate_tiers || s.assistant_tutor_rate_tiers);
 
+          const subsidyReason = isMain
+            ? (s.main_tutor_subsidy_reason || course?.main_tutor_subsidy_reason || '')
+            : (targetAsst?.subsidy_reason || s.assistant_tutor_subsidy_reason || course?.assistant_tutor_subsidy_reason || '');
+
           const calc = calculateTutorPayment(duration, rate, hrSub, rateSub, extraSub, mealBreak, rateTiers);
+
+          let timeBreakdown = '';
+          if (calc.isTiered && rateTiers && rateTiers.length > 0) {
+            timeBreakdown = `分段時薪: ` + rateTiers.map(t => `${t.hours}h@$${t.rate}`).join(' + ');
+            if (mealBreak > 0) {
+              timeBreakdown += ` (扣除 ${mealBreak}h 膳食)`;
+            }
+          } else {
+            timeBreakdown = `${calc.netDuration} 小時`;
+            if (mealBreak > 0) {
+              timeBreakdown += ` (原${duration}h - 扣除${mealBreak}h膳食)`;
+            }
+          }
+
+          let subsidyNote = '';
+          const totalSubAmount = calc.hourSubsidyAmount + calc.extraSubsidy;
+          if (totalSubAmount > 0) {
+            const parts = [];
+            if (calc.hourSubsidy > 0) parts.push(`+${calc.hourSubsidy}h時數補貼($${calc.hourSubsidyAmount})`);
+            if (calc.extraSubsidy > 0) parts.push(`+$${calc.extraSubsidy}額外補貼`);
+            subsidyNote = `${parts.join(', ')}${subsidyReason ? ` [原因: ${subsidyReason}]` : ''}`;
+          } else if (subsidyReason) {
+            subsidyNote = `[原因: ${subsidyReason}]`;
+          } else {
+            subsidyNote = '無';
+          }
 
           userSessions.push({
             date: s.session_date || '',
             courseName: course?.course_name || s.course_name || '到校課程',
             role: isMain ? '主教' : '助教',
             duration: calc.netDuration,
+            baseDuration: duration,
+            mealBreakDuration: mealBreak,
             rate: calc.finalRate,
-            subsidies: calc.hourSubsidyAmount + calc.extraSubsidy,
+            subsidies: totalSubAmount,
+            subsidyReason: subsidyReason,
+            timeBreakdown: timeBreakdown,
+            subsidyNote: subsidyNote,
+            isTiered: !!calc.isTiered,
+            rateTiers: rateTiers,
             totalPay: calc.total
           });
         }
@@ -450,6 +502,30 @@ export default function PayrollAudit({
         schSubsidies += s.subsidies;
       });
 
+      // Build summary text for segmented calculations and subsidy reasons
+      const summaryParts: string[] = [];
+
+      schList.forEach(s => {
+        if (s.isTiered) {
+          summaryParts.push(`${s.date} [${s.courseName}] ${s.timeBreakdown}`);
+        } else if (s.mealBreakDuration > 0) {
+          summaryParts.push(`${s.date} [${s.courseName}] 扣除 ${s.mealBreakDuration}h 膳食`);
+        }
+        if (s.subsidies > 0 || s.subsidyReason) {
+          summaryParts.push(`${s.date} [${s.courseName}] 補貼 $${s.subsidies}${s.subsidyReason ? ` (原因: ${s.subsidyReason})` : ''}`);
+        }
+      });
+
+      attList.forEach(a => {
+        if (a.lunchMinutes > 0) {
+          summaryParts.push(`${a.date} [簽到] 扣除 ${a.lunchMinutes}分鐘午休`);
+        }
+      });
+
+      const segmentedAndSubsidySummary = summaryParts.length > 0
+        ? summaryParts.join('； ')
+        : '標準時薪計算 (無特別分段/補貼)';
+
       const combinedPay = attTotalPay + schPay;
 
       return {
@@ -471,6 +547,7 @@ export default function PayrollAudit({
         schoolCoursePay: schPay,
         schoolCourseSubsidies: schSubsidies,
         schoolCourseSessions: schList,
+        segmentedAndSubsidySummary,
         combinedPay
       };
     }).sort((a, b) => b.combinedPay - a.combinedPay);
@@ -543,7 +620,7 @@ export default function PayrollAudit({
       XLSX.utils.book_append_sheet(wb, wsSummary, "月度審計總覽");
 
       // Sheet 2: Attendance Details
-      const attHeaders = ["導師編號", "導師全名", "日期", "工作目的", "類別", "時薪 ($/h)", "簽到時間", "簽退時間", "淨工時 (分鐘)", "估算薪金 (HK$)"];
+      const attHeaders = ["導師編號", "導師全名", "日期", "工作目的", "類別", "時薪 ($/h)", "簽到時間", "簽退時間", "午休扣減 (分鐘)", "淨工時", "工時與分段計算說明", "估算薪金 (HK$)"];
       const attRows: any[][] = [];
 
       exportList.forEach(t => {
@@ -557,7 +634,9 @@ export default function PayrollAudit({
             `$${s.rate}`,
             s.inTime,
             s.outTime,
-            s.durationMinutes,
+            s.lunchMinutes || 0,
+            `${s.durationMinutes} 分鐘`,
+            s.timeBreakdown,
             `HK$ ${Math.round(s.pay)}`
           ]);
         });
@@ -567,7 +646,7 @@ export default function PayrollAudit({
       XLSX.utils.book_append_sheet(wb, wsAtt, "全體簽到明細");
 
       // Sheet 3: School Course Details
-      const schHeaders = ["導師編號", "導師全名", "日期", "到校課程名稱", "角色", "課堂時數", "時薪 ($/h)", "補貼額 ($)", "堂數薪金 (HK$)"];
+      const schHeaders = ["導師編號", "導師全名", "日期", "到校課程名稱", "角色", "課堂原時數", "膳食扣減", "淨時數", "時薪 / 分段時薪", "分段時間計算說明", "補貼金額 ($)", "補貼原因", "堂數薪金 (HK$)"];
       const schRows: any[][] = [];
 
       exportList.forEach(t => {
@@ -578,9 +657,13 @@ export default function PayrollAudit({
             s.date,
             s.courseName,
             s.role,
+            `${s.baseDuration} 小時`,
+            `${s.mealBreakDuration} 小時`,
             `${s.duration} 小時`,
-            `$${s.rate}`,
+            s.isTiered ? '分段時薪' : `$${s.rate}`,
+            s.timeBreakdown,
             `$${s.subsidies}`,
+            s.subsidyReason || '無',
             `HK$ ${Math.round(s.totalPay)}`
           ]);
         });
@@ -630,7 +713,7 @@ export default function PayrollAudit({
           "",
           `簽到薪金: HK$ ${Math.round(t.attendanceTotalPay)}`
         ]);
-        empRows.push(["日期", "工作目的 / 說明", "類別", "時薪 ($/h)", "簽到時間", "簽退時間", "淨工時", "小計薪金 (HK$)"]);
+        empRows.push(["日期", "工作目的 / 說明", "類別", "時薪 ($/h)", "簽到時間", "簽退時間", "工時與分段計算", "小計薪金 (HK$)"]);
 
         if (t.attendanceSessions.length > 0) {
           t.attendanceSessions.forEach(s => {
@@ -641,7 +724,7 @@ export default function PayrollAudit({
               `$${s.rate}`,
               s.inTime,
               s.outTime,
-              `${s.durationMinutes} 分鐘`,
+              s.timeBreakdown,
               `HK$ ${Math.round(s.pay)}`
             ]);
           });
@@ -660,7 +743,7 @@ export default function PayrollAudit({
           "",
           `到校薪金: HK$ ${Math.round(t.schoolCoursePay)}`
         ]);
-        empRows.push(["日期", "到校課程名稱", "角色", "課堂時數", "時薪 ($/h)", "補貼額 ($)", "堂數薪金 (HK$)"]);
+        empRows.push(["日期", "到校課程名稱", "角色", "課堂時數與分段計算", "時薪 ($/h)", "補貼額與原因", "堂數薪金 (HK$)"]);
 
         if (t.schoolCourseSessions.length > 0) {
           t.schoolCourseSessions.forEach(s => {
@@ -668,9 +751,9 @@ export default function PayrollAudit({
               s.date,
               s.courseName,
               s.role,
-              `${s.duration} 小時`,
-              `$${s.rate}`,
-              `$${s.subsidies}`,
+              s.timeBreakdown,
+              s.isTiered ? '分段時薪' : `$${s.rate}`,
+              s.subsidyNote,
               `HK$ ${Math.round(s.totalPay)}`
             ]);
           });
@@ -1148,7 +1231,7 @@ export default function PayrollAudit({
                         <th className="p-3">目的</th>
                         <th className="p-3">類別 / 時薪</th>
                         <th className="p-3 text-center">簽到/簽退</th>
-                        <th className="p-3 text-center">工時</th>
+                        <th className="p-3 text-center">工時與計算</th>
                         <th className="p-3 text-right">薪金</th>
                       </tr>
                     </thead>
@@ -1163,7 +1246,7 @@ export default function PayrollAudit({
                             </span>
                           </td>
                           <td className="p-3 text-center font-mono text-[11px]">{s.inTime} - {s.outTime}</td>
-                          <td className="p-3 text-center font-bold">{s.durationMinutes} 分鐘</td>
+                          <td className="p-3 text-center font-bold text-gray-700 dark:text-gray-300">{s.timeBreakdown}</td>
                           <td className="p-3 text-right font-black text-brand-blue">HK$ {Math.round(s.pay)}</td>
                         </tr>
                       ))}
@@ -1191,8 +1274,9 @@ export default function PayrollAudit({
                         <th className="p-3">日期</th>
                         <th className="p-3">課程名稱</th>
                         <th className="p-3">角色</th>
-                        <th className="p-3 text-center">時數</th>
-                        <th className="p-3 text-center">時薪 / 補貼</th>
+                        <th className="p-3 text-center">時數與分段計算</th>
+                        <th className="p-3 text-center">時薪</th>
+                        <th className="p-3 text-center">補貼與原因</th>
                         <th className="p-3 text-right">薪金</th>
                       </tr>
                     </thead>
@@ -1206,14 +1290,15 @@ export default function PayrollAudit({
                               {s.role}
                             </span>
                           </td>
-                          <td className="p-3 text-center font-bold">{s.duration} 小時</td>
-                          <td className="p-3 text-center font-mono text-[11px]">${s.rate}/h {s.subsidies > 0 ? `(+$${s.subsidies})` : ''}</td>
+                          <td className="p-3 text-center font-bold text-gray-700 dark:text-gray-300">{s.timeBreakdown}</td>
+                          <td className="p-3 text-center font-mono text-[11px]">{s.isTiered ? '分段時薪' : `$${s.rate}/h`}</td>
+                          <td className="p-3 text-center font-mono text-[11px] text-amber-700 dark:text-amber-400">{s.subsidyNote}</td>
                           <td className="p-3 text-right font-black text-brand-pink">HK$ {Math.round(s.totalPay)}</td>
                         </tr>
                       ))}
                       {selectedTutorDetail.schoolCourseSessions.length === 0 && (
                         <tr>
-                          <td colSpan={6} className="text-center p-6 text-gray-400 font-bold">本月無到校課程紀錄</td>
+                          <td colSpan={7} className="text-center p-6 text-gray-400 font-bold">本月無到校課程紀錄</td>
                         </tr>
                       )}
                     </tbody>
@@ -1294,7 +1379,7 @@ export default function PayrollAudit({
                         <th className="p-2 border-r border-gray-200">工作目的 / 說明</th>
                         <th className="p-2 border-r border-gray-200">類別 (時薪)</th>
                         <th className="p-2 text-center border-r border-gray-200">簽到 - 簽退</th>
-                        <th className="p-2 text-center border-r border-gray-200">工時</th>
+                        <th className="p-2 text-center border-r border-gray-200">工時與計算</th>
                         <th className="p-2 text-right font-black">小計薪金</th>
                       </tr>
                     </thead>
@@ -1305,7 +1390,7 @@ export default function PayrollAudit({
                           <td className="p-2 border-r border-gray-200">{s.purpose}</td>
                           <td className="p-2 border-r border-gray-200">{s.category} (${s.rate}/h)</td>
                           <td className="p-2 border-r border-gray-200 text-center font-mono whitespace-nowrap">{s.inTime} - {s.outTime}</td>
-                          <td className="p-2 border-r border-gray-200 text-center whitespace-nowrap">{s.durationMinutes} 分鐘</td>
+                          <td className="p-2 border-r border-gray-200 text-center font-bold text-gray-700">{s.timeBreakdown}</td>
                           <td className="p-2 text-right font-mono font-bold text-brand-blue whitespace-nowrap">HK$ {Math.round(s.pay)}</td>
                         </tr>
                       ))}
@@ -1330,8 +1415,9 @@ export default function PayrollAudit({
                         <th className="p-2 border-r border-gray-200">日期</th>
                         <th className="p-2 border-r border-gray-200">到校課程名稱</th>
                         <th className="p-2 border-r border-gray-200 text-center">角色</th>
-                        <th className="p-2 border-r border-gray-200 text-center">時數</th>
-                        <th className="p-2 border-r border-gray-200 text-center">時薪 / 補貼</th>
+                        <th className="p-2 border-r border-gray-200 text-center">時數與分段計算</th>
+                        <th className="p-2 border-r border-gray-200 text-center">時薪</th>
+                        <th className="p-2 border-r border-gray-200 text-center">補貼額與原因</th>
                         <th className="p-2 text-right font-black">小計薪金</th>
                       </tr>
                     </thead>
@@ -1341,8 +1427,9 @@ export default function PayrollAudit({
                           <td className="p-2 border-r border-gray-200 font-bold whitespace-nowrap">{s.date}</td>
                           <td className="p-2 border-r border-gray-200">{s.courseName}</td>
                           <td className="p-2 border-r border-gray-200 text-center font-bold whitespace-nowrap">{s.role}</td>
-                          <td className="p-2 border-r border-gray-200 text-center whitespace-nowrap">{s.duration} 小時</td>
-                          <td className="p-2 border-r border-gray-200 text-center font-mono whitespace-nowrap">${s.rate}/h {s.subsidies > 0 ? `(+$${s.subsidies})` : ''}</td>
+                          <td className="p-2 border-r border-gray-200 text-center font-bold text-gray-700">{s.timeBreakdown}</td>
+                          <td className="p-2 border-r border-gray-200 text-center font-mono whitespace-nowrap">{s.isTiered ? '分段時薪' : `$${s.rate}/h`}</td>
+                          <td className="p-2 border-r border-gray-200 text-center font-mono text-gray-700">{s.subsidyNote}</td>
                           <td className="p-2 text-right font-mono font-bold text-brand-pink whitespace-nowrap">HK$ {Math.round(s.totalPay)}</td>
                         </tr>
                       ))}
@@ -1554,7 +1641,7 @@ export default function PayrollAudit({
                         <th className="p-1.5 border-r border-gray-200">工作目的 / 說明</th>
                         <th className="p-1.5 border-r border-gray-200">類別 (時薪)</th>
                         <th className="p-1.5 text-center border-r border-gray-200">簽到 - 簽退</th>
-                        <th className="p-1.5 text-center border-r border-gray-200">淨工時</th>
+                        <th className="p-1.5 text-center border-r border-gray-200">工時與計算</th>
                         <th className="p-1.5 text-right font-black">小計薪金</th>
                       </tr>
                     </thead>
@@ -1565,7 +1652,7 @@ export default function PayrollAudit({
                           <td className="p-1.5 border-r border-gray-200">{s.purpose}</td>
                           <td className="p-1.5 border-r border-gray-200">{s.category} (${s.rate}/h)</td>
                           <td className="p-1.5 border-r border-gray-200 text-center font-mono whitespace-nowrap">{s.inTime} - {s.outTime}</td>
-                          <td className="p-1.5 border-r border-gray-200 text-center whitespace-nowrap">{s.durationMinutes} 分鐘</td>
+                          <td className="p-1.5 border-r border-gray-200 text-center font-bold text-gray-700">{s.timeBreakdown}</td>
                           <td className="p-1.5 text-right font-mono font-bold text-brand-blue whitespace-nowrap">HK$ {Math.round(s.pay)}</td>
                         </tr>
                       ))}
@@ -1594,8 +1681,9 @@ export default function PayrollAudit({
                         <th className="p-1.5 border-r border-gray-200">日期</th>
                         <th className="p-1.5 border-r border-gray-200">到校課程名稱</th>
                         <th className="p-1.5 border-r border-gray-200 text-center">角色</th>
-                        <th className="p-1.5 border-r border-gray-200 text-center">時數</th>
-                        <th className="p-1.5 border-r border-gray-200 text-center">時薪 / 補貼</th>
+                        <th className="p-1.5 border-r border-gray-200 text-center">時數與分段計算</th>
+                        <th className="p-1.5 border-r border-gray-200 text-center">時薪</th>
+                        <th className="p-1.5 border-r border-gray-200 text-center">補貼額與原因</th>
                         <th className="p-1.5 text-right font-black">小計薪金</th>
                       </tr>
                     </thead>
@@ -1605,8 +1693,9 @@ export default function PayrollAudit({
                           <td className="p-1.5 border-r border-gray-200 font-bold whitespace-nowrap">{s.date}</td>
                           <td className="p-1.5 border-r border-gray-200">{s.courseName}</td>
                           <td className="p-1.5 border-r border-gray-200 text-center font-bold whitespace-nowrap">{s.role}</td>
-                          <td className="p-1.5 border-r border-gray-200 text-center whitespace-nowrap">{s.duration} 小時</td>
-                          <td className="p-1.5 border-r border-gray-200 text-center font-mono whitespace-nowrap">${s.rate}/h {s.subsidies > 0 ? `(+$${s.subsidies})` : ''}</td>
+                          <td className="p-1.5 border-r border-gray-200 text-center font-bold text-gray-700">{s.timeBreakdown}</td>
+                          <td className="p-1.5 border-r border-gray-200 text-center font-mono whitespace-nowrap">{s.isTiered ? '分段時薪' : `$${s.rate}/h`}</td>
+                          <td className="p-1.5 border-r border-gray-200 text-center font-mono text-gray-700">{s.subsidyNote}</td>
                           <td className="p-1.5 text-right font-mono font-bold text-brand-pink whitespace-nowrap">HK$ {Math.round(s.totalPay)}</td>
                         </tr>
                       ))}
