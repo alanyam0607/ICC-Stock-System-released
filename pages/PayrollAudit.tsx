@@ -104,14 +104,23 @@ export default function PayrollAudit({
   showModal
 }: PayrollAuditProps) {
   const isMaster = user.role === UserRole.MASTER;
-  const isAdmin = user.role === UserRole.ADMIN;
-  const canAccess = isMaster || isAdmin;
+  const isHQAdmin = user.role === UserRole.ADMIN && (user.branchId === 'main' || !user.branchId);
+  const isSystemAdmin = isMaster || isHQAdmin;
+  const isBranchRole = !isSystemAdmin && user.role === UserRole.ADMIN;
+  const isTutorRole = user.role === UserRole.TUTOR || user.role === UserRole.TRAINEE;
+
+  // Master, HQ Admin, Branch Admin, and Tutors can all access
+  const canAccess = isSystemAdmin || isBranchRole || isTutorRole;
+
+  // Whether school course salary component is displayed & included in total
+  // System Admin & Tutors see school course salary. Branch view only provides attendance salary.
+  const showSchoolCourseSalary = isSystemAdmin || isTutorRole;
 
   const currentBranch = branches.find(b => b.id === user.branchId);
 
-  // Branch filter state (Master defaults to 'all' or user branch, Admin locked to user branch)
+  // Branch filter state (System Admin defaults to 'all', Branch Admin/Tutors locked to user branch)
   const [selectedBranchId, setSelectedBranchId] = useState<string>(() => {
-    if (isMaster) return 'all';
+    if (isSystemAdmin) return 'all';
     return user.branchId || 'main';
   });
 
@@ -344,40 +353,50 @@ export default function PayrollAudit({
     const monthSchoolSessions = dbSchoolSessions.filter(s => s.session_date && s.session_date.startsWith(selectedMonth));
     const schoolSessionsByUser: Record<string, SchoolSessionDetail[]> = {};
 
-    // Gather candidate users filtered by selected Branch
+    // Gather candidate users based on role and branch selection
     const candidateUserMap = new Map<string, User>();
-    users.forEach(u => {
-      if (!u.id) return;
-      const uBranch = u.branchId || 'main';
-      if (selectedBranchId !== 'all' && uBranch !== selectedBranchId) return;
-      candidateUserMap.set(u.id, u);
-    });
 
-    monthLogs.forEach(l => {
-      const matched = findUserForLog(l, users);
-      if (matched) {
-        const uBranch = matched.branchId || 'main';
-        if (selectedBranchId === 'all' || uBranch === selectedBranchId) {
-          if (!candidateUserMap.has(matched.id)) candidateUserMap.set(matched.id, matched);
-        }
-      } else {
-        const fallbackId = l.user_id || l.username;
-        const logBranch = l.branch_id || 'main';
-        if (fallbackId && (selectedBranchId === 'all' || logBranch === selectedBranchId)) {
-          if (!candidateUserMap.has(fallbackId)) {
-            candidateUserMap.set(fallbackId, {
-              id: fallbackId,
-              username: l.username || fallbackId,
-              fullName: l.username || fallbackId,
-              role: UserRole.TUTOR,
-              branchId: logBranch,
-              teachingRate: 0,
-              adminRate: 0
-            });
+    if (isTutorRole) {
+      // Tutors can only view their OWN data ("導師都可以查自己當月資料")
+      const selfUser = users.find(u => u.id === user.id || u.username === user.username || (u.tutorId && u.tutorId === user.tutorId)) || user;
+      if (selfUser) {
+        candidateUserMap.set(selfUser.id, selfUser);
+      }
+    } else {
+      // System Admin & Branch Managers
+      users.forEach(u => {
+        if (!u.id) return;
+        const uBranch = u.branchId || 'main';
+        if (selectedBranchId !== 'all' && uBranch !== selectedBranchId) return;
+        candidateUserMap.set(u.id, u);
+      });
+
+      monthLogs.forEach(l => {
+        const matched = findUserForLog(l, users);
+        if (matched) {
+          const uBranch = matched.branchId || 'main';
+          if (selectedBranchId === 'all' || uBranch === selectedBranchId) {
+            if (!candidateUserMap.has(matched.id)) candidateUserMap.set(matched.id, matched);
+          }
+        } else {
+          const fallbackId = l.user_id || l.username;
+          const logBranch = l.branch_id || 'main';
+          if (fallbackId && (selectedBranchId === 'all' || logBranch === selectedBranchId)) {
+            if (!candidateUserMap.has(fallbackId)) {
+              candidateUserMap.set(fallbackId, {
+                id: fallbackId,
+                username: l.username || fallbackId,
+                fullName: l.username || fallbackId,
+                role: UserRole.TUTOR,
+                branchId: logBranch,
+                teachingRate: 0,
+                adminRate: 0
+              });
+            }
           }
         }
-      }
-    });
+      });
+    }
 
     const tutorUsers = Array.from(candidateUserMap.values());
 
@@ -526,7 +545,9 @@ export default function PayrollAudit({
         ? summaryParts.join('； ')
         : '標準時薪計算 (無特別分段/補貼)';
 
-      const combinedPay = attTotalPay + schPay;
+      // For branch role, showSchoolCourseSalary is false, so combinedPay equals attendanceTotalPay only.
+      // For system admin and tutor, showSchoolCourseSalary is true, so combinedPay equals attendanceTotalPay + schoolCoursePay.
+      const combinedPay = showSchoolCourseSalary ? (attTotalPay + schPay) : attTotalPay;
 
       return {
         user: tutor,
@@ -551,7 +572,7 @@ export default function PayrollAudit({
         combinedPay
       };
     }).sort((a, b) => b.combinedPay - a.combinedPay);
-  }, [isMaster, users, dbAttendanceLogs, dbSchoolSessions, dbSchoolCourses, selectedMonth]);
+  }, [isSystemAdmin, isBranchRole, isTutorRole, selectedBranchId, showSchoolCourseSalary, user, users, dbAttendanceLogs, dbSchoolSessions, dbSchoolCourses, selectedMonth]);
 
   // Filtered List for UI
   const filteredAuditList = useMemo(() => {
@@ -931,7 +952,12 @@ export default function PayrollAudit({
         <div className="space-y-1">
           <div className="flex items-center gap-2">
             <span className="px-3 py-1 bg-brand-blue text-white rounded-full text-[10px] font-black uppercase tracking-wider flex items-center gap-1">
-              <Award className="w-3 h-3" /> {isMaster ? '總校 Master / 分校審計' : `${currentBranch?.name || '分校'} 專用審計`}
+              <Award className="w-3 h-3" />
+              {isSystemAdmin
+                ? '總校 Master / 全港審計'
+                : isBranchRole
+                ? `${branches.find(b => b.id === (user.branchId || 'main'))?.name || '分校'} 專用審計 (僅含簽到薪資)`
+                : '導師當月個人薪資對帳'}
             </span>
             <span className="text-xs font-mono font-bold text-gray-500">{selectedMonth} 月度報告</span>
           </div>
@@ -940,7 +966,11 @@ export default function PayrollAudit({
             月度薪資與打卡審計中心
           </h1>
           <p className="text-xs font-bold text-gray-500 dark:text-gray-400">
-            整合「到校課程管理」與「員工打卡簽到」出糧細項，進行分校導師薪資自動計算與審核。
+            {isSystemAdmin
+              ? '整合全港「到校課程管理」與「員工打卡簽到」出糧細項，進行分校導師薪資自動計算與審核。'
+              : isBranchRole
+              ? '提醒：分校視角僅提供「員工簽到薪資」對帳，到校課程薪資由總校統一處理解算。'
+              : '提醒：您正在檢視個人當月之「員工簽到薪資」與「到校課程薪資」對帳細項。'}
           </p>
         </div>
 
@@ -950,7 +980,7 @@ export default function PayrollAudit({
           <div className="flex items-center gap-1 bg-white dark:bg-dark-card border border-gray-200 dark:border-dark-border rounded-2xl px-3 py-1.5 shadow-sm">
             <Building className="w-4 h-4 text-brand-blue" />
             <span className="text-xs font-extrabold text-gray-400">分校:</span>
-            {isMaster ? (
+            {isSystemAdmin ? (
               <select
                 value={selectedBranchId}
                 onChange={(e) => setSelectedBranchId(e.target.value)}
@@ -993,11 +1023,15 @@ export default function PayrollAudit({
       {/* Overview Stat Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="p-5 bg-gradient-to-br from-brand-blue to-blue-700 text-white rounded-2xl shadow-md space-y-1">
-          <span className="text-[10px] font-black uppercase tracking-wider text-blue-100">本月預算應發總金額</span>
+          <span className="text-[10px] font-black uppercase tracking-wider text-blue-100">
+            {isBranchRole ? '本月分校簽到應發總額' : '本月預算應發總金額'}
+          </span>
           <div className="text-3xl font-black tabular-nums">
             HK$ {Math.round(totalAuditBudget).toLocaleString()}
           </div>
-          <p className="text-[10px] text-blue-200 font-bold">涵蓋到校課程 + 員工簽到薪酬</p>
+          <p className="text-[10px] text-blue-200 font-bold">
+            {showSchoolCourseSalary ? '涵蓋到校課程 + 員工簽到薪酬' : '僅包含員工簽到打卡薪酬'}
+          </p>
         </div>
 
         <div className="p-5 bg-white dark:bg-dark-card border border-gray-150 dark:border-dark-border rounded-2xl shadow-sm space-y-1">
@@ -1018,10 +1052,21 @@ export default function PayrollAudit({
 
         <div className="p-5 bg-white dark:bg-dark-card border border-gray-150 dark:border-dark-border rounded-2xl shadow-sm space-y-1">
           <span className="text-[10px] font-black uppercase tracking-wider text-gray-400">到校課程薪資小計</span>
-          <div className="text-2xl font-black text-brand-pink tabular-nums">
-            HK$ {Math.round(totalSchoolBudget).toLocaleString()}
-          </div>
-          <p className="text-[10px] text-gray-400 font-bold">含堂數基本薪金與津貼總額</p>
+          {showSchoolCourseSalary ? (
+            <>
+              <div className="text-2xl font-black text-brand-pink tabular-nums">
+                HK$ {Math.round(totalSchoolBudget).toLocaleString()}
+              </div>
+              <p className="text-[10px] text-gray-400 font-bold">含堂數基本薪金與津貼總額</p>
+            </>
+          ) : (
+            <>
+              <div className="text-sm font-black text-amber-600 dark:text-amber-400">
+                不適用 (總校處理)
+              </div>
+              <p className="text-[10px] text-gray-400 font-bold">分校僅算員工簽到薪資</p>
+            </>
+          )}
         </div>
       </div>
 
@@ -1086,8 +1131,8 @@ export default function PayrollAudit({
               <tr>
                 <th className="px-6 py-4">導師資訊</th>
                 <th className="px-6 py-4 text-center">員工簽到薪資</th>
-                <th className="px-6 py-4 text-center">到校課程薪資</th>
-                <th className="px-6 py-4 text-center">今月應發總金額</th>
+                <th className="px-6 py-4 text-center">{showSchoolCourseSalary ? '到校課程薪資' : '到校課程薪資 (總校處理)'}</th>
+                <th className="px-6 py-4 text-center">{isBranchRole ? '分校應發金額 (簽到)' : '今月應發總金額'}</th>
                 <th className="px-6 py-4 text-center">審計狀態</th>
                 <th className="px-6 py-4 text-right">操作</th>
               </tr>
@@ -1119,14 +1164,20 @@ export default function PayrollAudit({
                     </td>
 
                     <td className="px-6 py-4 text-center">
-                      <div className="flex flex-col items-center">
-                        <span className="text-sm font-black text-brand-pink tabular-nums">
-                          HK$ {Math.round(item.schoolCoursePay).toLocaleString()}
+                      {showSchoolCourseSalary ? (
+                        <div className="flex flex-col items-center">
+                          <span className="text-sm font-black text-brand-pink tabular-nums">
+                            HK$ {Math.round(item.schoolCoursePay).toLocaleString()}
+                          </span>
+                          <span className="text-[10px] text-gray-400 font-bold">
+                            {item.schoolCourseCount} 堂課堂 (含補貼 ${Math.round(item.schoolCourseSubsidies)})
+                          </span>
+                        </div>
+                      ) : (
+                        <span className="text-xs font-bold text-gray-400">
+                          — (總校統一處理)
                         </span>
-                        <span className="text-[10px] text-gray-400 font-bold">
-                          {item.schoolCourseCount} 堂課堂 (含補貼 ${Math.round(item.schoolCourseSubsidies)})
-                        </span>
-                      </div>
+                      )}
                     </td>
 
                     <td className="px-6 py-4 text-center">
@@ -1208,10 +1259,14 @@ export default function PayrollAudit({
                 </div>
                 <div>
                   <span className="text-[10px] font-black uppercase text-gray-400">到校課程薪資</span>
-                  <p className="text-lg font-black text-brand-pink">HK$ {Math.round(selectedTutorDetail.schoolCoursePay).toLocaleString()}</p>
+                  {showSchoolCourseSalary ? (
+                    <p className="text-lg font-black text-brand-pink">HK$ {Math.round(selectedTutorDetail.schoolCoursePay).toLocaleString()}</p>
+                  ) : (
+                    <p className="text-xs font-black text-amber-600 dark:text-amber-400 mt-1">— (由總校核發)</p>
+                  )}
                 </div>
                 <div>
-                  <span className="text-[10px] font-black uppercase text-gray-400">本月應發總金額</span>
+                  <span className="text-[10px] font-black uppercase text-gray-400">{isBranchRole ? '分校應發金額' : '本月應發總金額'}</span>
                   <p className="text-xl font-black text-emerald-600 dark:text-emerald-400">HK$ {Math.round(selectedTutorDetail.combinedPay).toLocaleString()}</p>
                 </div>
               </div>
@@ -1267,43 +1322,49 @@ export default function PayrollAudit({
                   2. 到校課程派遣明細 ({selectedTutorDetail.schoolCourseCount} 堂)
                 </h4>
 
-                <div className="border border-gray-200 dark:border-dark-border rounded-2xl overflow-hidden">
-                  <table className="w-full text-left text-xs">
-                    <thead className="bg-gray-50 dark:bg-dark-bg text-gray-400 font-black text-[10px] uppercase border-b border-gray-200 dark:border-dark-border">
-                      <tr>
-                        <th className="p-3">日期</th>
-                        <th className="p-3">課程名稱</th>
-                        <th className="p-3">角色</th>
-                        <th className="p-3 text-center">時數與分段計算</th>
-                        <th className="p-3 text-center">時薪</th>
-                        <th className="p-3 text-center">補貼與原因</th>
-                        <th className="p-3 text-right">薪金</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-gray-100 dark:divide-dark-border">
-                      {selectedTutorDetail.schoolCourseSessions.map((s, idx) => (
-                        <tr key={idx} className="hover:bg-gray-50/50">
-                          <td className="p-3 font-bold">{s.date}</td>
-                          <td className="p-3 font-bold text-gray-800 dark:text-gray-200">{s.courseName}</td>
-                          <td className="p-3">
-                            <span className={`px-2 py-0.5 rounded font-extrabold text-[10px] ${s.role === '主教' ? 'bg-brand-pink/10 text-brand-pink' : 'bg-gray-100 text-gray-600'}`}>
-                              {s.role}
-                            </span>
-                          </td>
-                          <td className="p-3 text-center font-bold text-gray-700 dark:text-gray-300">{s.timeBreakdown}</td>
-                          <td className="p-3 text-center font-mono text-[11px]">{s.isTiered ? '分段時薪' : `$${s.rate}/h`}</td>
-                          <td className="p-3 text-center font-mono text-[11px] text-amber-700 dark:text-amber-400">{s.subsidyNote}</td>
-                          <td className="p-3 text-right font-black text-brand-pink">HK$ {Math.round(s.totalPay)}</td>
-                        </tr>
-                      ))}
-                      {selectedTutorDetail.schoolCourseSessions.length === 0 && (
+                {!showSchoolCourseSalary ? (
+                  <div className="p-4 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/40 rounded-2xl text-xs font-bold text-amber-800 dark:text-amber-300">
+                    分校視角提示：到校課程派遣薪資由總校統一核算與發放，本分校面板僅提供員工簽到出勤薪資對帳。
+                  </div>
+                ) : (
+                  <div className="border border-gray-200 dark:border-dark-border rounded-2xl overflow-hidden">
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-gray-50 dark:bg-dark-bg text-gray-400 font-black text-[10px] uppercase border-b border-gray-200 dark:border-dark-border">
                         <tr>
-                          <td colSpan={7} className="text-center p-6 text-gray-400 font-bold">本月無到校課程紀錄</td>
+                          <th className="p-3">日期</th>
+                          <th className="p-3">課程名稱</th>
+                          <th className="p-3">角色</th>
+                          <th className="p-3 text-center">時數與分段計算</th>
+                          <th className="p-3 text-center">時薪</th>
+                          <th className="p-3 text-center">補貼與原因</th>
+                          <th className="p-3 text-right">薪金</th>
                         </tr>
-                      )}
-                    </tbody>
-                  </table>
-                </div>
+                      </thead>
+                      <tbody className="divide-y divide-gray-100 dark:divide-dark-border">
+                        {selectedTutorDetail.schoolCourseSessions.map((s, idx) => (
+                          <tr key={idx} className="hover:bg-gray-50/50">
+                            <td className="p-3 font-bold">{s.date}</td>
+                            <td className="p-3 font-bold text-gray-800 dark:text-gray-200">{s.courseName}</td>
+                            <td className="p-3">
+                              <span className={`px-2 py-0.5 rounded font-extrabold text-[10px] ${s.role === '主教' ? 'bg-brand-pink/10 text-brand-pink' : 'bg-gray-100 text-gray-600'}`}>
+                                {s.role}
+                              </span>
+                            </td>
+                            <td className="p-3 text-center font-bold text-gray-700 dark:text-gray-300">{s.timeBreakdown}</td>
+                            <td className="p-3 text-center font-mono text-[11px]">{s.isTiered ? '分段時薪' : `$${s.rate}/h`}</td>
+                            <td className="p-3 text-center font-mono text-[11px] text-amber-700 dark:text-amber-400">{s.subsidyNote}</td>
+                            <td className="p-3 text-right font-black text-brand-pink">HK$ {Math.round(s.totalPay)}</td>
+                          </tr>
+                        ))}
+                        {selectedTutorDetail.schoolCourseSessions.length === 0 && (
+                          <tr>
+                            <td colSpan={7} className="text-center p-6 text-gray-400 font-bold">本月無到校課程紀錄</td>
+                          </tr>
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
               </div>
 
             </div>

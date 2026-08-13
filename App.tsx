@@ -1318,7 +1318,7 @@ const App: React.FC = () => {
         { name: '變動流水帳', id: 'movements', icon: History, roles: [UserRole.MASTER, UserRole.ADMIN] },
         { name: '物資主控', id: 'itemManagement', icon: Settings, roles: [UserRole.MASTER] },
         { name: '權限與分校', id: 'userManagement', icon: Users, roles: [UserRole.MASTER, UserRole.ADMIN] },
-        { name: '月度薪資與打卡審計', id: 'payrollAudit', icon: FileCheck, roles: [UserRole.MASTER] },
+        { name: '月度薪資與打卡審計', id: 'payrollAudit', icon: FileCheck, roles: [UserRole.MASTER, UserRole.ADMIN, UserRole.TUTOR, UserRole.TRAINEE] },
         { name: '電子證書拆分打包', id: 'certSplitter', icon: FolderArchive, roles: [UserRole.MASTER], allowedBranchIds: ['main'] },
       ]
     }
