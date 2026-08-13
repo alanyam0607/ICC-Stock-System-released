@@ -222,7 +222,7 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
     const fields: any[] = [
       { id: 'username', label: '用戶名稱 (Login ID)', type: 'text', placeholder: '輸入登入名稱' },
       { id: 'fullName', label: '成員全名', type: 'text', placeholder: '輸入真實全名' },
-      { id: 'email', label: '電子郵箱 (Email)', type: 'text', placeholder: '例如 name@icancode.hk' },
+      { id: 'email', label: '電子郵箱 (Email，選填)', type: 'text', placeholder: '選填 (導師登入後可自行填寫)' },
       { id: 'role', label: '身份組權限', type: 'select', placeholder: '選擇身份', options: roleOptions },
       { id: 'tutorId', label: '導師編號 (僅導師需填)', type: 'text', placeholder: '例如: T001' },
       { id: 'teachingRate', label: '上課時薪 (HK$ / 小時)', type: 'text', placeholder: '例如: 120 (可稍後設定)' },
@@ -243,8 +243,8 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
     showModal({
       title: "新增成員帳號",
       message: isMaster 
-        ? "請設定新成員資訊及所屬校區（初始密碼預設為 icancode）：" 
-        : `請設定新成員資訊（將加入到「${branch.name}」）：`,
+        ? "請設定新成員資訊及所屬校區（Email 為選填，可留空由導師登入後自行填寫；預設密碼為 icancode）：" 
+        : `請設定新成員資訊（將加入到「${branch.name}」，Email 為選填項）：`,
       fields: fields,
       confirmLabel: '確認創建',
       onConfirm: async (vals: Record<string, string>) => {
@@ -352,7 +352,7 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
     const fields: any[] = [
       { id: 'username', label: '用戶名稱 (Login ID)', type: 'text', defaultValue: targetUser.username },
       { id: 'fullName', label: '成員全名', type: 'text', defaultValue: targetUser.fullName || '' },
-      { id: 'email', label: '電子郵箱 (Email)', type: 'text', defaultValue: targetUser.email || '' },
+      { id: 'email', label: '電子郵箱 (Email，選填)', type: 'text', defaultValue: targetUser.email || '', placeholder: '選填 (若導師尚未提供可留空，待導師登入後自行填寫)' },
       { id: 'role', label: '身份組權限', type: 'select', defaultValue: targetUser.role, options: roleOptions },
       { id: 'tutorId', label: '導師編號 (僅導師/實習導師需填)', type: 'text', defaultValue: targetUser.tutorId || '' },
       { id: 'teachingRate', label: '上課時薪 (HK$ / 小時)', type: 'text', defaultValue: targetUser.teachingRate !== undefined ? String(targetUser.teachingRate) : '0' },
@@ -371,7 +371,7 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
 
     showModal({
       title: `修改用戶資料 - ${targetUser.username}`,
-      message: `請更新成員「${targetUser.username}」的資訊（設定上課與 ADMIN 時薪以自動計算員工每月出糧）：`,
+      message: `請更新成員「${targetUser.username}」的資訊（電子郵箱為選填項，若導師未填可留空，待導師登入後自行填寫）：`,
       fields: fields,
       confirmLabel: '確認修改',
       onConfirm: async (vals: Record<string, string>) => {
@@ -618,8 +618,14 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
                               {u.username}
                               {u.fullName && <span className="ml-2 text-xs font-bold text-gray-400">({u.fullName})</span>}
                             </p>
-                            <p className="text-[9px] font-bold text-gray-400 dark:text-gray-500 uppercase tracking-widest">
-                              {groupBranch.name} • {u.role === UserRole.TUTOR && u.tutorId ? `導師編號: ${u.tutorId}` : '管理組員'}
+                            <p className="text-[9px] font-bold text-gray-400 dark:text-gray-500 uppercase tracking-widest flex flex-wrap items-center gap-1.5">
+                              <span>{groupBranch.name}</span>
+                              <span>•</span>
+                              <span>{u.role === UserRole.TUTOR && u.tutorId ? `導師編號: ${u.tutorId}` : '管理組員'}</span>
+                              <span>•</span>
+                              <span className={u.email ? "text-gray-500 font-mono lowercase" : "text-amber-500/80 font-normal italic"}>
+                                {u.email ? u.email : "Email 未填 (選填)"}
+                              </span>
                             </p>
                              {u.role !== UserRole.MASTER && u.role !== UserRole.ADMIN && u.role !== UserRole.TERMINAL && (
                               <div className="space-y-1.5">
