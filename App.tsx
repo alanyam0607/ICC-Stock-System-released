@@ -1139,19 +1139,11 @@ const App: React.FC = () => {
       }
     };
 
-    // 60秒背景防呆輪詢機制 (確保即便長時間休眠或訊號微弱亦能獲取最新狀態)
-    const pollInterval = setInterval(() => {
-      if (document.visibilityState === 'visible') {
-        loadData(false);
-      }
-    }, 60000);
-
     document.addEventListener('visibilitychange', handleVisibilityOrFocus);
     window.addEventListener('focus', handleVisibilityOrFocus);
     window.addEventListener('online', handleOnline);
 
     return () => {
-      clearInterval(pollInterval);
       document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
       window.removeEventListener('focus', handleVisibilityOrFocus);
       window.removeEventListener('online', handleOnline);
