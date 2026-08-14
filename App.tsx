@@ -1073,13 +1073,25 @@ const App: React.FC = () => {
           setRegistrations(prev => prev.filter(r => r.id !== payload.old.id));
         }
       })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'inventory_items' }, () => {
+        loadData(false);
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'school_courses' }, () => {
+        window.dispatchEvent(new CustomEvent('school-courses-updated'));
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'school_course_sessions' }, () => {
+        window.dispatchEvent(new CustomEvent('school-courses-updated'));
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'tutor_shifts' }, () => {
+        window.dispatchEvent(new CustomEvent('tutor-shifts-updated'));
+      })
       .subscribe((status) => {
         console.log('Realtime status update:', status);
         setIsRealtimeActive(status === 'SUBSCRIBED');
       });
     
     realtimeChannelRef.current = channel;
-  }, [addNotification]);
+  }, [addNotification, loadData]);
 
   const broadcastForceReload = () => {
     if (!realtimeChannelRef.current) return;
@@ -1106,6 +1118,45 @@ const App: React.FC = () => {
       setupRealtime();
     }
   }, [currentUser, setupRealtime]);
+
+  // 自動背景檢測與切換分頁/網路重連時之自動對帳同步
+  useEffect(() => {
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === 'visible') {
+        // 當使用者切換回網頁分頁時，自動無感背景重新對帳與同步
+        loadData(false);
+        if (currentUser && !realtimeChannelRef.current) {
+          setupRealtime();
+        }
+      }
+    };
+
+    const handleOnline = () => {
+      addNotification("網絡連線已恢復，正在自動同步雲端數據...", "info");
+      loadData(false);
+      if (currentUser && !realtimeChannelRef.current) {
+        setupRealtime();
+      }
+    };
+
+    // 60秒背景防呆輪詢機制 (確保即便長時間休眠或訊號微弱亦能獲取最新狀態)
+    const pollInterval = setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        loadData(false);
+      }
+    }, 60000);
+
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    window.addEventListener('online', handleOnline);
+
+    return () => {
+      clearInterval(pollInterval);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      window.removeEventListener('online', handleOnline);
+    };
+  }, [currentUser, loadData, setupRealtime, addNotification]);
 
   useEffect(() => {
     return () => {
