@@ -47,7 +47,8 @@ import {
   ExternalLink,
   Eye,
   Mail,
-  FileCheck
+  FileCheck,
+  Receipt
 } from 'lucide-react';
 import { User, UserRole, Branch, BranchType, Stock, ApplicationRequest, InventoryItem, StockMovement, DistributionRecord, Competition, CompetitionRegistration } from './types';
 import { APP_LOGO } from './constants';
@@ -72,7 +73,9 @@ import SchoolCourses from './pages/SchoolCourses';
 import PublicCourseView from './pages/PublicCourseView';
 import TutorShifts from './pages/TutorShifts';
 import PayrollAudit from './pages/PayrollAudit';
+import ExpenseClaims from './pages/ExpenseClaims';
 import Login from './pages/Login';
+
 import DemoAssets from './pages/DemoAssets';
 import { ResourceLibrary } from './pages/ResourceLibrary';
 import { TutorTraining } from './pages/TutorTraining';
@@ -1342,6 +1345,7 @@ const App: React.FC = () => {
         { name: 'TQUK 課程登記', id: 'tqukApps', icon: GraduationCap, roles: [UserRole.MASTER, UserRole.ADMIN], excludeBranchTypes: [BranchType.WAREHOUSE] },
         { name: '比賽報名', id: 'competitions', icon: Trophy, roles: [UserRole.MASTER, UserRole.ADMIN], excludeBranchTypes: [BranchType.WAREHOUSE] },
         { name: '中心教具與電腦管理', id: 'demoAssets', icon: Laptop, roles: [UserRole.MASTER, UserRole.ADMIN, UserRole.TUTOR, UserRole.TERMINAL], excludeBranchTypes: [BranchType.WAREHOUSE] },
+        { name: '電子單據費用報銷', id: 'expenseClaims', icon: Receipt, roles: [UserRole.MASTER, UserRole.ADMIN, UserRole.TUTOR, UserRole.TRAINEE], allowedBranchTypes: [BranchType.MAIN], allowedBranchIds: ['main'] },
       ]
     },
     {
@@ -1375,10 +1379,10 @@ const App: React.FC = () => {
         const isTypeExcluded = item.excludeBranchTypes && item.excludeBranchTypes.includes(currentBranchType);
         
         let itemAllowed = hasRole && (isTypeAllowed || isIdAllowed) && !isTypeExcluded;
-        if (item.id === 'schoolCourses') {
+        if (item.id === 'schoolCourses' || item.id === 'expenseClaims') {
           const isMaster = currentUser.role === UserRole.MASTER;
           const isHQUser = isMaster || currentUser.branchId === 'main' || currentBranchType === BranchType.MAIN;
-          itemAllowed = isHQUser;
+          itemAllowed = hasRole && isHQUser;
         }
         if (itemAllowed) {
           if (!fallbackTab) {
@@ -1424,6 +1428,7 @@ const App: React.FC = () => {
       case 'itemManagement': return <ItemManagement {...props} />;
       case 'userManagement': return <UserManagement {...props} />;
       case 'payrollAudit': return <PayrollAudit user={currentUser} users={users} branches={branches} notify={addNotification} showModal={showModal} />;
+      case 'expenseClaims': return <ExpenseClaims currentUser={currentUser} branches={branches} addNotification={addNotification} showModal={showModal} />;
       case 'certSplitter': return <CertSplitter user={currentUser} notify={addNotification} />;
       default: return <Dashboard {...props} records={[]} applications={[]} announcement={announcement} setAnnouncement={setAnnouncement} notify={addNotification} showModal={showModal} />;
     }
@@ -1473,10 +1478,10 @@ const App: React.FC = () => {
                   const isIdAllowed = !item.allowedBranchIds || item.allowedBranchIds.includes(currentBranch?.id || '');
                   const isTypeExcluded = item.excludeBranchTypes && item.excludeBranchTypes.includes(currentBranch?.type || BranchType.BRANCH);
                   let allowed = hasRole && (isTypeAllowed || isIdAllowed) && !isTypeExcluded;
-                  if (item.id === 'schoolCourses') {
+                  if (item.id === 'schoolCourses' || item.id === 'expenseClaims') {
                     const isMaster = currentUser.role === UserRole.MASTER;
                     const isHQUser = isMaster || currentUser.branchId === 'main' || currentBranch?.type === BranchType.MAIN;
-                    allowed = isHQUser;
+                    allowed = hasRole && isHQUser;
                   }
                   return allowed;
                 });

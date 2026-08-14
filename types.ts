@@ -251,3 +251,31 @@ export interface TutorShift {
   reviewedBy?: string;
   reviewedAt?: string;
 }
+
+// --- 電子單據費用報銷系統 資料結構 ---
+export type ExpenseClaimStatus = 'pending' | 'approved' | 'claimed' | 'rejected';
+export type ExpenseClaimPaymentMethod = 'payme_qr' | 'fps_phone' | 'bank_transfer';
+
+export interface ExpenseClaim {
+  id: string;
+  applicantId: string;
+  applicantName: string;
+  applicantRole: UserRole;
+  branchId: string;
+  title: string;
+  category: string;
+  amount: number;
+  receiptUrl: string; // 只限電子單據圖片
+  paymentMethod: ExpenseClaimPaymentMethod;
+  paymeQrUrl?: string; // PayMe QR 圖片 (選填)
+  paymentAccountInfo?: string; // 電話號碼 / 轉數快 FPS ID / 銀行號碼
+  notes?: string;
+  status: ExpenseClaimStatus;
+  rejectReason?: string;
+  masterPaymentProofUrl?: string; // Master 上傳之轉數成功圖片
+  masterPaidAt?: string;
+  reviewedBy?: string;
+  reviewedAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}

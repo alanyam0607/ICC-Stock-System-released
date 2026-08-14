@@ -378,5 +378,44 @@ CREATE POLICY "Enable public access for tutor_shifts"
 ON tutor_shifts FOR ALL USING (true) WITH CHECK (true);
 
 
+-- --------------------------------------------------------------------
+-- 13. EXPENSE CLAIMS TABLE (電子單據費用報銷系統)
+-- --------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS expense_claims (
+    id VARCHAR(100) PRIMARY KEY,
+    applicant_id VARCHAR(100) NOT NULL,
+    applicant_name VARCHAR(255) NOT NULL,
+    applicant_role VARCHAR(50) NOT NULL,
+    branch_id VARCHAR(100) NOT NULL,
+    title VARCHAR(255) NOT NULL,
+    category VARCHAR(100) NOT NULL,
+    amount DECIMAL(10, 2) NOT NULL DEFAULT 0.00,
+    receipt_url TEXT NOT NULL,
+    payment_method VARCHAR(50) NOT NULL,
+    payme_qr_url TEXT,
+    payment_account_info TEXT,
+    notes TEXT,
+    status VARCHAR(50) NOT NULL DEFAULT 'pending',
+    reject_reason TEXT,
+    master_payment_proof_url TEXT,
+    master_paid_at VARCHAR(100),
+    reviewed_by VARCHAR(255),
+    reviewed_at VARCHAR(100),
+    created_at VARCHAR(100) NOT NULL,
+    updated_at VARCHAR(100) NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS expense_claims_applicant_idx ON expense_claims(applicant_id);
+CREATE INDEX IF NOT EXISTS expense_claims_branch_idx ON expense_claims(branch_id);
+CREATE INDEX IF NOT EXISTS expense_claims_status_idx ON expense_claims(status);
+
+ALTER TABLE expense_claims ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "Enable public access for expense_claims" ON expense_claims;
+CREATE POLICY "Enable public access for expense_claims" 
+ON expense_claims FOR ALL USING (true) WITH CHECK (true);
+
+
+
 
 
