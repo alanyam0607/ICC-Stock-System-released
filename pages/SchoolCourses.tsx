@@ -796,6 +796,122 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
     }
   };
 
+  // WhatsApp Message Generation State & Helpers
+  const [isWhatsappModalOpen, setIsWhatsappModalOpen] = useState<boolean>(false);
+  const [whatsappModalTitle, setWhatsappModalTitle] = useState<string>('WhatsApp 群組招募訊息');
+  const [whatsappText, setWhatsappText] = useState<string>('');
+
+  const formatSingleSessionWhatsApp = useCallback((s: SchoolCourseSession) => {
+    const dateObj = new Date(s.session_date);
+    const weekdayNames = ['週日', '週一', '週二', '週三', '週四', '週五', '週六'];
+    const dayOfWeek = !isNaN(dateObj.getTime()) ? weekdayNames[dateObj.getDay()] : '';
+
+    const mainVacant = s.main_tutor_status === 'vacant' || !s.main_tutor_id;
+    const assts = getAssistantTutors(s);
+    const vacantAssts = assts.map((a, idx) => ({ ...a, idx })).filter(a => (a.status === 'vacant' || !a.tutor_id) && a.status !== 'not_needed');
+
+    let rolesText = '';
+
+    if (mainVacant) {
+      const calc = calculateTutorPayment(
+        s.base_duration || 1.0,
+        s.main_tutor_rate || 0,
+        s.main_tutor_hour_subsidy || 0,
+        s.main_tutor_rate_subsidy || 0,
+        s.main_tutor_extra_subsidy || 0,
+        s.meal_break_duration || 0,
+        s.main_tutor_rate_tiers
+      );
+
+      let rateDetail = '';
+      if (calc.isTiered && calc.rateTiers) {
+        rateDetail = calc.rateTiers.map((t, i) => `${t.label || `段落${i+1}`}: $${t.rate}/h (${t.hours}h)`).join(' + ');
+      } else {
+        rateDetail = `$${calc.finalRate}/h`;
+      }
+
+      let subsidyInfo = '';
+      if (s.main_tutor_extra_subsidy) {
+        subsidyInfo += ` (含加貼金 +$${s.main_tutor_extra_subsidy})`;
+      }
+      if (s.main_tutor_subsidy_reason) {
+        subsidyInfo += ` [原因: ${s.main_tutor_subsidy_reason}]`;
+      }
+
+      rolesText += `• 主教 (Main Tutor)：HK$ ${Math.round(calc.total)} (${rateDetail}${subsidyInfo})\n`;
+    }
+
+    vacantAssts.forEach((asst) => {
+      const calc = calculateTutorPayment(
+        s.base_duration || 1.0,
+        asst.rate || 0,
+        asst.hour_subsidy || 0,
+        asst.rate_subsidy || 0,
+        asst.extra_subsidy || 0,
+        s.meal_break_duration || 0,
+        asst.rate_tiers
+      );
+
+      let rateDetail = '';
+      if (calc.isTiered && calc.rateTiers) {
+        rateDetail = calc.rateTiers.map((t, i) => `${t.label || `段落${i+1}`}: $${t.rate}/h (${t.hours}h)`).join(' + ');
+      } else {
+        rateDetail = `$${calc.finalRate}/h`;
+      }
+
+      let subsidyInfo = '';
+      if (asst.extra_subsidy) {
+        subsidyInfo += ` (含加貼金 +$${asst.extra_subsidy})`;
+      }
+      if (asst.subsidy_reason) {
+        subsidyInfo += ` [原因: ${asst.subsidy_reason}]`;
+      }
+
+      rolesText += `• 助教 #${asst.idx + 1} (Assistant Tutor)：HK$ ${Math.round(calc.total)} (${rateDetail}${subsidyInfo})\n`;
+    });
+
+    if (!rolesText) {
+      rolesText = '• 需求崗位：招募代課/補堂導師 (請洽校長查詢)\n';
+    }
+
+    let mealBreakText = '';
+    if (s.meal_break_duration && s.meal_break_duration > 0) {
+      mealBreakText = `🍱 飯鐘扣減：${s.meal_break_duration} 小時 (淨計薪時間: ${Math.max(0, s.base_duration - s.meal_break_duration)} 小時)\n`;
+    }
+
+    return `📣 【到校課程代課/補堂招募】
+📌 課程名稱：${s.course_name}
+📅 課堂日期：${s.session_date}${dayOfWeek ? ` (${dayOfWeek})` : ''}
+⏰ 上課時間：${s.start_time} - ${s.end_time} (共 ${s.base_duration} 小時)
+${mealBreakText}💼 招募空缺與薪資：
+${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課專區」按鈕進行認領！`;
+  }, []);
+
+  const openWhatsappModalForSession = useCallback((session: SchoolCourseSession) => {
+    setWhatsappModalTitle(`WhatsApp 招募訊息 - ${session.course_name}`);
+    setWhatsappText(formatSingleSessionWhatsApp(session));
+    setIsWhatsappModalOpen(true);
+  }, [formatSingleSessionWhatsApp]);
+
+  const openWhatsappModalForBatch = useCallback((sessionList: SchoolCourseSession[]) => {
+    if (sessionList.length === 0) {
+      notify('目前公眾池暫無任何空缺課堂！', 'warning');
+      return;
+    }
+    setWhatsappModalTitle(`WhatsApp 招募訊息 - 彙總 (${sessionList.length} 堂公眾池空缺)`);
+    
+    let combined = `📣 【到校課程 - 公共代課/補堂招募彙總】\n目前共有 ${sessionList.length} 堂課堂需要在 WhatsApp 群組招募導師認領：\n\n`;
+    sessionList.forEach((s, idx) => {
+      combined += `============ 【課堂 #${idx + 1}】 ============\n`;
+      combined += formatSingleSessionWhatsApp(s);
+      combined += `\n\n`;
+    });
+    combined += `👉 有意認領之導師請回覆訊息或於系統「公共代課專區」認領，先到先得！`;
+    
+    setWhatsappText(combined);
+    setIsWhatsappModalOpen(true);
+  }, [formatSingleSessionWhatsApp, notify]);
+
   // Master Share Public Course Link Modal State
   const [isShareLinkModalOpen, setIsShareLinkModalOpen] = useState<boolean>(false);
   const [shareCourseId, setShareCourseId] = useState<string>('');
@@ -1043,7 +1159,7 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
 
   // Prevent background page scrolling when any modal is open
   useEffect(() => {
-    const isAnyModalOpen = isFormOpen || !!selectedSession || isPayrollModalOpen || isCheckInModalOpen || !!previewPhotoUrl;
+    const isAnyModalOpen = isFormOpen || !!selectedSession || isPayrollModalOpen || isCheckInModalOpen || !!previewPhotoUrl || isWhatsappModalOpen;
     if (isAnyModalOpen) {
       document.body.style.overflow = 'hidden';
     } else {
@@ -1052,7 +1168,7 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
     return () => {
       document.body.style.overflow = '';
     };
-  }, [isFormOpen, selectedSession, isPayrollModalOpen, isCheckInModalOpen, previewPhotoUrl]);
+  }, [isFormOpen, selectedSession, isPayrollModalOpen, isCheckInModalOpen, previewPhotoUrl, isWhatsappModalOpen]);
 
   // Reset active tab to 'all' for Master if selected tutor tab has no sessions in newly selected month
   useEffect(() => {
@@ -1663,6 +1779,7 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
         if (error) throw error;
         notify('課堂已成功放入公共補堂 waiting list，各導師均可自由補位！', 'success');
         setSelectedSession(null);
+        openWhatsappModalForSession(updatedSession);
         loadData();
       } catch (err) {
         handleSupabaseError(err, notify);
@@ -1675,6 +1792,7 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
       saveLocalSessions(updated);
       notify('本地：課堂已開放至補位 waiting list！', 'success');
       setSelectedSession(null);
+      openWhatsappModalForSession(updatedSession);
       setLoading(false);
     }
   };
@@ -2952,124 +3070,159 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
             </div>
           )}
 
-          {/* Tutor Panel: Public Waiting list for claiming */}
-          {!isMaster && (
-            <div className="bg-white dark:bg-dark-card border border-gray-100 dark:border-dark-border rounded-2xl p-5 shadow-sm space-y-4">
-              <div className="flex items-center justify-between border-b border-gray-50 pb-2">
-                <h3 className="text-xs font-black text-green-500 uppercase tracking-wider flex items-center gap-1.5">
-                  <UserPlus className="w-3.5 h-3.5" />
-                  <span>公共代課/補堂專區 ({publicPoolSessions.length})</span>
-                </h3>
-              </div>
+          {/* Public Waiting list for claiming & WhatsApp recruiting */}
+          <div className="bg-white dark:bg-dark-card border border-gray-100 dark:border-dark-border rounded-2xl p-5 shadow-sm space-y-4">
+            <div className="flex items-center justify-between border-b border-gray-50 pb-2 gap-2">
+              <h3 className="text-xs font-black text-green-500 uppercase tracking-wider flex items-center gap-1.5 shrink-0">
+                <UserPlus className="w-3.5 h-3.5" />
+                <span>公共代課/補堂專區 ({publicPoolSessions.length})</span>
+              </h3>
+              {isMaster && publicPoolSessions.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => openWhatsappModalForBatch(publicPoolSessions)}
+                  className="py-1 px-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-[10px] font-black flex items-center gap-1 shadow-2xs transition-all shrink-0"
+                  title="複製所有公眾池課堂訊息貼至 WhatsApp 群組"
+                >
+                  <Share2 className="w-3.5 h-3.5" />
+                  <span>一鍵招募訊息 ({publicPoolSessions.length})</span>
+                </button>
+              )}
+            </div>
 
-              {publicPoolSessions.length === 0 ? (
-                <p className="text-[10px] text-gray-400 font-medium text-center py-4">目前代課池全數認領完畢，暫無空缺。</p>
-              ) : (
-                <div className="space-y-3 max-h-[300px] overflow-y-auto pr-1">
-                  {publicPoolSessions.map(session => {
-                    const mainVacant = session.main_tutor_status === 'vacant' || !session.main_tutor_id;
-                    const assts = getAssistantTutors(session);
+            {publicPoolSessions.length === 0 ? (
+              <p className="text-[10px] text-gray-400 font-medium text-center py-4">目前代課池全數認領完畢，暫無空缺。</p>
+            ) : (
+              <div className="space-y-3 max-h-[300px] overflow-y-auto pr-1">
+                {publicPoolSessions.map(session => {
+                  const mainVacant = session.main_tutor_status === 'vacant' || !session.main_tutor_id;
+                  const assts = getAssistantTutors(session);
 
-                    const mainCalc = calculateTutorPayment(
-                      session.base_duration || 1.0,
-                      session.main_tutor_rate || 0,
-                      session.main_tutor_hour_subsidy || 0,
-                      session.main_tutor_rate_subsidy || 0,
-                      session.main_tutor_extra_subsidy || 0,
-                      session.meal_break_duration || 0,
-                      session.main_tutor_rate_tiers
-                    );
+                  const mainCalc = calculateTutorPayment(
+                    session.base_duration || 1.0,
+                    session.main_tutor_rate || 0,
+                    session.main_tutor_hour_subsidy || 0,
+                    session.main_tutor_rate_subsidy || 0,
+                    session.main_tutor_extra_subsidy || 0,
+                    session.meal_break_duration || 0,
+                    session.main_tutor_rate_tiers
+                  );
 
-                    return (
-                      <div key={session.id} className="bg-green-500/5 border border-green-500/10 rounded-xl p-3 text-xs space-y-2.5">
-                        <div className="flex justify-between items-start gap-1">
-                          <span className="font-black text-gray-800 dark:text-gray-200">
-                            {session.course_name}
-                          </span>
-                          <span className="bg-green-500/10 text-green-600 text-[9px] px-1.5 py-0.5 rounded-full font-black">
-                            代課招募
-                          </span>
+                  return (
+                    <div key={session.id} className="bg-green-500/5 border border-green-500/10 rounded-xl p-3 text-xs space-y-2.5">
+                      <div className="flex justify-between items-start gap-1">
+                        <span className="font-black text-gray-800 dark:text-gray-200">
+                          {session.course_name}
+                        </span>
+                        <span className="bg-green-500/10 text-green-600 text-[9px] px-1.5 py-0.5 rounded-full font-black">
+                          代課招募
+                        </span>
+                      </div>
+
+                      <div className="text-[10px] text-gray-500 space-y-2">
+                        <div className="font-medium">
+                          📅 {session.session_date} ({session.start_time}-{session.end_time}, {session.base_duration}h)
                         </div>
 
-                        <div className="text-[10px] text-gray-500 space-y-2">
-                          <div className="font-medium">
-                            📅 {session.session_date} ({session.start_time}-{session.end_time}, {session.base_duration}h)
-                          </div>
-
-                          <div className="space-y-1.5 pt-1.5 border-t border-green-500/10">
-                            {mainVacant && (
-                              <div className="flex items-center justify-between bg-white dark:bg-dark-bg p-2 rounded-xl border border-gray-100 dark:border-dark-border shadow-2xs">
-                                <div className="space-y-0.5">
-                                  <div className="flex items-center gap-1.5">
-                                    <span className="px-1.5 py-0.5 bg-brand-blue/10 text-brand-blue font-black rounded text-[9px]">
-                                      主教空缺
-                                    </span>
-                                    <span className="font-black text-green-600 dark:text-green-400 text-xs">
-                                      ${mainCalc.total} HKD
-                                    </span>
-                                  </div>
-                                  <div className="text-[9px] text-gray-400 font-medium">
-                                    ${mainCalc.finalRate}/h × {mainCalc.finalHours}h
-                                    {session.main_tutor_extra_subsidy ? ` (+$${session.main_tutor_extra_subsidy})` : ''}
-                                  </div>
+                        <div className="space-y-1.5 pt-1.5 border-t border-green-500/10">
+                          {mainVacant && (
+                            <div className="flex items-center justify-between bg-white dark:bg-dark-bg p-2 rounded-xl border border-gray-100 dark:border-dark-border shadow-2xs">
+                              <div className="space-y-0.5">
+                                <div className="flex items-center gap-1.5">
+                                  <span className="px-1.5 py-0.5 bg-brand-blue/10 text-brand-blue font-black rounded text-[9px]">
+                                    主教空缺
+                                  </span>
+                                  <span className="font-black text-green-600 dark:text-green-400 text-xs">
+                                    ${mainCalc.total} HKD
+                                  </span>
                                 </div>
+                                <div className="text-[9px] text-gray-400 font-medium">
+                                  ${mainCalc.finalRate}/h × {mainCalc.finalHours}h
+                                  {session.main_tutor_extra_subsidy ? ` (+$${session.main_tutor_extra_subsidy})` : ''}
+                                </div>
+                              </div>
+                              {!isMaster && (
                                 <button
                                   onClick={() => handleClaimSession(session, 'main')}
                                   className="bg-brand-blue text-white py-1.5 px-2.5 rounded-lg font-black text-[10px] hover:bg-brand-blue/90 shadow-2xs transition-all whitespace-nowrap"
                                 >
                                   認領 ($${mainCalc.total})
                                 </button>
-                              </div>
-                            )}
+                              )}
+                            </div>
+                          )}
 
-                            {assts.map((asst, asstIdx) => {
-                              const isVacant = (asst.status === 'vacant' || !asst.tutor_id) && asst.status !== 'not_needed';
-                              if (!isVacant) return null;
+                          {assts.map((asst, asstIdx) => {
+                            const isVacant = (asst.status === 'vacant' || !asst.tutor_id) && asst.status !== 'not_needed';
+                            if (!isVacant) return null;
 
-                              const asstCalc = calculateTutorPayment(
-                                session.base_duration || 1.0,
-                                asst.rate || 0,
-                                asst.hour_subsidy || 0,
-                                asst.rate_subsidy || 0,
-                                asst.extra_subsidy || 0,
-                                session.meal_break_duration || 0,
-                                asst.rate_tiers
-                              );
+                            const asstCalc = calculateTutorPayment(
+                              session.base_duration || 1.0,
+                              asst.rate || 0,
+                              asst.hour_subsidy || 0,
+                              asst.rate_subsidy || 0,
+                              asst.extra_subsidy || 0,
+                              session.meal_break_duration || 0,
+                              asst.rate_tiers
+                            );
 
-                              return (
-                                <div key={asstIdx} className="flex items-center justify-between bg-white dark:bg-dark-bg p-2 rounded-xl border border-gray-100 dark:border-dark-border shadow-2xs">
-                                  <div className="space-y-0.5">
-                                    <div className="flex items-center gap-1.5">
-                                      <span className="px-1.5 py-0.5 bg-teal-500/10 text-teal-600 font-black rounded text-[9px]">
-                                        助教名額 #{asstIdx + 1} 空缺
-                                      </span>
-                                      <span className="font-black text-teal-600 dark:text-teal-400 text-xs">
-                                        ${asstCalc.total} HKD
-                                      </span>
-                                    </div>
-                                    <div className="text-[9px] text-gray-400 font-medium">
-                                      ${asstCalc.finalRate}/h × {asstCalc.finalHours}h
-                                      {asst.extra_subsidy ? ` (+$${asst.extra_subsidy})` : ''}
-                                    </div>
+                            return (
+                              <div key={asstIdx} className="flex items-center justify-between bg-white dark:bg-dark-bg p-2 rounded-xl border border-gray-100 dark:border-dark-border shadow-2xs">
+                                <div className="space-y-0.5">
+                                  <div className="flex items-center gap-1.5">
+                                    <span className="px-1.5 py-0.5 bg-teal-500/10 text-teal-600 font-black rounded text-[9px]">
+                                      助教名額 #{asstIdx + 1} 空缺
+                                    </span>
+                                    <span className="font-black text-teal-600 dark:text-teal-400 text-xs">
+                                      ${asstCalc.total} HKD
+                                    </span>
                                   </div>
+                                  <div className="text-[9px] text-gray-400 font-medium">
+                                    ${asstCalc.finalRate}/h × {asstCalc.finalHours}h
+                                    {asst.extra_subsidy ? ` (+$${asst.extra_subsidy})` : ''}
+                                  </div>
+                                </div>
+                                {!isMaster && (
                                   <button
                                     onClick={() => handleClaimSession(session, 'assistant', asstIdx)}
                                     className="bg-teal-600 text-white py-1.5 px-2.5 rounded-lg font-black text-[10px] hover:bg-teal-700 shadow-2xs transition-all whitespace-nowrap"
                                   >
                                     認領 ($${asstCalc.total})
                                   </button>
-                                </div>
-                              );
-                            })}
-                          </div>
+                                )}
+                              </div>
+                            );
+                          })}
                         </div>
+
+                        {/* Master Quick Action to Generate WhatsApp message or View Details */}
+                        {isMaster && (
+                          <div className="pt-2 flex items-center gap-1.5 border-t border-green-500/10">
+                            <button
+                              type="button"
+                              onClick={() => openWhatsappModalForSession(session)}
+                              className="flex-1 bg-emerald-600 text-white py-1.5 px-2.5 rounded-lg font-black text-[10px] hover:bg-emerald-700 shadow-2xs transition-all flex items-center justify-center gap-1"
+                            >
+                              <Share2 className="w-3.5 h-3.5" />
+                              <span>產生 WhatsApp 訊息</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setSelectedSession(session)}
+                              className="bg-white dark:bg-dark-bg text-gray-700 dark:text-gray-300 border border-gray-200 dark:border-dark-border py-1.5 px-2.5 rounded-lg font-bold text-[10px] hover:bg-gray-50 transition-all"
+                            >
+                              詳細
+                            </button>
+                          </div>
+                        )}
+
                       </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
         </div>
 
         {/* Right Side: Google Calendar Render Stage */}
@@ -4018,6 +4171,24 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
 
             {/* Session content */}
             <div className="p-4 sm:p-6 flex-1 overflow-y-auto space-y-4 touch-pan-y text-xs">
+              
+              {/* WhatsApp Recruitment Banner for Master */}
+              {isMaster && (selectedSession.is_public_pool || selectedSession.main_tutor_status === 'vacant' || !selectedSession.main_tutor_id || getAssistantTutors(selectedSession).some(a => (a.status === 'vacant' || !a.tutor_id) && a.status !== 'not_needed')) && (
+                <div className="bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/50 p-3 rounded-xl flex items-center justify-between gap-2 shadow-2xs">
+                  <div className="flex items-center gap-2 text-emerald-800 dark:text-emerald-300 font-bold text-xs">
+                    <Share2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                    <span>需求崗位位於公眾池，可一鍵生成 WhatsApp 群組招募文字：</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => openWhatsappModalForSession(selectedSession)}
+                    className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-black text-xs shadow-sm transition-all flex items-center gap-1 shrink-0"
+                  >
+                    <Copy className="w-3.5 h-3.5" />
+                    <span>生成 WhatsApp 訊息</span>
+                  </button>
+                </div>
+              )}
               
               {/* Timing */}
               {!isRescheduleMode ? (
@@ -7063,6 +7234,87 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
                   </>
                 )}
               </button>
+            </div>
+
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: WHATSAPP RECRUITMENT MESSAGE GENERATOR */}
+      {isWhatsappModalOpen && (
+        <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 z-50 animate-in fade-in">
+          <div className="bg-white dark:bg-dark-card border border-gray-100 dark:border-dark-border rounded-2xl w-full max-w-lg shadow-2xl overflow-hidden flex flex-col my-auto">
+            
+            <div className="p-4 sm:p-5 border-b border-gray-100 dark:border-dark-border flex items-center justify-between bg-emerald-50/60 dark:bg-emerald-950/30 shrink-0">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-emerald-600 text-white flex items-center justify-center font-black shadow-xs flex items-center justify-center">
+                  <Share2 className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-black text-gray-900 dark:text-white leading-tight">
+                    {whatsappModalTitle}
+                  </h3>
+                  <p className="text-[10px] text-gray-500 font-bold">
+                    複製以下文字可直接貼至 WhatsApp 導師群組發放招募訊息
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsWhatsappModalOpen(false)}
+                className="p-1.5 hover:bg-gray-200 dark:hover:bg-gray-800 rounded-lg text-gray-400 transition-colors"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-4 sm:p-5 space-y-4 text-xs">
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-xs font-black text-gray-700 dark:text-gray-300">
+                  <span>文字內容預覽（可直接點擊修改）：</span>
+                  <span className="text-[10px] text-emerald-600 font-bold">已帶入系統課堂資料與金額</span>
+                </div>
+                <textarea
+                  value={whatsappText}
+                  onChange={(e) => setWhatsappText(e.target.value)}
+                  rows={11}
+                  className="w-full p-3 bg-gray-50 dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-xl text-xs font-mono text-gray-800 dark:text-gray-200 leading-relaxed focus:outline-none focus:ring-1 focus:ring-emerald-500 resize-y"
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-3 border-t border-gray-100 dark:border-dark-border shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setIsWhatsappModalOpen(false)}
+                  className="px-3.5 py-2 bg-gray-100 hover:bg-gray-200 dark:bg-dark-bg dark:hover:bg-gray-800 text-gray-700 dark:text-gray-300 text-xs font-bold rounded-xl transition-colors"
+                >
+                  關閉
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard.writeText(whatsappText);
+                    notify('已成功複製 WhatsApp 招募訊息至剪貼簿！', 'success');
+                  }}
+                  className="px-4 py-2 bg-gray-800 hover:bg-gray-900 text-white text-xs font-black rounded-xl shadow-xs transition-colors flex items-center gap-1.5"
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                  <span>複製內容</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard.writeText(whatsappText);
+                    const url = `https://api.whatsapp.com/send?text=${encodeURIComponent(whatsappText)}`;
+                    window.open(url, '_blank');
+                    notify('已複製文字並嘗試開啟 WhatsApp！', 'success');
+                  }}
+                  className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black rounded-xl shadow-md transition-all flex items-center gap-1.5"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  <span>複製並開啟 WhatsApp</span>
+                </button>
+              </div>
             </div>
 
           </div>
