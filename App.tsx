@@ -703,9 +703,14 @@ const App: React.FC = () => {
     });
   }, []);
 
+  const hasLoadedOnceRef = useRef(false);
+
   const loadData = useCallback(async (isManual = false) => {
-    if (isManual) setIsSyncing(true);
-    else setIsLoading(true);
+    if (isManual) {
+      setIsSyncing(true);
+    } else if (!hasLoadedOnceRef.current) {
+      setIsLoading(true);
+    }
 
     try {
       // 1. 先讀取基礎資料
@@ -885,6 +890,7 @@ const App: React.FC = () => {
       console.error('Error loading data:', err);
       addNotification("雲端數據連接失敗", "error");
     } finally {
+      hasLoadedOnceRef.current = true;
       setIsLoading(false);
       setIsSyncing(false);
     }
@@ -1119,36 +1125,20 @@ const App: React.FC = () => {
     }
   }, [currentUser, setupRealtime]);
 
-  // 自動背景檢測與切換分頁/網路重連時之自動對帳同步
+  // 網路重連時嘗試補連 Realtime 頻道
   useEffect(() => {
-    const handleVisibilityOrFocus = () => {
-      if (document.visibilityState === 'visible') {
-        // 當使用者切換回網頁分頁時，自動無感背景重新對帳與同步
-        loadData(false);
-        if (currentUser && !realtimeChannelRef.current) {
-          setupRealtime();
-        }
-      }
-    };
-
     const handleOnline = () => {
-      addNotification("網絡連線已恢復，正在自動同步雲端數據...", "info");
-      loadData(false);
       if (currentUser && !realtimeChannelRef.current) {
         setupRealtime();
       }
     };
 
-    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
-    window.addEventListener('focus', handleVisibilityOrFocus);
     window.addEventListener('online', handleOnline);
 
     return () => {
-      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
-      window.removeEventListener('focus', handleVisibilityOrFocus);
       window.removeEventListener('online', handleOnline);
     };
-  }, [currentUser, loadData, setupRealtime, addNotification]);
+  }, [currentUser, setupRealtime]);
 
   useEffect(() => {
     return () => {
