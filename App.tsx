@@ -1428,7 +1428,7 @@ const App: React.FC = () => {
       case 'itemManagement': return <ItemManagement {...props} />;
       case 'userManagement': return <UserManagement {...props} />;
       case 'payrollAudit': return <PayrollAudit user={currentUser} users={users} branches={branches} notify={addNotification} showModal={showModal} />;
-      case 'expenseClaims': return <ExpenseClaims currentUser={currentUser} branches={branches} addNotification={addNotification} showModal={showModal} />;
+      case 'expenseClaims': return <ExpenseClaims currentUser={currentUser} users={users} branches={branches} addNotification={addNotification} showModal={showModal} />;
       case 'certSplitter': return <CertSplitter user={currentUser} notify={addNotification} />;
       default: return <Dashboard {...props} records={[]} applications={[]} announcement={announcement} setAnnouncement={setAnnouncement} notify={addNotification} showModal={showModal} />;
     }

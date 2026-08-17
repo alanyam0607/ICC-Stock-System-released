@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { 
   Receipt, 
   Plus, 
@@ -24,13 +24,23 @@ import {
   Trash2,
   RefreshCw,
   Check,
-  Image as ImageIcon
+  Image as ImageIcon,
+  Download,
+  FileDown,
+  Printer,
+  FileSpreadsheet,
+  Award,
+  Sparkles
 } from 'lucide-react';
+import * as XLSX from 'xlsx';
+import jsPDF from 'jspdf';
+import html2canvas from 'html2canvas';
 import { User as UserType, UserRole, Branch, ExpenseClaim, ExpenseClaimStatus, ExpenseClaimPaymentMethod } from '../types';
 import { supabase, handleSupabaseError, getNowTimestamp } from '../supabase';
 
 interface ExpenseClaimsProps {
   currentUser: UserType;
+  users?: UserType[];
   branches: Branch[];
   addNotification: (message: string, type: 'success' | 'error' | 'info' | 'warning') => void;
   showModal: (config: any) => void;
@@ -47,6 +57,7 @@ const CATEGORY_OPTIONS = [
 
 export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
   currentUser,
+  users = [],
   branches,
   addNotification,
   showModal
@@ -56,6 +67,12 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
   const [claims, setClaims] = useState<ExpenseClaim[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [isSyncing, setIsSyncing] = useState<boolean>(false);
+  const [isExportingPDF, setIsExportingPDF] = useState<boolean>(false);
+  const [pdfExportClaim, setPdfExportClaim] = useState<ExpenseClaim | null>(null);
+
+  // Hidden print container refs for high-definition accounting PDF generation
+  const singleVoucherPdfRef = useRef<HTMLDivElement>(null);
+  const batchVoucherPdfRef = useRef<HTMLDivElement>(null);
 
   // Filter States
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -78,20 +95,11 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
   const [receiptUrl, setReceiptUrl] = useState<string>('');
   const [isUploadingReceipt, setIsUploadingReceipt] = useState<boolean>(false);
 
-  const [paymentMethod, setPaymentMethod] = useState<ExpenseClaimPaymentMethod>('payme_qr');
-  const [paymeQrUrl, setPaymeQrUrl] = useState<string>('');
-  const [isUploadingPaymeQr, setIsUploadingPaymeQr] = useState<boolean>(false);
+  const [paymentMethod, setPaymentMethod] = useState<string>('fps_phone');
   const [paymentAccountInfo, setPaymentAccountInfo] = useState<string>('');
 
   // Selected Detail Modal State
   const [selectedClaim, setSelectedClaim] = useState<ExpenseClaim | null>(null);
-
-  // Master Payment Proof Modal State
-  const [isPaymentProofModalOpen, setIsPaymentProofModalOpen] = useState<boolean>(false);
-  const [claimToPay, setClaimToPay] = useState<ExpenseClaim | null>(null);
-  const [masterProofUrl, setMasterProofUrl] = useState<string>('');
-  const [isUploadingMasterProof, setIsUploadingMasterProof] = useState<boolean>(false);
-  const [processingPayment, setProcessingPayment] = useState<boolean>(false);
 
   // Full Screen Image Zoom Modal
   const [zoomImageUrl, setZoomImageUrl] = useState<string | null>(null);
@@ -267,42 +275,6 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
     }
   };
 
-  // Handle PayMe QR Code File Selected
-  const handlePaymeQrFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setIsUploadingPaymeQr(true);
-    try {
-      addNotification('正在上傳 PayMe QR Code 圖片...', 'info');
-      const url = await processAndUploadImage(file);
-      setPaymeQrUrl(url);
-      addNotification('PayMe QR Code 上傳成功！', 'success');
-    } catch (err: any) {
-      addNotification('PayMe QR 上傳失敗：' + (err.message || '請重新選擇圖片'), 'error');
-    } finally {
-      setIsUploadingPaymeQr(false);
-      e.target.value = '';
-    }
-  };
-
-  // Handle Master Payment Proof File Selected
-  const handleMasterProofFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setIsUploadingMasterProof(true);
-    try {
-      addNotification('正在上傳轉數證明截圖...', 'info');
-      const url = await processAndUploadImage(file);
-      setMasterProofUrl(url);
-      addNotification('轉數證明圖片上傳成功！', 'success');
-    } catch (err: any) {
-      addNotification('圖片上傳失敗：' + (err.message || '請重試'), 'error');
-    } finally {
-      setIsUploadingMasterProof(false);
-      e.target.value = '';
-    }
-  };
-
   // Reset New Claim Form
   const resetForm = () => {
     setFormTitle('');
@@ -311,8 +283,7 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
     setFormAmount('');
     setFormNotes('');
     setReceiptUrl('');
-    setPaymentMethod('payme_qr');
-    setPaymeQrUrl('');
+    setPaymentMethod('fps_phone');
     setPaymentAccountInfo('');
   };
 
@@ -336,16 +307,6 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
       return;
     }
 
-    if (paymentMethod === 'payme_qr' && !paymeQrUrl && !paymentAccountInfo.trim()) {
-      addNotification('請上傳 PayMe QR Code 圖片或填寫電話號碼', 'error');
-      return;
-    }
-
-    if ((paymentMethod === 'fps_phone' || paymentMethod === 'bank_transfer') && !paymentAccountInfo.trim()) {
-      addNotification('請填寫轉數快/電話號碼/銀行戶口資料', 'error');
-      return;
-    }
-
     setSubmitting(true);
     const now = getNowTimestamp();
     const newClaim: ExpenseClaim = {
@@ -358,8 +319,7 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
       category: formCategory,
       amount: Math.round(numericAmount * 100) / 100,
       receiptUrl,
-      paymentMethod,
-      paymeQrUrl: paymentMethod === 'payme_qr' ? paymeQrUrl : undefined,
+      paymentMethod: paymentMethod as any,
       paymentAccountInfo: paymentAccountInfo.trim() || undefined,
       notes: formNotes.trim() || undefined,
       status: 'pending',
@@ -379,7 +339,6 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
         amount: newClaim.amount,
         receipt_url: newClaim.receiptUrl,
         payment_method: newClaim.paymentMethod,
-        payme_qr_url: newClaim.paymeQrUrl || null,
         payment_account_info: newClaim.paymentAccountInfo || null,
         notes: newClaim.notes || null,
         status: newClaim.status,
@@ -407,14 +366,14 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
     }
   };
 
-  // Master Approval Handler
+  // Master Approval Handler - integrates directly into Monthly Payroll
   const handleApproveClaim = async (claim: ExpenseClaim) => {
     if (!isMaster) return;
 
     showModal({
-      title: '✅ 批准此項報銷申請？',
-      message: `確定批准 ${claim.applicantName} 提交的「${claim.title}」（HK$ ${claim.amount}）？\n批准後將進入「待付款 / 待轉數」狀態，需由 Master 完成轉數並上傳截圖。`,
-      confirmLabel: '確認批准',
+      title: '✅ 批准此項費用報銷？',
+      message: `確定批准 ${claim.applicantName} 提交的「${claim.title}」（HK$ ${claim.amount}）？\n\n📌 批准後此報銷項目將自動併入【月度薪資與打卡審計】中，隨同該月份導師薪資一同發放與結算。`,
+      confirmLabel: '確認批准並併入月薪',
       cancelLabel: '取消',
       onConfirm: async () => {
         const now = getNowTimestamp();
@@ -444,7 +403,7 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
           saveLocalClaims(updatedList);
           if (selectedClaim?.id === claim.id) setSelectedClaim(updatedClaim);
 
-          addNotification('已成功批准此項報銷！現可於「待轉數」頁面安排轉數。', 'success');
+          addNotification(`已成功批准！金額 HK$ ${claim.amount} 已加入【月度薪資與打卡審計】報銷項目。`, 'success');
           return true;
         } catch (err: any) {
           addNotification('操作失敗：' + (err.message || '請重試'), 'error');
@@ -507,67 +466,6 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
     });
   };
 
-  // Open Payment Proof Modal
-  const openPaymentProofModal = (claim: ExpenseClaim) => {
-    setClaimToPay(claim);
-    setMasterProofUrl('');
-    setIsPaymentProofModalOpen(true);
-  };
-
-  // Master Mark Paid & Upload Proof Handler
-  const handleConfirmMasterPayment = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!claimToPay || !isMaster) return;
-
-    if (!masterProofUrl) {
-      addNotification('必須上傳轉數成功截圖/照片方可完成報銷！', 'error');
-      return;
-    }
-
-    setProcessingPayment(true);
-    const now = getNowTimestamp();
-
-    const updatedClaim: ExpenseClaim = {
-      ...claimToPay,
-      status: 'claimed',
-      masterPaymentProofUrl: masterProofUrl,
-      masterPaidAt: now,
-      reviewedBy: currentUser.fullName || currentUser.username,
-      reviewedAt: now,
-      updatedAt: now
-    };
-
-    try {
-      const { error } = await supabase
-        .from('expense_claims')
-        .update({
-          status: 'claimed',
-          master_payment_proof_url: masterProofUrl,
-          master_paid_at: now,
-          reviewed_by: updatedClaim.reviewedBy,
-          reviewed_at: updatedClaim.reviewedAt,
-          updated_at: updatedClaim.updatedAt
-        })
-        .eq('id', claimToPay.id);
-
-      if (error) console.warn('Supabase update warning:', error.message);
-
-      const updatedList = claims.map(c => c.id === claimToPay.id ? updatedClaim : c);
-      setClaims(updatedList);
-      saveLocalClaims(updatedList);
-      if (selectedClaim?.id === claimToPay.id) setSelectedClaim(updatedClaim);
-
-      addNotification('已成功完成轉數及上傳證明！此單據狀態已轉為「已完成報銷」。', 'success');
-      setIsPaymentProofModalOpen(false);
-      setClaimToPay(null);
-      setMasterProofUrl('');
-    } catch (err: any) {
-      addNotification('操作失敗：' + (err.message || '請重試'), 'error');
-    } finally {
-      setProcessingPayment(false);
-    }
-  };
-
   // Delete / Cancel Claim Handler (for applicant in pending status)
   const handleDeleteClaim = async (claim: ExpenseClaim) => {
     const isOwner = claim.applicantId === currentUser.id;
@@ -600,7 +498,7 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
           saveLocalClaims(updatedList);
           if (selectedClaim?.id === claim.id) setSelectedClaim(null);
 
-          addNotification('已成功刪除報銷紀錄。', 'success');
+          addNotification('已成功撤回/刪除該報銷紀錄。', 'success');
           return true;
         } catch (err: any) {
           addNotification('刪除失敗：' + (err.message || '請重試'), 'error');
@@ -608,6 +506,148 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
         }
       }
     });
+  };
+
+  // Export Single Approved Claim Accounting Voucher PDF
+  const handleExportClaimPDF = async (claim: ExpenseClaim) => {
+    setIsExportingPDF(true);
+    setPdfExportClaim(claim);
+    addNotification(`正在繪製「${claim.applicantName} - ${claim.title}」會計報銷憑證 PDF...`, 'info');
+
+    // Wait for DOM to render hidden ref template
+    await new Promise(r => setTimeout(r, 250));
+
+    try {
+      if (!singleVoucherPdfRef.current) {
+        throw new Error('無法載入 PDF 憑證模版');
+      }
+
+      const canvas = await html2canvas(singleVoucherPdfRef.current, {
+        scale: 2,
+        useCORS: true,
+        logging: false,
+        backgroundColor: '#ffffff'
+      });
+
+      const imgData = canvas.toDataURL('image/png');
+      const pdf = new jsPDF('p', 'mm', 'a4');
+      const pdfWidth = pdf.internal.pageSize.getWidth();
+      const pdfHeight = pdf.internal.pageSize.getHeight();
+      const margin = 10;
+      const imgWidth = pdfWidth - (margin * 2);
+      const imgHeight = (canvas.height * imgWidth) / canvas.width;
+      const pageHeight = pdfHeight - (margin * 2);
+
+      let heightLeft = imgHeight;
+      let position = margin;
+
+      pdf.addImage(imgData, 'PNG', margin, position, imgWidth, imgHeight);
+      heightLeft -= pageHeight;
+
+      while (heightLeft > 0) {
+        position = position - pageHeight;
+        pdf.addPage();
+        pdf.addImage(imgData, 'PNG', margin, position, imgWidth, imgHeight);
+        heightLeft -= pageHeight;
+      }
+
+      const cleanTitle = claim.title.replace(/[\\/?*:[\]]/g, '_').substring(0, 18);
+      const dateStr = (claim.reviewedAt || claim.createdAt || '').split(' ')[0].replace(/[-/]/g, '');
+      const fileName = `ICanCode_費用報銷會計憑證_${claim.applicantName}_${cleanTitle}_${dateStr}.pdf`;
+      pdf.save(fileName);
+      addNotification(`已成功生成並下載會計報銷憑證：${fileName}`, 'success');
+    } catch (err: any) {
+      console.error('PDF export error:', err);
+      addNotification('生成會計 PDF 憑證失敗：' + (err.message || '請稍後重試'), 'error');
+    } finally {
+      setIsExportingPDF(false);
+    }
+  };
+
+  // Export Batch Filtered Claims Accounting Summary Report PDF
+  const handleExportBatchPDF = async () => {
+    if (filteredClaims.length === 0) {
+      addNotification('目前篩選條件下沒有可匯出的報銷單據', 'info');
+      return;
+    }
+    setIsExportingPDF(true);
+    addNotification('正在繪製並生成會計報銷總表 PDF...', 'info');
+
+    await new Promise(r => setTimeout(r, 250));
+
+    try {
+      if (!batchVoucherPdfRef.current) {
+        throw new Error('無法載入總表 PDF 模版');
+      }
+
+      const canvas = await html2canvas(batchVoucherPdfRef.current, {
+        scale: 2,
+        useCORS: true,
+        logging: false,
+        backgroundColor: '#ffffff'
+      });
+
+      const imgData = canvas.toDataURL('image/png');
+      const pdf = new jsPDF('p', 'mm', 'a4');
+      const pdfWidth = pdf.internal.pageSize.getWidth();
+      const pdfHeight = pdf.internal.pageSize.getHeight();
+      const margin = 8;
+      const imgWidth = pdfWidth - (margin * 2);
+      const imgHeight = (canvas.height * imgWidth) / canvas.width;
+      const pageHeight = pdfHeight - (margin * 2);
+
+      let heightLeft = imgHeight;
+      let position = margin;
+
+      pdf.addImage(imgData, 'PNG', margin, position, imgWidth, imgHeight);
+      heightLeft -= pageHeight;
+
+      while (heightLeft > 0) {
+        position = position - pageHeight;
+        pdf.addPage();
+        pdf.addImage(imgData, 'PNG', margin, position, imgWidth, imgHeight);
+        heightLeft -= pageHeight;
+      }
+
+      const dateStr = new Date().toISOString().split('T')[0];
+      const fileName = `ICanCode_費用報銷會計總表_${dateStr}.pdf`;
+      pdf.save(fileName);
+      addNotification(`已成功匯出會計報銷總表 PDF：${fileName}`, 'success');
+    } catch (err: any) {
+      console.error('Batch PDF export error:', err);
+      addNotification('生成總表 PDF 失敗：' + (err.message || '請重試'), 'error');
+    } finally {
+      setIsExportingPDF(false);
+    }
+  };
+
+  // Export Filtered Claims to Excel
+  const handleExportExcel = () => {
+    if (filteredClaims.length === 0) {
+      addNotification('目前沒有可匯出的報銷紀錄', 'info');
+      return;
+    }
+    const headers = ['單號', '申請日期', '審批日期', '申請人', '角色', '所屬分校', '費用項目', '類別', '報銷金額 (HK$)', '狀態', '審批人', '結算方式', '備註說明'];
+    const rows = filteredClaims.map(c => [
+      c.id,
+      c.createdAt,
+      c.reviewedAt || '---',
+      c.applicantName,
+      c.applicantRole,
+      getBranchName(c.branchId),
+      c.title,
+      c.category,
+      c.amount,
+      c.status === 'approved' || c.status === 'claimed' ? '已核准 (併入月薪)' : c.status === 'pending' ? '待審核' : '已拒絕',
+      c.reviewedBy || '---',
+      '已併入月度薪資審計發放',
+      c.notes || '---'
+    ]);
+    const wb = XLSX.utils.book_new();
+    const ws = XLSX.utils.aoa_to_sheet([headers, ...rows]);
+    XLSX.utils.book_append_sheet(wb, ws, '費用報銷明細');
+    XLSX.writeFile(wb, `ICanCode_費用報銷明細表_${new Date().toISOString().split('T')[0]}.xlsx`);
+    addNotification('已成功匯出費用報銷 Excel 清單！', 'success');
   };
 
   // Filtered Claims
@@ -688,17 +728,11 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
           </span>
         );
       case 'approved':
-        return (
-          <span className="px-2.5 py-1 bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-500/20 rounded-full font-black text-[10px] flex items-center gap-1 shrink-0">
-            <CreditCard className="w-3 h-3" />
-            <span>已批准 (待轉數)</span>
-          </span>
-        );
       case 'claimed':
         return (
           <span className="px-2.5 py-1 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 rounded-full font-black text-[10px] flex items-center gap-1 shrink-0">
             <CheckCircle2 className="w-3 h-3" />
-            <span>已完成報銷 (已轉數)</span>
+            <span>已核准 (併入月薪發放)</span>
           </span>
         );
       case 'rejected':
@@ -731,7 +765,7 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
                   </span>
                 </h1>
                 <p className="text-xs text-emerald-100/80 font-bold mt-0.5">
-                  只限電子單據，支援 PayMe / 轉數快 (FPS) 報銷，經 Master 審核批准及撥款轉數憑證上傳
+                  只限電子單據，經 Master 審核批准後自動併入【月度薪資與打卡審計】隨同月薪發放
                 </p>
               </div>
             </div>
@@ -762,7 +796,7 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
           <div className="bg-white/10 backdrop-blur-md border border-white/10 rounded-2xl p-3 text-xs text-emerald-50/90 font-medium flex items-center gap-2.5">
             <AlertCircle className="w-4 h-4 text-emerald-300 shrink-0" />
             <span>
-              <strong>溫馨提示：</strong> 所有報銷申請<strong>必須附上電子單據照片</strong>。Master 批准後將安排轉數，並會上傳轉數成功截圖供審計備查。
+              <strong>系統說明：</strong> 報銷<strong>必須附上電子單據相片</strong>。經 Master 批准後，金額將<strong>自動加入該員工當月份之【月度薪資與打卡審計】報銷項目</strong>，隨同月度薪資發放。
             </span>
           </div>
         </div>
@@ -773,12 +807,12 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
         <div className="bg-white dark:bg-dark-card border border-gray-100 dark:border-dark-border p-4 rounded-2xl shadow-sm space-y-1">
           <div className="text-[10px] font-black text-gray-400 uppercase tracking-wider flex items-center gap-1">
             <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />
-            <span>累積已報銷總額</span>
+            <span>累積核准報銷總額</span>
           </div>
           <div className="text-xl sm:text-2xl font-black text-emerald-600 dark:text-emerald-400">
-            HK$ {stats.totalClaimedAmount.toLocaleString()}
+            HK$ {(stats.approvedAmount + stats.totalClaimedAmount).toLocaleString()}
           </div>
-          <div className="text-[10px] text-gray-400 font-bold">已轉數完成並結算</div>
+          <div className="text-[10px] text-gray-400 font-bold">已批准並併入月薪核算</div>
         </div>
 
         <div className="bg-white dark:bg-dark-card border border-gray-100 dark:border-dark-border p-4 rounded-2xl shadow-sm space-y-1">
@@ -795,15 +829,15 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
         </div>
 
         <div className="bg-white dark:bg-dark-card border border-gray-100 dark:border-dark-border p-4 rounded-2xl shadow-sm space-y-1">
-          <div className="text-[10px] font-black text-blue-500 uppercase tracking-wider flex items-center gap-1">
-            <CreditCard className="w-3.5 h-3.5" />
-            <span>待付款 / 轉數</span>
+          <div className="text-[10px] font-black text-emerald-600 dark:text-emerald-400 uppercase tracking-wider flex items-center gap-1">
+            <DollarSign className="w-3.5 h-3.5" />
+            <span>已核准報銷筆數</span>
           </div>
-          <div className="text-xl sm:text-2xl font-black text-blue-600 dark:text-blue-400">
+          <div className="text-xl sm:text-2xl font-black text-emerald-600 dark:text-emerald-400">
             {stats.approvedCount} <span className="text-xs font-normal text-gray-400">筆</span>
           </div>
           <div className="text-[10px] text-gray-400 font-bold">
-            共需轉數 HK$ {stats.approvedAmount.toLocaleString()}
+            併入月薪共 HK$ {stats.approvedAmount.toLocaleString()}
           </div>
         </div>
 
@@ -830,7 +864,7 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="搜尋報銷事由、申請人、電話或單號..."
+              placeholder="搜尋報銷事由、申請人或單號..."
               className="w-full pl-9 pr-3 py-2 bg-gray-50 dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-xl text-xs font-bold outline-none focus:ring-2 focus:ring-emerald-500"
             />
             {searchQuery && (
@@ -869,6 +903,31 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
                 ))}
               </select>
             )}
+
+            {/* Accounting Exports */}
+            <div className="flex items-center gap-1.5 border-l border-gray-200 dark:border-dark-border pl-2 shrink-0">
+              <button
+                type="button"
+                onClick={handleExportBatchPDF}
+                disabled={isExportingPDF || filteredClaims.length === 0}
+                className="px-3 py-2 bg-blue-50 hover:bg-blue-100 text-brand-blue dark:bg-blue-950/40 dark:text-blue-300 font-black text-xs rounded-xl transition-all flex items-center gap-1.5 disabled:opacity-50"
+                title="匯出符合目前條件的會計報銷總表 (PDF)"
+              >
+                <FileDown className="w-3.5 h-3.5" />
+                <span>報銷總表 (PDF)</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleExportExcel}
+                disabled={filteredClaims.length === 0}
+                className="px-3 py-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300 font-black text-xs rounded-xl transition-all flex items-center gap-1.5 disabled:opacity-50"
+                title="匯出 Excel 試算表清單"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5" />
+                <span>Excel 匯出</span>
+              </button>
+            </div>
           </div>
         </div>
 
@@ -901,24 +960,12 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
             onClick={() => setSelectedStatus('approved')}
             className={`px-3.5 py-1.5 rounded-xl transition-all whitespace-nowrap flex items-center gap-1.5 ${
               selectedStatus === 'approved'
-                ? 'bg-blue-600 text-white shadow-xs'
-                : 'bg-blue-500/10 text-blue-600 dark:text-blue-400 hover:bg-blue-500/20'
-            }`}
-          >
-            <CreditCard className="w-3.5 h-3.5" />
-            <span>待轉數 / 付款 ({claims.filter(c => c.status === 'approved').length})</span>
-          </button>
-
-          <button
-            onClick={() => setSelectedStatus('claimed')}
-            className={`px-3.5 py-1.5 rounded-xl transition-all whitespace-nowrap flex items-center gap-1.5 ${
-              selectedStatus === 'claimed'
                 ? 'bg-emerald-600 text-white shadow-xs'
                 : 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/20'
             }`}
           >
             <CheckCircle2 className="w-3.5 h-3.5" />
-            <span>已完成報銷 ({claims.filter(c => c.status === 'claimed').length})</span>
+            <span>已核准 (併入月薪) ({claims.filter(c => c.status === 'approved' || c.status === 'claimed').length})</span>
           </button>
 
           <button
@@ -1014,12 +1061,11 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
 
                   <div className="flex items-center justify-between text-[11px]">
                     <span className="text-gray-400 font-medium flex items-center gap-1">
-                      <CreditCard className="w-3.5 h-3.5 text-gray-400" />
-                      <span>收款方式：</span>
+                      <DollarSign className="w-3.5 h-3.5 text-gray-400" />
+                      <span>支薪方式：</span>
                     </span>
-                    <span className="font-bold text-gray-800 dark:text-gray-200">
-                      {claim.paymentMethod === 'payme_qr' ? 'PayMe QR Code' : claim.paymentMethod === 'fps_phone' ? '轉數快 / 電話' : '銀行戶口'}
-                      {claim.paymentAccountInfo ? ` (${claim.paymentAccountInfo})` : ''}
+                    <span className="font-bold text-emerald-700 dark:text-emerald-300">
+                      {claim.paymentAccountInfo ? `${claim.paymentAccountInfo}` : '併入月度薪資一同發放'}
                     </span>
                   </div>
 
@@ -1040,16 +1086,31 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
                     <span>查看單據與詳情</span>
                   </button>
 
+                  {/* Approved Voucher Download */}
+                  {(claim.status === 'approved' || claim.status === 'claimed') && (
+                    <button
+                      type="button"
+                      onClick={() => handleExportClaimPDF(claim)}
+                      disabled={isExportingPDF}
+                      className="py-1.5 px-2.5 bg-blue-50 hover:bg-blue-100 dark:bg-blue-950/40 text-brand-blue dark:text-blue-300 rounded-xl text-[10px] font-black transition-all flex items-center gap-1 shrink-0"
+                      title="下載此報銷之會計憑證 (PDF)"
+                    >
+                      <Download className="w-3 h-3" />
+                      <span>會計 PDF</span>
+                    </button>
+                  )}
+
                   {/* Master Actions */}
                   {isMaster && claim.status === 'pending' && (
                     <div className="flex items-center gap-1 shrink-0">
                       <button
                         type="button"
                         onClick={() => handleApproveClaim(claim)}
-                        className="py-1.5 px-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-[10px] font-black shadow-xs transition-all"
-                        title="批准此報銷"
+                        className="py-1.5 px-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-[10px] font-black shadow-xs transition-all flex items-center gap-1"
+                        title="批准此報銷並併入月薪"
                       >
-                        批准
+                        <Check className="w-3 h-3" />
+                        <span>批准</span>
                       </button>
                       <button
                         type="button"
@@ -1060,17 +1121,6 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
                         拒絕
                       </button>
                     </div>
-                  )}
-
-                  {isMaster && claim.status === 'approved' && (
-                    <button
-                      type="button"
-                      onClick={() => openPaymentProofModal(claim)}
-                      className="py-1.5 px-3 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-black shadow-xs transition-all flex items-center gap-1 shrink-0"
-                    >
-                      <Upload className="w-3.5 h-3.5" />
-                      <span>上傳轉數憑證</span>
-                    </button>
                   )}
 
                   {/* Applicant Delete (Pending state) */}
@@ -1104,7 +1154,7 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
                 </div>
                 <div>
                   <h3 className="text-base font-black text-white">申請電子單據費用報銷</h3>
-                  <p className="text-[10px] text-emerald-100 font-medium">只限總校電子單據，需經 Master 審核批准</p>
+                  <p className="text-[10px] text-emerald-100 font-medium">只限總校電子單據，批准後併入【月度薪資與打卡審計】發放</p>
                 </div>
               </div>
               <button
@@ -1122,9 +1172,9 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
               <div className="bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/50 p-3 rounded-2xl flex items-start gap-2.5">
                 <AlertCircle className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
                 <div className="space-y-0.5 text-emerald-900 dark:text-emerald-200">
-                  <span className="font-black text-xs block">單據規範聲明：</span>
+                  <span className="font-black text-xs block">單據與發放規範：</span>
                   <p className="text-[11px] leading-relaxed">
-                    本系統<strong>只限電子單據</strong>（例如：電子發票、線上付款截圖、掃描單據）。提交後將送交 Master 審核，批准後由 Master 安排轉數並上傳轉數成功截圖。
+                    本系統<strong>只限電子單據</strong>（如：電子發票、線上付款截圖、掃描單據）。提交後將送交 Master 審核，批准後將<strong>自動併入【月度薪資與打卡審計】中隨同月薪一同結算發放</strong>，無需上傳轉數截圖。
                   </p>
                 </div>
               </div>
@@ -1162,7 +1212,7 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
 
                 <div className="space-y-1">
                   <label className="font-black text-gray-700 dark:text-gray-300">
-                    報銷銀碼 (HKD) <span className="text-rose-500">*</span>
+                    報銷金額 (HKD) <span className="text-rose-500">*</span>
                   </label>
                   <input
                     type="number"
@@ -1210,7 +1260,7 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
               {/* Electronic Receipt Upload Section */}
               <div className="space-y-1.5 pt-2 border-t border-gray-100 dark:border-dark-border">
                 <label className="font-black text-gray-800 dark:text-gray-200 flex items-center justify-between">
-                  <span>上傳電子單據圖片 <span className="text-rose-500">* (只限電子單)</span></span>
+                  <span>上傳電子單據圖片 <span className="text-rose-500">* (只限電子單據相片)</span></span>
                   {receiptUrl && <span className="text-emerald-600 font-bold text-[10px]">✓ 已完成上傳</span>}
                 </label>
 
@@ -1251,132 +1301,32 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
                     ) : (
                       <div className="space-y-1">
                         <Upload className="w-7 h-7 text-gray-400 mx-auto" />
-                        <div className="font-black text-gray-700 dark:text-gray-300">點擊選擇單據圖片 / 相片</div>
-                        <p className="text-[10px] text-gray-400 font-medium">支援 JPEG, PNG, WebP 電子發票或購物截圖</p>
+                        <div className="font-black text-gray-700 dark:text-gray-300">點擊選擇電子單據相片</div>
+                        <p className="text-[10px] text-gray-400 font-medium">支援 JPEG, PNG, WebP 電子發票或收據截圖</p>
                       </div>
                     )}
                   </label>
                 )}
               </div>
 
-              {/* Payment Method / Collection Info */}
+              {/* Payment / Account Option */}
               <div className="space-y-2 pt-2 border-t border-gray-100 dark:border-dark-border">
                 <label className="font-black text-gray-800 dark:text-gray-200 block">
-                  選擇收款方式 (Master 將以此方式轉數給您) <span className="text-rose-500">*</span>
+                  發放方式備註 (預設隨月度薪資審計發放)
                 </label>
-
-                <div className="grid grid-cols-3 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setPaymentMethod('payme_qr')}
-                    className={`p-2.5 rounded-xl border text-center font-black transition-all flex flex-col items-center gap-1 ${
-                      paymentMethod === 'payme_qr'
-                        ? 'border-emerald-500 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 shadow-xs'
-                        : 'border-gray-200 dark:border-dark-border text-gray-600 dark:text-gray-400 hover:bg-gray-50'
-                    }`}
-                  >
-                    <QrCode className="w-4 h-4" />
-                    <span>PayMe QR Code</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setPaymentMethod('fps_phone')}
-                    className={`p-2.5 rounded-xl border text-center font-black transition-all flex flex-col items-center gap-1 ${
-                      paymentMethod === 'fps_phone'
-                        ? 'border-emerald-500 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 shadow-xs'
-                        : 'border-gray-200 dark:border-dark-border text-gray-600 dark:text-gray-400 hover:bg-gray-50'
-                    }`}
-                  >
-                    <Phone className="w-4 h-4" />
-                    <span>轉數快 (FPS) / 電話</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setPaymentMethod('bank_transfer')}
-                    className={`p-2.5 rounded-xl border text-center font-black transition-all flex flex-col items-center gap-1 ${
-                      paymentMethod === 'bank_transfer'
-                        ? 'border-emerald-500 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 shadow-xs'
-                        : 'border-gray-200 dark:border-dark-border text-gray-600 dark:text-gray-400 hover:bg-gray-50'
-                    }`}
-                  >
-                    <Building2 className="w-4 h-4" />
-                    <span>銀行戶口轉帳</span>
-                  </button>
+                <div className="p-3 bg-gray-50 dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-2xl space-y-2">
+                  <div className="flex items-center gap-2 text-xs font-bold text-emerald-800 dark:text-emerald-300">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                    <span>批准後將自動計入【月度薪資與打卡審計】隨月薪發放</span>
+                  </div>
+                  <input
+                    type="text"
+                    value={paymentAccountInfo}
+                    onChange={(e) => setPaymentAccountInfo(e.target.value)}
+                    placeholder="可選填：指定戶口/轉數快號碼備註（若留空則預設隨月薪發放）"
+                    className="w-full p-2 bg-white dark:bg-dark-card border border-gray-200 dark:border-dark-border rounded-xl font-bold text-xs"
+                  />
                 </div>
-
-                {/* Sub-inputs based on payment method */}
-                {paymentMethod === 'payme_qr' && (
-                  <div className="p-3 bg-gray-50 dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-2xl space-y-3">
-                    <div className="space-y-1">
-                      <label className="font-bold text-gray-700 dark:text-gray-300 text-[11px] block">
-                        上傳 PayMe QR Code 圖片
-                      </label>
-                      {paymeQrUrl ? (
-                        <div className="flex items-center gap-3">
-                          <img
-                            src={paymeQrUrl}
-                            alt="PayMe QR Code"
-                            className="w-14 h-14 object-cover rounded-xl border border-gray-300 cursor-pointer"
-                            onClick={() => setZoomImageUrl(paymeQrUrl)}
-                          />
-                          <button
-                            type="button"
-                            onClick={() => setPaymeQrUrl('')}
-                            className="px-2.5 py-1 bg-rose-50 text-rose-600 rounded-lg text-xs font-bold"
-                          >
-                            移除並重新上傳
-                          </button>
-                        </div>
-                      ) : (
-                        <label className="px-3 py-2 bg-white dark:bg-dark-card border border-gray-200 dark:border-dark-border rounded-xl text-center block cursor-pointer hover:border-emerald-500 transition-all font-bold text-gray-700 dark:text-gray-300">
-                          <input
-                            type="file"
-                            accept="image/*"
-                            className="hidden"
-                            onChange={handlePaymeQrFileChange}
-                            disabled={isUploadingPaymeQr}
-                          />
-                          {isUploadingPaymeQr ? '上傳 PayMe QR 中...' : '+ 點擊選擇 PayMe QR Code 圖片'}
-                        </label>
-                      )}
-                    </div>
-
-                    <div className="space-y-1">
-                      <label className="font-bold text-gray-700 dark:text-gray-300 text-[11px] block">
-                        PayMe 聯絡電話 / 備註資訊 (選填)
-                      </label>
-                      <input
-                        type="text"
-                        value={paymentAccountInfo}
-                        onChange={(e) => setPaymentAccountInfo(e.target.value)}
-                        placeholder="例如：61234567 (Chan Tai Man)"
-                        className="w-full p-2 bg-white dark:bg-dark-card border border-gray-200 dark:border-dark-border rounded-xl font-bold"
-                      />
-                    </div>
-                  </div>
-                )}
-
-                {(paymentMethod === 'fps_phone' || paymentMethod === 'bank_transfer') && (
-                  <div className="p-3 bg-gray-50 dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-2xl space-y-1">
-                    <label className="font-bold text-gray-700 dark:text-gray-300 text-[11px] block">
-                      {paymentMethod === 'fps_phone' ? '轉數快電話號碼 / FPS ID' : '銀行名稱、分行與戶口號碼'} <span className="text-rose-500">*</span>
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      value={paymentAccountInfo}
-                      onChange={(e) => setPaymentAccountInfo(e.target.value)}
-                      placeholder={
-                        paymentMethod === 'fps_phone' 
-                          ? '例如：91234567 (轉數快電話) 或 12345678 (FPS ID)' 
-                          : '例如：恆生銀行 123-456789-001 (Chan Tai Man)'
-                      }
-                      className="w-full p-2.5 bg-white dark:bg-dark-card border border-gray-200 dark:border-dark-border rounded-xl font-bold focus:ring-2 focus:ring-emerald-500 outline-none"
-                    />
-                  </div>
-                )}
               </div>
 
               {/* Optional Notes */}
@@ -1388,7 +1338,7 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
                   rows={2}
                   value={formNotes}
                   onChange={(e) => setFormNotes(e.target.value)}
-                  placeholder="補充說明報銷用途，例如：為沙田分校 Python 課堂採購材料"
+                  placeholder="補充說明報銷用途，例如：為總校 Python 課堂採購材料"
                   className="w-full p-2.5 bg-gray-50 dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-xl font-medium focus:ring-2 focus:ring-emerald-500 outline-none resize-none"
                 />
               </div>
@@ -1433,7 +1383,7 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
                     <span>報銷單據詳情</span>
                     <span className="text-[10px] text-gray-400 font-mono font-normal">#{selectedClaim.id}</span>
                   </h3>
-                  <p className="text-[10px] text-gray-400">查看單據細節、轉數號碼與審核證明</p>
+                  <p className="text-[10px] text-gray-400">查看單據細節、核准狀態與電子單據</p>
                 </div>
               </div>
               <button
@@ -1460,6 +1410,14 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
                   </span>
                 </div>
               </div>
+
+              {/* Status Note for Approved */}
+              {(selectedClaim.status === 'approved' || selectedClaim.status === 'claimed') && (
+                <div className="bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/50 p-3 rounded-2xl flex items-center gap-2 text-emerald-900 dark:text-emerald-200 font-bold">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                  <span>已核准並自動併入【月度薪資與打卡審計】，隨該月薪資一同結算發放。</span>
+                </div>
+              )}
 
               {/* Reject Reason if Rejected */}
               {selectedClaim.status === 'rejected' && selectedClaim.rejectReason && (
@@ -1499,53 +1457,6 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
                 </div>
               </div>
 
-              {/* Payment Info Box for Master Transfer */}
-              <div className="p-3.5 bg-blue-50/60 dark:bg-blue-950/20 border border-blue-200 dark:border-blue-900/40 rounded-2xl space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="font-black text-blue-900 dark:text-blue-300 flex items-center gap-1.5 text-xs">
-                    <CreditCard className="w-4 h-4 text-blue-600" />
-                    <span>申請人指定之轉數收款資料：</span>
-                  </span>
-                  <span className="px-2 py-0.5 bg-blue-600 text-white font-black rounded-md text-[10px]">
-                    {selectedClaim.paymentMethod === 'payme_qr' ? 'PayMe' : selectedClaim.paymentMethod === 'fps_phone' ? '轉數快 FPS' : '銀行轉帳'}
-                  </span>
-                </div>
-
-                <div className="text-xs space-y-2 text-blue-900 dark:text-blue-200">
-                  {selectedClaim.paymentAccountInfo && (
-                    <div className="flex items-center justify-between bg-white dark:bg-dark-card p-2.5 rounded-xl border border-blue-100 dark:border-dark-border">
-                      <span className="font-mono font-bold text-sm text-gray-900 dark:text-white">
-                        {selectedClaim.paymentAccountInfo}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          navigator.clipboard.writeText(selectedClaim.paymentAccountInfo || '');
-                          addNotification('已複製號碼至剪貼簿！', 'success');
-                        }}
-                        className="px-2.5 py-1 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-[10px] font-black flex items-center gap-1"
-                      >
-                        <Copy className="w-3 h-3" />
-                        <span>複製號碼</span>
-                      </button>
-                    </div>
-                  )}
-
-                  {selectedClaim.paymeQrUrl && (
-                    <div className="space-y-1">
-                      <span className="text-[10px] font-bold text-blue-700 dark:text-blue-300 block">PayMe QR Code 圖片：</span>
-                      <img
-                        src={selectedClaim.paymeQrUrl}
-                        alt="PayMe QR Code"
-                        className="w-32 h-32 object-cover rounded-xl border-2 border-blue-300 cursor-pointer shadow-sm hover:opacity-90"
-                        onClick={() => setZoomImageUrl(selectedClaim.paymeQrUrl || null)}
-                      />
-                      <span className="text-[9px] text-gray-400 block">(可點擊圖片放大掃碼)</span>
-                    </div>
-                  )}
-                </div>
-              </div>
-
               {/* Electronic Receipt Image View */}
               <div className="space-y-1.5">
                 <span className="font-black text-gray-800 dark:text-gray-200 text-xs block">
@@ -1571,24 +1482,6 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
                 </div>
               </div>
 
-              {/* Master Payment Proof View (If Claimed) */}
-              {selectedClaim.status === 'claimed' && selectedClaim.masterPaymentProofUrl && (
-                <div className="space-y-1.5 p-3.5 bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/50 rounded-2xl">
-                  <span className="font-black text-emerald-900 dark:text-emerald-200 text-xs flex items-center gap-1">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                    <span>Master 轉數成功證明截圖 (完成於 {selectedClaim.masterPaidAt})：</span>
-                  </span>
-                  <div className="relative rounded-xl overflow-hidden border border-emerald-300 bg-gray-900 p-2 text-center">
-                    <img
-                      src={selectedClaim.masterPaymentProofUrl}
-                      alt="轉數憑證截圖"
-                      className="max-h-48 mx-auto object-contain rounded-lg cursor-pointer hover:opacity-90"
-                      onClick={() => setZoomImageUrl(selectedClaim.masterPaymentProofUrl || null)}
-                    />
-                  </div>
-                </div>
-              )}
-
               {/* Reviewer Meta */}
               {selectedClaim.reviewedBy && (
                 <div className="text-[10px] text-gray-400 font-medium text-right">
@@ -1598,13 +1491,28 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
 
               {/* Footer Actions */}
               <div className="pt-3 border-t border-gray-100 dark:border-dark-border flex items-center justify-between gap-2 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => setSelectedClaim(null)}
-                  className="px-4 py-2 bg-gray-100 hover:bg-gray-200 dark:bg-dark-bg dark:hover:bg-gray-800 text-gray-700 dark:text-gray-300 font-bold rounded-xl transition-colors"
-                >
-                  關閉
-                </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedClaim(null)}
+                    className="px-4 py-2 bg-gray-100 hover:bg-gray-200 dark:bg-dark-bg dark:hover:bg-gray-800 text-gray-700 dark:text-gray-300 font-bold rounded-xl transition-colors"
+                  >
+                    關閉
+                  </button>
+
+                  {/* Export PDF Button inside detail modal for approved claim */}
+                  {(selectedClaim.status === 'approved' || selectedClaim.status === 'claimed') && (
+                    <button
+                      type="button"
+                      onClick={() => handleExportClaimPDF(selectedClaim)}
+                      disabled={isExportingPDF}
+                      className="px-4 py-2 bg-brand-blue hover:bg-blue-700 text-white font-black text-xs rounded-xl shadow-md transition-all flex items-center gap-1.5 disabled:opacity-50"
+                    >
+                      <Download className="w-4 h-4" />
+                      <span>下載會計報銷單據 (PDF)</span>
+                    </button>
+                  )}
+                </div>
 
                 {/* Master Action Buttons inside detail view */}
                 {isMaster && selectedClaim.status === 'pending' && (
@@ -1622,139 +1530,13 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
                       className="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-black rounded-xl shadow-md transition-all flex items-center gap-1"
                     >
                       <Check className="w-4 h-4" />
-                      <span>批准此項報銷</span>
+                      <span>批准並併入月薪發放</span>
                     </button>
                   </div>
-                )}
-
-                {isMaster && selectedClaim.status === 'approved' && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const c = selectedClaim;
-                      setSelectedClaim(null);
-                      openPaymentProofModal(c);
-                    }}
-                    className="px-5 py-2 bg-blue-600 hover:bg-blue-700 text-white font-black rounded-xl shadow-md transition-all flex items-center gap-1.5"
-                  >
-                    <Upload className="w-4 h-4" />
-                    <span>上傳轉數截圖並完成報銷</span>
-                  </button>
                 )}
               </div>
 
             </div>
-          </div>
-        </div>
-      )}
-
-      {/* MODAL 3: MASTER UPLOAD TRANSFER PROOF (Master 上傳轉數截圖) */}
-      {isPaymentProofModalOpen && claimToPay && (
-        <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 z-50 animate-in fade-in">
-          <div className="bg-white dark:bg-dark-card border border-gray-100 dark:border-dark-border rounded-3xl w-full max-w-lg shadow-2xl overflow-hidden flex flex-col">
-            
-            <div className="p-5 border-b border-gray-100 dark:border-dark-border flex items-center justify-between bg-blue-600 text-white shrink-0">
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-2xl bg-white/20 flex items-center justify-center font-black">
-                  <CreditCard className="w-5 h-5 text-white" />
-                </div>
-                <div>
-                  <h3 className="text-base font-black text-white">上傳轉數成功證明 (確認撥款)</h3>
-                  <p className="text-[10px] text-blue-100 font-medium">給 {claimToPay.applicantName}「{claimToPay.title}」</p>
-                </div>
-              </div>
-              <button
-                onClick={() => setIsPaymentProofModalOpen(false)}
-                className="p-2 hover:bg-white/20 rounded-xl text-white transition-colors"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <form onSubmit={handleConfirmMasterPayment} className="p-5 space-y-4 text-xs">
-              
-              <div className="bg-blue-50 dark:bg-blue-950/30 p-3.5 rounded-2xl border border-blue-200 dark:border-blue-900/40 space-y-2">
-                <div className="flex items-center justify-between font-black text-blue-900 dark:text-blue-200">
-                  <span>需轉數總金額：</span>
-                  <span className="text-lg text-emerald-600 dark:text-emerald-400">HK$ {claimToPay.amount}</span>
-                </div>
-                <div className="text-[11px] text-blue-800 dark:text-blue-300 space-y-1 border-t border-blue-200/60 pt-2">
-                  <div><strong>收款方式：</strong>{claimToPay.paymentMethod === 'payme_qr' ? 'PayMe' : claimToPay.paymentMethod === 'fps_phone' ? '轉數快' : '銀行轉帳'}</div>
-                  <div><strong>收款號碼/戶口：</strong><span className="font-mono font-bold">{claimToPay.paymentAccountInfo || '已上傳 PayMe QR Code'}</span></div>
-                </div>
-              </div>
-
-              {/* Upload Proof Area */}
-              <div className="space-y-1.5">
-                <label className="font-black text-gray-800 dark:text-gray-200 block">
-                  請上傳轉數成功圖片/螢幕截圖 <span className="text-rose-500">*</span>
-                </label>
-
-                {masterProofUrl ? (
-                  <div className="relative group rounded-2xl overflow-hidden border-2 border-emerald-500/30 bg-gray-50 dark:bg-dark-bg p-2 flex items-center justify-between gap-3">
-                    <img
-                      src={masterProofUrl}
-                      alt="轉數截圖預覽"
-                      className="w-16 h-16 object-cover rounded-xl border border-gray-200 shrink-0 cursor-pointer"
-                      onClick={() => setZoomImageUrl(masterProofUrl)}
-                    />
-                    <div className="flex-1 min-w-0">
-                      <p className="font-bold text-gray-800 dark:text-gray-200 truncate">轉數證明已成功上傳</p>
-                      <p className="text-[10px] text-emerald-600 font-bold">按「確認完成」將狀態轉為已完成報銷</p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setMasterProofUrl('')}
-                      className="p-1.5 bg-rose-50 text-rose-600 hover:bg-rose-100 rounded-xl text-xs font-bold transition-colors"
-                    >
-                      重新上傳
-                    </button>
-                  </div>
-                ) : (
-                  <label className="border-2 border-dashed border-gray-300 dark:border-dark-border hover:border-blue-500 rounded-2xl p-5 text-center block cursor-pointer bg-gray-50/50 dark:bg-dark-bg/50 hover:bg-blue-500/5 transition-all">
-                    <input
-                      type="file"
-                      accept="image/*"
-                      className="hidden"
-                      onChange={handleMasterProofFileChange}
-                      disabled={isUploadingMasterProof}
-                    />
-                    {isUploadingMasterProof ? (
-                      <div className="flex items-center justify-center gap-2 text-blue-600 font-bold py-2">
-                        <div className="w-5 h-5 border-2 border-blue-500 border-t-transparent rounded-full animate-spin" />
-                        <span>正在上傳證明截圖...</span>
-                      </div>
-                    ) : (
-                      <div className="space-y-1">
-                        <Upload className="w-7 h-7 text-gray-400 mx-auto" />
-                        <div className="font-black text-gray-700 dark:text-gray-300">選擇轉數成功照片 / PayMe 付款截圖</div>
-                        <p className="text-[10px] text-gray-400 font-medium">作為會計稽核與撥款存證記錄</p>
-                      </div>
-                    )}
-                  </label>
-                )}
-              </div>
-
-              {/* Submit Buttons */}
-              <div className="pt-3 border-t border-gray-100 dark:border-dark-border flex items-center justify-end gap-2 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => setIsPaymentProofModalOpen(false)}
-                  className="px-4 py-2 bg-gray-100 hover:bg-gray-200 dark:bg-dark-bg dark:hover:bg-gray-800 text-gray-700 dark:text-gray-300 font-bold rounded-xl transition-colors"
-                >
-                  取消
-                </button>
-                <button
-                  type="submit"
-                  disabled={processingPayment || !masterProofUrl}
-                  className="px-6 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-black rounded-xl shadow-md transition-all flex items-center gap-1.5 disabled:opacity-50"
-                >
-                  <CheckCircle2 className="w-4 h-4" />
-                  <span>{processingPayment ? '處理轉數中...' : '確認完成轉數並更新狀態'}</span>
-                </button>
-              </div>
-
-            </form>
           </div>
         </div>
       )}
@@ -1782,6 +1564,241 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
           </div>
         </div>
       )}
+
+      {/* HIDDEN PRINT CONTAINER 1: SINGLE CLAIM ACCOUNTING REIMBURSEMENT VOUCHER (A4) */}
+      <div className="fixed left-[-9999px] top-0 pointer-events-none z-[-50]">
+        <div
+          ref={singleVoucherPdfRef}
+          style={{ width: '800px', minHeight: '1130px', backgroundColor: '#ffffff', color: '#111827' }}
+          className="p-8 font-sans space-y-6"
+        >
+          {pdfExportClaim && (() => {
+            const c = pdfExportClaim;
+            const applicantUser = users.find(u => u.id === c.applicantId);
+            const tutorId = applicantUser?.tutorId || '---';
+            const voucherNo = `EXP-${(c.id || '').replace(/-/g, '').substring(0, 8).toUpperCase()}`;
+            const applyDate = (c.createdAt || '').split(' ')[0] || c.createdAt;
+            const reviewDate = (c.reviewedAt || c.createdAt || '').split(' ')[0] || c.createdAt;
+
+            return (
+              <div className="space-y-4">
+                {/* 1. Header Banner */}
+                <div className="border-b-2 border-gray-900 pb-3 flex items-start justify-between">
+                  <div className="space-y-0.5">
+                    <div className="flex items-center gap-2">
+                      <div className="w-7 h-7 rounded-lg bg-gray-900 text-white flex items-center justify-center font-black text-xs">
+                        iC
+                      </div>
+                      <div>
+                        <h1 className="text-lg font-black tracking-tight text-gray-900 leading-tight">
+                          ICanCode Limited
+                        </h1>
+                        <div className="text-xs font-bold text-gray-700">
+                          費用報銷支出憑證 / 請款傳票 (會計與核數專用)
+                        </div>
+                      </div>
+                    </div>
+                    <div className="text-[9px] text-gray-500 font-mono uppercase tracking-wider pl-9">
+                      Official Expense Reimbursement Voucher & Accounting Settlement Copy
+                    </div>
+                  </div>
+
+                  <div className="text-right space-y-0.5">
+                    <div className="inline-block px-2.5 py-0.5 bg-emerald-100 text-emerald-800 border border-emerald-300 rounded font-black text-[11px]">
+                      ✅ 總校審批核准 • 隨月薪發放
+                    </div>
+                    <div className="text-xs font-mono font-bold text-gray-700">
+                      傳票編號: <span className="text-gray-900 font-black">{voucherNo}</span>
+                    </div>
+                    <div className="text-[9px] text-gray-400 font-medium">
+                      列印日期: {new Date().toLocaleDateString('zh-HK')}
+                    </div>
+                  </div>
+                </div>
+
+                {/* 2. Compact Unified Information & Breakdown Ledger Table */}
+                <div className="space-y-1.5">
+                  <table className="w-full text-[11px] border-collapse border border-gray-300">
+                    <tbody>
+                      <tr className="border-b border-gray-300">
+                        <td className="w-24 p-1.5 bg-gray-100 font-bold text-gray-700 border-r border-gray-300">申請人姓名</td>
+                        <td className="p-1.5 font-black text-gray-900 border-r border-gray-300">{c.applicantName} ({c.applicantRole})</td>
+                        <td className="w-24 p-1.5 bg-gray-100 font-bold text-gray-700 border-r border-gray-300">導師編號/分校</td>
+                        <td className="p-1.5 font-bold text-gray-900">{tutorId} • {getBranchName(c.branchId)}</td>
+                      </tr>
+                      <tr className="border-b border-gray-300">
+                        <td className="p-1.5 bg-gray-100 font-bold text-gray-700 border-r border-gray-300">申請/審核日期</td>
+                        <td className="p-1.5 font-mono text-gray-800 border-r border-gray-300">申請: {applyDate} | 核准: {reviewDate}</td>
+                        <td className="p-1.5 bg-gray-100 font-bold text-gray-700 border-r border-gray-300">費用項目/類別</td>
+                        <td className="p-1.5 font-bold text-gray-900">{c.title} <span className="text-gray-500 font-normal">[{c.category}]</span></td>
+                      </tr>
+                      <tr className="border-b border-gray-300">
+                        <td className="p-1.5 bg-gray-100 font-bold text-gray-700 border-r border-gray-300">用途備註說明</td>
+                        <td className="p-1.5 text-gray-700 border-r border-gray-300">{c.notes || '教學或分校行政所需之必要電子單據支出'}</td>
+                        <td className="p-1.5 bg-emerald-50 font-black text-emerald-900 border-r border-gray-300">核准報銷金額</td>
+                        <td className="p-1.5 font-mono font-black text-sm text-emerald-700">
+                          HK$ {c.amount.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                        </td>
+                      </tr>
+                      <tr>
+                        <td className="p-1.5 bg-gray-100 font-bold text-gray-700 border-r border-gray-300">款項結算方式</td>
+                        <td colSpan={3} className="p-1.5 font-black text-emerald-800 bg-emerald-50/50">
+                          📌 已核准並自動併入【月度薪資與打卡審計】隨同月薪結算發放 (隨同當月導師薪酬一同出糧)
+                        </td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+
+                {/* 3. High-Definition Expanded Electronic Receipt Section (佔大半頁 ~60% 頁面空間) */}
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-xs font-black text-gray-900 border-l-4 border-emerald-600 pl-2">
+                    <span>電子發票 / 收據相片原本 (Attached Electronic Receipt Proof)</span>
+                    <span className="text-[10px] text-gray-500 font-normal">原始單據高解析存檔核驗</span>
+                  </div>
+
+                  <div className="border-2 border-gray-300 rounded-xl p-3 bg-gray-50/90 text-center min-h-[560px] max-h-[640px] flex flex-col items-center justify-center shadow-xs">
+                    {c.receiptUrl ? (
+                      <div className="w-full h-full flex flex-col items-center justify-center space-y-2">
+                        <img
+                          src={c.receiptUrl}
+                          alt="電子收據相片原本"
+                          crossOrigin="anonymous"
+                          className="max-h-[580px] w-auto max-w-[730px] object-contain mx-auto border border-gray-300 rounded-lg bg-white shadow-md"
+                        />
+                        <div className="text-[9px] text-gray-500 font-mono tracking-wider">
+                          ✓ 電子單據影像已正式歸檔存證 (Receipt Image Captured & Verified for Audit)
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="py-20 text-gray-400 space-y-2">
+                        <Receipt className="w-12 h-12 mx-auto text-gray-300" />
+                        <p className="text-xs font-medium">申請人未有檢附電子單據相片</p>
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* 4. Signatures & Accounting Verification Block */}
+                <div className="space-y-1.5 pt-1">
+                  <div className="text-xs font-black text-gray-800 border-l-4 border-emerald-600 pl-2">
+                    審批主管與會計覆核簽章 (Sign-off & Accounting Authorization)
+                  </div>
+                  <div className="grid grid-cols-4 gap-2 text-xs border border-gray-300 rounded-lg p-2.5 bg-gray-50/70">
+                    <div className="space-y-4">
+                      <div className="font-bold text-gray-700 text-[11px]">1. 申請人簽署:</div>
+                      <div className="border-b border-gray-400 font-bold text-gray-800 pb-0.5">{c.applicantName}</div>
+                      <div className="text-[9px] text-gray-500">日期: {applyDate}</div>
+                    </div>
+
+                    <div className="space-y-4">
+                      <div className="font-bold text-gray-700 text-[11px]">2. 總校審批主管:</div>
+                      <div className="border-b border-gray-400 font-bold text-emerald-800 pb-0.5">{c.reviewedBy || '總校 Master'}</div>
+                      <div className="text-[9px] text-gray-500">核准日期: {reviewDate}</div>
+                    </div>
+
+                    <div className="space-y-4">
+                      <div className="font-bold text-gray-700 text-[11px]">3. 會計部覆核簽名:</div>
+                      <div className="border-b border-gray-400 font-mono text-gray-300 pb-0.5">_________________</div>
+                      <div className="text-[9px] text-gray-500">核實日期: ___________</div>
+                    </div>
+
+                    <div className="space-y-4">
+                      <div className="font-bold text-gray-700 text-[11px]">4. 薪資發放對帳月份:</div>
+                      <div className="border-b border-gray-400 font-bold text-gray-800 pb-0.5">隨月薪發放</div>
+                      <div className="text-[9px] text-gray-500">會計傳票號: _________</div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* 5. Footer Disclaimer */}
+                <div className="pt-1 border-t border-gray-300 text-[9px] text-gray-400 text-center font-mono">
+                  DOCUMENT ID: {c.id} • STATUS: APPROVED • ALL RIGHTS RESERVED
+                </div>
+
+              </div>
+            );
+          })()}
+        </div>
+      </div>
+
+      {/* HIDDEN PRINT CONTAINER 2: BATCH ACCOUNTING EXPENSE CLAIMS SUMMARY REPORT (A4) */}
+      <div className="fixed left-[-9999px] top-0 pointer-events-none z-[-50]">
+        <div
+          ref={batchVoucherPdfRef}
+          style={{ width: '800px', minHeight: '1130px', backgroundColor: '#ffffff', color: '#111827' }}
+          className="p-8 font-sans space-y-6"
+        >
+          {/* Header */}
+          <div className="border-b-2 border-gray-900 pb-3 flex items-start justify-between">
+            <div>
+              <div className="text-base font-black text-gray-900 leading-tight">ICanCode Limited</div>
+              <div className="text-xs font-bold text-gray-700">費用報銷審批與會計結算總表 (Accounting Summary Report)</div>
+              <div className="text-[10px] text-gray-500 font-mono">匯出時間: {new Date().toLocaleString('zh-HK')}</div>
+            </div>
+            <div className="text-right">
+              <div className="text-sm font-black text-emerald-700">
+                報銷總額: HK$ {filteredClaims.reduce((s, c) => s + c.amount, 0).toLocaleString()}
+              </div>
+              <div className="text-xs font-bold text-gray-600">共 {filteredClaims.length} 筆報銷單據</div>
+            </div>
+          </div>
+
+          {/* Table */}
+          <table className="w-full text-xs border-collapse border border-gray-300">
+            <thead className="bg-gray-100 font-black text-gray-700 border-b border-gray-300">
+              <tr>
+                <th className="p-2 border-r border-gray-300 text-center w-10">#</th>
+                <th className="p-2 border-r border-gray-300 text-left">申請日期</th>
+                <th className="p-2 border-r border-gray-300 text-left">申請人</th>
+                <th className="p-2 border-r border-gray-300 text-left">分校</th>
+                <th className="p-2 border-r border-gray-300 text-left">費用項目</th>
+                <th className="p-2 border-r border-gray-300 text-center">類別</th>
+                <th className="p-2 border-r border-gray-300 text-center">狀態</th>
+                <th className="p-2 text-right">金額 (HK$)</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-gray-200">
+              {filteredClaims.map((c, idx) => (
+                <tr key={c.id}>
+                  <td className="p-2 border-r border-gray-300 text-center font-mono">{idx + 1}</td>
+                  <td className="p-2 border-r border-gray-300 font-mono whitespace-nowrap">{c.createdAt.split(' ')[0]}</td>
+                  <td className="p-2 border-r border-gray-300 font-bold">{c.applicantName}</td>
+                  <td className="p-2 border-r border-gray-300">{getBranchName(c.branchId)}</td>
+                  <td className="p-2 border-r border-gray-300 font-medium">{c.title}</td>
+                  <td className="p-2 border-r border-gray-300 text-center">{c.category}</td>
+                  <td className="p-2 border-r border-gray-300 text-center font-bold">
+                    {c.status === 'approved' || c.status === 'claimed' ? '已核准(併入月薪)' : c.status === 'pending' ? '待審核' : '已拒絕'}
+                  </td>
+                  <td className="p-2 text-right font-mono font-bold">HK$ {c.amount.toLocaleString()}</td>
+                </tr>
+              ))}
+              <tr className="bg-gray-100 font-black border-t-2 border-gray-400">
+                <td colSpan={7} className="p-2.5 text-right text-gray-800 border-r border-gray-300">總計 (TOTAL):</td>
+                <td className="p-2.5 text-right font-mono text-emerald-700 text-sm">
+                  HK$ {filteredClaims.reduce((s, c) => s + c.amount, 0).toLocaleString()}
+                </td>
+              </tr>
+            </tbody>
+          </table>
+
+          {/* Signatures */}
+          <div className="pt-4 border-t-2 border-gray-300 grid grid-cols-3 gap-4 text-xs">
+            <div className="space-y-4">
+              <div className="font-bold text-gray-700">製表人簽署:</div>
+              <div className="border-b border-gray-400 pb-1 font-mono text-gray-300">________________________</div>
+            </div>
+            <div className="space-y-4">
+              <div className="font-bold text-gray-700">主管審批簽署:</div>
+              <div className="border-b border-gray-400 pb-1 font-mono text-gray-300">________________________</div>
+            </div>
+            <div className="space-y-4">
+              <div className="font-bold text-gray-700">會計部覆核簽署:</div>
+              <div className="border-b border-gray-400 pb-1 font-mono text-gray-300">________________________</div>
+            </div>
+          </div>
+        </div>
+      </div>
 
     </div>
   );
