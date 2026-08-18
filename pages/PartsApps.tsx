@@ -29,7 +29,9 @@ import {
   ChevronUp,
   Receipt,
   X,
-  Edit
+  Edit,
+  Copy,
+  Check
 } from 'lucide-react';
 import { Branch, User, ApplicationRequest, InventoryItem, ApplicationItem, UserRole, StockMovement, Stock } from '../types';
 import { CustomSelect } from '../components/UI';
@@ -125,6 +127,40 @@ const PartsApps: React.FC<PartsAppsProps> = ({
   const [requestBasket, setRequestBasket] = useState<{itemId: string, qty: number}[]>([]);
   const [refInput, setRefInput] = useState<Record<string, string>>({});
   const [confirmQty, setConfirmQty] = useState<Record<string, Record<string, number>>>({});
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  const fallbackCopyText = (text: string, keyId: string) => {
+    try {
+      const textArea = document.createElement('textarea');
+      textArea.value = text;
+      textArea.style.position = 'fixed';
+      textArea.style.left = '-9999px';
+      document.body.appendChild(textArea);
+      textArea.select();
+      document.execCommand('copy');
+      document.body.removeChild(textArea);
+      setCopiedKey(keyId);
+      setTimeout(() => setCopiedKey(null), 2000);
+      notify(`已複製：「${text}」`, 'success');
+    } catch (err) {
+      notify('複製失敗，請手動複製', 'error');
+    }
+  };
+
+  const handleCopyFranchiseCostName = (itemName: string, keyId: string) => {
+    const textToCopy = `${(itemName || '').trim()} 加盟商成本價`;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(textToCopy).then(() => {
+        setCopiedKey(keyId);
+        setTimeout(() => setCopiedKey(null), 2000);
+        notify(`已複製：「${textToCopy}」`, 'success');
+      }).catch(() => {
+        fallbackCopyText(textToCopy, keyId);
+      });
+    } else {
+      fallbackCopyText(textToCopy, keyId);
+    }
+  };
 
   // --- 新增 / 編輯零件 Modal 相關狀態 ---
   const [isPartModalOpen, setIsPartModalOpen] = useState(false);
@@ -883,6 +919,10 @@ const PartsApps: React.FC<PartsAppsProps> = ({
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
                   {app.items.map((item, idx) => {
                     const part = items.find(i => i.id === item.itemId);
+                    const partDisplayName = part ? (part.series ? `${part.series}: ${part.name}` : part.name) : (item.itemId || '未知零件');
+                    const partCostName = part ? part.name : (item.itemId || '零件');
+                    const itemKey = `${app.id}_${item.itemId || idx}_${idx}`;
+                    const isCopied = copiedKey === itemKey;
                     const qty = (isMain && app.status === 'Pending') 
                       ? (confirmQty[app.id]?.[item.itemId] ?? item.requestedQty) 
                       : (item.confirmedQty || item.requestedQty);
@@ -904,9 +944,26 @@ const PartsApps: React.FC<PartsAppsProps> = ({
                             )}
                           </div>
                           <div className="flex-1 min-w-0">
-                            <p className="font-black text-[11px] text-gray-800 dark:text-gray-200 truncate mb-0.5" title={part ? (part.series ? `${part.series}: ${part.name}` : part.name) : '未知零件'}>
-                              {part ? (part.series ? `${part.series}: ${part.name}` : part.name) : '未知零件'}
-                            </p>
+                            <div className="flex items-center gap-1.5 min-w-0 mb-0.5">
+                              <p className="font-black text-[11px] text-gray-800 dark:text-gray-200 truncate" title={partDisplayName}>
+                                {partDisplayName}
+                              </p>
+                              <button 
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleCopyFranchiseCostName(partCostName, itemKey);
+                                }}
+                                className={`p-1 rounded-md transition-all shrink-0 ${
+                                  isCopied 
+                                    ? 'bg-green-100 text-green-600 dark:bg-green-900/30 dark:text-green-400' 
+                                    : 'text-gray-400 hover:text-brand-blue hover:bg-gray-100 dark:hover:bg-dark-card opacity-80'
+                                }`}
+                                title={`點擊複製「${partCostName} 加盟商成本價」`}
+                              >
+                                {isCopied ? <Check className="w-3.5 h-3.5 stroke-[2.5]" /> : <Copy className="w-3.5 h-3.5" />}
+                              </button>
+                            </div>
                             <div className="flex flex-col">
                               <p className="text-[9px] font-black text-brand-blue uppercase tracking-tighter">
                                 {isMain && app.status === 'Pending' ? (

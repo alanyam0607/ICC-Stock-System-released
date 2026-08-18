@@ -33,7 +33,8 @@ import {
   Check,
   Phone,
   User as UserIcon,
-  Calculator
+  Calculator,
+  Copy
 } from 'lucide-react';
 import { 
   BarChart, 
@@ -168,6 +169,40 @@ const Applications: React.FC<ApplicationsProps> = ({
   const [selectedBranchFilter, setSelectedBranchFilter] = useState('All');
   const [selectedAppIds, setSelectedAppIds] = useState<string[]>([]);
   const [showProjectedAnalysis, setShowProjectedAnalysis] = useState(false);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  const fallbackCopyText = (text: string, keyId: string) => {
+    try {
+      const textArea = document.createElement('textarea');
+      textArea.value = text;
+      textArea.style.position = 'fixed';
+      textArea.style.left = '-9999px';
+      document.body.appendChild(textArea);
+      textArea.select();
+      document.execCommand('copy');
+      document.body.removeChild(textArea);
+      setCopiedKey(keyId);
+      setTimeout(() => setCopiedKey(null), 2000);
+      notify(`已複製：「${text}」`, 'success');
+    } catch (err) {
+      notify('複製失敗，請手動複製', 'error');
+    }
+  };
+
+  const handleCopyFranchiseCostName = (itemName: string, keyId: string) => {
+    const textToCopy = `${(itemName || '').trim()} 加盟商成本價`;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(textToCopy).then(() => {
+        setCopiedKey(keyId);
+        setTimeout(() => setCopiedKey(null), 2000);
+        notify(`已複製：「${textToCopy}」`, 'success');
+      }).catch(() => {
+        fallbackCopyText(textToCopy, keyId);
+      });
+    } else {
+      fallbackCopyText(textToCopy, keyId);
+    }
+  };
 
   const isMaster = user.role === UserRole.MASTER;
   const isMain = branch.id === 'main';
@@ -1356,39 +1391,63 @@ const Applications: React.FC<ApplicationsProps> = ({
                         )}
 
                         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
-                          {app.items.map((item, idx) => (
-                            <div key={idx} className={`p-4 rounded-xl border-2 flex items-center justify-between shadow-sm group transition-all ${item.isNonStock ? 'bg-brand-teal/5 border-brand-teal/10' : 'bg-white dark:bg-dark-bg border-gray-50 dark:border-dark-border hover:border-brand-blue/30'}`}>
-                              <div className="flex flex-col min-w-0">
-                                <span className="text-xs font-bold text-gray-700 dark:text-gray-300 truncate">
-                                  {item.isNonStock ? item.customName : (items.find(i => i.id === item.itemId)?.name)}
+                          {app.items.map((item, idx) => {
+                            const rawName = item.isNonStock ? item.customName : (items.find(i => i.id === item.itemId)?.name);
+                            const itemName = rawName || item.itemId || '未知項目';
+                            const itemKey = `${app.id}_${item.itemId || idx}_${idx}`;
+                            const isCopied = copiedKey === itemKey;
+
+                            return (
+                              <div key={idx} className={`p-4 rounded-xl border-2 flex items-center justify-between shadow-sm group transition-all ${item.isNonStock ? 'bg-brand-teal/5 border-brand-teal/10' : 'bg-white dark:bg-dark-bg border-gray-50 dark:border-dark-border hover:border-brand-blue/30'}`}>
+                                <div className="flex flex-col min-w-0 flex-1 mr-2">
+                                  <div className="flex items-center gap-1.5 min-w-0">
+                                    <span className="text-xs font-bold text-gray-700 dark:text-gray-300 truncate" title={itemName}>
+                                      {itemName}
+                                    </span>
+                                    <button 
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        handleCopyFranchiseCostName(itemName, itemKey);
+                                      }}
+                                      className={`p-1 rounded-md transition-all shrink-0 ${
+                                        isCopied 
+                                          ? 'bg-green-100 text-green-600 dark:bg-green-900/30 dark:text-green-400' 
+                                          : 'text-gray-400 hover:text-brand-blue hover:bg-gray-100 dark:hover:bg-dark-card opacity-80 group-hover:opacity-100'
+                                      }`}
+                                      title={`點擊複製「${itemName} 加盟商成本價」`}
+                                    >
+                                      {isCopied ? <Check className="w-3.5 h-3.5 stroke-[2.5]" /> : <Copy className="w-3.5 h-3.5" />}
+                                    </button>
+                                  </div>
+                                  <p className="text-[8px] font-black uppercase mt-0.5 tracking-tighter">
+                                    <span className={item.isNonStock ? "text-brand-teal" : "text-gray-400"}>
+                                      {item.isNonStock ? "非庫存 • " : ""}申請數量: {item.requestedQty}
+                                    </span>
+                                  </p>
+                                </div>
+                                <span className="text-lg font-black text-brand-blue shrink-0 tabular-nums ml-2">
+                                  {isMain && (app.status === 'Pending' || app.status === 'Partially Confirmed') ? (
+                                    <input 
+                                      type="number" 
+                                      className="w-14 p-1 bg-gray-50 dark:bg-dark-card border-2 border-brand-blue rounded-lg text-center text-sm font-black focus:ring-4 focus:ring-brand-blue/10 outline-none" 
+                                      max={app.status === 'Pending' ? item.requestedQty : item.confirmedQty} 
+                                      min={0} 
+                                      value={confirmQty[app.id]?.[item.itemId] ?? (app.status === 'Partially Confirmed' ? item.confirmedQty : 0)} 
+                                      onFocus={(e) => e.target.select()} 
+                                      onChange={(e) => setConfirmQty(prev => ({ 
+                                        ...prev, 
+                                        [app.id]: { 
+                                          ...(prev[app.id] || {}), 
+                                          [item.itemId]: Math.min(app.status === 'Pending' ? item.requestedQty : item.confirmedQty, parseInt(e.target.value) || 0) 
+                                        } 
+                                      }))} 
+                                    />
+                                  ) : (item.confirmedQty || item.requestedQty)}
                                 </span>
-                                <p className="text-[8px] font-black uppercase mt-0.5 tracking-tighter">
-                                  <span className={item.isNonStock ? "text-brand-teal" : "text-gray-400"}>
-                                    {item.isNonStock ? "非庫存 • " : ""}申請數量: {item.requestedQty}
-                                  </span>
-                                </p>
                               </div>
-                              <span className="text-lg font-black text-brand-blue shrink-0 tabular-nums ml-2">
-                                {isMain && (app.status === 'Pending' || app.status === 'Partially Confirmed') ? (
-                                  <input 
-                                    type="number" 
-                                    className="w-14 p-1 bg-gray-50 dark:bg-dark-card border-2 border-brand-blue rounded-lg text-center text-sm font-black focus:ring-4 focus:ring-brand-blue/10 outline-none" 
-                                    max={app.status === 'Pending' ? item.requestedQty : item.confirmedQty} 
-                                    min={0} 
-                                    value={confirmQty[app.id]?.[item.itemId] ?? (app.status === 'Partially Confirmed' ? item.confirmedQty : 0)} 
-                                    onFocus={(e) => e.target.select()} 
-                                    onChange={(e) => setConfirmQty(prev => ({ 
-                                      ...prev, 
-                                      [app.id]: { 
-                                        ...(prev[app.id] || {}), 
-                                        [item.itemId]: Math.min(app.status === 'Pending' ? item.requestedQty : item.confirmedQty, parseInt(e.target.value) || 0) 
-                                      } 
-                                    }))} 
-                                  />
-                                ) : (item.confirmedQty || item.requestedQty)}
-                              </span>
-                            </div>
-                          ))}
+                            );
+                          })}
                         </div>
                       </div>
                     ))}

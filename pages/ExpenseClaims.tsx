@@ -63,6 +63,8 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
   showModal
 }) => {
   const isMaster = currentUser.role === UserRole.MASTER;
+  const isPrivilegedUser = isMaster || currentUser.role === UserRole.ADMIN;
+  const isTutorRole = currentUser.role === UserRole.TUTOR || currentUser.role === UserRole.TRAINEE || !isPrivilegedUser;
 
   const [claims, setClaims] = useState<ExpenseClaim[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
@@ -650,14 +652,33 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
     addNotification('已成功匯出費用報銷 Excel 清單！', 'success');
   };
 
+  // Helper to check if a claim belongs to the current user
+  const isOwnClaim = (c: ExpenseClaim) => {
+    if (!c) return false;
+    if (c.applicantId && c.applicantId === currentUser.id) return true;
+    if (c.applicantName && (c.applicantName === currentUser.fullName || c.applicantName === currentUser.username)) return true;
+    return false;
+  };
+
+  // Base accessible claims according to user permissions
+  // 導師只能夠睇到自己既報銷申請 (Tutors can strictly ONLY view their own expense claims)
+  const accessibleClaims = useMemo(() => {
+    if (isTutorRole) {
+      return claims.filter(isOwnClaim);
+    }
+    if (!isMaster) {
+      // Branch admin
+      return claims.filter(c => c.branchId === currentUser.branchId || isOwnClaim(c));
+    }
+    // Master sees all
+    return claims;
+  }, [claims, isTutorRole, isMaster, currentUser]);
+
   // Filtered Claims
   const filteredClaims = useMemo(() => {
-    return claims.filter(item => {
-      // Branch filter (if non-master, automatically restrict to user's branch unless master)
-      if (!isMaster && item.applicantId !== currentUser.id && item.branchId !== currentUser.branchId) {
-        return false;
-      }
-      if (selectedBranchId !== 'all' && item.branchId !== selectedBranchId) {
+    return accessibleClaims.filter(item => {
+      // Branch filter (only applicable for master when selecting a specific branch)
+      if (isMaster && selectedBranchId !== 'all' && item.branchId !== selectedBranchId) {
         return false;
       }
 
@@ -685,23 +706,23 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
 
       return true;
     });
-  }, [claims, isMaster, currentUser, selectedBranchId, selectedStatus, selectedCategory, searchQuery]);
+  }, [accessibleClaims, isMaster, selectedBranchId, selectedStatus, selectedCategory, searchQuery]);
 
   // Statistics
   const stats = useMemo(() => {
-    const totalClaimedAmount = claims
+    const totalClaimedAmount = accessibleClaims
       .filter(c => c.status === 'claimed')
       .reduce((sum, c) => sum + c.amount, 0);
 
-    const pendingReviewList = claims.filter(c => c.status === 'pending');
+    const pendingReviewList = accessibleClaims.filter(c => c.status === 'pending');
     const pendingReviewCount = pendingReviewList.length;
     const pendingReviewAmount = pendingReviewList.reduce((sum, c) => sum + c.amount, 0);
 
-    const approvedList = claims.filter(c => c.status === 'approved');
+    const approvedList = accessibleClaims.filter(c => c.status === 'approved');
     const approvedCount = approvedList.length;
     const approvedAmount = approvedList.reduce((sum, c) => sum + c.amount, 0);
 
-    const myPendingCount = claims.filter(c => c.applicantId === currentUser.id && c.status === 'pending').length;
+    const myPendingCount = accessibleClaims.filter(c => isOwnClaim(c) && c.status === 'pending').length;
 
     return {
       totalClaimedAmount,
@@ -711,7 +732,7 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
       approvedAmount,
       myPendingCount
     };
-  }, [claims, currentUser]);
+  }, [accessibleClaims, currentUser]);
 
   const getBranchName = (bId: string) => {
     const b = branches.find(branch => branch.id === bId);
@@ -807,18 +828,18 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
         <div className="bg-white dark:bg-dark-card border border-gray-100 dark:border-dark-border p-4 rounded-2xl shadow-sm space-y-1">
           <div className="text-[10px] font-black text-gray-400 uppercase tracking-wider flex items-center gap-1">
             <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />
-            <span>累積核准報銷總額</span>
+            <span>{isTutorRole ? '個人累積核准總額' : '累積核准報銷總額'}</span>
           </div>
           <div className="text-xl sm:text-2xl font-black text-emerald-600 dark:text-emerald-400">
             HK$ {(stats.approvedAmount + stats.totalClaimedAmount).toLocaleString()}
           </div>
-          <div className="text-[10px] text-gray-400 font-bold">已批准並併入月薪核算</div>
+          <div className="text-[10px] text-gray-400 font-bold">{isTutorRole ? '已批准並隨同月薪發放' : '已批准並併入月薪核算'}</div>
         </div>
 
         <div className="bg-white dark:bg-dark-card border border-gray-100 dark:border-dark-border p-4 rounded-2xl shadow-sm space-y-1">
           <div className="text-[10px] font-black text-amber-500 uppercase tracking-wider flex items-center gap-1">
             <Clock className="w-3.5 h-3.5" />
-            <span>待 Master 審核</span>
+            <span>{isTutorRole ? '個人待審核申請' : '待 Master 審核'}</span>
           </div>
           <div className="text-xl sm:text-2xl font-black text-amber-500">
             {stats.pendingReviewCount} <span className="text-xs font-normal text-gray-400">筆</span>
@@ -831,7 +852,7 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
         <div className="bg-white dark:bg-dark-card border border-gray-100 dark:border-dark-border p-4 rounded-2xl shadow-sm space-y-1">
           <div className="text-[10px] font-black text-emerald-600 dark:text-emerald-400 uppercase tracking-wider flex items-center gap-1">
             <DollarSign className="w-3.5 h-3.5" />
-            <span>已核准報銷筆數</span>
+            <span>{isTutorRole ? '個人已核准筆數' : '已核准報銷筆數'}</span>
           </div>
           <div className="text-xl sm:text-2xl font-black text-emerald-600 dark:text-emerald-400">
             {stats.approvedCount} <span className="text-xs font-normal text-gray-400">筆</span>
@@ -844,7 +865,7 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
         <div className="bg-white dark:bg-dark-card border border-gray-100 dark:border-dark-border p-4 rounded-2xl shadow-sm space-y-1">
           <div className="text-[10px] font-black text-gray-400 uppercase tracking-wider flex items-center gap-1">
             <User className="w-3.5 h-3.5 text-brand-blue" />
-            <span>我的待審核單據</span>
+            <span>{isTutorRole ? '我的待處理進度' : '我的待審核單據'}</span>
           </div>
           <div className="text-xl sm:text-2xl font-black text-gray-800 dark:text-gray-200">
             {stats.myPendingCount} <span className="text-xs font-normal text-gray-400">筆</span>
@@ -941,7 +962,7 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
                 : 'bg-gray-50 dark:bg-dark-bg text-gray-600 dark:text-gray-400 hover:bg-gray-100'
             }`}
           >
-            全部單據 ({claims.length})
+            全部單據 ({accessibleClaims.length})
           </button>
           
           <button
@@ -953,7 +974,7 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
             }`}
           >
             <Clock className="w-3.5 h-3.5" />
-            <span>待 Master 審核 ({claims.filter(c => c.status === 'pending').length})</span>
+            <span>待 Master 審核 ({accessibleClaims.filter(c => c.status === 'pending').length})</span>
           </button>
 
           <button
@@ -965,7 +986,7 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
             }`}
           >
             <CheckCircle2 className="w-3.5 h-3.5" />
-            <span>已核准 (併入月薪) ({claims.filter(c => c.status === 'approved' || c.status === 'claimed').length})</span>
+            <span>已核准 (併入月薪) ({accessibleClaims.filter(c => c.status === 'approved' || c.status === 'claimed').length})</span>
           </button>
 
           <button
@@ -977,7 +998,7 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
             }`}
           >
             <XCircle className="w-3.5 h-3.5" />
-            <span>已拒絕 ({claims.filter(c => c.status === 'rejected').length})</span>
+            <span>已拒絕 ({accessibleClaims.filter(c => c.status === 'rejected').length})</span>
           </button>
         </div>
       </div>
