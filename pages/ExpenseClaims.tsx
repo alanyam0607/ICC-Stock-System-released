@@ -468,9 +468,9 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
     });
   };
 
-  // Delete / Cancel Claim Handler (for applicant in pending status)
+  // Delete / Cancel Claim Handler
   const handleDeleteClaim = async (claim: ExpenseClaim) => {
-    const isOwner = claim.applicantId === currentUser.id;
+    const isOwner = claim.applicantId === currentUser.id || claim.applicantName === currentUser.fullName || claim.applicantName === currentUser.username;
     if (!isOwner && !isMaster) {
       addNotification('權限不足：只能撤回自己的報銷申請', 'error');
       return;
@@ -481,9 +481,15 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
       return;
     }
 
+    const isApprovedClaim = claim.status === 'approved' || claim.status === 'claimed';
+
     showModal({
-      title: '🗑️ 確定撤回/刪除此報銷申請？',
-      message: `將刪除「${claim.title}」（HK$ ${claim.amount}）的申請紀錄，此動作無法復原。`,
+      title: isMaster && isApprovedClaim
+        ? '🗑️ 確定刪除此已核准之報銷單據？'
+        : '🗑️ 確定撤回/刪除此報銷申請？',
+      message: isMaster && isApprovedClaim
+        ? `將永久刪除「${claim.applicantName}」的「${claim.title}」（HK$ ${claim.amount.toLocaleString()}，狀態：已核准）。此操作將自系統中移除，此動作無法復原。`
+        : `將刪除「${claim.title}」（HK$ ${claim.amount.toLocaleString()}）的申請紀錄，此動作無法復原。`,
       confirmLabel: '確認刪除',
       cancelLabel: '取消',
       onConfirm: async () => {
@@ -500,7 +506,12 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
           saveLocalClaims(updatedList);
           if (selectedClaim?.id === claim.id) setSelectedClaim(null);
 
-          addNotification('已成功撤回/刪除該報銷紀錄。', 'success');
+          addNotification(
+            isApprovedClaim 
+              ? `已成功刪除已核准之報銷單據（${claim.title}，HK$ ${claim.amount}）。`
+              : '已成功撤回/刪除該報銷紀錄。', 
+            'success'
+          );
           return true;
         } catch (err: any) {
           addNotification('刪除失敗：' + (err.message || '請重試'), 'error');
@@ -1144,13 +1155,13 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
                     </div>
                   )}
 
-                  {/* Applicant Delete (Pending state) */}
-                  {(isOwner || isMaster) && claim.status === 'pending' && (
+                  {/* Delete Button (Master can delete any claim including approved; applicant can delete if pending) */}
+                  {(isMaster || (isOwner && claim.status === 'pending')) && (
                     <button
                       type="button"
                       onClick={() => handleDeleteClaim(claim)}
-                      className="p-1.5 hover:bg-rose-50 text-gray-400 hover:text-rose-500 rounded-lg transition-colors"
-                      title="撤回/刪除報銷申請"
+                      className="p-1.5 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-gray-400 hover:text-rose-500 rounded-lg transition-colors"
+                      title={isMaster ? (claim.status === 'approved' || claim.status === 'claimed' ? 'Master 刪除此已核准報銷單據' : '刪除報銷單據') : '撤回/刪除報銷申請'}
                     >
                       <Trash2 className="w-4 h-4" />
                     </button>
@@ -1531,6 +1542,18 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
                     >
                       <Download className="w-4 h-4" />
                       <span>下載會計報銷單據 (PDF)</span>
+                    </button>
+                  )}
+                  {/* Delete Button inside detail modal */}
+                  {(isMaster || (selectedClaim.applicantId === currentUser.id && selectedClaim.status === 'pending')) && (
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteClaim(selectedClaim)}
+                      className="px-3 py-2 bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 font-bold text-xs rounded-xl transition-all flex items-center gap-1"
+                      title={isMaster ? (selectedClaim.status === 'approved' || selectedClaim.status === 'claimed' ? 'Master 刪除此已核准報銷單據' : '刪除此報銷單據') : '撤回此報銷申請'}
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>{isMaster ? (selectedClaim.status === 'approved' || selectedClaim.status === 'claimed' ? '刪除已核准單據' : '刪除單據') : '撤回申請'}</span>
                     </button>
                   )}
                 </div>
