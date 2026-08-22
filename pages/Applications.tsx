@@ -282,11 +282,14 @@ const Applications: React.FC<ApplicationsProps> = ({
 
     return Object.entries(requiredQtys).map(([itemId, reqQty]) => {
       const item = items.find(i => i.id === itemId);
+      const isPart = item?.category === 'Part';
+      const rawName = item?.name || itemId;
+      const displayName = (isPart && item?.series) ? `${item.series}: ${rawName}` : rawName;
       const currentStock = stocks.find(s => s.branchId === (isMain ? hqBranchId : branch.id) && s.itemId === itemId)?.quantity || 0;
       const projected = isMain ? (currentStock - reqQty) : (currentStock + reqQty);
       return {
         id: itemId,
-        name: item?.name || itemId,
+        name: displayName,
         current: currentStock,
         required: reqQty,
         projected: projected,
@@ -823,7 +826,11 @@ const Applications: React.FC<ApplicationsProps> = ({
           const cQty = confirmQty[app.id]?.[item.itemId] ?? item.confirmedQty;
           if (cQty <= 0) return;
           
-          const itemName = item.isNonStock ? item.customName : (items.find(i => i.id === item.itemId)?.name || item.itemId);
+          const itemObj = items.find(i => i.id === item.itemId);
+          const isPart = app.type === 'Part' || itemObj?.category === 'Part';
+          const rawName = item.isNonStock ? item.customName : (itemObj?.name || item.itemId);
+          const itemName = (isPart && itemObj?.series) ? `${itemObj.series}: ${rawName}` : rawName;
+          
           if (aggregatedItemsMap[item.itemId]) {
             aggregatedItemsMap[item.itemId].qty += cQty;
           } else {
@@ -1008,10 +1015,13 @@ const Applications: React.FC<ApplicationsProps> = ({
     const rows = displayApps.flatMap(app => {
       const branchName = branches.find(b => b.id === app.fromBranchId)?.name || "未知";
       return app.items.map(item => {
-        const itemName = item.isNonStock ? item.customName : (items.find(i => i.id === item.itemId)?.name || "未知");
+        const itemObj = items.find(i => i.id === item.itemId);
+        const isPart = app.type === 'Part' || itemObj?.category === 'Part';
+        const rawName = item.isNonStock ? item.customName : (itemObj?.name || "未知");
+        const itemName = (isPart && itemObj?.series) ? `${itemObj.series}: ${rawName}` : rawName;
         return [
           formatDateDMY(app.createdAt), app.id, branchName, itemName, 
-          item.isNonStock ? "非庫存" : "標準教材",
+          item.isNonStock ? "非庫存" : (isPart ? "零件" : "標準教材"),
           item.requestedQty, item.confirmedQty || 0, getStatusLabel(app.status), app.referenceId || ""
         ].map(val => `"${val}"`).join(",");
       });
@@ -1290,6 +1300,11 @@ const Applications: React.FC<ApplicationsProps> = ({
                               </button>
                             )}
                             <span className={`px-3 py-1 rounded-full text-[9px] font-black uppercase tracking-[0.15em] ${getStatusStyle(app.status)}`}>{getStatusLabel(app.status)}</span>
+                            {app.type === 'Part' && (
+                              <span className="px-2.5 py-1 bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/20 rounded-full text-[9px] font-black uppercase tracking-wider">
+                                零件訂單
+                              </span>
+                            )}
                             <span className="text-xs font-black text-gray-400 dark:text-gray-500 tracking-widest uppercase">#{app.id}</span>
                             {app.referenceId && (
                               <span className="flex items-center gap-1.5 px-2.5 py-1 bg-gray-50 dark:bg-dark-bg border dark:border-dark-border rounded-lg text-[9px] font-black text-brand-blue uppercase tracking-wider animate-in zoom-in">
@@ -1392,8 +1407,12 @@ const Applications: React.FC<ApplicationsProps> = ({
 
                         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
                           {app.items.map((item, idx) => {
-                            const rawName = item.isNonStock ? item.customName : (items.find(i => i.id === item.itemId)?.name);
+                            const itemObj = items.find(i => i.id === item.itemId);
+                            const isPart = app.type === 'Part' || itemObj?.category === 'Part';
+                            const rawName = item.isNonStock ? item.customName : itemObj?.name;
                             const itemName = rawName || item.itemId || '未知項目';
+                            const partDisplayName = (isPart && itemObj?.series) ? `${itemObj.series}: ${itemName}` : itemName;
+                            const copyName = isPart ? (itemObj?.name || itemName) : itemName;
                             const itemKey = `${app.id}_${item.itemId || idx}_${idx}`;
                             const isCopied = copiedKey === itemKey;
 
@@ -1401,28 +1420,28 @@ const Applications: React.FC<ApplicationsProps> = ({
                               <div key={idx} className={`p-4 rounded-xl border-2 flex items-center justify-between shadow-sm group transition-all ${item.isNonStock ? 'bg-brand-teal/5 border-brand-teal/10' : 'bg-white dark:bg-dark-bg border-gray-50 dark:border-dark-border hover:border-brand-blue/30'}`}>
                                 <div className="flex flex-col min-w-0 flex-1 mr-2">
                                   <div className="flex items-center gap-1.5 min-w-0">
-                                    <span className="text-xs font-bold text-gray-700 dark:text-gray-300 truncate" title={itemName}>
-                                      {itemName}
+                                    <span className="text-xs font-bold text-gray-700 dark:text-gray-300 truncate" title={partDisplayName}>
+                                      {partDisplayName}
                                     </span>
                                     <button 
                                       type="button"
                                       onClick={(e) => {
                                         e.stopPropagation();
-                                        handleCopyFranchiseCostName(itemName, itemKey);
+                                        handleCopyFranchiseCostName(copyName, itemKey);
                                       }}
                                       className={`p-1 rounded-md transition-all shrink-0 ${
                                         isCopied 
                                           ? 'bg-green-100 text-green-600 dark:bg-green-900/30 dark:text-green-400' 
                                           : 'text-gray-400 hover:text-brand-blue hover:bg-gray-100 dark:hover:bg-dark-card opacity-80 group-hover:opacity-100'
                                       }`}
-                                      title={`點擊複製「${itemName} 加盟商成本價」`}
+                                      title={`點擊複製「${copyName} 加盟商成本價」`}
                                     >
                                       {isCopied ? <Check className="w-3.5 h-3.5 stroke-[2.5]" /> : <Copy className="w-3.5 h-3.5" />}
                                     </button>
                                   </div>
                                   <p className="text-[8px] font-black uppercase mt-0.5 tracking-tighter">
-                                    <span className={item.isNonStock ? "text-brand-teal" : "text-gray-400"}>
-                                      {item.isNonStock ? "非庫存 • " : ""}申請數量: {item.requestedQty}
+                                    <span className={item.isNonStock ? "text-brand-teal" : isPart ? "text-amber-600 dark:text-amber-400" : "text-gray-400"}>
+                                      {item.isNonStock ? "非庫存 • " : isPart ? "零件 • " : ""}申請數量: {item.requestedQty}
                                     </span>
                                   </p>
                                 </div>
