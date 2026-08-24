@@ -149,13 +149,14 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
         .lt('timestamp', endOfMonth);
 
       // Apply Same filtering logic as in local filteredLogs
+      const linkedBranches = ['main', 'fortress-hill'];
+      const isLinkedBranch = linkedBranches.includes(branch.id);
+
       if (!isMaster && !isAdmin && !isTerminal) {
         query = query.eq('user_id', user.id);
-      } else if (!isMaster) {
-        query = query.eq('branch_id', branch.id);
-      }
-      // If isMaster, we might want to filter by branch too if that's the intention
-      if (isMaster) {
+      } else if (isLinkedBranch) {
+        query = query.in('branch_id', linkedBranches);
+      } else {
         query = query.eq('branch_id', branch.id);
       }
 
@@ -196,13 +197,13 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
 
   const allTutors = useMemo(() => {
     return users.filter(u => {
-      if (u.role !== UserRole.TUTOR) return false;
-      if (isMaster) return true;
+      if (u.role !== UserRole.TUTOR && u.role !== UserRole.TRAINEE) return false;
+      if (isMaster && branch.id === 'all') return true;
       
-      // Special logic for Main and Fortress Hill
+      // Special logic for Main and Fortress Hill - they are linked/shared
       const linkedBranches = ['main', 'fortress-hill'];
       if (linkedBranches.includes(branch.id)) {
-        return linkedBranches.includes(u.branchId);
+        return linkedBranches.includes(u.branchId) || !u.branchId;
       }
       
       return u.branchId === branch.id;
@@ -210,8 +211,21 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
   }, [users, isMaster, branch.id]);
 
   const filteredLogs = useMemo(() => {
+    const linkedBranches = ['main', 'fortress-hill'];
+    const isLinkedBranch = linkedBranches.includes(branch.id);
+
     return logs.filter(log => {
-      const branchMatch = isMaster ? (log.branch_id === branch.id) : (isAdmin || isTerminal ? log.branch_id === branch.id : log.user_id === user.id);
+      let branchMatch = false;
+      if (isMaster || isAdmin || isTerminal) {
+        if (isLinkedBranch) {
+          branchMatch = linkedBranches.includes(log.branch_id) || !log.branch_id;
+        } else {
+          branchMatch = log.branch_id === branch.id;
+        }
+      } else {
+        branchMatch = log.user_id === user.id;
+      }
+
       if (!branchMatch) return false;
 
       const logDate = log.timestamp.split('T')[0];

@@ -123,7 +123,8 @@ export default function PayrollAudit({
   showModal
 }: PayrollAuditProps) {
   const isMaster = user.role === UserRole.MASTER;
-  const isHQAdmin = user.role === UserRole.ADMIN && (user.branchId === 'main' || !user.branchId);
+  const isLinkedHQ = user.branchId === 'main' || user.branchId === 'fortress-hill' || !user.branchId;
+  const isHQAdmin = user.role === UserRole.ADMIN && isLinkedHQ;
   const isSystemAdmin = isMaster || isHQAdmin;
   const isBranchRole = !isSystemAdmin && user.role === UserRole.ADMIN;
   const isTutorRole = user.role === UserRole.TUTOR || user.role === UserRole.TRAINEE;
@@ -134,6 +135,17 @@ export default function PayrollAudit({
   // Whether school course salary component is displayed & included in total
   // System Admin & Tutors see school course salary. Branch view only provides attendance salary.
   const showSchoolCourseSalary = isSystemAdmin || isTutorRole;
+
+  const LINKED_MAIN_BRANCHES = ['main', 'fortress-hill'];
+  const isLinkedMain = (bId: string | undefined | null) => !bId || bId === 'main' || bId === 'fortress-hill';
+
+  const isBranchMatch = (itemBranchId: string | undefined | null, filterBranchId: string) => {
+    if (filterBranchId === 'all') return true;
+    if (LINKED_MAIN_BRANCHES.includes(filterBranchId)) {
+      return isLinkedMain(itemBranchId);
+    }
+    return itemBranchId === filterBranchId;
+  };
 
   const currentBranch = branches.find(b => b.id === user.branchId);
 
@@ -455,7 +467,7 @@ export default function PayrollAudit({
       users.forEach(u => {
         if (!u.id) return;
         const uBranch = u.branchId || 'main';
-        if (selectedBranchId !== 'all' && uBranch !== selectedBranchId) return;
+        if (!isBranchMatch(uBranch, selectedBranchId)) return;
         candidateUserMap.set(u.id, u);
       });
 
@@ -463,13 +475,13 @@ export default function PayrollAudit({
         const matched = findUserForLog(l, users);
         if (matched) {
           const uBranch = matched.branchId || 'main';
-          if (selectedBranchId === 'all' || uBranch === selectedBranchId) {
+          if (isBranchMatch(uBranch, selectedBranchId)) {
             if (!candidateUserMap.has(matched.id)) candidateUserMap.set(matched.id, matched);
           }
         } else {
           const fallbackId = l.user_id || l.username;
           const logBranch = l.branch_id || 'main';
-          if (fallbackId && (selectedBranchId === 'all' || logBranch === selectedBranchId)) {
+          if (fallbackId && isBranchMatch(logBranch, selectedBranchId)) {
             if (!candidateUserMap.has(fallbackId)) {
               candidateUserMap.set(fallbackId, {
                 id: fallbackId,
@@ -490,14 +502,14 @@ export default function PayrollAudit({
         const matched = findUserForClaim(c, users);
         if (matched) {
           const uBranch = matched.branchId || 'main';
-          if (selectedBranchId === 'all' || uBranch === selectedBranchId) {
+          if (isBranchMatch(uBranch, selectedBranchId)) {
             if (!candidateUserMap.has(matched.id)) candidateUserMap.set(matched.id, matched);
           }
         } else {
           const fallbackId = c.applicant_id || c.applicantId;
           const applicantName = c.applicant_name || c.applicantName || fallbackId;
           const branchId = c.branch_id || c.branchId || 'main';
-          if (fallbackId && (selectedBranchId === 'all' || branchId === selectedBranchId)) {
+          if (fallbackId && isBranchMatch(branchId, selectedBranchId)) {
             if (!candidateUserMap.has(fallbackId)) {
               candidateUserMap.set(fallbackId, {
                 id: fallbackId,
@@ -1161,7 +1173,7 @@ export default function PayrollAudit({
 
         {/* Controls */}
         <div className="flex flex-wrap items-center gap-2">
-          {/* Branch Selector */}
+            {/* Branch Selector */}
           <div className="flex items-center gap-1 bg-white dark:bg-dark-card border border-gray-200 dark:border-dark-border rounded-2xl px-3 py-1.5 shadow-sm">
             <Building className="w-4 h-4 text-brand-blue" />
             <span className="text-xs font-extrabold text-gray-400">分校:</span>
@@ -1172,13 +1184,16 @@ export default function PayrollAudit({
                 className="text-xs font-black bg-transparent border-none focus:outline-none text-brand-blue cursor-pointer"
               >
                 <option value="all">所有分校 (All Branches)</option>
-                {branches.map(b => (
+                <option value="main">總校 & 炮台山分校 (共通)</option>
+                {branches.filter(b => b.id !== 'main' && b.id !== 'fortress-hill').map(b => (
                   <option key={b.id} value={b.id}>{b.name}</option>
                 ))}
               </select>
             ) : (
               <span className="text-xs font-black text-brand-blue">
-                {branches.find(b => b.id === (user.branchId || 'main'))?.name || '本分校'}
+                {LINKED_MAIN_BRANCHES.includes(user.branchId || 'main')
+                  ? '總校 & 炮台山分校 (共通)'
+                  : (branches.find(b => b.id === (user.branchId || 'main'))?.name || '本分校')}
               </span>
             )}
           </div>
@@ -1853,7 +1868,7 @@ export default function PayrollAudit({
             <div className="text-right text-xs font-extrabold text-gray-600">
               <p>審計月份: <span className="text-brand-blue font-black">{selectedMonth}</span></p>
               <p>產出日期: {new Date().toLocaleDateString('zh-HK')}</p>
-              <p>審計區域: <span className="text-brand-blue font-black">{branches.find(b => b.id === selectedBranchId)?.name || (selectedBranchId === 'all' ? '所有分校' : '本分校')}</span></p>
+              <p>審計區域: <span className="text-brand-blue font-black">{selectedBranchId === 'all' ? '所有分校' : (LINKED_MAIN_BRANCHES.includes(selectedBranchId) ? '總校 & 炮台山分校 (共通)' : (branches.find(b => b.id === selectedBranchId)?.name || '本分校'))}</span></p>
               <p>審計員: {user.fullName || user.username} ({isMaster ? '總校 Master' : '分校 Admin'})</p>
             </div>
           </div>
