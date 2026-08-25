@@ -59,6 +59,7 @@ interface AccountAppsProps {
     enLastName?: string;
     enFirstName?: string;
     dob?: string;
+    parentPhone?: string;
   }) => void;
 }
 

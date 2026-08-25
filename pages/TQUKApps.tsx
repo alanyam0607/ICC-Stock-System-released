@@ -33,7 +33,8 @@ import {
   ShieldCheck,
   SearchCode,
   Building2,
-  AlertTriangle
+  AlertTriangle,
+  Phone
 } from 'lucide-react';
 import { Branch, User, ApplicationRequest, ApplicationItem, UserRole } from '../types';
 import { CustomSelect, CustomDatePicker } from '../components/UI';
@@ -54,6 +55,7 @@ interface TQUKAppsProps {
     enLastName?: string;
     enFirstName?: string;
     dob?: string;
+    parentPhone?: string;
   } | null;
   onClearPreFill?: () => void;
 }
@@ -224,6 +226,7 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
   const [enLastName, setEnLastName] = useState('');
   const [enFirstName, setEnFirstName] = useState('');
   const [cnName, setCnName] = useState('');
+  const [parentPhone, setParentPhone] = useState('');
   const [dob, setDob] = useState('');
   const [selectedCourse, setSelectedCourse] = useState(TQUK_COURSES[0]);
   const [requestBasket, setRequestBasket] = useState<ApplicationItem[]>([]);
@@ -240,6 +243,7 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
       if (preFillData.enLastName) setEnLastName(preFillData.enLastName);
       if (preFillData.enFirstName) setEnFirstName(preFillData.enFirstName);
       if (preFillData.dob) setDob(preFillData.dob);
+      if (preFillData.parentPhone) setParentPhone(preFillData.parentPhone);
       
       // 如果有對應的課程，則選取
       if (preFillData.courseName && TQUK_COURSES.includes(preFillData.courseName)) {
@@ -725,6 +729,7 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
       studentName: finalCnName,
       enLastName: enLastName.trim(),
       enFirstName: enFirstName.trim(),
+      parentPhone: parentPhone.trim() || undefined,
       dob: finalDob,
       courseName: selectedCourse
     };
@@ -735,6 +740,7 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
     setEnLastName('');
     setEnFirstName('');
     setCnName('');
+    setParentPhone('');
     setDob('');
   };
 
@@ -1038,6 +1044,7 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
         { id: 'studentName', label: '學生姓名', type: 'text', defaultValue: item.studentName, required: true },
         { id: 'enLastName', label: '英文姓 (Last Name)', type: 'text', defaultValue: item.enLastName, required: true },
         { id: 'enFirstName', label: '英文名 (First Name)', type: 'text', defaultValue: item.enFirstName, required: true },
+        { id: 'parentPhone', label: '家長聯絡電話', type: 'text', defaultValue: item.parentPhone },
         { id: 'dob', label: '出生日期', type: 'date', defaultValue: item.dob, required: true },
         { id: 'courseName', label: '課程名稱', type: 'select', defaultValue: item.courseName, options: TQUK_COURSES.map(c => ({ value: c, label: c })), required: true },
         { id: 'expectedCompletionDate', label: '預計完成日期', type: 'date', defaultValue: item.expectedCompletionDate },
@@ -1131,6 +1138,7 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
           studentName: vals.studentName,
           enLastName: vals.enLastName,
           enFirstName: vals.enFirstName,
+          parentPhone: vals.parentPhone || undefined,
           dob: vals.dob,
           courseName: vals.courseName,
           expectedCompletionDate: vals.expectedCompletionDate,
@@ -1254,8 +1262,8 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
   };
 
   const downloadTemplate = () => {
-    const headers = ["分校ID", "中文姓名", "英文姓氏", "英文名字", "出生日期(DD/MM/YYYY)", "課程名稱", "預計完成日期(DD/MM/YYYY)", "課程編號"];
-    const exampleRow = ["main", "陳大文", "CHAN", "TAI MAN", "01/01/2012", TQUK_COURSES[0], "30/06/2024", "CN-2024-001"];
+    const headers = ["分校ID", "中文姓名", "英文姓氏", "英文名字", "家長聯絡電話", "出生日期(DD/MM/YYYY)", "課程名稱", "預計完成日期(DD/MM/YYYY)", "課程編號"];
+    const exampleRow = ["main", "陳大文", "CHAN", "TAI MAN", "91234567", "01/01/2012", TQUK_COURSES[0], "30/06/2024", "CN-2024-001"];
     const csvContent = "\uFEFF" + [headers.join(","), exampleRow.join(",")].join("\n");
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
     const link = document.createElement("a");
@@ -1293,7 +1301,18 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
           return;
         }
 
-        let [bId, cnName, enLast, enFirst, dob, course, expDate, cNo] = cols;
+        let bId = '', cnName = '', enLast = '', enFirst = '', phone = '', dob = '', course = '', expDate = '', cNo = '';
+        if (cols.length >= 9) {
+          [bId, cnName, enLast, enFirst, phone, dob, course, expDate, cNo] = cols;
+        } else if (cols.length === 8) {
+          if (/^\d{8,11}$/.test(cols[4])) {
+            [bId, cnName, enLast, enFirst, phone, dob, course, expDate] = cols;
+          } else {
+            [bId, cnName, enLast, enFirst, dob, course, expDate, cNo] = cols;
+          }
+        } else {
+          [bId, cnName, enLast, enFirst, dob, course] = cols;
+        }
         
         // 驗證分校
         let finalBranchId = bId;
@@ -1324,7 +1343,7 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
 
         const newItem: ApplicationItem = {
           itemId: 'TQUK-REG', requestedQty: 1, confirmedQty: 1, studentName: finalCnName,
-          enLastName: enLast, enFirstName: enFirst, dob: finalDob, courseName: course,
+          enLastName: enLast, enFirstName: enFirst, parentPhone: phone || undefined, dob: finalDob, courseName: course,
           expectedCompletionDate: expDate || '', courseNumber: cNo || ''
         };
         const newApp: ApplicationRequest = {
@@ -1382,7 +1401,7 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
 
   const handleExportCSV = () => {
     if (displayApps.length === 0) return;
-    const headers = ["提交日期", "單號", "分校", "中文姓名", "英文姓氏", "英文名字", "生日", "課程名稱", "預計完成日期", "課程編號", "考試日期", "狀態"];
+    const headers = ["提交日期", "單號", "分校", "中文姓名", "英文姓氏", "英文名字", "家長聯絡電話", "生日", "課程名稱", "預計完成日期", "課程編號", "考試日期", "狀態"];
     const rows = displayApps.flatMap(app => {
       const branchName = branches.find(b => b.id === app.fromBranchId)?.name || "未知";
       let statusLabel = "總校登記中";
@@ -1391,7 +1410,7 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
 
       return app.items.map(item => [
         formatDateDMY(app.createdAt), app.id, branchName, item.studentName, item.enLastName, item.enFirstName,
-        item.dob, item.courseName, item.expectedCompletionDate || "", item.courseNumber || "",
+        item.parentPhone || "", item.dob, item.courseName, item.expectedCompletionDate || "", item.courseNumber || "",
         item.examDate || "", statusLabel
       ].map(val => `"${val}"`).join(","));
     });
@@ -1416,6 +1435,7 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
           (item.studentName || '').toLowerCase().includes(query) ||
           (item.enLastName || '').toLowerCase().includes(query) ||
           (item.enFirstName || '').toLowerCase().includes(query) ||
+          (item.parentPhone || '').toLowerCase().includes(query) ||
           (item.courseName || '').toLowerCase().includes(query) ||
           (item.courseNumber || '').toLowerCase().includes(query) ||
           (item.examTime || '').toLowerCase().includes(query)
@@ -1603,6 +1623,7 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
                         </div>
                         <div className="text-[10px] text-gray-500 space-y-1">
                           <div>• 所屬分校：<strong className="text-gray-900 dark:text-gray-100">{bName}</strong></div>
+                          {item.parentPhone && <div>• 家長電話：<strong className="text-brand-teal">{item.parentPhone}</strong></div>}
                           <div>• 課程：<strong className="text-brand-pink">{item.courseName}</strong></div>
                           <div>• 出生日期：<strong>{item.dob}</strong></div>
                           <div>• 狀態：<span className="font-bold text-amber-600">{app.status}</span></div>
@@ -1641,7 +1662,10 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
               <div className="space-y-1.5"><label className="text-[10px] font-black uppercase text-gray-400 ml-1">英文姓氏</label><input type="text" className="w-full px-4 py-3 bg-gray-50 dark:bg-dark-bg border-2 border-gray-100 dark:border-dark-border rounded-xl text-sm font-bold outline-none focus:border-brand-blue" placeholder="CHAN" value={enLastName} onChange={(e) => setEnLastName(e.target.value.toUpperCase())} /></div>
               <div className="space-y-1.5"><label className="text-[10px] font-black uppercase text-gray-400 ml-1">英文名字</label><input type="text" className="w-full px-4 py-3 bg-gray-50 dark:bg-dark-bg border-2 border-gray-100 dark:border-dark-border rounded-xl text-sm font-bold outline-none focus:border-brand-blue" placeholder="TAI MAN" value={enFirstName} onChange={(e) => setEnFirstName(e.target.value.toUpperCase())} /></div>
             </div>
-            <div className="space-y-1.5"><label className="text-[10px] font-black uppercase text-gray-400 ml-1">中文姓名</label><input type="text" className="w-full px-4 py-3 bg-gray-50 dark:bg-dark-bg border-2 border-gray-100 dark:border-dark-border rounded-xl text-sm font-bold outline-none focus:border-brand-blue" placeholder="陳大文" value={cnName} onChange={(e) => setCnName(e.target.value)} /></div>
+            <div className="grid grid-cols-2 gap-4">
+              <div className="space-y-1.5"><label className="text-[10px] font-black uppercase text-gray-400 ml-1">中文姓名</label><input type="text" className="w-full px-4 py-3 bg-gray-50 dark:bg-dark-bg border-2 border-gray-100 dark:border-dark-border rounded-xl text-sm font-bold outline-none focus:border-brand-blue" placeholder="陳大文" value={cnName} onChange={(e) => setCnName(e.target.value)} /></div>
+              <div className="space-y-1.5"><label className="text-[10px] font-black uppercase text-gray-400 ml-1">家長聯絡電話</label><input type="tel" className="w-full px-4 py-3 bg-gray-50 dark:bg-dark-bg border-2 border-gray-100 dark:border-dark-border rounded-xl text-sm font-bold outline-none focus:border-brand-blue" placeholder="例如: 91234567" value={parentPhone} onChange={(e) => setParentPhone(e.target.value)} /></div>
+            </div>
             <CustomDatePicker label="出生日期" value={dob} onChange={setDob} /><CustomSelect label="選擇課程" options={TQUK_COURSES.map(c => ({ value: c, label: c }))} value={selectedCourse} onChange={setSelectedCourse} />
             <div className="flex flex-col gap-2">
               <button onClick={addToBasket} className={`w-full py-4 text-white rounded-2xl font-black text-sm shadow-lg active:scale-95 transition-all bg-brand-pink shadow-brand-pink/20 hover:bg-brand-blue`}>
@@ -1656,6 +1680,12 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
                 <div key={idx} className={`bg-white dark:bg-dark-card p-5 rounded-2xl border-2 flex items-center justify-between shadow-sm group transition-all animate-in slide-in-from-right border-gray-100 dark:border-dark-border`}>
                   <div className="flex-1 mr-4">
                     <div className="flex items-center space-x-2"><span className="font-black text-gray-900 dark:text-gray-100">{item.studentName}</span><span className="text-[10px] text-gray-400 uppercase font-bold">{item.enLastName} {item.enFirstName}</span></div>
+                    {item.parentPhone && (
+                      <div className="flex items-center text-[10px] font-bold text-gray-500 mt-0.5">
+                        <Phone className="w-3 h-3 mr-1 text-brand-teal" />
+                        <span>{item.parentPhone}</span>
+                      </div>
+                    )}
                     <p className="text-[10px] font-black text-brand-pink mt-1">{item.courseName}</p>
                   </div>
                   <div className="flex items-center space-x-2">
@@ -1774,6 +1804,7 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
                                       <tr>
                                         <th className="px-6 py-4">學生姓名</th>
                                         <th className="px-6 py-4">英文姓名</th>
+                                        <th className="px-6 py-4">家長電話</th>
                                         <th className="px-6 py-4">課程名稱</th>
                                         <th className="px-6 py-4">課程編號</th>
                                         <th className="px-6 py-4">預計完成</th>
@@ -1786,6 +1817,7 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
                                         <tr key={idx} className="hover:bg-gray-50 dark:hover:bg-dark-bg/20 transition-colors">
                                           <td className="px-6 py-4 font-black text-gray-900 dark:text-gray-100 text-sm">{item.studentName}</td>
                                           <td className="px-6 py-4 text-xs font-bold text-gray-500 uppercase">{item.enLastName} {item.enFirstName}</td>
+                                          <td className="px-6 py-4 text-xs font-bold text-gray-600 dark:text-gray-400">{item.parentPhone || '-'}</td>
                                           <td className="px-6 py-4 text-xs font-bold text-gray-700 dark:text-gray-300">{item.courseName}</td>
                                           <td className="px-6 py-4 text-xs font-black text-brand-blue tabular-nums">{item.courseNumber}</td>
                                           <td className="px-6 py-4 text-xs font-black text-gray-500 tabular-nums">{item.expectedCompletionDate}</td>
@@ -1837,6 +1869,7 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
                                     </div>
                                     <div className="space-y-2 mt-2 pt-2 border-t dark:border-dark-border/50">
                                       <div className="flex items-center text-[10px] text-gray-500 font-bold"><UserIcon className="w-3.5 h-3.5 mr-2" /><span className="uppercase">{item.enLastName} {item.enFirstName}</span></div>
+                                      {item.parentPhone && (<div className="flex items-center text-[10px] text-gray-500 font-bold"><Phone className="w-3.5 h-3.5 mr-2 text-brand-teal" /><span>家長: {item.parentPhone}</span></div>)}
                                       <div className="flex items-center text-[10px] text-gray-500 font-bold"><Calendar className="w-3.5 h-3.5 mr-2" /><span>DOB: {item.dob}</span></div>
                                       <div className="flex items-start text-[10px] text-gray-900 dark:text-gray-100 font-black mt-2"><GraduationCap className="w-4 h-4 mr-2 text-brand-blue shrink-0 mt-0.5" /><span className="leading-snug">{item.courseName}</span></div>
                                     </div>
@@ -1990,6 +2023,7 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
                       </div>
                       <div className="space-y-2 mt-2 pt-2 border-t dark:border-dark-border/50">
                          <div className="flex items-center text-[10px] text-gray-500 font-bold"><UserIcon className="w-3.5 h-3.5 mr-2" /><span className="uppercase">{item.enLastName} {item.enFirstName}</span></div>
+                         {item.parentPhone && (<div className="flex items-center text-[10px] text-gray-500 font-bold"><Phone className="w-3.5 h-3.5 mr-2 text-brand-teal" /><span>家長: {item.parentPhone}</span></div>)}
                          <div className="flex items-center text-[10px] text-gray-500 font-bold"><Calendar className="w-3.5 h-3.5 mr-2" /><span>DOB: {item.dob}</span></div>
                          <div className="flex items-start text-[10px] text-gray-900 dark:text-gray-100 font-black mt-2"><GraduationCap className="w-4 h-4 mr-2 text-brand-blue shrink-0 mt-0.5" /><span className="leading-snug">{item.courseName}</span></div>
                       </div>

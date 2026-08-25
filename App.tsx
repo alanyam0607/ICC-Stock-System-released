@@ -607,6 +607,7 @@ const App: React.FC = () => {
     enLastName?: string;
     enFirstName?: string;
     dob?: string;
+    parentPhone?: string;
   } | null>(null);
 
   const competitionsRef = useRef<Competition[]>([]);

@@ -60,6 +60,7 @@ export interface ApplicationItem {
   enLastName?: string;
   enFirstName?: string;
   dob?: string;
+  parentPhone?: string;
   courseName?: string;
   metaDate?: string;
   isPhysical?: boolean;
