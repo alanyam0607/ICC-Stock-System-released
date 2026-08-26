@@ -52,7 +52,7 @@ import {
 } from 'lucide-react';
 import { User, UserRole, Branch, BranchType, Stock, ApplicationRequest, InventoryItem, StockMovement, DistributionRecord, Competition, CompetitionRegistration } from './types';
 import { APP_LOGO } from './constants';
-import { supabase, handleSupabaseError, getNowTimestamp, toDBRecord } from './supabase';
+import { supabase, handleSupabaseError, getNowTimestamp, toDBRecord, fetchAllSupabaseRows, parseDateTimeToTimestamp } from './supabase';
 import Dashboard from './pages/Dashboard';
 import Inventory from './pages/Inventory';
 import Transfer from './pages/Transfer';
@@ -717,28 +717,32 @@ const App: React.FC = () => {
     }
 
     try {
-      // 1. 先讀取基礎資料 (確保抓取最新數據，避免被物理順序截斷)
-      const results = await Promise.all([
+      // 1. 讀取基礎資料 (使用高性能 fetchAllSupabaseRows 完整跨分頁抓取，徹底解除 1000 筆上限)
+      const [
+        bRes,
+        uRes,
+        iRes,
+        appsRes,
+        distRes,
+        movRes,
+        compRes,
+        regRes,
+        attRes,
+        annRes,
+        sRes
+      ] = await Promise.all([
         supabase.from('branches').select('*'),
         supabase.from('users').select('*'),
         supabase.from('inventory_items').select('*'),
-        supabase.from('applications').select('*').limit(5000),
-        supabase.from('distribution_records').select('*').limit(3000),
-        supabase.from('stock_movements').select('*').limit(3000),
+        fetchAllSupabaseRows('applications'),
+        fetchAllSupabaseRows('distribution_records'),
+        fetchAllSupabaseRows('stock_movements'),
         supabase.from('competitions').select('*'),
-        supabase.from('competition_registrations').select('*').limit(3000),
-        supabase.from('attendance_logs').select('*').limit(2000),
+        fetchAllSupabaseRows('competition_registrations'),
+        fetchAllSupabaseRows('attendance_logs'),
         supabase.from('announcements').select('content').eq('id', 'latest').maybeSingle(),
-        supabase.from('stocks').select('*')
+        fetchAllSupabaseRows('stocks')
       ]);
-
-      for (const res of results) {
-        if (res.error && res.error.code !== 'PGRST116') {
-          console.warn('[Supabase Fetch Warning]', res.error);
-        }
-      }
-
-      const [bRes, uRes, iRes, appsRes, distRes, movRes, compRes, regRes, attRes, annRes, sRes] = results;
 
       if (bRes.data) setBranches(bRes.data);
       if (uRes.data) {
@@ -781,19 +785,19 @@ const App: React.FC = () => {
 
       if (sRes.data) {
         const aggregatedMap = new Map<string, Stock>();
-        sRes.data.forEach(s => {
-          const key = `${String(s.branch_id).trim()}_${String(s.item_id).trim()}`;
+        sRes.data.forEach((s: any) => {
+          const key = `${String(s.branch_id || s.branchId).trim()}_${String(s.item_id || s.itemId).trim()}`;
           const currentQty = Number(s.quantity);
           const existing = aggregatedMap.get(key);
           if (existing) {
             existing.quantity += currentQty;
           } else {
             aggregatedMap.set(key, { 
-              branchId: s.branch_id, 
-              itemId: s.item_id, 
+              branchId: s.branch_id || s.branchId, 
+              itemId: s.item_id || s.itemId, 
               quantity: currentQty, 
-              minThreshold: Number(s.min_threshold ?? 10), 
-              isThresholdEnabled: s.is_threshold_enabled ?? true 
+              minThreshold: Number(s.min_threshold ?? s.minThreshold ?? 10), 
+              isThresholdEnabled: s.is_threshold_enabled ?? s.isThresholdEnabled ?? true 
             });
           }
         });
@@ -802,7 +806,7 @@ const App: React.FC = () => {
 
       if (appsRes.data) {
         const mappedApps = appsRes.data.map(mapApplication).sort((a, b) => 
-          (b.createdAt || '').localeCompare(a.createdAt || '')
+          parseDateTimeToTimestamp(b.createdAt) - parseDateTimeToTimestamp(a.createdAt)
         );
         setApplications(mappedApps.filter(a => a.type === 'Material'));
         setCertAccountApps(mappedApps.filter(a => ['Certificate', 'Account', 'Exam'].includes(a.type)));
@@ -811,27 +815,27 @@ const App: React.FC = () => {
       }
       if (distRes.data) {
         setDistributionRecords(distRes.data.map(mapDistribution).sort((a, b) => 
-          (b.createdAt || '').localeCompare(a.createdAt || '')
+          parseDateTimeToTimestamp(b.createdAt) - parseDateTimeToTimestamp(a.createdAt)
         ));
       }
       if (movRes.data) {
         setMovements(movRes.data.map(mapMovement).sort((a, b) => 
-          (b.date || '').localeCompare(a.date || '')
+          parseDateTimeToTimestamp(b.date) - parseDateTimeToTimestamp(a.date)
         ));
       }
       if (compRes.data) {
         setCompetitions(compRes.data.map(mapCompetition).sort((a, b) => 
-          (b.createdAt || '').localeCompare(a.createdAt || '')
+          parseDateTimeToTimestamp(b.createdAt) - parseDateTimeToTimestamp(a.createdAt)
         ));
       }
       if (regRes.data) {
         setRegistrations(regRes.data.map(mapRegistration).sort((a, b) => 
-          (b.createdAt || '').localeCompare(a.createdAt || '')
+          parseDateTimeToTimestamp(b.createdAt) - parseDateTimeToTimestamp(a.createdAt)
         ));
       }
       if (attRes.data) {
         setAttendanceLogs([...attRes.data].sort((a, b) => 
-          (b.timestamp || '').localeCompare(a.timestamp || '')
+          parseDateTimeToTimestamp(b.timestamp) - parseDateTimeToTimestamp(a.timestamp)
         ));
       }
 

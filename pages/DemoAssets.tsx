@@ -36,7 +36,7 @@ import {
 import { QRCodeSVG } from 'qrcode.react';
 import { Branch, User, UserRole, InventoryItem, Stock, StockMovement } from '../types';
 import { CustomSelect, CustomDatePicker } from '../components/UI';
-import { supabase, handleSupabaseError, getNowTimestamp } from '../supabase';
+import { supabase, handleSupabaseError, getNowTimestamp, fetchAllSupabaseRows } from '../supabase';
 
 // ----------------------------------------------------------------------
 // Interfaces & Types
@@ -339,9 +339,7 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
 
   const loadLogs = async () => {
     try {
-      const { data, error } = await supabase
-        .from('demo_asset_logs')
-        .select('*');
+      const { data, error } = await fetchAllSupabaseRows('demo_asset_logs');
 
       if (error) {
         if (error.code === '42P01') {
@@ -422,10 +420,8 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
   const loadAssets = async (showLoadingTip = false) => {
     if (showLoadingTip) setLoading(true);
     try {
-      // 嘗試從 Supabase 的 demo_assets 表拉取資料
-      const { data, error } = await supabase
-        .from('demo_assets')
-        .select('*');
+      // 嘗試從 Supabase 的 demo_assets 表拉取資料 (完整跨頁)
+      const { data, error } = await fetchAllSupabaseRows('demo_assets');
 
       if (error) {
         // 若表不存在(42P01)，則啟用 localStorage 備援

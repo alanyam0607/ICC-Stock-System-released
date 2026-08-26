@@ -284,6 +284,71 @@ export const toDBRecord = (record: any) => {
 };
 
 /**
+ * 健壯日期時間解析：支援 ISO (2026-08-26T07:15:32.092Z), YYYY-MM-DD, DD/MM/YYYY, DD/MM/YYYY HH:mm:ss
+ * 回傳精確 epoch timestamp (毫秒) 用於排序，確保最新提交的申請始終排在最前！
+ */
+export const parseDateTimeToTimestamp = (dateStr: string | null | undefined): number => {
+  if (!dateStr) return 0;
+  const str = String(dateStr).trim();
+  if (!str) return 0;
+
+  // 處理 DD/MM/YYYY 或 DD/MM/YYYY HH:mm(:ss)
+  if (str.includes('/')) {
+    const [dPart, tPart] = str.split(' ');
+    const parts = dPart.split('/');
+    if (parts.length === 3) {
+      const [d, m, y] = parts;
+      const isoFormatted = `${y}-${m.padStart(2, '0')}-${d.padStart(2, '0')}${tPart ? `T${tPart}` : 'T00:00:00'}`;
+      const time = new Date(isoFormatted).getTime();
+      if (!isNaN(time)) return time;
+    }
+  }
+
+  // 處理 ISO 或標準解析
+  const time = new Date(str).getTime();
+  return isNaN(time) ? 0 : time;
+};
+
+/**
+ * 高性能分頁抓取工具 (自動跨分頁，徹底解除 PostgREST 預設 1000 筆上限)
+ * 保證完整獲取所有資料（包含申請單、庫存、調撥、打卡日誌等），絕不遺漏任何最新或歷史紀錄！
+ */
+export async function fetchAllSupabaseRows(
+  tableName: string,
+  select = '*',
+  orderOptions?: { column: string; ascending?: boolean }
+): Promise<{ data: any[]; error: any }> {
+  const PAGE_SIZE = 1000;
+  let allRows: any[] = [];
+  let from = 0;
+  let hasMore = true;
+
+  while (hasMore) {
+    let query = supabase.from(tableName).select(select).range(from, from + PAGE_SIZE - 1);
+    if (orderOptions) {
+      query = query.order(orderOptions.column, { ascending: orderOptions.ascending ?? false });
+    }
+    const { data, error } = await query;
+    if (error) {
+      console.warn(`[fetchAllSupabaseRows] Error fetching from ${tableName} (offset ${from}):`, error);
+      return { data: allRows, error };
+    }
+    if (data && data.length > 0) {
+      allRows = allRows.concat(data);
+      if (data.length < PAGE_SIZE) {
+        hasMore = false;
+      } else {
+        from += PAGE_SIZE;
+      }
+    } else {
+      hasMore = false;
+    }
+  }
+
+  return { data: allRows, error: null };
+}
+
+/**
  * 輔助函數：將前端 ApplicationRequest 物件轉換為資料庫格式 (根據 SQL Schema)
  */
 export const toDBApplication = (app: any) => {
@@ -292,20 +357,17 @@ export const toDBApplication = (app: any) => {
   
   // 根據提供之 SQL Schema: applications 表使用 camelCase 為主要欄位
   // createdAt, shippedAt, fromBranchId, toBranchId, referenceId 均為 camelCase
-  if (app.fromBranchId !== undefined) { dbApp.fromBranchId = app.fromBranchId; delete dbApp.from_branch_id; }
-  if (app.toBranchId !== undefined) { dbApp.toBranchId = app.toBranchId; delete dbApp.to_branch_id; }
-  if (app.createdAt !== undefined) { dbApp.createdAt = app.createdAt; delete dbApp.created_at; delete dbApp.createdat; }
-  if (app.shippedAt !== undefined) { dbApp.shippedAt = app.shippedAt; delete dbApp.shipped_at; delete dbApp.shippedat; }
-  
-  // referenceId 在 Schema 中同時存在 referenceId 和 reference_id
+  if (app.fromBranchId !== undefined) { dbApp.fromBranchId = app.fromBranchId; }
+  if (app.toBranchId !== undefined) { dbApp.toBranchId = app.toBranchId; }
+  if (app.createdAt !== undefined) { dbApp.createdAt = app.createdAt; }
+  if (app.shippedAt !== undefined) { dbApp.shippedAt = app.shippedAt; }
   if (app.referenceId !== undefined) { 
     dbApp.referenceId = app.referenceId; 
     dbApp.reference_id = app.referenceId; 
-    delete dbApp.referenceId; // 如果前端本來就是 camelCase 則保留，但 delete 是為了確保乾淨，這裡改寫如下
   }
 
   // 重新映射以確保符合 Schema
-  const mapped = {
+  const mapped: any = {
     ...dbApp,
     fromBranchId: app.fromBranchId ?? dbApp.fromBranchId,
     toBranchId: app.toBranchId ?? dbApp.toBranchId,
@@ -316,10 +378,10 @@ export const toDBApplication = (app: any) => {
   };
 
   // 移除多餘的底線欄位 (如果存在於 dbApp 中)
-  delete (mapped as any).from_branch_id;
-  delete (mapped as any).to_branch_id;
-  delete (mapped as any).created_at;
-  delete (mapped as any).shipped_at;
+  delete mapped.from_branch_id;
+  delete mapped.to_branch_id;
+  delete mapped.created_at;
+  delete mapped.shipped_at;
 
   // 以下為 snake_case 欄位
   if (app.deliveryDate !== undefined) mapped.delivery_date = app.deliveryDate;
@@ -328,10 +390,10 @@ export const toDBApplication = (app: any) => {
   if (app.deliveryPhone !== undefined) mapped.delivery_phone = app.deliveryPhone;
 
   // 強制移除前端専用欄位，防止 PostgREST 因找不到欄位而報錯 (例如 deliveryContact)
-  delete (mapped as any).deliveryDate;
-  delete (mapped as any).deliveryTime;
-  delete (mapped as any).deliveryContact;
-  delete (mapped as any).deliveryPhone;
+  delete mapped.deliveryDate;
+  delete mapped.deliveryTime;
+  delete mapped.deliveryContact;
+  delete mapped.deliveryPhone;
 
   // 處理可能存在的 null 值 (回溯時使用)
   if (app.shippedAt === null) mapped.shippedAt = null;
