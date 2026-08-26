@@ -61,6 +61,87 @@ export const handleSupabaseError = (error: any, notify: (msg: string, type: any)
 };
 
 /**
+ * 檢查與 Supabase 伺服器的連線狀態
+ */
+export async function checkServerConnection(): Promise<boolean> {
+  try {
+    const { error } = await supabase.from('branches').select('id').limit(1);
+    return !error;
+  } catch (e) {
+    console.warn('[Server Connection Check Failed]', e);
+    return false;
+  }
+}
+
+/**
+ * 核心保證：向伺服器提交申請單 (含斷線自動重連與指數退避重試機制)
+ * 絕不允許只儲存在 Local 偽造成功，必須 100% 確保寫入 Supabase 雲端資料庫！
+ */
+export async function submitApplicationWithServerRetry(
+  app: any,
+  maxRetries = 3
+): Promise<{ success: boolean; data?: any; error?: any }> {
+  const dbPayload = toDBApplication(app);
+  let lastError: any = null;
+
+  for (let attempt = 1; attempt <= maxRetries; attempt++) {
+    try {
+      console.log(`[Server Submission] Attempting to submit application #${app.id} to Supabase (Attempt ${attempt}/${maxRetries})...`);
+      
+      const { data, error } = await safeSupabaseInsert('applications', [dbPayload]);
+      if (!error) {
+        console.log(`[Server Submission SUCCESS] Application #${app.id} successfully written to Supabase!`);
+        return { success: true, data };
+      }
+      
+      lastError = error;
+      console.warn(`[Server Submission Warning] Attempt ${attempt} failed:`, error);
+    } catch (err) {
+      lastError = err;
+      console.error(`[Server Submission Exception] Attempt ${attempt} exception:`, err);
+    }
+
+    // 若未達最大重試次數，等待後重試 (500ms, 1200ms, 2500ms)
+    if (attempt < maxRetries) {
+      const delayMs = attempt * 700 + Math.floor(Math.random() * 300);
+      await new Promise(resolve => setTimeout(resolve, delayMs));
+    }
+  }
+
+  return { success: false, error: lastError };
+}
+
+/**
+ * 核心保證：更新伺服器申請單狀態 (含重試)
+ */
+export async function updateApplicationWithServerRetry(
+  appId: string,
+  updatePayload: any,
+  maxRetries = 3
+): Promise<{ success: boolean; error?: any }> {
+  const dbPayload = toDBApplication(updatePayload);
+  let lastError: any = null;
+
+  for (let attempt = 1; attempt <= maxRetries; attempt++) {
+    try {
+      const { error } = await safeSupabaseUpdate('applications', dbPayload, 'id', appId);
+      if (!error) {
+        return { success: true };
+      }
+      lastError = error;
+    } catch (err) {
+      lastError = err;
+    }
+
+    if (attempt < maxRetries) {
+      await new Promise(resolve => setTimeout(resolve, attempt * 600));
+    }
+  }
+
+  return { success: false, error: lastError };
+}
+
+/**
  * 安全寫入工具：當 Supabase 資料庫尚未執行最新的 SQL 遷移時，
  * 若 PostgREST 報錯「Could not find the '...' column of '...' in the schema cache」，
  * 自動剝離該未知欄位並重試，避免整個寫入失敗。

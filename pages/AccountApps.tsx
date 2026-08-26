@@ -38,7 +38,7 @@ import {
 } from 'lucide-react';
 import { Stock, Branch, User, ApplicationRequest, InventoryItem, ApplicationItem, UserRole, DistributionRecord } from '../types';
 import { CustomSelect, CustomDatePicker } from '../components/UI';
-import { supabase, handleSupabaseError, toDBApplication, getNowTimestamp, toDBRecord } from '../supabase';
+import { supabase, handleSupabaseError, toDBApplication, getNowTimestamp, toDBRecord, submitApplicationWithServerRetry, updateApplicationWithServerRetry } from '../supabase';
 
 interface AccountAppsProps {
   stocks: Stock[];
@@ -251,9 +251,9 @@ const AccountApps: React.FC<AccountAppsProps> = ({
     if (requestBasket.length === 0) return;
     const typeLabel = activeSubTab === 'Certificate' ? '證書' : activeSubTab === 'Account' ? '帳戶' : '考試報名';
     showModal({
-      title: `確認遞交${typeLabel}申請`,
-      message: `您即將遞交 ${requestBasket.length} 筆紀錄。請確認資料無誤。`,
-      confirmLabel: "確認遞交",
+      title: `確認遞交${typeLabel}申請至總校`,
+      message: `您即將遞交 ${requestBasket.length} 筆紀錄至總校雲端伺服器。請確認資料無誤。`,
+      confirmLabel: "確認遞交至雲端",
       onConfirm: async () => {
         const createdAt = getNowTimestamp();
         const typeMap = { Certificate: 'Certificate', Account: 'Account', Exam: 'Exam' };
@@ -266,11 +266,11 @@ const AccountApps: React.FC<AccountAppsProps> = ({
           items: requestBasket,
           createdAt
         };
-        const { error } = await supabase.from('applications').insert([toDBApplication(newApp)]);
-        if (!handleSupabaseError(error, notify)) {
+        const { success, error } = await submitApplicationWithServerRetry(newApp);
+        if (success) {
           setApplications(prev => [newApp, ...prev]);
           setRequestBasket([]);
-          notify(`${typeLabel}申請已成功提交`, "success");
+          notify(`${typeLabel}申請已成功提交至總校伺服器！`, "success");
 
           // TQUK 聯動邏輯 (申請時觸發)
           if (activeSubTab === 'Certificate' && onTqukPreFill) {
@@ -301,6 +301,13 @@ const AccountApps: React.FC<AccountAppsProps> = ({
               }, 300);
             }
           }
+        } else {
+          handleSupabaseError(error, notify);
+          showModal({
+            title: "⚠️ 雲端遞交失敗",
+            message: "系統無法將資料送達總校雲端資料庫（可能伺服器暫時閒置或網路中斷）。\n\n系統已完整保留您輸入的申請清單，絕不會只存於本機偽造成功。\n\n請檢查連線後，直接再次點擊「確認遞交」重試！",
+            confirmLabel: "明白並保留清單"
+          });
         }
       }
     });

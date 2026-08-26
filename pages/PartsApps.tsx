@@ -35,7 +35,7 @@ import {
 } from 'lucide-react';
 import { Branch, User, ApplicationRequest, InventoryItem, ApplicationItem, UserRole, StockMovement, Stock } from '../types';
 import { CustomSelect } from '../components/UI';
-import { supabase, handleSupabaseError, toDBApplication, getNowTimestamp } from '../supabase';
+import { supabase, handleSupabaseError, toDBApplication, getNowTimestamp, submitApplicationWithServerRetry, updateApplicationWithServerRetry } from '../supabase';
 
 // 輔助函數：格式化顯示 SKU (隱藏唯一性後綴)
 const formatSku = (sku: string) => sku ? sku.split(':::')[0] : '';
@@ -417,9 +417,9 @@ const PartsApps: React.FC<PartsAppsProps> = ({
   const handleSubmitApplication = () => {
     if (requestBasket.length === 0) return;
     showModal({
-      title: "確認遞交零件申請",
-      message: `您即將遞交 ${requestBasket.length} 項零件需求。確認後將發送至總校進行審核。`,
-      confirmLabel: "正式提交",
+      title: "確認遞交零件申請至總校",
+      message: `您即將遞交 ${requestBasket.length} 項零件需求至總校雲端伺服器。確認後將發送至總校進行審核。`,
+      confirmLabel: "正式提交至雲端",
       onConfirm: async () => {
         const createdAt = getNowTimestamp();
         
@@ -437,11 +437,18 @@ const PartsApps: React.FC<PartsAppsProps> = ({
           createdAt: createdAt
         };
 
-        const { error } = await supabase.from('applications').insert([toDBApplication(newApp)]);
-        if (!handleSupabaseError(error, notify)) {
+        const { success, error } = await submitApplicationWithServerRetry(newApp);
+        if (success) {
           setApplications(prev => [mapApplication(newApp), ...prev]);
           setRequestBasket([]);
-          notify("零件申請已成功提交至雲端", "success");
+          notify("零件申請已成功提交至總校伺服器！", "success");
+        } else {
+          handleSupabaseError(error, notify);
+          showModal({
+            title: "⚠️ 雲端遞交失敗",
+            message: "系統無法將零件申請送達總校雲端資料庫（可能伺服器暫時閒置或網路中斷）。\n\n系統已完整保留您剛才選取的零件清單，絕不會只存於本機偽造成功。\n\n請檢查連線後，直接再次點擊「正式提交」重試！",
+            confirmLabel: "明白並保留清單"
+          });
         }
       }
     });

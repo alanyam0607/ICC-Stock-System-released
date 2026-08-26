@@ -38,7 +38,7 @@ import {
 } from 'lucide-react';
 import { Branch, User, ApplicationRequest, ApplicationItem, UserRole } from '../types';
 import { CustomSelect, CustomDatePicker } from '../components/UI';
-import { supabase, handleSupabaseError, toDBApplication, getNowTimestamp } from '../supabase';
+import { supabase, handleSupabaseError, toDBApplication, getNowTimestamp, submitApplicationWithServerRetry, updateApplicationWithServerRetry, safeSupabaseInsert } from '../supabase';
 import { TQUK_COURSES, BRANCHES } from '../constants';
 
 interface TQUKAppsProps {
@@ -793,9 +793,9 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
     }
 
     showModal({
-      title: "確認遞交 TQUK 課程登記",
-      message: `您即將遞交 ${requestBasket.length} 筆學員課程登記資料至總校。請確認姓名與生日正確。`,
-      confirmLabel: "確認遞交",
+      title: "確認遞交 TQUK 課程登記至總校",
+      message: `您即將遞交 ${requestBasket.length} 筆學員課程登記資料至總校雲端伺服器。請確認姓名、家長電話與生日正確無誤。`,
+      confirmLabel: "確認遞交至雲端",
       onConfirm: async () => {
         const createdAt = getNowTimestamp();
         const newApp: ApplicationRequest = {
@@ -808,11 +808,18 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
           createdAt
         };
 
-        const { error } = await supabase.from('applications').insert([toDBApplication(newApp)]);
-        if (!handleSupabaseError(error, notify)) {
+        const { success, error } = await submitApplicationWithServerRetry(newApp);
+        if (success) {
           setApplications(prev => [newApp, ...prev]);
           setRequestBasket([]);
-          notify("TQUK 課程登記已成功提交", "success");
+          notify("TQUK 課程登記已成功提交至總校伺服器！", "success");
+        } else {
+          handleSupabaseError(error, notify);
+          showModal({
+            title: "⚠️ 雲端遞交失敗",
+            message: "系統無法將資料送達總校雲端資料庫（可能伺服器暫時閒置或網路中斷）。\n\n系統已完整保留您輸入的所有學員清單，絕不會只存於本機偽造成功。\n\n請檢查連線後，直接再次點擊「確認遞交」重試！",
+            confirmLabel: "明白並保留清單"
+          });
         }
       }
     });
@@ -834,19 +841,21 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
       message: "點擊確認後，將儲存「預計完成日期」與「課程編號」，並將此批次狀態標記為「登記完成」。",
       confirmLabel: "儲存並完成登記",
       onConfirm: async () => {
-        const { error } = await supabase.from('applications').update(toDBApplication({ 
+        const { success, error } = await updateApplicationWithServerRetry(appId, { 
           status: 'Completed',
           items: updatedItems 
-        })).eq('id', appId);
+        });
 
-        if (!handleSupabaseError(error, notify)) {
+        if (success) {
           setApplications(prev => prev.map(a => a.id === appId ? { ...a, status: 'Completed', items: updatedItems } : a));
-          notify("學員登記已標記為登記完成", "success");
+          notify("學員登記已成功更新至雲端並標記為登記完成", "success");
           setMainInputs(prev => {
             const next = {...prev};
             delete next[appId];
             return next;
           });
+        } else {
+          handleSupabaseError(error, notify);
         }
       }
     });

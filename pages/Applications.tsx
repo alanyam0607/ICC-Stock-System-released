@@ -52,7 +52,7 @@ import html2canvas from 'html2canvas';
 import { Stock, Branch, User, ApplicationRequest, InventoryItem, ApplicationItem, UserRole, StockMovement } from '../types';
 import { BRANCHES, APP_LOGO } from '../constants';
 import { CustomSelect } from '../components/UI';
-import { supabase, handleSupabaseError, toDBApplication, getNowTimestamp } from '../supabase';
+import { supabase, handleSupabaseError, toDBApplication, getNowTimestamp, submitApplicationWithServerRetry, updateApplicationWithServerRetry } from '../supabase';
 
 interface PendingRequestItem {
   itemId: string;
@@ -324,9 +324,9 @@ const Applications: React.FC<ApplicationsProps> = ({
     if (requestBasket.length === 0) return;
     const summaryList = requestBasket.map(bi => `• ${bi.name} x${bi.qty} ${bi.isNonStock ? '[非庫存]' : ''}`).join('\n');
     showModal({
-      title: "確認遞交補貨申請",
-      message: `您即將遞交以下補貨清單予總校，請核對數量：\n\n${summaryList}\n\n確認無誤後請點擊遞交。`,
-      confirmLabel: "確認無誤並遞交",
+      title: "確認遞交補貨申請至總校",
+      message: `您即將遞交以下補貨清單予總校雲端伺服器，請核對數量：\n\n${summaryList}\n\n確認無誤後請點擊遞交。`,
+      confirmLabel: "確認無誤並遞交至雲端",
       onConfirm: async () => {
         const createdAt = getNowTimestamp();
         const newApp: ApplicationRequest = {
@@ -344,11 +344,18 @@ const Applications: React.FC<ApplicationsProps> = ({
           })),
           createdAt
         };
-        const { error } = await supabase.from('applications').insert([toDBApplication(newApp)]);
-        if (!handleSupabaseError(error, notify)) {
+        const { success, error } = await submitApplicationWithServerRetry(newApp);
+        if (success) {
           setApplications(prev => [newApp, ...prev]);
           setRequestBasket([]);
-          notify("申請已提交至總校", "success");
+          notify("補貨申請已成功提交至總校伺服器！", "success");
+        } else {
+          handleSupabaseError(error, notify);
+          showModal({
+            title: "⚠️ 雲端遞交失敗",
+            message: "系統無法將補貨申請送達總校雲端資料庫（可能伺服器暫時閒置或網路中斷）。\n\n系統已完整保留您剛才選取的物資清單，絕不會只存於本機偽造成功。\n\n請檢查連線後，直接再次點擊「確認遞交」重試！",
+            confirmLabel: "明白並保留清單"
+          });
         }
       }
     });

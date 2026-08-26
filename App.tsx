@@ -717,17 +717,17 @@ const App: React.FC = () => {
     }
 
     try {
-      // 1. 先讀取基礎資料
+      // 1. 先讀取基礎資料 (確保抓取最新數據，避免被物理順序截斷)
       const results = await Promise.all([
         supabase.from('branches').select('*'),
         supabase.from('users').select('*'),
         supabase.from('inventory_items').select('*'),
-        supabase.from('applications').select('*').limit(2000),
-        supabase.from('distribution_records').select('*').limit(1000),
-        supabase.from('stock_movements').select('*').limit(2000),
+        supabase.from('applications').select('*').limit(5000),
+        supabase.from('distribution_records').select('*').limit(3000),
+        supabase.from('stock_movements').select('*').limit(3000),
         supabase.from('competitions').select('*'),
-        supabase.from('competition_registrations').select('*').limit(2000),
-        supabase.from('attendance_logs').select('*').limit(1000),
+        supabase.from('competition_registrations').select('*').limit(3000),
+        supabase.from('attendance_logs').select('*').limit(2000),
         supabase.from('announcements').select('content').eq('id', 'latest').maybeSingle(),
         supabase.from('stocks').select('*')
       ]);
@@ -900,12 +900,19 @@ const App: React.FC = () => {
     }
   }, [addNotification]);
 
+  const reconnectTimeoutRef = useRef<any>(null);
+
   const setupRealtime = useCallback(() => {
     if (realtimeChannelRef.current) {
-      return;
+      try {
+        supabase.removeChannel(realtimeChannelRef.current);
+      } catch (e) {
+        console.warn('Error removing old realtime channel:', e);
+      }
+      realtimeChannelRef.current = null;
     }
     
-    console.log('Initializing Realtime connection...');
+    console.log('Initializing Realtime connection to Supabase...');
     const channel = supabase.channel('icc-core-sync')
       .on('broadcast', { event: 'FORCE_RELOAD' }, () => {
         setIsSystemUpdating(true);
@@ -1097,7 +1104,20 @@ const App: React.FC = () => {
       })
       .subscribe((status) => {
         console.log('Realtime status update:', status);
-        setIsRealtimeActive(status === 'SUBSCRIBED');
+        const isSubscribed = status === 'SUBSCRIBED';
+        setIsRealtimeActive(isSubscribed);
+
+        if (status === 'CLOSED' || status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+          realtimeChannelRef.current = null;
+          // 自動延遲重連
+          if (reconnectTimeoutRef.current) clearTimeout(reconnectTimeoutRef.current);
+          reconnectTimeoutRef.current = setTimeout(() => {
+            if (currentUserRef.current) {
+              console.log('Auto-reconnecting Realtime channel...');
+              setupRealtime();
+            }
+          }, 3000);
+        }
       });
     
     realtimeChannelRef.current = channel;
@@ -1129,20 +1149,54 @@ const App: React.FC = () => {
     }
   }, [currentUser, setupRealtime]);
 
-  // 網路重連時嘗試補連 Realtime 頻道
+  // 分校電腦長時間開啟 / 頁面恢復 / 網路重連自動同步與重連機制
   useEffect(() => {
+    const handleWakeAndSync = () => {
+      if (document.visibilityState === 'visible' && currentUserRef.current) {
+        console.log('[Tab Activated] Refreshing data and checking server connection...');
+        loadData(false);
+        if (!realtimeChannelRef.current) {
+          setupRealtime();
+        }
+      }
+    };
+
     const handleOnline = () => {
-      if (currentUser && !realtimeChannelRef.current) {
+      console.log('[Network Online] Reconnecting to Supabase server...');
+      if (currentUserRef.current) {
+        loadData(false);
         setupRealtime();
       }
     };
 
+    const handleFocus = () => {
+      if (currentUserRef.current) {
+        loadData(false);
+      }
+    };
+
+    // 每 60 秒定期後台心跳檢查與靜默數據同步，確保分校整天不重整也隨時保持最新連線
+    const heartbeatInterval = setInterval(() => {
+      if (currentUserRef.current && document.visibilityState === 'visible') {
+        loadData(false);
+        if (!realtimeChannelRef.current) {
+          setupRealtime();
+        }
+      }
+    }, 60000);
+
+    document.addEventListener('visibilitychange', handleWakeAndSync);
     window.addEventListener('online', handleOnline);
+    window.addEventListener('focus', handleFocus);
 
     return () => {
+      document.removeEventListener('visibilitychange', handleWakeAndSync);
       window.removeEventListener('online', handleOnline);
+      window.removeEventListener('focus', handleFocus);
+      clearInterval(heartbeatInterval);
+      if (reconnectTimeoutRef.current) clearTimeout(reconnectTimeoutRef.current);
     };
-  }, [currentUser, setupRealtime]);
+  }, [loadData, setupRealtime]);
 
   useEffect(() => {
     return () => {
@@ -1636,17 +1690,30 @@ const App: React.FC = () => {
                 </div>
               </div>
               <div className="flex items-center space-x-3 bg-white/50 dark:bg-dark-card/50 backdrop-blur-md p-1.5 rounded-2xl border dark:border-dark-border shadow-sm">
-                <div className="flex items-center px-4 py-2 space-x-2 border-r dark:border-dark-border">
-                  {isRealtimeActive ? (
-                    <div className="flex items-center space-x-2 text-green-500">
-                      <Wifi className="w-4 h-4 animate-pulse" />
-                      <span className="text-[10px] font-black uppercase tracking-widest">雲端已連線</span>
+                <div className="flex items-center px-3 py-1.5 border-r dark:border-dark-border">
+                  {isSyncing ? (
+                    <div className="flex items-center space-x-1.5 text-amber-500">
+                      <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                      <span className="text-[10px] font-black tracking-tight">同步雲端中...</span>
+                    </div>
+                  ) : isRealtimeActive ? (
+                    <div className="flex items-center space-x-1.5 text-emerald-600 dark:text-emerald-400" title="已成功連接 Supabase 雲端資料庫，數據即時雙向同步">
+                      <Wifi className="w-3.5 h-3.5 animate-pulse" />
+                      <span className="text-[10px] font-black tracking-tight">雲端已連線</span>
                     </div>
                   ) : (
-                    <div className="flex items-center space-x-2 text-red-500">
-                      <WifiOff className="w-4 h-4" />
-                      <span className="text-[10px] font-black uppercase tracking-widest">本地模式</span>
-                    </div>
+                    <button
+                      onClick={() => {
+                        addNotification("正在手動重新連接總校伺服器...", "info");
+                        loadData(true);
+                        setupRealtime();
+                      }}
+                      className="flex items-center space-x-1 px-2 py-1 bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 rounded-lg text-[10px] font-black border border-rose-500/30 transition-all shadow-sm"
+                      title="伺服器連線已斷開或閒置，點擊立即重新連接並同步數據"
+                    >
+                      <WifiOff className="w-3.5 h-3.5" />
+                      <span>未連線 (點擊重連)</span>
+                    </button>
                   )}
                 </div>
                 {currentUser.role === UserRole.MASTER && (
