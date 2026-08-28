@@ -2868,7 +2868,7 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         
         {/* Left Side: Dynamic Side Panels */}
-        <div className="lg:col-span-4 xl:col-span-3 2xl:col-span-2 space-y-6">
+        <div className="lg:col-span-4 xl:col-span-3 2xl:col-span-3 space-y-6">
           {/* Calendar Controller & Quick info */}
           <div className="bg-white dark:bg-dark-card border border-gray-100 dark:border-dark-border rounded-2xl p-5 shadow-sm space-y-4">
             <div className="flex items-center justify-between">
@@ -3072,20 +3072,25 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
 
           {/* Public Waiting list for claiming & WhatsApp recruiting */}
           <div className="bg-white dark:bg-dark-card border border-gray-100 dark:border-dark-border rounded-2xl p-5 shadow-sm space-y-4">
-            <div className="flex items-center justify-between border-b border-gray-50 pb-2 gap-2">
-              <h3 className="text-xs font-black text-green-500 uppercase tracking-wider flex items-center gap-1.5 shrink-0">
-                <UserPlus className="w-3.5 h-3.5" />
-                <span>公共代課/補堂專區 ({publicPoolSessions.length})</span>
-              </h3>
+            <div className="border-b border-gray-100 dark:border-dark-border pb-3 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-xs font-black text-green-600 dark:text-green-500 uppercase tracking-wider flex items-center gap-1.5 min-w-0">
+                  <UserPlus className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">公共代課/補堂專區</span>
+                </h3>
+                <span className="bg-green-100 dark:bg-green-950/60 text-green-700 dark:text-green-400 text-[10px] px-2 py-0.5 rounded-full font-black shrink-0">
+                  {publicPoolSessions.length}
+                </span>
+              </div>
               {isMaster && publicPoolSessions.length > 0 && (
                 <button
                   type="button"
                   onClick={() => openWhatsappModalForBatch(publicPoolSessions)}
-                  className="py-1 px-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-[10px] font-black flex items-center gap-1 shadow-2xs transition-all shrink-0"
+                  className="w-full py-2 px-3 bg-emerald-600 hover:bg-emerald-700 active:scale-[0.98] text-white rounded-xl text-[11px] font-black flex items-center justify-center gap-1.5 shadow-2xs transition-all cursor-pointer"
                   title="複製所有公眾池課堂訊息貼至 WhatsApp 群組"
                 >
-                  <Share2 className="w-3.5 h-3.5" />
-                  <span>一鍵招募訊息 ({publicPoolSessions.length})</span>
+                  <Share2 className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">一鍵彙總招募訊息 ({publicPoolSessions.length} 堂)</span>
                 </button>
               )}
             </div>
@@ -3226,7 +3231,7 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
         </div>
 
         {/* Right Side: Google Calendar Render Stage */}
-        <div className="lg:col-span-8 xl:col-span-9 2xl:col-span-10 space-y-6">
+        <div className="lg:col-span-8 xl:col-span-9 2xl:col-span-9 space-y-6">
           <div className="bg-white dark:bg-dark-card border border-gray-100 dark:border-dark-border rounded-2xl shadow-sm overflow-hidden">
             
             {/* Calendar Controls (Header of Calendar) */}
