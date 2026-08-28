@@ -18,18 +18,27 @@ export interface Branch {
   id: string;
   name: string;
   type: BranchType;
+  display_order?: number;
 }
 
 export interface InventoryItem {
   id: string;
   name: string;
-  sku: string;
+  sku?: string;
   category: string;
   sortOrder?: number;
   series?: string;
   pictureUrl?: string;
   unitPrice?: number;
   linkedTqukCourse?: string;
+  code?: string;
+  unit?: string;
+  minThreshold?: number;
+  isThresholdEnabled?: boolean;
+  isNonStock?: boolean;
+  price?: number;
+  imageUrl?: string;
+  isInternalUse?: boolean;
 }
 
 export interface Stock {

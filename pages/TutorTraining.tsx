@@ -20,7 +20,7 @@ import {
   Image as ImageIcon
 } from 'lucide-react';
 import { User as UserType, UserRole, TutorTrainingModule, TrainingQuestion, TrainingSubmission } from '../types';
-import { supabase, handleSupabaseError, getNowTimestamp } from '../supabase';
+import { supabase, handleSupabaseError, getNowTimestamp, fetchAllSupabaseRows } from '../supabase';
 
 const UploadCcImage: React.FC<{
   src: string;
@@ -339,31 +339,55 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
     }
   };
 
-  // Sync / Fetch initial values
+  // Sync / Fetch initial values and Realtime
   useEffect(() => {
-    fetchData();
+    fetchData(true);
+
+    const handleUpdate = () => {
+      fetchData(false);
+    };
+
+    window.addEventListener('tutor-training-updated', handleUpdate);
+
+    const channel = supabase.channel('tutor_training_live_sync')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'tutor_training_modules' }, () => {
+        fetchData(false);
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'tutor_training_questions' }, () => {
+        fetchData(false);
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'tutor_training_submissions' }, () => {
+        fetchData(false);
+      })
+      .subscribe();
+
+    return () => {
+      window.removeEventListener('tutor-training-updated', handleUpdate);
+      try {
+        supabase.removeChannel(channel);
+      } catch (e) {
+        console.warn('Error removing tutor training channel', e);
+      }
+    };
   }, []);
 
-  const fetchData = async () => {
-    setLoading(true);
+  const fetchData = async (showLoading = true) => {
+    if (showLoading) setLoading(true);
     try {
-      // 1. Fetch modules
-      const { data: modData, error: modErr } = await supabase
-        .from('tutor_training_modules')
-        .select('*');
-      if (modErr) throw modErr;
+      // 1. Fetch modules, questions, submissions via fetchAllSupabaseRows
+      const [modRes, qRes, subRes] = await Promise.all([
+        fetchAllSupabaseRows('tutor_training_modules'),
+        fetchAllSupabaseRows('tutor_training_questions'),
+        fetchAllSupabaseRows('tutor_training_submissions')
+      ]);
 
-      // 2. Fetch questions
-      const { data: qData, error: qErr } = await supabase
-        .from('tutor_training_questions')
-        .select('*');
-      if (qErr) throw qErr;
+      const modData = modRes.data;
+      const qData = qRes.data;
+      const subData = subRes.data;
 
-      // 3. Fetch submissions
-      const { data: subData, error: subErr } = await supabase
-        .from('tutor_training_submissions')
-        .select('*');
-      if (subErr) throw subErr;
+      if (modRes.error) throw modRes.error;
+      if (qRes.error) throw qRes.error;
+      if (subRes.error) throw subRes.error;
 
       // Normalize modules
       if (modData) {
@@ -451,7 +475,7 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
       if (localQs) setQuestions(JSON.parse(localQs));
       if (localSubs) setSubmissions(JSON.parse(localSubs));
     } finally {
-      setLoading(false);
+      if (showLoading) setLoading(false);
     }
   };
 

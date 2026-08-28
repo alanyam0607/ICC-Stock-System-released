@@ -25,7 +25,7 @@ import {
   ChevronDown
 } from 'lucide-react';
 import { TeachingResource, User, UserRole, Branch } from '../types';
-import { supabase, handleSupabaseError, getNowTimestamp } from '../supabase';
+import { supabase, handleSupabaseError, getNowTimestamp, fetchAllSupabaseRows } from '../supabase';
 
 interface ResourceLibraryProps {
   user: User;
@@ -95,13 +95,10 @@ export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ user, notify, 
   };
 
   // Load Resources from Database (or Cache)
-  const fetchResources = useCallback(async () => {
-    setLoading(true);
+  const fetchResources = useCallback(async (showLoading = true) => {
+    if (showLoading) setLoading(true);
     try {
-      const { data, error } = await supabase
-        .from('teaching_resources')
-        .select('*')
-        .order('name');
+      const { data, error } = await fetchAllSupabaseRows('teaching_resources', q => q.order('name'));
 
       if (error) {
         // Table may not exist yet, fallback gracefully to Local Storage
@@ -141,29 +138,37 @@ export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ user, notify, 
       setDbConnected(false);
       loadFromLocalStorage();
     } finally {
-      setLoading(false);
+      if (showLoading) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    fetchResources();
+    fetchResources(true);
   }, [fetchResources]);
 
   // Setup Real-time Changes Channel
   useEffect(() => {
     console.log('Connecting to realtime change updates for teaching_resources...');
+
+    const handleUpdate = () => {
+      fetchResources(false);
+    };
+
+    window.addEventListener('teaching-resources-updated', handleUpdate);
+
     const channel = supabase.channel('teaching-resources-realtime')
       .on('postgres_changes', { event: '*', schema: 'public', table: 'teaching_resources' }, (payload) => {
         console.log('Realtime postgres update received in teaching_resources:', payload);
-        fetchResources();
+        fetchResources(false);
       })
       .on('broadcast', { event: 'catalog_changed' }, (payload) => {
         console.log('Realtime broadcast update received:', payload);
-        fetchResources();
+        fetchResources(false);
       })
       .subscribe();
 
     return () => {
+      window.removeEventListener('teaching-resources-updated', handleUpdate);
       supabase.removeChannel(channel);
     };
   }, [fetchResources]);

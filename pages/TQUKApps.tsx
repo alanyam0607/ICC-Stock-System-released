@@ -38,7 +38,7 @@ import {
 } from 'lucide-react';
 import { Branch, User, ApplicationRequest, ApplicationItem, UserRole } from '../types';
 import { CustomSelect, CustomDatePicker } from '../components/UI';
-import { supabase, handleSupabaseError, toDBApplication, getNowTimestamp, submitApplicationWithServerRetry, updateApplicationWithServerRetry, safeSupabaseInsert } from '../supabase';
+import { supabase, handleSupabaseError, toDBApplication, getNowTimestamp, submitApplicationWithServerRetry, updateApplicationWithServerRetry, safeSupabaseInsert, fetchAllSupabaseRows } from '../supabase';
 import { TQUK_COURSES, BRANCHES } from '../constants';
 
 interface TQUKAppsProps {
@@ -555,22 +555,44 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
     });
   };
 
-  // 初始化獲取考試日期
+  // 初始化獲取考試日期及實時更新
   useEffect(() => {
-    const fetchExamDates = async () => {
-      setIsSyncingExamDates(true);
+    const fetchExamDates = async (showLoading = true) => {
+      if (showLoading) setIsSyncingExamDates(true);
       try {
-        const { data, error } = await supabase.from('tquk_exam_dates').select('*').order('date_str', { ascending: false });
+        const { data, error } = await fetchAllSupabaseRows('tquk_exam_dates', q => q.order('date_str', { ascending: false }));
         if (!error && data) {
           setExamDates(data);
         }
       } catch (e) {
         console.error("Fetch exam dates failed", e);
       } finally {
-        setIsSyncingExamDates(false);
+        if (showLoading) setIsSyncingExamDates(false);
       }
     };
-    fetchExamDates();
+
+    fetchExamDates(true);
+
+    const handleUpdate = () => {
+      fetchExamDates(false);
+    };
+
+    window.addEventListener('tquk-exam-dates-updated', handleUpdate);
+
+    const channel = supabase.channel('tquk_exam_dates_sync')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'tquk_exam_dates' }, () => {
+        fetchExamDates(false);
+      })
+      .subscribe();
+
+    return () => {
+      window.removeEventListener('tquk-exam-dates-updated', handleUpdate);
+      try {
+        supabase.removeChannel(channel);
+      } catch (e) {
+        console.warn('Error removing tquk exam dates channel', e);
+      }
+    };
   }, []);
 
   const handleAddExamDate = async () => {

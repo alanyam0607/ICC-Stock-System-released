@@ -39,7 +39,7 @@ import {
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { User, UserRole, Branch, BranchType } from '../types';
-import { supabase, handleSupabaseError, getNowTimestamp, safeSupabaseInsert, safeSupabaseUpsert, safeSupabaseUpdate } from '../supabase';
+import { supabase, handleSupabaseError, getNowTimestamp, safeSupabaseInsert, safeSupabaseUpsert, safeSupabaseUpdate, fetchAllSupabaseRows } from '../supabase';
 import { SubSessionBlock, parseSubSessions, SubSessionsDisplay } from '../components/SubSessions';
 
 interface SchoolCoursesProps {
@@ -1216,24 +1216,23 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
   };
 
   // Main Fetch Logic
-  const loadData = async () => {
-    setLoading(true);
+  const loadData = useCallback(async (showLoading = true) => {
+    if (showLoading) setLoading(true);
     try {
-      // Fetch school courses
-      const { data: dbCourses, error: courseError } = await supabase
-        .from('school_courses')
-        .select('*');
+      // Fetch school courses & sessions via fetchAllSupabaseRows to ensure full pagination coverage
+      const [coursesRes, sessionsRes] = await Promise.all([
+        fetchAllSupabaseRows('school_courses'),
+        fetchAllSupabaseRows('school_course_sessions')
+      ]);
 
-      // Fetch school course sessions
-      const { data: dbSessions, error: sessionError } = await supabase
-        .from('school_course_sessions')
-        .select('*');
+      const dbCourses = coursesRes.data || [];
+      const dbSessions = sessionsRes.data || [];
 
-      if (courseError || sessionError) {
-        throw new Error(courseError?.message || sessionError?.message || 'Database tables missing or unreachable.');
+      if (coursesRes.error || sessionsRes.error) {
+        throw new Error(coursesRes.error?.message || sessionsRes.error?.message || 'Database tables missing or unreachable.');
       }
 
-      const mappedSessions = (dbSessions || []).map(s => {
+      const mappedSessions = dbSessions.map(s => {
         const assts = getAssistantTutors(s);
         const isMainVacant = s.main_tutor_status === 'vacant' || !s.main_tutor_id;
         const isAsstNotNeeded = s.assistant_tutor_status === 'not_needed' || s.assistant_tutor_id === 'none' || (assts.length > 0 && assts.every(a => a.status === 'not_needed'));
@@ -1260,21 +1259,47 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
         };
       });
 
-      setCourses(dbCourses || []);
+      setCourses(dbCourses);
       setSessions(mappedSessions);
       saveLocalSessions(mappedSessions);
       setIsUsingOffline(false);
     } catch (err: any) {
       console.error(err.message || err);
-      notify('載入到校課程數據失敗，請確認資料庫狀態或重新整理頁面。', 'error');
+      if (showLoading) {
+        notify('載入到校課程數據失敗，請確認資料庫狀態或重新整理頁面。', 'error');
+      }
     } finally {
-      setLoading(false);
+      if (showLoading) setLoading(false);
     }
-  };
+  }, [notify]);
 
   useEffect(() => {
-    loadData();
-  }, []);
+    loadData(true);
+
+    const handleUpdate = () => {
+      loadData(false);
+    };
+
+    window.addEventListener('school-courses-updated', handleUpdate);
+
+    const channel = supabase.channel('school-courses-live-sync')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'school_courses' }, () => {
+        loadData(false);
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'school_course_sessions' }, () => {
+        loadData(false);
+      })
+      .subscribe();
+
+    return () => {
+      window.removeEventListener('school-courses-updated', handleUpdate);
+      try {
+        supabase.removeChannel(channel);
+      } catch (e) {
+        console.warn('Error removing school courses channel', e);
+      }
+    };
+  }, [loadData]);
 
   // Sync to local storage when in offline mode
   useEffect(() => {

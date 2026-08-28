@@ -33,7 +33,7 @@ import * as XLSX from 'xlsx';
 import jsPDF from 'jspdf';
 import html2canvas from 'html2canvas';
 import { Stock, Branch, BranchType, StocktakeRecord, InventoryItem, UserRole, User, DistributionRecord, StockMovement } from '../types';
-import { supabase, handleSupabaseError, getNowTimestamp, toDBRecord } from '../supabase';
+import { supabase, handleSupabaseError, getNowTimestamp, toDBRecord, fetchAllSupabaseRows } from '../supabase';
 
 // 輔助函數：標準化 ID 以處理空格或大小寫不一致
 const robustNormalizeId = (id: any): string => {
@@ -169,28 +169,47 @@ const Stocktake: React.FC<StocktakeProps> = ({ stocks, setStocks, branch, user, 
     return bId === 'main' || activeReportBranch.type === BranchType.MAIN || bName.includes('總校');
   }, [activeReportBranch]);
 
-  const fetchRecords = async () => {
-    setIsLoading(true);
-    const { data, error } = await supabase
-      .from('stocktake_records')
-      .select('*')
-      .eq('branchId', branch.id)
-      .order('date', { ascending: false });
+  const fetchRecords = async (showLoading = true) => {
+    if (showLoading) setIsLoading(true);
+    const { data, error } = await fetchAllSupabaseRows('stocktake_records', q => 
+      q.eq('branchId', branch.id).order('date', { ascending: false })
+    );
     
     if (error) {
       if (error.code === 'PGRST204') setDbErrorStatus('column_missing');
       else if (error.code === 'PGRST205') setDbErrorStatus('table_missing');
-      else handleSupabaseError(error, notify);
+      else if (showLoading) handleSupabaseError(error, notify);
       setRecords([]);
     } else {
       setDbErrorStatus(null);
       setRecords(data || []);
     }
-    setIsLoading(false);
+    if (showLoading) setIsLoading(false);
   };
 
   useEffect(() => {
-    fetchRecords();
+    fetchRecords(true);
+
+    const handleUpdate = () => {
+      fetchRecords(false);
+    };
+
+    window.addEventListener('stocktake-records-updated', handleUpdate);
+
+    const channel = supabase.channel(`stocktake_records_sync_${branch.id}`)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'stocktake_records' }, () => {
+        fetchRecords(false);
+      })
+      .subscribe();
+
+    return () => {
+      window.removeEventListener('stocktake-records-updated', handleUpdate);
+      try {
+        supabase.removeChannel(channel);
+      } catch (e) {
+        console.warn('Error removing stocktake channel', e);
+      }
+    };
   }, [branch.id]);
 
   const getItemSortOrder = (itemId: string) => {

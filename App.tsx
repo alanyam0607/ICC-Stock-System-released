@@ -917,6 +917,27 @@ const App: React.FC = () => {
     }
     
     console.log('Initializing Realtime connection to Supabase...');
+    const upsertItem = <T extends { id?: string | number }>(
+      prev: T[],
+      item: T,
+      comparator?: (a: T, b: T) => number,
+      matchFn?: (a: T, b: T) => boolean
+    ): T[] => {
+      const isMatch = matchFn || ((a, b) => a.id !== undefined && a.id === b.id);
+      const idx = prev.findIndex(p => isMatch(p, item));
+      let next: T[];
+      if (idx !== -1) {
+        next = [...prev];
+        next[idx] = item;
+      } else {
+        next = [item, ...prev];
+      }
+      if (comparator) {
+        next.sort(comparator);
+      }
+      return next;
+    };
+
     const channel = supabase.channel('icc-core-sync')
       .on('broadcast', { event: 'FORCE_RELOAD' }, () => {
         setIsSystemUpdating(true);
@@ -931,47 +952,66 @@ const App: React.FC = () => {
         const newData = (payload.new || payload.old) as any;
         if (!newData) return;
         const mapped: Stock = {
-          branchId: newData.branch_id,
-          itemId: newData.item_id,
-          quantity: Number(newData.quantity),
-          minThreshold: Number(newData.min_threshold),
-          isThresholdEnabled: newData.is_threshold_enabled
+          branchId: String(newData.branch_id || newData.branchId || '').trim(),
+          itemId: String(newData.item_id || newData.itemId || '').trim(),
+          quantity: Number(newData.quantity || 0),
+          minThreshold: Number(newData.min_threshold ?? newData.minThreshold ?? 10),
+          isThresholdEnabled: newData.is_threshold_enabled ?? newData.isThresholdEnabled ?? true
         };
         setStocks(prev => {
           const next = [...prev];
-          const idx = next.findIndex(s => String(s.branchId).trim() === String(mapped.branchId).trim() && String(s.itemId).trim() === String(mapped.itemId).trim());
+          const idx = next.findIndex(s => 
+            String(s.branchId).trim() === mapped.branchId && 
+            String(s.itemId).trim() === mapped.itemId
+          );
           if (idx !== -1) {
             next[idx] = mapped;
             return next;
           }
           return [...next, mapped];
         });
+        window.dispatchEvent(new CustomEvent('stocks-updated', { detail: mapped }));
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'applications' }, (payload) => {
-        const mapped = mapApplication(payload.new || payload.old);
-        if (payload.eventType === 'INSERT') {
-          const checkAndInsert = (prev: ApplicationRequest[]) => {
-            if (prev.some(a => a.id === mapped.id)) return prev;
-            return [mapped, ...prev];
-          };
-          if (mapped.type === 'Material') setApplications(checkAndInsert);
-          else if (mapped.type === 'TQUK') setTqukApps(checkAndInsert);
-          else if (mapped.type === 'Part') setPartsApps(checkAndInsert);
-          else setCertAccountApps(checkAndInsert);
-        }
-        if (payload.eventType === 'UPDATE') {
-          const updater = (prev: ApplicationRequest[]) => prev.map(a => a.id === mapped.id ? mapped : a);
-          if (mapped.type === 'Material') setApplications(updater);
-          else if (mapped.type === 'TQUK') setTqukApps(updater);
-          else if (mapped.type === 'Part') setPartsApps(updater);
-          else setCertAccountApps(updater);
-        }
-        if (payload.eventType === 'DELETE') {
-          const id = payload.old.id;
-          setApplications(prev => prev.filter(a => a.id !== id));
-          setTqukApps(prev => prev.filter(a => a.id !== id));
-          setPartsApps(prev => prev.filter(a => a.id !== id));
-          setCertAccountApps(prev => prev.filter(a => a.id !== id));
+        const raw = payload.new || payload.old;
+        if (!raw) return;
+        const mapped = mapApplication(raw);
+
+        if (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') {
+          const appSort = (a: ApplicationRequest, b: ApplicationRequest) => 
+            parseDateTimeToTimestamp(b.createdAt) - parseDateTimeToTimestamp(a.createdAt);
+          
+          if (mapped.type === 'Material') {
+            setApplications(prev => upsertItem(prev, mapped, appSort));
+            setTqukApps(prev => prev.filter(a => a.id !== mapped.id));
+            setPartsApps(prev => prev.filter(a => a.id !== mapped.id));
+            setCertAccountApps(prev => prev.filter(a => a.id !== mapped.id));
+          } else if (mapped.type === 'TQUK') {
+            setTqukApps(prev => upsertItem(prev, mapped, appSort));
+            setApplications(prev => prev.filter(a => a.id !== mapped.id));
+            setPartsApps(prev => prev.filter(a => a.id !== mapped.id));
+            setCertAccountApps(prev => prev.filter(a => a.id !== mapped.id));
+          } else if (mapped.type === 'Part') {
+            setPartsApps(prev => upsertItem(prev, mapped, appSort));
+            setApplications(prev => prev.filter(a => a.id !== mapped.id));
+            setTqukApps(prev => prev.filter(a => a.id !== mapped.id));
+            setCertAccountApps(prev => prev.filter(a => a.id !== mapped.id));
+          } else {
+            setCertAccountApps(prev => upsertItem(prev, mapped, appSort));
+            setApplications(prev => prev.filter(a => a.id !== mapped.id));
+            setTqukApps(prev => prev.filter(a => a.id !== mapped.id));
+            setPartsApps(prev => prev.filter(a => a.id !== mapped.id));
+          }
+          window.dispatchEvent(new CustomEvent('applications-updated', { detail: mapped }));
+        } else if (payload.eventType === 'DELETE') {
+          const id = (payload.old as any)?.id;
+          if (id) {
+            setApplications(prev => prev.filter(a => a.id !== id));
+            setTqukApps(prev => prev.filter(a => a.id !== id));
+            setPartsApps(prev => prev.filter(a => a.id !== id));
+            setCertAccountApps(prev => prev.filter(a => a.id !== id));
+            window.dispatchEvent(new CustomEvent('applications-updated', { detail: { id, deleted: true } }));
+          }
         }
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'users' }, (payload) => {
@@ -986,15 +1026,8 @@ const App: React.FC = () => {
             tutorId: payload.new.tutor_id || payload.new.tutorId
           };
           
-          setUsers(prev => {
-            const idx = prev.findIndex(u => u.id === mapped.id);
-            if (idx !== -1) {
-              const next = [...prev];
-              next[idx] = mapped;
-              return next;
-            }
-            return [...prev, mapped];
-          });
+          setUsers(prev => upsertItem(prev, mapped));
+          window.dispatchEvent(new CustomEvent('users-updated', { detail: mapped }));
 
           // Check if current user is affected
           if (currentUserRef.current && currentUserRef.current.id === mapped.id) {
@@ -1008,60 +1041,98 @@ const App: React.FC = () => {
           }
         }
         if (payload.eventType === 'DELETE') {
-          const id = payload.old.id;
-          setUsers(prev => prev.filter(u => u.id !== id));
-          if (currentUserRef.current && currentUserRef.current.id === id) {
-            localStorage.removeItem('user_session');
-            window.location.reload();
+          const id = (payload.old as any)?.id;
+          if (id) {
+            setUsers(prev => prev.filter(u => u.id !== id));
+            window.dispatchEvent(new CustomEvent('users-updated', { detail: { id, deleted: true } }));
+            if (currentUserRef.current && currentUserRef.current.id === id) {
+              localStorage.removeItem('user_session');
+              window.location.reload();
+            }
+          }
+        }
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'branches' }, (payload) => {
+        if (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') {
+          const mapped: Branch = {
+            id: payload.new.id,
+            name: payload.new.name,
+            type: payload.new.type,
+            display_order: payload.new.display_order ?? payload.new.displayOrder
+          };
+          setBranches(prev => upsertItem(prev, mapped, (a, b) => (a.display_order ?? 999) - (b.display_order ?? 999)));
+          window.dispatchEvent(new CustomEvent('branches-updated', { detail: mapped }));
+        }
+        if (payload.eventType === 'DELETE') {
+          const id = (payload.old as any)?.id;
+          if (id) {
+            setBranches(prev => prev.filter(b => b.id !== id));
+            window.dispatchEvent(new CustomEvent('branches-updated', { detail: { id, deleted: true } }));
           }
         }
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'distribution_records' }, (payload) => {
-        if (payload.eventType === 'INSERT') {
+        if (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') {
           const mapped = mapDistribution(payload.new);
-          setDistributionRecords(prev => {
-            if (prev.some(r => r.id === mapped.id)) return prev;
-            return [mapped, ...prev];
-          });
-        }
-        if (payload.eventType === 'UPDATE') {
-          const mapped = mapDistribution(payload.new);
-          setDistributionRecords(prev => prev.map(r => r.id === mapped.id ? mapped : r));
+          setDistributionRecords(prev => upsertItem(prev, mapped, (a, b) => 
+            parseDateTimeToTimestamp(b.createdAt) - parseDateTimeToTimestamp(a.createdAt)
+          ));
+          window.dispatchEvent(new CustomEvent('distribution-records-updated', { detail: mapped }));
         }
         if (payload.eventType === 'DELETE') {
-          setDistributionRecords(prev => prev.filter(r => r.id !== payload.old.id));
+          const id = (payload.old as any)?.id;
+          if (id) {
+            setDistributionRecords(prev => prev.filter(r => r.id !== id));
+            window.dispatchEvent(new CustomEvent('distribution-records-updated', { detail: { id, deleted: true } }));
+          }
+        }
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'stock_movements' }, (payload) => {
+        if (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') {
+          const mapped = mapMovement(payload.new);
+          setMovements(prev => upsertItem(prev, mapped, (a, b) => 
+            parseDateTimeToTimestamp(b.date) - parseDateTimeToTimestamp(a.date)
+          ));
+          window.dispatchEvent(new CustomEvent('stock-movements-updated', { detail: mapped }));
+        }
+        if (payload.eventType === 'DELETE') {
+          const id = (payload.old as any)?.id;
+          if (id) {
+            setMovements(prev => prev.filter(m => m.id !== id));
+            window.dispatchEvent(new CustomEvent('stock-movements-updated', { detail: { id, deleted: true } }));
+          }
         }
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'attendance_logs' }, (payload) => {
-        if (payload.eventType === 'INSERT') {
+        if (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') {
           const mapped = payload.new;
-          setAttendanceLogs(prev => {
-            if (prev.some(l => l.id === mapped.id)) return prev;
-            return [mapped, ...prev];
-          });
-        }
-        if (payload.eventType === 'UPDATE') {
-          setAttendanceLogs(prev => prev.map(l => l.id === payload.new.id ? payload.new : l));
+          setAttendanceLogs(prev => upsertItem(prev, mapped, (a, b) => 
+            parseDateTimeToTimestamp(b.timestamp) - parseDateTimeToTimestamp(a.timestamp)
+          ));
+          window.dispatchEvent(new CustomEvent('attendance-logs-updated', { detail: mapped }));
         }
         if (payload.eventType === 'DELETE') {
-          setAttendanceLogs(prev => prev.filter(l => l.id !== payload.old.id));
+          const id = (payload.old as any)?.id;
+          if (id) {
+            setAttendanceLogs(prev => prev.filter(l => l.id !== id));
+            window.dispatchEvent(new CustomEvent('attendance-logs-updated', { detail: { id, deleted: true } }));
+          }
         }
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'competitions' }, (payload) => {
         if (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') {
           const mapped = mapCompetition(payload.new);
-          setCompetitions(prev => {
-            const idx = prev.findIndex(c => c.id === mapped.id);
-            if (idx !== -1) {
-              const next = [...prev];
-              next[idx] = mapped;
-              return next;
-            }
-            return [mapped, ...prev];
-          });
+          setCompetitions(prev => upsertItem(prev, mapped, (a, b) => 
+            parseDateTimeToTimestamp(b.createdAt) - parseDateTimeToTimestamp(a.createdAt)
+          ));
+          window.dispatchEvent(new CustomEvent('competitions-updated', { detail: mapped }));
         }
         if (payload.eventType === 'DELETE') {
-          setCompetitions(prev => prev.filter(c => c.id !== payload.old.id));
+          const id = (payload.old as any)?.id;
+          if (id) {
+            setCompetitions(prev => prev.filter(c => c.id !== id));
+            window.dispatchEvent(new CustomEvent('competitions-updated', { detail: { id, deleted: true } }));
+          }
         }
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'competition_registrations' }, (payload) => {
@@ -1080,22 +1151,48 @@ const App: React.FC = () => {
             }
           }
 
-          setRegistrations(prev => {
-            const idx = prev.findIndex(r => r.id === mapped.id);
-            if (idx !== -1) {
-              const next = [...prev];
-              next[idx] = mapped;
-              return next;
-            }
-            return [mapped, ...prev];
-          });
+          setRegistrations(prev => upsertItem(prev, mapped, (a, b) => 
+            parseDateTimeToTimestamp(b.createdAt) - parseDateTimeToTimestamp(a.createdAt)
+          ));
+          window.dispatchEvent(new CustomEvent('competition-registrations-updated', { detail: mapped }));
         }
         if (payload.eventType === 'DELETE') {
-          setRegistrations(prev => prev.filter(r => r.id !== payload.old.id));
+          const id = (payload.old as any)?.id;
+          if (id) {
+            setRegistrations(prev => prev.filter(r => r.id !== id));
+            window.dispatchEvent(new CustomEvent('competition-registrations-updated', { detail: { id, deleted: true } }));
+          }
         }
       })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'inventory_items' }, () => {
-        loadData(false);
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'inventory_items' }, (payload) => {
+        if (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') {
+          const d = payload.new;
+          const mapped: InventoryItem = {
+            id: d.id,
+            name: d.name,
+            sku: d.sku || d.code || '',
+            code: d.code,
+            category: d.category,
+            unit: d.unit,
+            minThreshold: Number(d.min_threshold ?? d.minThreshold ?? 0),
+            isThresholdEnabled: d.is_threshold_enabled ?? d.isThresholdEnabled ?? true,
+            isNonStock: d.is_non_stock ?? d.isNonStock ?? false,
+            series: d.series,
+            price: d.price !== undefined && d.price !== null ? Number(d.price) : undefined,
+            imageUrl: d.image_url ?? d.imageUrl,
+            isInternalUse: d.is_internal_use ?? d.isInternalUse,
+            sortOrder: d.sort_order ?? d.sortOrder
+          };
+          setItems(prev => upsertItem(prev, mapped, (a, b) => (a.sortOrder ?? 999) - (b.sortOrder ?? 999)));
+          window.dispatchEvent(new CustomEvent('inventory-items-updated', { detail: mapped }));
+        }
+        if (payload.eventType === 'DELETE') {
+          const id = (payload.old as any)?.id;
+          if (id) {
+            setItems(prev => prev.filter(i => i.id !== id));
+            window.dispatchEvent(new CustomEvent('inventory-items-updated', { detail: { id, deleted: true } }));
+          }
+        }
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'school_courses' }, () => {
         window.dispatchEvent(new CustomEvent('school-courses-updated'));
@@ -1105,6 +1202,33 @@ const App: React.FC = () => {
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'tutor_shifts' }, () => {
         window.dispatchEvent(new CustomEvent('tutor-shifts-updated'));
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'expense_claims' }, () => {
+        window.dispatchEvent(new CustomEvent('expense-claims-updated'));
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'teaching_resources' }, () => {
+        window.dispatchEvent(new CustomEvent('teaching-resources-updated'));
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'demo_assets' }, () => {
+        window.dispatchEvent(new CustomEvent('demo-assets-updated'));
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'demo_asset_logs' }, () => {
+        window.dispatchEvent(new CustomEvent('demo-asset-logs-updated'));
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'tquk_exam_dates' }, () => {
+        window.dispatchEvent(new CustomEvent('tquk-exam-dates-updated'));
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'stocktake_records' }, () => {
+        window.dispatchEvent(new CustomEvent('stocktake-records-updated'));
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'tutor_training_modules' }, () => {
+        window.dispatchEvent(new CustomEvent('tutor-training-updated'));
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'tutor_training_questions' }, () => {
+        window.dispatchEvent(new CustomEvent('tutor-training-updated'));
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'tutor_training_submissions' }, () => {
+        window.dispatchEvent(new CustomEvent('tutor-training-updated'));
       })
       .subscribe((status) => {
         console.log('Realtime status update:', status);

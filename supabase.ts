@@ -315,7 +315,7 @@ export const parseDateTimeToTimestamp = (dateStr: string | null | undefined): nu
  */
 export async function fetchAllSupabaseRows(
   tableName: string,
-  select = '*',
+  selectOrModifier: string | ((query: any) => any) = '*',
   orderOptions?: { column: string; ascending?: boolean }
 ): Promise<{ data: any[]; error: any }> {
   const PAGE_SIZE = 1000;
@@ -324,9 +324,14 @@ export async function fetchAllSupabaseRows(
   let hasMore = true;
 
   while (hasMore) {
-    let query = supabase.from(tableName).select(select).range(from, from + PAGE_SIZE - 1);
-    if (orderOptions) {
-      query = query.order(orderOptions.column, { ascending: orderOptions.ascending ?? false });
+    let query: any;
+    if (typeof selectOrModifier === 'function') {
+      query = selectOrModifier(supabase.from(tableName).select('*')).range(from, from + PAGE_SIZE - 1);
+    } else {
+      query = supabase.from(tableName).select(selectOrModifier).range(from, from + PAGE_SIZE - 1);
+      if (orderOptions) {
+        query = query.order(orderOptions.column, { ascending: orderOptions.ascending ?? false });
+      }
     }
     const { data, error } = await query;
     if (error) {

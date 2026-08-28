@@ -36,7 +36,7 @@ import * as XLSX from 'xlsx';
 import jsPDF from 'jspdf';
 import html2canvas from 'html2canvas';
 import { User as UserType, UserRole, Branch, ExpenseClaim, ExpenseClaimStatus, ExpenseClaimPaymentMethod } from '../types';
-import { supabase, handleSupabaseError, getNowTimestamp } from '../supabase';
+import { supabase, handleSupabaseError, getNowTimestamp, fetchAllSupabaseRows } from '../supabase';
 
 interface ExpenseClaimsProps {
   currentUser: UserType;
@@ -206,15 +206,12 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
   };
 
   // Fetch claims from Supabase
-  const loadData = useCallback(async (isManual = false) => {
+  const loadData = useCallback(async (isManual = false, showLoading = true) => {
     if (isManual) setIsSyncing(true);
-    else setLoading(true);
+    else if (showLoading) setLoading(true);
 
     try {
-      const { data, error } = await supabase
-        .from('expense_claims')
-        .select('*')
-        .order('created_at', { ascending: false });
+      const { data, error } = await fetchAllSupabaseRows('expense_claims', q => q.order('created_at', { ascending: false }));
 
       if (error) {
         console.warn('Supabase expense_claims query failed or table missing, falling back to local storage:', error.message);
@@ -250,13 +247,34 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
       console.error('Error loading expense claims:', err);
       setClaims(loadLocalClaims());
     } finally {
-      setLoading(false);
-      setIsSyncing(false);
+      if (showLoading) setLoading(false);
+      if (isManual) setIsSyncing(false);
     }
   }, []);
 
   useEffect(() => {
-    loadData();
+    loadData(false, true);
+
+    const handleUpdate = () => {
+      loadData(false, false);
+    };
+
+    window.addEventListener('expense-claims-updated', handleUpdate);
+
+    const channel = supabase.channel('expense-claims-live-sync')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'expense_claims' }, () => {
+        loadData(false, false);
+      })
+      .subscribe();
+
+    return () => {
+      window.removeEventListener('expense-claims-updated', handleUpdate);
+      try {
+        supabase.removeChannel(channel);
+      } catch (e) {
+        console.warn('Error removing expense claims channel', e);
+      }
+    };
   }, [loadData]);
 
   // Handle New Receipt Image Selected
