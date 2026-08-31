@@ -629,11 +629,11 @@ const AccountApps: React.FC<AccountAppsProps> = ({
       "申請日期", 
       "單號", 
       "分校", 
-      "項目/課程名稱", 
+      "項目名稱", 
       "學生姓名", 
       "年份", 
       "完成日期", 
-      "預計領取日期", 
+      "領取日期", 
       "版本類型", 
       "證書系列/字體", 
       "狀態", 
@@ -719,7 +719,7 @@ const AccountApps: React.FC<AccountAppsProps> = ({
     if (isExam) {
       headers = ["申請日期", "單號", "分校", "課程名稱", "學生英文名", "CODING ADVENTURE 帳號", "考試日期", "狀態", "參考單號"];
     } else {
-      headers = ["申請日期", "單號", "分校", "項目名稱", "學生姓名", "生效日期", "預計領取日期", "帳號", "密碼", "狀態", "參考單號"];
+      headers = ["申請日期", "單號", "分校", "項目名稱", "學生姓名", "生效日期", "領取日期", "帳號", "密碼", "狀態", "參考單號"];
     }
 
     const rows = displayApps.flatMap(app => {
