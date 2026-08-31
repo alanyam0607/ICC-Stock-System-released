@@ -14,6 +14,7 @@ import {
   ChevronDown,
   Check,
   Square,
+  CheckSquare,
   Clock,
   CreditCard,
   User as UserIcon,
@@ -34,8 +35,13 @@ import {
   Edit2,
   RotateCcw,
   Wrench,
-  FileText
+  FileText,
+  FileSpreadsheet,
+  SlidersHorizontal,
+  Sparkles,
+  X
 } from 'lucide-react';
+import * as XLSX from 'xlsx';
 import { Stock, Branch, User, ApplicationRequest, InventoryItem, ApplicationItem, UserRole, DistributionRecord } from '../types';
 import { CustomSelect, CustomDatePicker } from '../components/UI';
 import { supabase, handleSupabaseError, toDBApplication, getNowTimestamp, toDBRecord, submitApplicationWithServerRetry, updateApplicationWithServerRetry } from '../supabase';
@@ -115,7 +121,36 @@ const AccountApps: React.FC<AccountAppsProps> = ({
   const [accCredentials, setAccCredentials] = useState<Record<string, Record<number, { u: string, p: string }>>>({});
   const [showPasswords, setShowPasswords] = useState<Record<string, boolean>>({});
 
+  // Excel 匯出篩選狀態
+  const [showExportModal, setShowExportModal] = useState(false);
+  const [exportFilterPhysical, setExportFilterPhysical] = useState<boolean>(true); // 實體版
+  const [exportFilterNonPhysical, setExportFilterNonPhysical] = useState<boolean>(true); // 非實體版
+  const [exportFilterRobotic, setExportFilterRobotic] = useState<boolean>(true); // Robotic Engineering 系列 (字體為 Robotic Engineering)
+  const [exportFilterNonRobotic, setExportFilterNonRobotic] = useState<boolean>(true); // 非 Robotic Engineering 系列
+  const [exportScope, setExportScope] = useState<'current' | 'all'>('current'); // 當前分頁 vs 全部狀態
+
   const examItems = useMemo(() => items.filter(i => i.category === 'Exam'), [items]);
+
+  /**
+   * 判斷證書是否屬於 Robotic Engineering 系列（字體為 Robotic Engineering）
+   */
+  const isRoboticEngineeringItem = (item: ApplicationItem): boolean => {
+    const matchedItem = items.find(i => i.id === item.itemId);
+    const name = (item.courseName || matchedItem?.name || item.customName || '').toLowerCase();
+    const series = (matchedItem?.series || '').toLowerCase();
+    const linked = (matchedItem?.linkedTqukCourse || '').toLowerCase();
+    
+    return (
+      name.includes('robotic') ||
+      name.includes('robotics') ||
+      name.includes('機械人') ||
+      name.includes('機器人') ||
+      series.includes('robotic') ||
+      series.includes('robotics') ||
+      linked.includes('robotic') ||
+      linked.includes('robotics')
+    );
+  };
 
   /**
    * 智慧 ID 偵測：確保寫入 distribution_records 的 item_id 絕對存在於資料庫中。
@@ -529,44 +564,6 @@ const AccountApps: React.FC<AccountAppsProps> = ({
     });
   };
 
-  const handleExportCSV = () => {
-    if (displayApps.length === 0) return;
-    const isCert = activeSubTab === 'Certificate';
-    const isExam = activeSubTab === 'Exam';
-    let headers: string[] = [];
-    if (isCert) headers = ["申請日期", "單號", "分校", "項目名稱", "學生姓名", "年份", "完成日期", "領取日期", "實體版", "狀態", "參考單號"];
-    else if (isExam) headers = ["申請日期", "單號", "分校", "課程名稱", "學生英文名", "CODING ADVENTURE 帳號", "考試日期", "狀態", "參考單號"];
-    else headers = ["申請日期", "單號", "分校", "項目名稱", "學生姓名", "生效日期", "領取日期", "帳號", "密碼", "狀態", "參考單號"];
-    const rows = displayApps.flatMap(app => {
-      const branchName = branches.find(b => b.id === app.fromBranchId)?.name || "未知";
-      return app.items.map(item => {
-        const itemName = item.courseName || items.find(i => i.id === item.itemId)?.name || "未知";
-        let rowData: any[] = [formatDateDMY(app.createdAt), app.id, branchName, itemName, item.studentName];
-        if (isCert) {
-          const compDate = parseDateString(item.metaDate || "");
-          const expDate = parseDateString(item.expectedDate || "");
-          const year = compDate.getTime() !== 0 ? compDate.getFullYear().toString() : "";
-          const formattedCompDate = compDate.getTime() !== 0 ? `${compDate.getDate()} ${MONTHS_SHORT[compDate.getMonth()]}` : "";
-          const formattedExpDate = (expDate.getTime() !== 0) ? `${MONTHS_SHORT[expDate.getMonth()]} ${expDate.getDate()} ${expDate.getFullYear()}` : (item.expectedDate === "未定" ? "未定" : "");
-          rowData.push(year, formattedCompDate, formattedExpDate, item.isPhysical ? "是" : "否");
-        } else if (isExam) {
-          rowData.push(item.accountUser || "", item.metaDate || "", getStatusLabel(app.status, app.type));
-        } else {
-          rowData.push(item.metaDate || "", item.expectedDate || "未定", item.accountUser || "", item.accountPass || "");
-        }
-        if (!isExam) rowData.push(getStatusLabel(app.status, app.type));
-        rowData.push(app.referenceId || "");
-        return rowData.map(val => `"${val}"`).join(",");
-      });
-    });
-    const blob = new Blob(["\uFEFF" + [headers.join(","), ...rows].join("\n")], { type: 'text/csv;charset=utf-8;' });
-    const link = document.createElement("a");
-    link.href = URL.createObjectURL(blob);
-    link.download = `ICanCode_${activeSubTab}_${new Date().getTime()}.csv`;
-    link.click();
-    notify("CSV 匯出成功", "success");
-  };
-
   const filteredApps = useMemo(() => {
     return applications
       .filter(a => {
@@ -585,6 +582,210 @@ const AccountApps: React.FC<AccountAppsProps> = ({
       return false;
     });
   }, [filteredApps, activeHistoryStatus]);
+
+  // 即時計算證書匯出統計數據
+  const exportPreviewStats = useMemo(() => {
+    if (activeSubTab !== 'Certificate') return { total: 0, physical: 0, nonPhysical: 0, robotic: 0, nonRobotic: 0, matching: 0 };
+    const targetApps = exportScope === 'all' ? filteredApps : displayApps;
+    let total = 0;
+    let physical = 0;
+    let nonPhysical = 0;
+    let robotic = 0;
+    let nonRobotic = 0;
+    let matching = 0;
+
+    targetApps.forEach(app => {
+      app.items.forEach(item => {
+        total++;
+        const isPhys = Boolean(item.isPhysical);
+        if (isPhys) physical++;
+        else nonPhysical++;
+
+        const isRobo = isRoboticEngineeringItem(item);
+        if (isRobo) robotic++;
+        else nonRobotic++;
+
+        const physPass = (isPhys && exportFilterPhysical) || (!isPhys && exportFilterNonPhysical);
+        const roboPass = (isRobo && exportFilterRobotic) || (!isRobo && exportFilterNonRobotic);
+
+        if (physPass && roboPass) {
+          matching++;
+        }
+      });
+    });
+
+    return { total, physical, nonPhysical, robotic, nonRobotic, matching };
+  }, [activeSubTab, exportScope, filteredApps, displayApps, exportFilterPhysical, exportFilterNonPhysical, exportFilterRobotic, exportFilterNonRobotic, items]);
+
+  // 匯出證書申請為 Excel (.xlsx)
+  const executeExportCertExcel = () => {
+    const targetApps = exportScope === 'all' ? filteredApps : displayApps;
+    if (targetApps.length === 0) {
+      notify("目前無符合範圍的申請紀錄可供匯出", "warning");
+      return;
+    }
+
+    const headers = [
+      "申請日期", 
+      "單號", 
+      "分校", 
+      "項目/課程名稱", 
+      "學生姓名", 
+      "年份", 
+      "完成日期", 
+      "預計領取日期", 
+      "版本類型", 
+      "證書系列/字體", 
+      "狀態", 
+      "參考單號"
+    ];
+
+    const rows: any[][] = [];
+
+    targetApps.forEach(app => {
+      const branchName = branches.find(b => b.id === app.fromBranchId)?.name || "未知";
+      app.items.forEach(item => {
+        const isPhys = Boolean(item.isPhysical);
+        if (isPhys && !exportFilterPhysical) return;
+        if (!isPhys && !exportFilterNonPhysical) return;
+
+        const isRobo = isRoboticEngineeringItem(item);
+        if (isRobo && !exportFilterRobotic) return;
+        if (!isRobo && !exportFilterNonRobotic) return;
+
+        const itemName = item.courseName || items.find(i => i.id === item.itemId)?.name || "未知";
+        const compDate = parseDateString(item.metaDate || "");
+        const expDate = parseDateString(item.expectedDate || "");
+        const year = compDate.getTime() !== 0 ? compDate.getFullYear().toString() : "";
+        const formattedCompDate = compDate.getTime() !== 0 ? `${compDate.getDate()} ${MONTHS_SHORT[compDate.getMonth()]}` : (item.metaDate || "");
+        const formattedExpDate = (expDate.getTime() !== 0) ? `${MONTHS_SHORT[expDate.getMonth()]} ${expDate.getDate()} ${expDate.getFullYear()}` : (item.expectedDate || "未定");
+
+        rows.push([
+          formatDateDMY(app.createdAt),
+          app.id,
+          branchName,
+          itemName,
+          item.studentName || "",
+          year,
+          formattedCompDate,
+          formattedExpDate,
+          isPhys ? "實體版" : "非實體版 (電子版)",
+          isRobo ? "Robotic Engineering" : "標準/其他",
+          getStatusLabel(app.status, app.type),
+          app.referenceId || "---"
+        ]);
+      });
+    });
+
+    if (rows.length === 0) {
+      notify("無符合篩選條件的證書項目可供匯出，請調整篩選勾選項目", "warning");
+      return;
+    }
+
+    const wb = XLSX.utils.book_new();
+    const ws = XLSX.utils.aoa_to_sheet([headers, ...rows]);
+
+    // 自動計算欄寬
+    const colWidths = headers.map((h, i) => {
+      let maxLen = h.length * 2.2;
+      rows.forEach(r => {
+        const cell = r[i] ? String(r[i]) : "";
+        const len = cell.length * 1.4;
+        if (len > maxLen) maxLen = len;
+      });
+      return { wch: Math.min(Math.max(Math.round(maxLen), 12), 40) };
+    });
+    ws['!cols'] = colWidths;
+
+    XLSX.utils.book_append_sheet(wb, ws, "證書申請名單");
+
+    const statusText = exportScope === 'all' ? '全部' : (activeHistoryStatus === 'ongoing' ? '處理中' : activeHistoryStatus === 'pending_shipment' ? '待發送' : '已發送');
+    const fileName = `ICanCode_證書申請清單_${statusText}_${new Date().toISOString().split('T')[0]}.xlsx`;
+
+    XLSX.writeFile(wb, fileName);
+    setShowExportModal(false);
+    notify(`已成功匯出 ${rows.length} 筆證書明細至 Excel (${fileName})`, "success");
+  };
+
+  // 匯出帳戶或考試為 Excel (.xlsx)
+  const executeExportNonCertExcel = () => {
+    if (displayApps.length === 0) {
+      notify("目前無可匯出的申請紀錄", "warning");
+      return;
+    }
+
+    const isExam = activeSubTab === 'Exam';
+    let headers: string[] = [];
+    if (isExam) {
+      headers = ["申請日期", "單號", "分校", "課程名稱", "學生英文名", "CODING ADVENTURE 帳號", "考試日期", "狀態", "參考單號"];
+    } else {
+      headers = ["申請日期", "單號", "分校", "項目名稱", "學生姓名", "生效日期", "預計領取日期", "帳號", "密碼", "狀態", "參考單號"];
+    }
+
+    const rows = displayApps.flatMap(app => {
+      const branchName = branches.find(b => b.id === app.fromBranchId)?.name || "未知";
+      return app.items.map(item => {
+        const itemName = item.courseName || items.find(i => i.id === item.itemId)?.name || "未知";
+        if (isExam) {
+          return [
+            formatDateDMY(app.createdAt),
+            app.id,
+            branchName,
+            itemName,
+            item.studentName || "",
+            item.accountUser || "",
+            item.metaDate || "",
+            getStatusLabel(app.status, app.type),
+            app.referenceId || "---"
+          ];
+        } else {
+          return [
+            formatDateDMY(app.createdAt),
+            app.id,
+            branchName,
+            itemName,
+            item.studentName || "",
+            item.metaDate || "",
+            item.expectedDate || "未定",
+            item.accountUser || "",
+            item.accountPass || "",
+            getStatusLabel(app.status, app.type),
+            app.referenceId || "---"
+          ];
+        }
+      });
+    });
+
+    const wb = XLSX.utils.book_new();
+    const ws = XLSX.utils.aoa_to_sheet([headers, ...rows]);
+    const colWidths = headers.map((h, i) => {
+      let maxLen = h.length * 2.2;
+      rows.forEach(r => {
+        const cell = r[i] ? String(r[i]) : "";
+        const len = cell.length * 1.4;
+        if (len > maxLen) maxLen = len;
+      });
+      return { wch: Math.min(Math.max(Math.round(maxLen), 12), 40) };
+    });
+    ws['!cols'] = colWidths;
+
+    const sheetName = isExam ? "考試報名清單" : "編程帳戶清單";
+    XLSX.utils.book_append_sheet(wb, ws, sheetName);
+
+    const statusText = activeHistoryStatus === 'ongoing' ? '處理中' : activeHistoryStatus === 'pending_shipment' ? '待發送' : '已發送';
+    const fileName = `ICanCode_${activeSubTab === 'Account' ? '編程帳戶申請' : '考試報名'}_${statusText}_${new Date().toISOString().split('T')[0]}.xlsx`;
+
+    XLSX.writeFile(wb, fileName);
+    notify(`已成功匯出 ${rows.length} 筆資料至 Excel！`, "success");
+  };
+
+  const handleExportClick = () => {
+    if (activeSubTab === 'Certificate') {
+      setShowExportModal(true);
+    } else {
+      executeExportNonCertExcel();
+    }
+  };
 
   return (
     <div className="space-y-6 animate-in fade-in duration-700">
@@ -676,7 +877,14 @@ const AccountApps: React.FC<AccountAppsProps> = ({
                 <button onClick={() => setActiveHistoryStatus('pending_shipment')} className={`px-5 py-2 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all ${activeHistoryStatus === 'pending_shipment' ? 'bg-white dark:bg-dark-card text-brand-yellow shadow-md' : 'text-gray-400'}`}>{activeSubTab === 'Exam' ? '待發送' : '待發送'}</button>
                 <button onClick={() => setActiveHistoryStatus('completed')} className={`px-5 py-2 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all ${activeHistoryStatus === 'completed' ? 'bg-white dark:bg-dark-card text-brand-teal shadow-md' : 'text-gray-400'}`}>{activeSubTab === 'Exam' ? '已登記' : '已發送'}</button>
              </div>
-             <button onClick={handleExportCSV} className="h-[48px] px-6 bg-gray-900 dark:bg-gray-100 dark:text-gray-900 text-white rounded-xl text-xs font-black hover:bg-brand-teal hover:text-white transition-all flex items-center justify-center shadow-lg active:scale-95 uppercase tracking-widest"><Download className="w-4 h-4 mr-2" /><span>匯出</span></button>
+             <button 
+               onClick={handleExportClick} 
+               className="h-[48px] px-6 bg-gray-900 dark:bg-gray-100 dark:text-gray-900 text-white rounded-xl text-xs font-black hover:bg-emerald-600 hover:text-white dark:hover:bg-emerald-600 dark:hover:text-white transition-all flex items-center justify-center shadow-lg active:scale-95 uppercase tracking-widest gap-2"
+               title="匯出 Excel (.xlsx)"
+             >
+               <FileSpreadsheet className="w-4 h-4 text-emerald-400 dark:text-emerald-600 group-hover:text-white" />
+               <span>匯出 Excel</span>
+             </button>
           </div>
         </div>
 
@@ -764,6 +972,258 @@ const AccountApps: React.FC<AccountAppsProps> = ({
           {displayApps.length === 0 && <div className="py-24 text-center border-2 border-dashed border-gray-100 dark:border-dark-border rounded-[3rem] flex flex-col items-center justify-center text-gray-300"><ClipboardList className="w-12 h-12 mb-3 opacity-20" /><p className="italic font-black text-sm uppercase tracking-widest">目前該分類下暫無紀錄</p></div>}
         </div>
       </div>
+
+      {/* 證書 Excel 匯出篩選彈窗 */}
+      {showExportModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-in fade-in duration-200">
+          <div className="bg-white dark:bg-dark-card border-2 border-gray-100 dark:border-dark-border rounded-[2.5rem] p-7 md:p-8 max-w-xl w-full shadow-2xl relative space-y-6 animate-in zoom-in-95 duration-200">
+            {/* Header */}
+            <div className="flex items-start justify-between pb-4 border-b dark:border-dark-border">
+              <div className="flex items-center space-x-3.5">
+                <div className="p-3 bg-emerald-500/10 dark:bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 rounded-2xl border border-emerald-500/20 shadow-sm">
+                  <FileSpreadsheet className="w-6 h-6" />
+                </div>
+                <div>
+                  <h3 className="text-lg font-black text-gray-900 dark:text-gray-100 tracking-tight">匯出 Excel 證書清單</h3>
+                  <p className="text-xs text-gray-500 dark:text-gray-400 font-bold mt-0.5">自訂勾選篩選「實體版 / 非實體版」與「Robotic Engineering 系列」</p>
+                </div>
+              </div>
+              <button 
+                onClick={() => setShowExportModal(false)}
+                className="p-2 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 hover:bg-gray-100 dark:hover:bg-dark-bg rounded-xl transition-all"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* 篩選群組 1：實體類型 */}
+            <div className="space-y-2.5">
+              <label className="text-[11px] font-black uppercase tracking-wider text-gray-400 flex items-center gap-1.5">
+                <SlidersHorizontal className="w-3.5 h-3.5 text-brand-pink" />
+                <span>1. 實體版本篩選</span>
+              </label>
+              <div className="grid grid-cols-2 gap-3">
+                <div 
+                  onClick={() => setExportFilterPhysical(!exportFilterPhysical)}
+                  className={`p-3.5 rounded-2xl border-2 cursor-pointer transition-all flex items-center justify-between select-none ${
+                    exportFilterPhysical 
+                      ? 'border-brand-pink bg-brand-pink/5 text-gray-900 dark:text-white shadow-sm' 
+                      : 'border-gray-200 dark:border-dark-border bg-gray-50/50 dark:bg-dark-bg/30 text-gray-400 opacity-60'
+                  }`}
+                >
+                  <div className="flex items-center space-x-2.5">
+                    {exportFilterPhysical ? <CheckSquare className="w-5 h-5 text-brand-pink shrink-0" /> : <Square className="w-5 h-5 text-gray-300 dark:text-gray-600 shrink-0" />}
+                    <div>
+                      <p className="text-xs font-black">實體版</p>
+                      <p className="text-[10px] text-gray-400 font-bold">紙本實體證書</p>
+                    </div>
+                  </div>
+                  <span className="text-[10px] font-black px-2 py-0.5 rounded-lg bg-brand-pink/10 text-brand-pink">
+                    {exportPreviewStats.physical} 筆
+                  </span>
+                </div>
+
+                <div 
+                  onClick={() => setExportFilterNonPhysical(!exportFilterNonPhysical)}
+                  className={`p-3.5 rounded-2xl border-2 cursor-pointer transition-all flex items-center justify-between select-none ${
+                    exportFilterNonPhysical 
+                      ? 'border-brand-blue bg-brand-blue/5 text-gray-900 dark:text-white shadow-sm' 
+                      : 'border-gray-200 dark:border-dark-border bg-gray-50/50 dark:bg-dark-bg/30 text-gray-400 opacity-60'
+                  }`}
+                >
+                  <div className="flex items-center space-x-2.5">
+                    {exportFilterNonPhysical ? <CheckSquare className="w-5 h-5 text-brand-blue shrink-0" /> : <Square className="w-5 h-5 text-gray-300 dark:text-gray-600 shrink-0" />}
+                    <div>
+                      <p className="text-xs font-black">非實體版</p>
+                      <p className="text-[10px] text-gray-400 font-bold">電子版 / 軟體版</p>
+                    </div>
+                  </div>
+                  <span className="text-[10px] font-black px-2 py-0.5 rounded-lg bg-brand-blue/10 text-brand-blue">
+                    {exportPreviewStats.nonPhysical} 筆
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            {/* 篩選群組 2：Robotic 系列 vs 非 Robotic */}
+            <div className="space-y-2.5">
+              <label className="text-[11px] font-black uppercase tracking-wider text-gray-400 flex items-center gap-1.5">
+                <SlidersHorizontal className="w-3.5 h-3.5 text-brand-teal" />
+                <span>2. 課程系列與字體篩選</span>
+              </label>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div 
+                  onClick={() => setExportFilterRobotic(!exportFilterRobotic)}
+                  className={`p-3.5 rounded-2xl border-2 cursor-pointer transition-all flex items-center justify-between select-none ${
+                    exportFilterRobotic 
+                      ? 'border-brand-teal bg-brand-teal/5 text-gray-900 dark:text-white shadow-sm' 
+                      : 'border-gray-200 dark:border-dark-border bg-gray-50/50 dark:bg-dark-bg/30 text-gray-400 opacity-60'
+                  }`}
+                >
+                  <div className="flex items-center space-x-2.5">
+                    {exportFilterRobotic ? <CheckSquare className="w-5 h-5 text-brand-teal shrink-0" /> : <Square className="w-5 h-5 text-gray-300 dark:text-gray-600 shrink-0" />}
+                    <div>
+                      <p className="text-xs font-black">Robotic Engineering 系列</p>
+                      <p className="text-[10px] text-gray-400 font-bold">字體為 Robotic Engineering</p>
+                    </div>
+                  </div>
+                  <span className="text-[10px] font-black px-2 py-0.5 rounded-lg bg-brand-teal/10 text-brand-teal shrink-0">
+                    {exportPreviewStats.robotic} 筆
+                  </span>
+                </div>
+
+                <div 
+                  onClick={() => setExportFilterNonRobotic(!exportFilterNonRobotic)}
+                  className={`p-3.5 rounded-2xl border-2 cursor-pointer transition-all flex items-center justify-between select-none ${
+                    exportFilterNonRobotic 
+                      ? 'border-indigo-500 bg-indigo-500/5 text-gray-900 dark:text-white shadow-sm' 
+                      : 'border-gray-200 dark:border-dark-border bg-gray-50/50 dark:bg-dark-bg/30 text-gray-400 opacity-60'
+                  }`}
+                >
+                  <div className="flex items-center space-x-2.5">
+                    {exportFilterNonRobotic ? <CheckSquare className="w-5 h-5 text-indigo-500 shrink-0" /> : <Square className="w-5 h-5 text-gray-300 dark:text-gray-600 shrink-0" />}
+                    <div>
+                      <p className="text-xs font-black">非 Robotic Engineering</p>
+                      <p className="text-[10px] text-gray-400 font-bold">一般標準編程 / AI 系列</p>
+                    </div>
+                  </div>
+                  <span className="text-[10px] font-black px-2 py-0.5 rounded-lg bg-indigo-500/10 text-indigo-500 shrink-0">
+                    {exportPreviewStats.nonRobotic} 筆
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            {/* 快捷按鈕 */}
+            <div className="space-y-2">
+              <span className="text-[10px] font-black uppercase tracking-wider text-gray-400 block">快捷選項：</span>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setExportFilterPhysical(true);
+                    setExportFilterNonPhysical(true);
+                    setExportFilterRobotic(true);
+                    setExportFilterNonRobotic(true);
+                  }}
+                  className="px-3 py-1.5 bg-gray-100 dark:bg-dark-bg hover:bg-gray-200 text-gray-700 dark:text-gray-300 rounded-xl text-[11px] font-black transition-all"
+                >
+                  全選
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setExportFilterPhysical(true);
+                    setExportFilterNonPhysical(false);
+                  }}
+                  className="px-3 py-1.5 bg-gray-100 dark:bg-dark-bg hover:bg-brand-pink/10 text-gray-700 dark:text-gray-300 hover:text-brand-pink rounded-xl text-[11px] font-black transition-all"
+                >
+                  僅實體版
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setExportFilterPhysical(false);
+                    setExportFilterNonPhysical(true);
+                  }}
+                  className="px-3 py-1.5 bg-gray-100 dark:bg-dark-bg hover:bg-brand-blue/10 text-gray-700 dark:text-gray-300 hover:text-brand-blue rounded-xl text-[11px] font-black transition-all"
+                >
+                  僅非實體版
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setExportFilterRobotic(true);
+                    setExportFilterNonRobotic(false);
+                  }}
+                  className="px-3 py-1.5 bg-gray-100 dark:bg-dark-bg hover:bg-brand-teal/10 text-gray-700 dark:text-gray-300 hover:text-brand-teal rounded-xl text-[11px] font-black transition-all"
+                >
+                  僅 Robotic 系列
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setExportFilterRobotic(false);
+                    setExportFilterNonRobotic(true);
+                  }}
+                  className="px-3 py-1.5 bg-gray-100 dark:bg-dark-bg hover:bg-indigo-500/10 text-gray-700 dark:text-gray-300 hover:text-indigo-500 rounded-xl text-[11px] font-black transition-all"
+                >
+                  僅非 Robotic 系列
+                </button>
+              </div>
+            </div>
+
+            {/* 匯出範圍選擇 */}
+            <div className="p-3.5 bg-gray-50 dark:bg-dark-bg/50 rounded-2xl border dark:border-dark-border flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <p className="text-xs font-black text-gray-800 dark:text-gray-200">匯出範圍</p>
+                <p className="text-[10px] text-gray-400 font-bold">選擇匯出當前分頁或全部歷史狀態</p>
+              </div>
+              <div className="flex items-center bg-gray-200 dark:bg-dark-bg p-1 rounded-xl">
+                <button
+                  type="button"
+                  onClick={() => setExportScope('current')}
+                  className={`px-3 py-1.5 rounded-lg text-[10px] font-black transition-all ${
+                    exportScope === 'current' ? 'bg-white dark:bg-dark-card text-brand-blue shadow-sm' : 'text-gray-500'
+                  }`}
+                >
+                  當前分頁 ({activeHistoryStatus === 'ongoing' ? '處理中' : activeHistoryStatus === 'pending_shipment' ? '待發送' : '已發送'})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setExportScope('all')}
+                  className={`px-3 py-1.5 rounded-lg text-[10px] font-black transition-all ${
+                    exportScope === 'all' ? 'bg-white dark:bg-dark-card text-brand-blue shadow-sm' : 'text-gray-500'
+                  }`}
+                >
+                  全部狀態
+                </button>
+              </div>
+            </div>
+
+            {/* 即時符合筆數預覽 */}
+            <div className={`p-4 rounded-2xl border-2 flex items-center justify-between transition-all ${
+              exportPreviewStats.matching > 0 
+                ? 'bg-emerald-50/70 dark:bg-emerald-950/20 border-emerald-200 dark:border-emerald-800/40 text-emerald-800 dark:text-emerald-200' 
+                : 'bg-amber-50 dark:bg-amber-950/20 border-amber-200 dark:border-amber-800/40 text-amber-800 dark:text-amber-200'
+            }`}>
+              <div className="flex items-center space-x-2.5">
+                <Sparkles className="w-5 h-5 text-emerald-500 shrink-0" />
+                <div>
+                  <p className="text-xs font-black">
+                    預計匯出: <span className="text-base font-black text-emerald-600 dark:text-emerald-400">{exportPreviewStats.matching}</span> 筆證書項目
+                  </p>
+                  <p className="text-[10px] opacity-75 font-bold">
+                    {exportPreviewStats.matching > 0 
+                      ? '點擊下方按鈕即可生成 .xlsx 格式 Excel 試算表' 
+                      : '目前勾選條件無符合項目，請至少保留一項有效勾選'}
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            {/* Modal Actions */}
+            <div className="flex items-center space-x-3 pt-2">
+              <button
+                type="button"
+                onClick={() => setShowExportModal(false)}
+                className="flex-1 py-3.5 border-2 border-gray-200 dark:border-dark-border text-gray-600 dark:text-gray-400 rounded-2xl font-black text-xs hover:bg-gray-50 dark:hover:bg-dark-bg transition-all uppercase tracking-wider"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                onClick={executeExportCertExcel}
+                disabled={exportPreviewStats.matching === 0}
+                className="flex-2 py-3.5 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white rounded-2xl font-black text-xs shadow-xl hover:shadow-emerald-600/30 transition-all flex items-center justify-center space-x-2 active:scale-95 uppercase tracking-wider"
+              >
+                <Download className="w-4 h-4" />
+                <span>確認匯出 Excel (.xlsx)</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
