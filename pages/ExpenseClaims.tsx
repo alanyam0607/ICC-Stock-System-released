@@ -88,6 +88,8 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
   const [loading, setLoading] = useState<boolean>(true);
   const [isSyncing, setIsSyncing] = useState<boolean>(false);
   const [isExportingPDF, setIsExportingPDF] = useState<boolean>(false);
+  const [isExportingAllPDFs, setIsExportingAllPDFs] = useState<boolean>(false);
+  const [bulkExportProgress, setBulkExportProgress] = useState<{ current: number; total: number } | null>(null);
   const [pdfExportClaim, setPdfExportClaim] = useState<ExpenseClaim | null>(null);
 
   // Hidden print container refs for high-definition accounting PDF generation
@@ -95,6 +97,13 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
   const batchVoucherPdfRef = useRef<HTMLDivElement>(null);
 
   // Filter States
+  const currentMonthStr = useMemo(() => {
+    const now = new Date();
+    const y = now.getFullYear();
+    const m = String(now.getMonth() + 1).padStart(2, '0');
+    return `${y}-${m}`;
+  }, []);
+  const [selectedMonth, setSelectedMonth] = useState<string>(currentMonthStr);
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [selectedStatus, setSelectedStatus] = useState<string>('all');
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
@@ -637,61 +646,161 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
     });
   };
 
+  // Helper: Generate PDF Blob for a single claim
+  const generateClaimPdfBlob = async (claim: ExpenseClaim): Promise<{ blob: Blob; fileName: string }> => {
+    setPdfExportClaim(claim);
+    // Allow React state & DOM update
+    await new Promise(r => setTimeout(r, 220));
+
+    if (!singleVoucherPdfRef.current) {
+      throw new Error('無法載入 PDF 憑證模版');
+    }
+
+    const canvas = await html2canvas(singleVoucherPdfRef.current, {
+      scale: 2,
+      useCORS: true,
+      logging: false,
+      backgroundColor: '#ffffff'
+    });
+
+    const imgData = canvas.toDataURL('image/png');
+    const pdf = new jsPDF('p', 'mm', 'a4');
+    const pdfWidth = pdf.internal.pageSize.getWidth();
+    const pdfHeight = pdf.internal.pageSize.getHeight();
+    const margin = 8;
+    const imgWidth = pdfWidth - (margin * 2);
+    const imgHeight = (canvas.height * imgWidth) / canvas.width;
+    const pageHeight = pdfHeight - (margin * 2);
+
+    let heightLeft = imgHeight;
+    let position = margin;
+
+    pdf.addImage(imgData, 'PNG', margin, position, imgWidth, imgHeight);
+    heightLeft -= pageHeight;
+
+    while (heightLeft > 0) {
+      position = position - pageHeight;
+      pdf.addPage();
+      pdf.addImage(imgData, 'PNG', margin, position, imgWidth, imgHeight);
+      heightLeft -= pageHeight;
+    }
+
+    const cleanTitle = claim.title.replace(/[\\/?*:[\]]/g, '_').substring(0, 18);
+    const claimCode = claim.claimNumber || (claim.id.startsWith('CLM-') ? claim.id : `CLM-${claim.id.slice(-6).toUpperCase()}`);
+    const typePrefix = claim.isPhysical ? '實體單交收表' : '電子單會計憑證';
+    const fileName = `ICanCode_${typePrefix}_${claimCode}_${claim.applicantName}_${cleanTitle}.pdf`;
+
+    const blob = pdf.output('blob');
+    return { blob, fileName };
+  };
+
+  // Master: One-click Batch Merge and Download All Claim Form PDFs into a single unified PDF
+  const handleExportAllMonthlyClaimPDFs = async () => {
+    // Target claims: claims belonging to the selected month (or current month if 'all' selected)
+    const targetMonth = selectedMonth === 'all' ? currentMonthStr : selectedMonth;
+    const targetClaims = accessibleClaims.filter(c => {
+      const m = (c.createdAt || '').slice(0, 7);
+      return m === targetMonth;
+    });
+
+    if (targetClaims.length === 0) {
+      addNotification(`在 ${targetMonth} 月份內沒有找到任何費用報銷單據`, 'warning');
+      return;
+    }
+
+    setIsExportingAllPDFs(true);
+    setBulkExportProgress({ current: 0, total: targetClaims.length });
+    addNotification(`開始合併生成 ${targetMonth} 月度所有人員報銷單 PDF (共 ${targetClaims.length} 份)...`, 'info');
+
+    try {
+      const mergedPdf = new jsPDF('p', 'mm', 'a4');
+      const pdfWidth = mergedPdf.internal.pageSize.getWidth();
+      const pdfHeight = mergedPdf.internal.pageSize.getHeight();
+      const margin = 8;
+      const imgWidth = pdfWidth - (margin * 2);
+      const pageHeight = pdfHeight - (margin * 2);
+
+      for (let i = 0; i < targetClaims.length; i++) {
+        const claim = targetClaims[i];
+        setBulkExportProgress({ current: i + 1, total: targetClaims.length });
+
+        setPdfExportClaim(claim);
+        // Allow React state & DOM update
+        await new Promise(r => setTimeout(r, 220));
+
+        if (!singleVoucherPdfRef.current) {
+          throw new Error('無法載入 PDF 憑證模版');
+        }
+
+        const canvas = await html2canvas(singleVoucherPdfRef.current, {
+          scale: 2,
+          useCORS: true,
+          logging: false,
+          backgroundColor: '#ffffff'
+        });
+
+        const imgData = canvas.toDataURL('image/png');
+        const imgHeight = (canvas.height * imgWidth) / canvas.width;
+
+        if (i > 0) {
+          mergedPdf.addPage();
+        }
+
+        let heightLeft = imgHeight;
+        let position = margin;
+
+        mergedPdf.addImage(imgData, 'PNG', margin, position, imgWidth, imgHeight);
+        heightLeft -= pageHeight;
+
+        while (heightLeft > 0) {
+          position = position - pageHeight;
+          mergedPdf.addPage();
+          mergedPdf.addImage(imgData, 'PNG', margin, position, imgWidth, imgHeight);
+          heightLeft -= pageHeight;
+        }
+
+        // Brief breather between frames
+        await new Promise(r => setTimeout(r, 50));
+      }
+
+      const fileName = `ICanCode_費用報銷單據合輯_${targetMonth}.pdf`;
+      mergedPdf.save(fileName);
+
+      addNotification(`成功完成！已將 ${targetMonth} 全員共 ${targetClaims.length} 份 Claim Form 合併下載為單一 PDF`, 'success');
+    } catch (err: any) {
+      console.error('Batch merge all PDFs error:', err);
+      addNotification('批量合併 PDF 失敗：' + (err.message || '請稍後重試'), 'error');
+    } finally {
+      setIsExportingAllPDFs(false);
+      setBulkExportProgress(null);
+      setPdfExportClaim(null);
+    }
+  };
+
   // Export Single Claim Accounting Voucher / Physical Claim Submission Voucher PDF
   const handleExportClaimPDF = async (claim: ExpenseClaim) => {
     setIsExportingPDF(true);
-    setPdfExportClaim(claim);
     const docTypeLabel = claim.isPhysical ? '實體單據交收憑證' : '費用報銷會計憑證';
     addNotification(`正在繪製「${claim.applicantName} - ${claim.title}」${docTypeLabel} PDF...`, 'info');
 
-    // Wait for DOM to render hidden ref template
-    await new Promise(r => setTimeout(r, 300));
-
     try {
-      if (!singleVoucherPdfRef.current) {
-        throw new Error('無法載入 PDF 憑證模版');
-      }
+      const { blob, fileName } = await generateClaimPdfBlob(claim);
+      const downloadUrl = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = downloadUrl;
+      link.download = fileName;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      URL.revokeObjectURL(downloadUrl);
 
-      const canvas = await html2canvas(singleVoucherPdfRef.current, {
-        scale: 2,
-        useCORS: true,
-        logging: false,
-        backgroundColor: '#ffffff'
-      });
-
-      const imgData = canvas.toDataURL('image/png');
-      const pdf = new jsPDF('p', 'mm', 'a4');
-      const pdfWidth = pdf.internal.pageSize.getWidth();
-      const pdfHeight = pdf.internal.pageSize.getHeight();
-      const margin = 8;
-      const imgWidth = pdfWidth - (margin * 2);
-      const imgHeight = (canvas.height * imgWidth) / canvas.width;
-      const pageHeight = pdfHeight - (margin * 2);
-
-      let heightLeft = imgHeight;
-      let position = margin;
-
-      pdf.addImage(imgData, 'PNG', margin, position, imgWidth, imgHeight);
-      heightLeft -= pageHeight;
-
-      while (heightLeft > 0) {
-        position = position - pageHeight;
-        pdf.addPage();
-        pdf.addImage(imgData, 'PNG', margin, position, imgWidth, imgHeight);
-        heightLeft -= pageHeight;
-      }
-
-      const cleanTitle = claim.title.replace(/[\\/?*:[\]]/g, '_').substring(0, 18);
-      const claimCode = claim.claimNumber || (claim.id.startsWith('CLM-') ? claim.id : `CLM-${claim.id.slice(-6).toUpperCase()}`);
-      const typePrefix = claim.isPhysical ? '實體單交收表' : '電子單會計憑證';
-      const fileName = `ICanCode_${typePrefix}_${claimCode}_${claim.applicantName}_${cleanTitle}.pdf`;
-      pdf.save(fileName);
       addNotification(`已成功生成並下載：${fileName}`, 'success');
     } catch (err: any) {
       console.error('PDF export error:', err);
       addNotification('生成 PDF 憑證失敗：' + (err.message || '請稍後重試'), 'error');
     } finally {
       setIsExportingPDF(false);
+      setPdfExportClaim(null);
     }
   };
 
@@ -805,9 +914,30 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
     return claims;
   }, [claims, isTutorRole, isMaster, currentUser]);
 
+  // Available Months for filtering (collected from all accessible claims + current month)
+  const availableMonths = useMemo(() => {
+    const monthSet = new Set<string>();
+    monthSet.add(currentMonthStr);
+    accessibleClaims.forEach(c => {
+      if (c.createdAt) {
+        const m = c.createdAt.slice(0, 7);
+        if (/^\d{4}-\d{2}$/.test(m)) monthSet.add(m);
+      }
+    });
+    return Array.from(monthSet).sort().reverse();
+  }, [accessibleClaims, currentMonthStr]);
+
   // Filtered Claims
   const filteredClaims = useMemo(() => {
     return accessibleClaims.filter(item => {
+      // Month filter
+      if (selectedMonth !== 'all') {
+        const itemMonth = (item.createdAt || '').slice(0, 7);
+        if (itemMonth !== selectedMonth) {
+          return false;
+        }
+      }
+
       // Branch filter (only applicable for master when selecting a specific branch)
       if (isMaster && selectedBranchId !== 'all' && item.branchId !== selectedBranchId) {
         return false;
@@ -844,7 +974,7 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
 
       return true;
     });
-  }, [accessibleClaims, isMaster, selectedBranchId, selectedStatus, selectedCategory, selectedReceiptType, searchQuery]);
+  }, [accessibleClaims, selectedMonth, isMaster, selectedBranchId, selectedStatus, selectedCategory, selectedReceiptType, searchQuery]);
 
   // Statistics
   const stats = useMemo(() => {
@@ -1037,6 +1167,21 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
           </div>
 
           <div className="flex items-center gap-2 overflow-x-auto">
+            {/* Month Filter */}
+            <select
+              value={selectedMonth}
+              onChange={(e) => setSelectedMonth(e.target.value)}
+              className="px-3 py-2 bg-gray-50 dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-xl text-xs font-bold text-gray-700 dark:text-gray-200 outline-none focus:ring-2 focus:ring-emerald-500"
+              title="篩選報銷月份"
+            >
+              <option value="all">所有月份</option>
+              {availableMonths.map((m, idx) => (
+                <option key={`month-opt-${m}-${idx}`} value={m}>
+                  📅 {m} {m === currentMonthStr ? '(本月)' : ''}
+                </option>
+              ))}
+            </select>
+
             {/* Receipt Type Filter */}
             <select
               value={selectedReceiptType}
@@ -1055,8 +1200,8 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
               className="px-3 py-2 bg-gray-50 dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-xl text-xs font-bold text-gray-700 dark:text-gray-200 outline-none focus:ring-2 focus:ring-emerald-500"
             >
               <option value="all">所有類別</option>
-              {CATEGORY_OPTIONS.map(cat => (
-                <option key={cat} value={cat}>{cat}</option>
+              {CATEGORY_OPTIONS.map((cat, idx) => (
+                <option key={`cat-opt-${cat}-${idx}`} value={cat}>{cat}</option>
               ))}
             </select>
 
@@ -1068,18 +1213,40 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
                 className="px-3 py-2 bg-gray-50 dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-xl text-xs font-bold text-gray-700 dark:text-gray-200 outline-none focus:ring-2 focus:ring-emerald-500"
               >
                 <option value="all">所有分校</option>
-                {branches.map(b => (
-                  <option key={b.id} value={b.id}>{b.name}</option>
+                {branches.map((b, idx) => (
+                  <option key={`branch-opt-${b.id || idx}-${idx}`} value={b.id}>{b.name}</option>
                 ))}
               </select>
             )}
 
             {/* Accounting Exports */}
             <div className="flex items-center gap-1.5 border-l border-gray-200 dark:border-dark-border pl-2 shrink-0">
+              {/* Master: One-Click Download Merged All Claim PDFs for the Month */}
+              {isMaster && (
+                <button
+                  type="button"
+                  onClick={handleExportAllMonthlyClaimPDFs}
+                  disabled={isExportingAllPDFs || isExportingPDF}
+                  className="px-3 py-2 bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 text-white font-black text-xs rounded-xl shadow-xs transition-all flex items-center gap-1.5 disabled:opacity-50"
+                  title={`一鍵合併下載 ${selectedMonth === 'all' ? currentMonthStr : selectedMonth} 月度所有員工之報銷單為單一完整 PDF 檔案`}
+                >
+                  {isExportingAllPDFs ? (
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Download className="w-3.5 h-3.5" />
+                  )}
+                  <span>
+                    {isExportingAllPDFs && bulkExportProgress
+                      ? `合併中 (${bulkExportProgress.current}/${bulkExportProgress.total})...`
+                      : `一鍵合併下載${selectedMonth === 'all' ? '本月' : selectedMonth}全員報銷單 (PDF)`}
+                  </span>
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={handleExportBatchPDF}
-                disabled={isExportingPDF || filteredClaims.length === 0}
+                disabled={isExportingPDF || isExportingAllPDFs || filteredClaims.length === 0}
                 className="px-3 py-2 bg-blue-50 hover:bg-blue-100 text-brand-blue dark:bg-blue-950/40 dark:text-blue-300 font-black text-xs rounded-xl transition-all flex items-center gap-1.5 disabled:opacity-50"
                 title="匯出符合目前條件的會計報銷總表 (PDF)"
               >
@@ -1090,7 +1257,7 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
               <button
                 type="button"
                 onClick={handleExportExcel}
-                disabled={filteredClaims.length === 0}
+                disabled={filteredClaims.length === 0 || isExportingAllPDFs}
                 className="px-3 py-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300 font-black text-xs rounded-xl transition-all flex items-center gap-1.5 disabled:opacity-50"
                 title="匯出 Excel 試算表清單"
               >
@@ -1181,13 +1348,13 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-          {filteredClaims.map((claim) => {
+          {filteredClaims.map((claim, claimIdx) => {
             const isOwner = claim.applicantId === currentUser.id;
             const claimCode = claim.claimNumber || (claim.id.startsWith('CLM-') ? claim.id : `CLM-${claim.id.slice(-6).toUpperCase()}`);
 
             return (
               <div
-                key={claim.id}
+                key={`claim-card-${claim.id || claimIdx}-${claimIdx}`}
                 className={`bg-white dark:bg-dark-card border ${
                   claim.isPhysical ? 'border-amber-200 dark:border-amber-900/40' : 'border-gray-100 dark:border-dark-border'
                 } rounded-2xl p-5 shadow-sm hover:shadow-md transition-all space-y-3.5 flex flex-col justify-between relative group`}
@@ -1501,8 +1668,8 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
                     onChange={(e) => setFormCategory(e.target.value)}
                     className="w-full p-2.5 bg-gray-50 dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-xl font-bold focus:ring-2 focus:ring-emerald-500 outline-none"
                   >
-                    {CATEGORY_OPTIONS.map(cat => (
-                      <option key={cat} value={cat}>{cat}</option>
+                    {CATEGORY_OPTIONS.map((cat, idx) => (
+                      <option key={`form-cat-${cat}-${idx}`} value={cat}>{cat}</option>
                     ))}
                   </select>
                 </div>
@@ -1532,8 +1699,8 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
                     onChange={(e) => setFormBranchId(e.target.value)}
                     className="w-full p-2.5 bg-gray-50 dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-xl font-bold focus:ring-2 focus:ring-emerald-500 outline-none"
                   >
-                    {branches.filter(b => b.id === 'main' || b.type === 'main').map(b => (
-                      <option key={b.id} value={b.id}>{b.name}</option>
+                    {branches.filter(b => b.id === 'main' || b.type === 'main').map((b, idx) => (
+                      <option key={`form-branch-${b.id || idx}-${idx}`} value={b.id}>{b.name}</option>
                     ))}
                     {branches.filter(b => b.id === 'main' || b.type === 'main').length === 0 && (
                       <option value="main">總校 (HQ)</option>
@@ -2157,37 +2324,19 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
                 {/* 4. Signatures & Accounting Verification Block */}
                 <div className="space-y-1.5 pt-1">
                   <div className="text-xs font-black text-gray-800 border-l-4 border-emerald-600 pl-2">
-                    {c.isPhysical ? '交收、審批主管與會計覆核簽章 (Handover & Authorization)' : '審批主管與會計覆核簽章 (Sign-off & Accounting Authorization)'}
+                    審批主管與會計覆核簽章 (Sign-off & Accounting Authorization)
                   </div>
-                  <div className="grid grid-cols-4 gap-2 text-xs border border-gray-300 rounded-lg p-2.5 bg-gray-50/70">
-                    <div className="space-y-3">
-                      <div className="font-bold text-gray-700 text-[11px]">1. 申請導師簽署:</div>
-                      <div className="border-b border-gray-400 font-bold text-gray-800 pb-0.5">{c.applicantName}</div>
-                      <div className="text-[9px] text-gray-500">日期: {applyDate}</div>
-                    </div>
-
-                    <div className="space-y-3">
-                      <div className="font-bold text-gray-700 text-[11px]">
-                        {c.isPhysical ? '2. 校務 Admin 實體單簽收:' : '2. 總校審批主管:'}
-                      </div>
-                      <div className="border-b border-gray-400 font-bold text-emerald-800 pb-0.5">
-                        {c.isPhysical ? (c.physicalReceiptReceivedBy || '_________________') : (c.reviewedBy || '總校 Master')}
-                      </div>
-                      <div className="text-[9px] text-gray-500">
-                        {c.isPhysical ? `收單日期: ${c.physicalReceiptReceivedAt || '___________'}` : `核准日期: ${reviewDate}`}
-                      </div>
-                    </div>
-
-                    <div className="space-y-3">
-                      <div className="font-bold text-gray-700 text-[11px]">3. 總校審批主管:</div>
+                  <div className="grid grid-cols-2 gap-6 text-xs border border-gray-300 rounded-lg p-3 bg-gray-50/70">
+                    <div className="space-y-2">
+                      <div className="font-bold text-gray-700 text-[11px]">1. 審批主管:</div>
                       <div className="border-b border-gray-400 font-bold text-emerald-800 pb-0.5">{c.reviewedBy || '總校 Master'}</div>
                       <div className="text-[9px] text-gray-500">審批日期: {reviewDate}</div>
                     </div>
 
-                    <div className="space-y-3">
-                      <div className="font-bold text-gray-700 text-[11px]">4. 薪資發放對帳月份:</div>
-                      <div className="border-b border-gray-400 font-bold text-gray-800 pb-0.5">隨月薪發放</div>
-                      <div className="text-[9px] text-gray-500">會計傳票號: _________</div>
+                    <div className="space-y-2">
+                      <div className="font-bold text-gray-700 text-[11px]">2. 會計審計與出糧對帳:</div>
+                      <div className="border-b border-gray-400 font-bold text-gray-800 pb-0.5">隨月薪結算發放</div>
+                      <div className="text-[9px] text-gray-500">會計傳票號: {voucherNo}</div>
                     </div>
                   </div>
                 </div>
@@ -2241,7 +2390,7 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
             </thead>
             <tbody className="divide-y divide-gray-200">
               {filteredClaims.map((c, idx) => (
-                <tr key={c.id}>
+                <tr key={`batch-print-row-${c.id || idx}-${idx}`}>
                   <td className="p-2 border-r border-gray-300 text-center font-mono">{idx + 1}</td>
                   <td className="p-2 border-r border-gray-300 font-mono whitespace-nowrap">{c.createdAt.split(' ')[0]}</td>
                   <td className="p-2 border-r border-gray-300 font-bold">{c.applicantName}</td>

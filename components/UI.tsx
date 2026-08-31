@@ -276,19 +276,19 @@ export const CustomDateTimePicker: React.FC<{
               </div>
 
               <div className="grid grid-cols-7 gap-1 text-center mb-2">
-                {['日','一','二','三','四','五','六'].map(d => (
-                  <div key={d} className="text-[11px] font-black text-gray-400 dark:text-gray-600 uppercase py-1">{d}</div>
+                {['日','一','二','三','四','五','六'].map((d, dIdx) => (
+                  <div key={`dt-picker-day-hdr-${d}-${dIdx}`} className="text-[11px] font-black text-gray-400 dark:text-gray-600 uppercase py-1">{d}</div>
                 ))}
               </div>
               <div className="grid grid-cols-7 gap-1.5 mb-6">
-                {Array.from({ length: startDay }).map((_, i) => <div key={`empty-${i}`} />)}
+                {Array.from({ length: startDay }).map((_, i) => <div key={`dt-empty-${i}`} />)}
                 {Array.from({ length: daysInMonth }).map((_, i) => {
                   const day = i + 1;
                   const isSelected = selectedDate.getDate() === day && selectedDate.getMonth() === viewDate.getMonth() && selectedDate.getFullYear() === viewDate.getFullYear();
                   const isToday = new Date().getDate() === day && new Date().getMonth() === viewDate.getMonth() && new Date().getFullYear() === viewDate.getFullYear();
                   return (
                     <button
-                      key={day}
+                      key={`dt-day-${viewDate.getFullYear()}-${viewDate.getMonth()}-${day}`}
                       type="button"
                       onClick={() => handleDaySelect(day)}
                       className={`aspect-square flex items-center justify-center text-sm font-bold rounded-2xl transition-all ${
@@ -321,7 +321,7 @@ export const CustomDateTimePicker: React.FC<{
               <div className="grid grid-cols-3 gap-3">
                 {Array.from({ length: 12 }).map((_, i) => (
                   <button
-                    key={i}
+                    key={`dt-month-${viewDate.getFullYear()}-${i}`}
                     onClick={() => handleMonthSelect(i)}
                     className={`py-3 rounded-xl text-sm font-bold transition-all ${viewDate.getMonth() === i ? 'bg-brand-blue text-white' : 'hover:bg-brand-blue/10 dark:text-gray-300'}`}
                   >
@@ -341,7 +341,7 @@ export const CustomDateTimePicker: React.FC<{
                   const year = new Date().getFullYear() + 10 - i;
                   return (
                     <button
-                      key={year}
+                      key={`dt-year-${year}-${i}`}
                       onClick={() => handleYearSelect(year)}
                       className={`py-3 rounded-xl text-sm font-bold transition-all ${viewDate.getFullYear() === year ? 'bg-brand-blue text-white' : 'hover:bg-brand-blue/10 dark:text-gray-300'}`}
                     >
@@ -509,12 +509,12 @@ export const CustomDatePicker: React.FC<{
               </div>
 
               <div className="grid grid-cols-7 gap-1 text-center mb-2">
-                {['日','一','二','三','四','五','六'].map(d => (
-                  <div key={d} className="text-[11px] font-black text-gray-400 dark:text-gray-600 uppercase py-1">{d}</div>
+                {['日','一','二','三','四','五','六'].map((d, dIdx) => (
+                  <div key={`dp-day-hdr-${d}-${dIdx}`} className="text-[11px] font-black text-gray-400 dark:text-gray-600 uppercase py-1">{d}</div>
                 ))}
               </div>
               <div className="grid grid-cols-7 gap-1.5">
-                {Array.from({ length: startDay }).map((_, i) => <div key={`empty-${i}`} />)}
+                {Array.from({ length: startDay }).map((_, i) => <div key={`dp-empty-${i}`} />)}
                 {Array.from({ length: daysInMonth }).map((_, i) => {
                   const day = i + 1;
                   const isSelected = selectedDate.getDate() === day && selectedDate.getMonth() === viewDate.getMonth() && selectedDate.getFullYear() === viewDate.getFullYear();
@@ -522,7 +522,7 @@ export const CustomDatePicker: React.FC<{
                   
                   return (
                     <button
-                      key={day}
+                      key={`dp-day-${viewDate.getFullYear()}-${viewDate.getMonth()}-${day}`}
                       type="button"
                       onClick={() => handleDaySelect(day)}
                       className={`aspect-square flex items-center justify-center text-sm font-bold rounded-2xl transition-all ${
@@ -545,7 +545,7 @@ export const CustomDatePicker: React.FC<{
               <div className="grid grid-cols-3 gap-3">
                 {Array.from({ length: 12 }).map((_, i) => (
                   <button
-                    key={i}
+                    key={`dp-month-${viewDate.getFullYear()}-${i}`}
                     onClick={() => handleMonthSelect(i)}
                     className={`py-3 rounded-xl text-sm font-bold transition-all ${viewDate.getMonth() === i ? 'bg-brand-blue text-white' : 'hover:bg-brand-blue/10 dark:text-gray-300'}`}
                   >
@@ -565,7 +565,7 @@ export const CustomDatePicker: React.FC<{
                   const year = new Date().getFullYear() + 10 - i;
                   return (
                     <button
-                      key={year}
+                      key={`dp-year-${year}-${i}`}
                       onClick={() => handleYearSelect(year)}
                       className={`py-3 rounded-xl text-sm font-bold transition-all ${viewDate.getFullYear() === year ? 'bg-brand-blue text-white' : 'hover:bg-brand-blue/10 dark:text-gray-300'}`}
                     >

@@ -228,7 +228,7 @@ const StarBackground: React.FC = () => {
       `}</style>
       {stars.map(star => (
         <div 
-          key={star.id} 
+          key={`star-bg-${star.id}`} 
           className="star"
           style={{
             width: star.size + 'px',
@@ -1872,7 +1872,9 @@ const App: React.FC = () => {
       
       {/* 全域 UI 元件放置於此，確保不受 conditional return 影響 */}
       <div className="fixed bottom-8 right-8 z-[200] flex flex-col items-end pointer-events-none">
-        {notifications.map(n => <NotificationToast key={n.id} notification={n} onClose={closeNotification} />)}
+        {notifications.map((n, idx) => (
+          <NotificationToast key={`toast-${n.id || idx}-${idx}`} notification={n} onClose={closeNotification} />
+        ))}
       </div>
       {modalConfig && <CustomModal config={modalConfig} />}
 

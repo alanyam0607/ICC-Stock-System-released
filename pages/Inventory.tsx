@@ -600,7 +600,7 @@ const Inventory: React.FC<InventoryProps> = ({
                       {aiResult.bestSellers && aiResult.bestSellers.length > 0 && (
                         <div className="flex flex-wrap gap-2">
                            {aiResult.bestSellers.map((item, idx) => (
-                             <span key={idx} className="px-4 py-2 bg-brand-pink/10 text-brand-pink rounded-xl text-[10px] font-black uppercase border border-brand-pink/20 flex items-center">
+                             <span key={`inv-best-seller-${item}-${idx}`} className="px-4 py-2 bg-brand-pink/10 text-brand-pink rounded-xl text-[10px] font-black uppercase border border-brand-pink/20 flex items-center">
                                <Flame className="w-3.5 h-3.5 mr-1.5" /> Best Seller: {item}
                              </span>
                            ))}
@@ -614,7 +614,7 @@ const Inventory: React.FC<InventoryProps> = ({
                         </div>
                         <div className="divide-y-2 dark:divide-dark-border max-h-[300px] overflow-y-auto custom-scrollbar">
                           {aiResult.replenishmentList.map((rec, i) => (
-                            <div key={i} className="px-6 py-4 flex items-center justify-between group hover:bg-gray-50 dark:hover:bg-dark-bg/30 transition-colors">
+                            <div key={`inv-rep-rec-${rec.itemName}-${i}`} className="px-6 py-4 flex items-center justify-between group hover:bg-gray-50 dark:hover:bg-dark-bg/30 transition-colors">
                               <div className="min-w-0 flex-1">
                                 <div className="flex items-center space-x-2 mb-1">
                                   <p className="font-black text-sm text-gray-900 dark:text-gray-100 truncate">{rec.itemName}</p>
@@ -634,7 +634,7 @@ const Inventory: React.FC<InventoryProps> = ({
 
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                         {aiResult.tips.map((tip, i) => (
-                          <div key={i} className="flex items-start space-x-3 p-4 bg-brand-teal/5 rounded-2xl border border-brand-teal/10">
+                          <div key={`inv-tip-${i}`} className="flex items-start space-x-3 p-4 bg-brand-teal/5 rounded-2xl border border-brand-teal/10">
                             <Truck className="w-4 h-4 text-brand-teal shrink-0 mt-0.5" />
                             <p className="text-[11px] font-black text-gray-600 dark:text-gray-400 leading-tight italic">{tip}</p>
                           </div>

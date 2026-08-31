@@ -100,7 +100,7 @@ export const SubSessionsDisplay: React.FC<{
             <div className="flex gap-2 overflow-x-auto pb-1">
               {single.photos.map((img, i) => (
                 <img
-                  key={i}
+                  key={`single-photo-${i}-${img.slice(-10)}`}
                   src={img}
                   alt={`Class photo ${i + 1}`}
                   onClick={() => onPreviewPhoto && onPreviewPhoto(img)}
@@ -119,7 +119,7 @@ export const SubSessionsDisplay: React.FC<{
     <div className="space-y-3">
       {subSessions.map((sub, idx) => (
         <div
-          key={sub.id || idx}
+          key={`sub-session-${sub.id || idx}-${idx}`}
           className="p-3.5 bg-white dark:bg-dark-card border border-indigo-100 dark:border-dark-border rounded-2xl shadow-2xs space-y-2"
         >
           <div className="flex items-center justify-between border-b border-gray-100 dark:border-dark-border/60 pb-2">
@@ -147,7 +147,7 @@ export const SubSessionsDisplay: React.FC<{
             <div className="flex gap-2 overflow-x-auto pt-1">
               {sub.photos.map((img, i) => (
                 <img
-                  key={i}
+                  key={`sub-photo-${sub.id || idx}-${i}-${img.slice(-10)}`}
                   src={img}
                   alt={`Session photo ${i + 1}`}
                   onClick={() => onPreviewPhoto && onPreviewPhoto(img)}
