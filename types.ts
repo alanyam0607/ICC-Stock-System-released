@@ -262,12 +262,14 @@ export interface TutorShift {
   reviewedAt?: string;
 }
 
-// --- 電子單據費用報銷系統 資料結構 ---
+// --- 電子與實體單據費用報銷系統 資料結構 ---
 export type ExpenseClaimStatus = 'pending' | 'approved' | 'claimed' | 'rejected';
 export type ExpenseClaimPaymentMethod = 'payme_qr' | 'fps_phone' | 'bank_transfer';
+export type ExpenseClaimReceiptType = 'electronic' | 'physical';
 
 export interface ExpenseClaim {
   id: string;
+  claimNumber?: string; // 簡短且不重複之報銷編號 (例如 CLM-2608-X8K9)
   applicantId: string;
   applicantName: string;
   applicantRole: UserRole;
@@ -275,7 +277,12 @@ export interface ExpenseClaim {
   title: string;
   category: string;
   amount: number;
-  receiptUrl: string; // 只限電子單據圖片
+  receiptUrl: string; // 單據圖片 (電子單據截圖 或 實體單拍攝相片)
+  isPhysical?: boolean; // 是否為實體單
+  receiptType?: ExpenseClaimReceiptType; // 'electronic' | 'physical'
+  physicalReceiptReceived?: boolean; // Admin 是否已確認收到實體單據正本
+  physicalReceiptReceivedAt?: string;
+  physicalReceiptReceivedBy?: string;
   paymentMethod: ExpenseClaimPaymentMethod;
   paymeQrUrl?: string; // PayMe QR 圖片 (選填)
   paymentAccountInfo?: string; // 電話號碼 / 轉數快 FPS ID / 銀行號碼

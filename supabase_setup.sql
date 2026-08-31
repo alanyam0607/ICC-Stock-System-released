@@ -379,10 +379,11 @@ ON tutor_shifts FOR ALL USING (true) WITH CHECK (true);
 
 
 -- --------------------------------------------------------------------
--- 13. EXPENSE CLAIMS TABLE (電子單據費用報銷系統)
+-- 13. EXPENSE CLAIMS TABLE (電子與實體單據費用報銷系統)
 -- --------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS expense_claims (
     id VARCHAR(100) PRIMARY KEY,
+    claim_number VARCHAR(100),                     -- 簡短且不重複之 Claim 編號 (例如 CLM-2608-X8K9)
     applicant_id VARCHAR(100) NOT NULL,
     applicant_name VARCHAR(255) NOT NULL,
     applicant_role VARCHAR(50) NOT NULL,
@@ -390,7 +391,12 @@ CREATE TABLE IF NOT EXISTS expense_claims (
     title VARCHAR(255) NOT NULL,
     category VARCHAR(100) NOT NULL,
     amount DECIMAL(10, 2) NOT NULL DEFAULT 0.00,
-    receipt_url TEXT NOT NULL,
+    receipt_url TEXT NOT NULL,                     -- 單據圖片 (電子單截圖 或 實體單拍照)
+    is_physical BOOLEAN DEFAULT FALSE,             -- 是否為實體單據
+    receipt_type VARCHAR(50) DEFAULT 'electronic', -- 'electronic' | 'physical'
+    physical_receipt_received BOOLEAN DEFAULT FALSE, -- 校務處 Admin 是否已收到實體正本
+    physical_receipt_received_at VARCHAR(100),
+    physical_receipt_received_by VARCHAR(255),
     payment_method VARCHAR(50) NOT NULL,
     payme_qr_url TEXT,
     payment_account_info TEXT,
@@ -405,15 +411,25 @@ CREATE TABLE IF NOT EXISTS expense_claims (
     updated_at VARCHAR(100) NOT NULL
 );
 
+-- Migration commands for existing expense_claims table:
+ALTER TABLE expense_claims ADD COLUMN IF NOT EXISTS claim_number VARCHAR(100);
+ALTER TABLE expense_claims ADD COLUMN IF NOT EXISTS is_physical BOOLEAN DEFAULT FALSE;
+ALTER TABLE expense_claims ADD COLUMN IF NOT EXISTS receipt_type VARCHAR(50) DEFAULT 'electronic';
+ALTER TABLE expense_claims ADD COLUMN IF NOT EXISTS physical_receipt_received BOOLEAN DEFAULT FALSE;
+ALTER TABLE expense_claims ADD COLUMN IF NOT EXISTS physical_receipt_received_at VARCHAR(100);
+ALTER TABLE expense_claims ADD COLUMN IF NOT EXISTS physical_receipt_received_by VARCHAR(255);
+
 CREATE INDEX IF NOT EXISTS expense_claims_applicant_idx ON expense_claims(applicant_id);
 CREATE INDEX IF NOT EXISTS expense_claims_branch_idx ON expense_claims(branch_id);
 CREATE INDEX IF NOT EXISTS expense_claims_status_idx ON expense_claims(status);
+CREATE INDEX IF NOT EXISTS expense_claims_claim_number_idx ON expense_claims(claim_number);
 
 ALTER TABLE expense_claims ENABLE ROW LEVEL SECURITY;
 
 DROP POLICY IF EXISTS "Enable public access for expense_claims" ON expense_claims;
 CREATE POLICY "Enable public access for expense_claims" 
 ON expense_claims FOR ALL USING (true) WITH CHECK (true);
+
 
 
 

@@ -758,15 +758,10 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
       })
       .subscribe();
 
-    const interval = setInterval(() => {
-      loadShifts();
-    }, 15000);
-
     return () => {
       window.removeEventListener('tutor-shifts-updated', handleUpdateEvent);
       window.removeEventListener('storage', handleUpdateEvent);
       supabase.removeChannel(channel);
-      clearInterval(interval);
     };
   }, [loadShifts]);
 

@@ -30,12 +30,17 @@ import {
   Printer,
   FileSpreadsheet,
   Award,
-  Sparkles
+  Sparkles,
+  Camera,
+  CheckSquare,
+  Square,
+  FileCheck
 } from 'lucide-react';
+import { QRCodeSVG } from 'qrcode.react';
 import * as XLSX from 'xlsx';
 import jsPDF from 'jspdf';
 import html2canvas from 'html2canvas';
-import { User as UserType, UserRole, Branch, ExpenseClaim, ExpenseClaimStatus, ExpenseClaimPaymentMethod } from '../types';
+import { User as UserType, UserRole, Branch, ExpenseClaim, ExpenseClaimStatus, ExpenseClaimPaymentMethod, ExpenseClaimReceiptType } from '../types';
 import { supabase, handleSupabaseError, getNowTimestamp, fetchAllSupabaseRows } from '../supabase';
 
 interface ExpenseClaimsProps {
@@ -54,6 +59,19 @@ const CATEGORY_OPTIONS = [
   '維修與保養',
   '其他'
 ];
+
+// 產生簡短且不重複之 Claim 編號 (例如：CLM-2608-X8K9)
+export const generateClaimNumber = (): string => {
+  const date = new Date();
+  const yy = String(date.getFullYear()).slice(-2);
+  const mm = String(date.getMonth() + 1).padStart(2, '0');
+  const chars = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
+  let rand = '';
+  for (let i = 0; i < 4; i++) {
+    rand += chars.charAt(Math.floor(Math.random() * chars.length));
+  }
+  return `CLM-${yy}${mm}-${rand}`;
+};
 
 export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
   currentUser,
@@ -81,6 +99,7 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
   const [selectedStatus, setSelectedStatus] = useState<string>('all');
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [selectedBranchId, setSelectedBranchId] = useState<string>('all');
+  const [selectedReceiptType, setSelectedReceiptType] = useState<string>('all'); // 'all' | 'physical' | 'electronic'
 
   // Submit Claim Modal State
   const [isSubmitModalOpen, setIsSubmitModalOpen] = useState<boolean>(false);
@@ -92,8 +111,9 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
   const [formBranchId, setFormBranchId] = useState<string>('main');
   const [formAmount, setFormAmount] = useState<string>('');
   const [formNotes, setFormNotes] = useState<string>('');
+  const [formIsPhysical, setFormIsPhysical] = useState<boolean>(false); // 是否為實體單
   
-  // Image Uploads for New Claim
+  // Image Uploads for New Claim (相片/截圖)
   const [receiptUrl, setReceiptUrl] = useState<string>('');
   const [isUploadingReceipt, setIsUploadingReceipt] = useState<boolean>(false);
 
@@ -102,6 +122,9 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
 
   // Selected Detail Modal State
   const [selectedClaim, setSelectedClaim] = useState<ExpenseClaim | null>(null);
+
+  // Submission Success Modal State (顯示 Claim 編號與列印 PDF 提醒)
+  const [submittedSuccessClaim, setSubmittedSuccessClaim] = useState<ExpenseClaim | null>(null);
 
   // Full Screen Image Zoom Modal
   const [zoomImageUrl, setZoomImageUrl] = useState<string | null>(null);
@@ -217,29 +240,39 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
         console.warn('Supabase expense_claims query failed or table missing, falling back to local storage:', error.message);
         setClaims(loadLocalClaims());
       } else if (data) {
-        const mapped: ExpenseClaim[] = data.map((item: any) => ({
-          id: item.id,
-          applicantId: item.applicant_id,
-          applicantName: item.applicant_name,
-          applicantRole: item.applicant_role as UserRole,
-          branchId: item.branch_id,
-          title: item.title,
-          category: item.category,
-          amount: Number(item.amount || 0),
-          receiptUrl: item.receipt_url,
-          paymentMethod: item.payment_method as ExpenseClaimPaymentMethod,
-          paymeQrUrl: item.payme_qr_url,
-          paymentAccountInfo: item.payment_account_info,
-          notes: item.notes,
-          status: item.status as ExpenseClaimStatus,
-          rejectReason: item.reject_reason,
-          masterPaymentProofUrl: item.master_payment_proof_url,
-          masterPaidAt: item.master_paid_at,
-          reviewedBy: item.reviewed_by,
-          reviewedAt: item.reviewed_at,
-          createdAt: item.created_at,
-          updatedAt: item.updated_at
-        }));
+        const mapped: ExpenseClaim[] = data.map((item: any) => {
+          const isPhys = item.is_physical ?? item.isPhysical ?? false;
+          const claimNo = item.claim_number || item.claimNumber || (item.id.startsWith('CLM-') ? item.id : `CLM-${(item.id || '').replace(/[^A-Za-z0-9]/g, '').slice(-6).toUpperCase()}`);
+          return {
+            id: item.id,
+            claimNumber: claimNo,
+            applicantId: item.applicant_id,
+            applicantName: item.applicant_name,
+            applicantRole: item.applicant_role as UserRole,
+            branchId: item.branch_id,
+            title: item.title,
+            category: item.category,
+            amount: Number(item.amount || 0),
+            receiptUrl: item.receipt_url,
+            isPhysical: isPhys,
+            receiptType: (item.receipt_type || item.receiptType || (isPhys ? 'physical' : 'electronic')) as ExpenseClaimReceiptType,
+            physicalReceiptReceived: item.physical_receipt_received ?? item.physicalReceiptReceived ?? false,
+            physicalReceiptReceivedAt: item.physical_receipt_received_at || item.physicalReceiptReceivedAt,
+            physicalReceiptReceivedBy: item.physical_receipt_received_by || item.physicalReceiptReceivedBy,
+            paymentMethod: item.payment_method as ExpenseClaimPaymentMethod,
+            paymeQrUrl: item.payme_qr_url,
+            paymentAccountInfo: item.payment_account_info,
+            notes: item.notes,
+            status: item.status as ExpenseClaimStatus,
+            rejectReason: item.reject_reason,
+            masterPaymentProofUrl: item.master_payment_proof_url,
+            masterPaidAt: item.master_paid_at,
+            reviewedBy: item.reviewed_by,
+            reviewedAt: item.reviewed_at,
+            createdAt: item.created_at,
+            updatedAt: item.updated_at
+          };
+        });
         setClaims(mapped);
         saveLocalClaims(mapped);
       }
@@ -283,10 +316,10 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
     if (!file) return;
     setIsUploadingReceipt(true);
     try {
-      addNotification('正在處理電子單據圖片...', 'info');
+      addNotification(formIsPhysical ? '正在處理實體單據相片...' : '正在處理電子單據圖片...', 'info');
       const url = await processAndUploadImage(file);
       setReceiptUrl(url);
-      addNotification('電子單據上傳成功！', 'success');
+      addNotification(formIsPhysical ? '實體單據相片上傳成功！' : '電子單據上傳成功！', 'success');
     } catch (err: any) {
       addNotification('單據上傳失敗：' + (err.message || '請重新選擇圖片'), 'error');
     } finally {
@@ -302,6 +335,7 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
     setFormBranchId(currentUser.branchId || 'main');
     setFormAmount('');
     setFormNotes('');
+    setFormIsPhysical(false);
     setReceiptUrl('');
     setPaymentMethod('fps_phone');
     setPaymentAccountInfo('');
@@ -323,14 +357,21 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
     }
 
     if (!receiptUrl) {
-      addNotification('必須上傳電子單據！無電子單據不可提交報銷', 'error');
+      addNotification(
+        formIsPhysical 
+          ? '必須拍攝並上傳實體單據相片！請拍照存檔後再提交。' 
+          : '必須上傳電子單據！無單據相片不可提交報銷。', 
+        'error'
+      );
       return;
     }
 
     setSubmitting(true);
     const now = getNowTimestamp();
+    const claimNumber = generateClaimNumber();
     const newClaim: ExpenseClaim = {
       id: `CLAIM-${Date.now()}-${Math.random().toString(36).substr(2, 4).toUpperCase()}`,
+      claimNumber,
       applicantId: currentUser.id,
       applicantName: currentUser.fullName || currentUser.username,
       applicantRole: currentUser.role,
@@ -339,6 +380,9 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
       category: formCategory,
       amount: Math.round(numericAmount * 100) / 100,
       receiptUrl,
+      isPhysical: formIsPhysical,
+      receiptType: formIsPhysical ? 'physical' : 'electronic',
+      physicalReceiptReceived: false,
       paymentMethod: paymentMethod as any,
       paymentAccountInfo: paymentAccountInfo.trim() || undefined,
       notes: formNotes.trim() || undefined,
@@ -350,6 +394,7 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
     try {
       const dbRecord = {
         id: newClaim.id,
+        claim_number: newClaim.claimNumber,
         applicant_id: newClaim.applicantId,
         applicant_name: newClaim.applicantName,
         applicant_role: newClaim.applicantRole,
@@ -358,6 +403,9 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
         category: newClaim.category,
         amount: newClaim.amount,
         receipt_url: newClaim.receiptUrl,
+        is_physical: newClaim.isPhysical,
+        receipt_type: newClaim.receiptType,
+        physical_receipt_received: false,
         payment_method: newClaim.paymentMethod,
         payment_account_info: newClaim.paymentAccountInfo || null,
         notes: newClaim.notes || null,
@@ -375,14 +423,64 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
       setClaims(updatedList);
       saveLocalClaims(updatedList);
 
-      addNotification('報銷申請已成功提交！等待 Master 審核。', 'success');
+      addNotification(
+        formIsPhysical
+          ? `實體單報銷申請已建立（編號：${claimNumber}）！請列印 PDF 連同實體單據交給 Admin。`
+          : `電子單報銷申請已提交（編號：${claimNumber}）！等待 Master 審核。`,
+        'success'
+      );
       setIsSubmitModalOpen(false);
+      setSubmittedSuccessClaim(newClaim);
       resetForm();
     } catch (err: any) {
       console.error('Submit claim error:', err);
       addNotification('提交失敗：' + (err.message || '請稍後再試'), 'error');
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  // Toggle Physical Receipt Received by Admin / Master
+  const handleTogglePhysicalReceiptReceived = async (claim: ExpenseClaim) => {
+    if (!isPrivilegedUser) return;
+    const newStatus = !claim.physicalReceiptReceived;
+    const now = getNowTimestamp();
+    const recipient = currentUser.fullName || currentUser.username;
+
+    const updatedClaim: ExpenseClaim = {
+      ...claim,
+      physicalReceiptReceived: newStatus,
+      physicalReceiptReceivedAt: newStatus ? now : undefined,
+      physicalReceiptReceivedBy: newStatus ? recipient : undefined,
+      updatedAt: now
+    };
+
+    try {
+      const { error } = await supabase
+        .from('expense_claims')
+        .update({
+          physical_receipt_received: newStatus,
+          physical_receipt_received_at: newStatus ? now : null,
+          physical_receipt_received_by: newStatus ? recipient : null,
+          updated_at: now
+        })
+        .eq('id', claim.id);
+
+      if (error) console.warn('Supabase physical receipt update warning:', error.message);
+
+      const updatedList = claims.map(c => c.id === claim.id ? updatedClaim : c);
+      setClaims(updatedList);
+      saveLocalClaims(updatedList);
+      if (selectedClaim?.id === claim.id) setSelectedClaim(updatedClaim);
+
+      addNotification(
+        newStatus 
+          ? `已成功標記：已收到「${claim.applicantName}」的實體單據正本（${claim.claimNumber || claim.id}）` 
+          : `已取消標記實體單據正本收件狀態`,
+        'success'
+      );
+    } catch (err: any) {
+      addNotification('更新實體單收件狀態失敗：' + (err.message || '請重試'), 'error');
     }
   };
 
@@ -539,14 +637,15 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
     });
   };
 
-  // Export Single Approved Claim Accounting Voucher PDF
+  // Export Single Claim Accounting Voucher / Physical Claim Submission Voucher PDF
   const handleExportClaimPDF = async (claim: ExpenseClaim) => {
     setIsExportingPDF(true);
     setPdfExportClaim(claim);
-    addNotification(`正在繪製「${claim.applicantName} - ${claim.title}」會計報銷憑證 PDF...`, 'info');
+    const docTypeLabel = claim.isPhysical ? '實體單據交收憑證' : '費用報銷會計憑證';
+    addNotification(`正在繪製「${claim.applicantName} - ${claim.title}」${docTypeLabel} PDF...`, 'info');
 
     // Wait for DOM to render hidden ref template
-    await new Promise(r => setTimeout(r, 250));
+    await new Promise(r => setTimeout(r, 300));
 
     try {
       if (!singleVoucherPdfRef.current) {
@@ -564,7 +663,7 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
       const pdf = new jsPDF('p', 'mm', 'a4');
       const pdfWidth = pdf.internal.pageSize.getWidth();
       const pdfHeight = pdf.internal.pageSize.getHeight();
-      const margin = 10;
+      const margin = 8;
       const imgWidth = pdfWidth - (margin * 2);
       const imgHeight = (canvas.height * imgWidth) / canvas.width;
       const pageHeight = pdfHeight - (margin * 2);
@@ -583,13 +682,14 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
       }
 
       const cleanTitle = claim.title.replace(/[\\/?*:[\]]/g, '_').substring(0, 18);
-      const dateStr = (claim.reviewedAt || claim.createdAt || '').split(' ')[0].replace(/[-/]/g, '');
-      const fileName = `ICanCode_費用報銷會計憑證_${claim.applicantName}_${cleanTitle}_${dateStr}.pdf`;
+      const claimCode = claim.claimNumber || (claim.id.startsWith('CLM-') ? claim.id : `CLM-${claim.id.slice(-6).toUpperCase()}`);
+      const typePrefix = claim.isPhysical ? '實體單交收表' : '電子單會計憑證';
+      const fileName = `ICanCode_${typePrefix}_${claimCode}_${claim.applicantName}_${cleanTitle}.pdf`;
       pdf.save(fileName);
-      addNotification(`已成功生成並下載會計報銷憑證：${fileName}`, 'success');
+      addNotification(`已成功生成並下載：${fileName}`, 'success');
     } catch (err: any) {
       console.error('PDF export error:', err);
-      addNotification('生成會計 PDF 憑證失敗：' + (err.message || '請稍後重試'), 'error');
+      addNotification('生成 PDF 憑證失敗：' + (err.message || '請稍後重試'), 'error');
     } finally {
       setIsExportingPDF(false);
     }
@@ -658,9 +758,10 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
       addNotification('目前沒有可匯出的報銷紀錄', 'info');
       return;
     }
-    const headers = ['單號', '申請日期', '審批日期', '申請人', '角色', '所屬分校', '費用項目', '類別', '報銷金額 (HK$)', '狀態', '審批人', '結算方式', '備註說明'];
+    const headers = ['報銷編號', '單據形式', '申請日期', '審批日期', '申請人', '角色', '所屬分校', '費用項目', '類別', '報銷金額 (HK$)', '狀態', '實體單收件狀態', '審批人', '結算方式', '備註說明'];
     const rows = filteredClaims.map(c => [
-      c.id,
+      c.claimNumber || c.id,
+      c.isPhysical ? '📄 實體單據' : '📱 電子單據',
       c.createdAt,
       c.reviewedAt || '---',
       c.applicantName,
@@ -670,6 +771,7 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
       c.category,
       c.amount,
       c.status === 'approved' || c.status === 'claimed' ? '已核准 (併入月薪)' : c.status === 'pending' ? '待審核' : '已拒絕',
+      c.isPhysical ? (c.physicalReceiptReceived ? `已收到 (經手: ${c.physicalReceiptReceivedBy || 'Admin'})` : '待交收實體單') : '無需交收實體單',
       c.reviewedBy || '---',
       '已併入月度薪資審計發放',
       c.notes || '---'
@@ -721,6 +823,12 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
         return false;
       }
 
+      // Receipt Type filter (實體單 / 電子單)
+      if (selectedReceiptType !== 'all') {
+        if (selectedReceiptType === 'physical' && !item.isPhysical) return false;
+        if (selectedReceiptType === 'electronic' && item.isPhysical) return false;
+      }
+
       // Search query
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase().trim();
@@ -728,14 +836,15 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
         const nameMatch = item.applicantName.toLowerCase().includes(q);
         const infoMatch = (item.paymentAccountInfo || '').toLowerCase().includes(q);
         const idMatch = item.id.toLowerCase().includes(q);
-        if (!titleMatch && !nameMatch && !infoMatch && !idMatch) {
+        const claimNoMatch = (item.claimNumber || '').toLowerCase().includes(q);
+        if (!titleMatch && !nameMatch && !infoMatch && !idMatch && !claimNoMatch) {
           return false;
         }
       }
 
       return true;
     });
-  }, [accessibleClaims, isMaster, selectedBranchId, selectedStatus, selectedCategory, searchQuery]);
+  }, [accessibleClaims, isMaster, selectedBranchId, selectedStatus, selectedCategory, selectedReceiptType, searchQuery]);
 
   // Statistics
   const stats = useMemo(() => {
@@ -809,13 +918,13 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
               </div>
               <div>
                 <h1 className="text-xl sm:text-2xl font-black tracking-tight text-white flex items-center gap-2">
-                  <span>電子單據費用報銷</span>
+                  <span>費用報銷系統</span>
                   <span className="text-xs font-black bg-emerald-500 text-gray-950 px-2 py-0.5 rounded-full uppercase">
-                    總校專用
+                    支援電子單 / 實體單
                   </span>
                 </h1>
                 <p className="text-xs text-emerald-100/80 font-bold mt-0.5">
-                  只限電子單據，經 Master 審核批准後自動併入【月度薪資與打卡審計】隨同月薪發放
+                  支援電子發票與實體紙本單據報銷，經 Master 審核批准後自動併入【月度薪資與打卡審計】隨同月薪發放
                 </p>
               </div>
             </div>
@@ -838,16 +947,16 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
                 className="px-5 py-2.5 bg-emerald-400 hover:bg-emerald-300 text-gray-950 font-black text-xs rounded-xl shadow-lg hover:shadow-emerald-500/20 transition-all flex items-center gap-2 transform active:scale-95"
               >
                 <Plus className="w-4 h-4" />
-                <span>申請報銷 (電子單)</span>
+                <span>申請費用報銷</span>
               </button>
             </div>
           </div>
 
-          <div className="bg-white/10 backdrop-blur-md border border-white/10 rounded-2xl p-3 text-xs text-emerald-50/90 font-medium flex items-center gap-2.5">
-            <AlertCircle className="w-4 h-4 text-emerald-300 shrink-0" />
-            <span>
-              <strong>系統說明：</strong> 報銷<strong>必須附上電子單據相片</strong>。經 Master 批准後，金額將<strong>自動加入該員工當月份之【月度薪資與打卡審計】報銷項目</strong>，隨同月度薪資發放。
-            </span>
+          <div className="bg-white/10 backdrop-blur-md border border-white/10 rounded-2xl p-3 text-xs text-emerald-50/90 font-medium flex items-start gap-2.5">
+            <AlertCircle className="w-4 h-4 text-emerald-300 shrink-0 mt-0.5" />
+            <div className="space-y-0.5">
+              <span><strong>實體單據報銷流程：</strong> 申請時勾選「實體單」並拍照存檔 ➔ 系統產生專屬報銷編號 ➔ 導師列印 PDF 並連同實體單正本交給校務處 Admin ➔ Master 批准後併入月薪發放。</span>
+            </div>
           </div>
         </div>
       </div>
@@ -914,7 +1023,7 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="搜尋報銷事由、申請人或單號..."
+              placeholder="搜尋報銷事由、申請人或報銷編號..."
               className="w-full pl-9 pr-3 py-2 bg-gray-50 dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-xl text-xs font-bold outline-none focus:ring-2 focus:ring-emerald-500"
             />
             {searchQuery && (
@@ -928,6 +1037,17 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
           </div>
 
           <div className="flex items-center gap-2 overflow-x-auto">
+            {/* Receipt Type Filter */}
+            <select
+              value={selectedReceiptType}
+              onChange={(e) => setSelectedReceiptType(e.target.value)}
+              className="px-3 py-2 bg-gray-50 dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-xl text-xs font-bold text-gray-700 dark:text-gray-200 outline-none focus:ring-2 focus:ring-emerald-500"
+            >
+              <option value="all">所有單據形式</option>
+              <option value="physical">📄 實體單據 (需交紙本)</option>
+              <option value="electronic">📱 電子單據 (電子發票)</option>
+            </select>
+
             {/* Category Filter */}
             <select
               value={selectedCategory}
@@ -1063,17 +1183,30 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           {filteredClaims.map((claim) => {
             const isOwner = claim.applicantId === currentUser.id;
+            const claimCode = claim.claimNumber || (claim.id.startsWith('CLM-') ? claim.id : `CLM-${claim.id.slice(-6).toUpperCase()}`);
 
             return (
               <div
                 key={claim.id}
-                className="bg-white dark:bg-dark-card border border-gray-100 dark:border-dark-border rounded-2xl p-5 shadow-sm hover:shadow-md transition-all space-y-3.5 flex flex-col justify-between relative group"
+                className={`bg-white dark:bg-dark-card border ${
+                  claim.isPhysical ? 'border-amber-200 dark:border-amber-900/40' : 'border-gray-100 dark:border-dark-border'
+                } rounded-2xl p-5 shadow-sm hover:shadow-md transition-all space-y-3.5 flex flex-col justify-between relative group`}
               >
                 {/* Header & Status */}
                 <div className="space-y-2">
                   <div className="flex items-start justify-between gap-2">
-                    <div className="space-y-1 min-w-0">
+                    <div className="space-y-1 min-w-0 flex-1">
                       <div className="flex items-center gap-1.5 flex-wrap">
+                        {/* Receipt Form Tag */}
+                        {claim.isPhysical ? (
+                          <span className="px-2 py-0.5 bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30 rounded-md text-[10px] font-black flex items-center gap-1">
+                            <span>📄 實體單</span>
+                          </span>
+                        ) : (
+                          <span className="px-2 py-0.5 bg-sky-500/15 text-sky-700 dark:text-sky-300 border border-sky-500/30 rounded-md text-[10px] font-black flex items-center gap-1">
+                            <span>📱 電子單</span>
+                          </span>
+                        )}
                         <span className="px-2 py-0.5 bg-gray-100 dark:bg-dark-bg text-gray-600 dark:text-gray-300 rounded-md text-[10px] font-black">
                           {claim.category}
                         </span>
@@ -1084,6 +1217,9 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
                       <h3 className="font-black text-sm text-gray-900 dark:text-white line-clamp-1 leading-snug">
                         {claim.title}
                       </h3>
+                      <div className="text-[10px] font-mono font-bold text-gray-400">
+                        報銷編號: <span className="text-gray-700 dark:text-gray-300">{claimCode}</span>
+                      </div>
                     </div>
                     {getStatusBadge(claim.status)}
                   </div>
@@ -1109,6 +1245,26 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
                     </span>
                   </div>
 
+                  {/* Physical Receipt Handover Badge for Physical Claims */}
+                  {claim.isPhysical && (
+                    <div className="p-2 rounded-xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200/70 dark:border-amber-800/40 text-[11px] flex items-center justify-between">
+                      <span className="text-amber-800 dark:text-amber-300 font-bold flex items-center gap-1">
+                        <FileCheck className="w-3.5 h-3.5 text-amber-600" />
+                        <span>實體單正本收件:</span>
+                      </span>
+                      {claim.physicalReceiptReceived ? (
+                        <span className="text-emerald-700 dark:text-emerald-400 font-black flex items-center gap-0.5">
+                          <CheckCircle2 className="w-3 h-3 text-emerald-600" />
+                          <span>已收件 (Admin簽收)</span>
+                        </span>
+                      ) : (
+                        <span className="text-amber-600 dark:text-amber-400 font-bold">
+                          ⚠️ 待導師交單給 Admin
+                        </span>
+                      )}
+                    </div>
+                  )}
+
                   <div className="flex items-center justify-between text-[11px]">
                     <span className="text-gray-400 font-medium flex items-center gap-1">
                       <DollarSign className="w-3.5 h-3.5 text-gray-400" />
@@ -1133,24 +1289,49 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
                     className="flex-1 py-1.5 px-3 bg-gray-50 hover:bg-gray-100 dark:bg-dark-bg dark:hover:bg-gray-800 text-gray-700 dark:text-gray-200 rounded-xl text-xs font-bold transition-colors flex items-center justify-center gap-1"
                   >
                     <Eye className="w-3.5 h-3.5 text-gray-500" />
-                    <span>查看單據與詳情</span>
+                    <span>查看詳情</span>
                   </button>
 
-                  {/* Approved Voucher Download */}
-                  {(claim.status === 'approved' || claim.status === 'claimed') && (
+                  {/* Print / Download PDF (Available for all physical claims and approved electronic claims) */}
+                  {(claim.isPhysical || claim.status === 'approved' || claim.status === 'claimed') && (
                     <button
                       type="button"
                       onClick={() => handleExportClaimPDF(claim)}
                       disabled={isExportingPDF}
-                      className="py-1.5 px-2.5 bg-blue-50 hover:bg-blue-100 dark:bg-blue-950/40 text-brand-blue dark:text-blue-300 rounded-xl text-[10px] font-black transition-all flex items-center gap-1 shrink-0"
-                      title="下載此報銷之會計憑證 (PDF)"
+                      className={`py-1.5 px-2.5 ${
+                        claim.isPhysical && claim.status === 'pending'
+                          ? 'bg-amber-100 hover:bg-amber-200 dark:bg-amber-950/50 text-amber-900 dark:text-amber-200'
+                          : 'bg-blue-50 hover:bg-blue-100 dark:bg-blue-950/40 text-brand-blue dark:text-blue-300'
+                      } rounded-xl text-[10px] font-black transition-all flex items-center gap-1 shrink-0`}
+                      title={claim.isPhysical ? "列印實體單交收憑證 (連同紙本單據交 Admin)" : "下載此報銷之會計憑證 (PDF)"}
                     >
-                      <Download className="w-3 h-3" />
-                      <span>會計 PDF</span>
+                      <Printer className="w-3 h-3" />
+                      <span>{claim.isPhysical ? '列印交收單' : '會計 PDF'}</span>
                     </button>
                   )}
 
-                  {/* Master Actions */}
+                  {/* Admin / Master Physical Receipt Checkbox */}
+                  {isPrivilegedUser && claim.isPhysical && (
+                    <button
+                      type="button"
+                      onClick={() => handleTogglePhysicalReceiptReceived(claim)}
+                      className={`p-1.5 rounded-xl border text-[10px] font-black transition-all flex items-center gap-1 ${
+                        claim.physicalReceiptReceived
+                          ? 'bg-emerald-50 text-emerald-700 border-emerald-300 dark:bg-emerald-950/40 dark:text-emerald-300'
+                          : 'bg-gray-50 text-gray-600 border-gray-300 hover:bg-emerald-50 hover:text-emerald-700 hover:border-emerald-300'
+                      }`}
+                      title={claim.physicalReceiptReceived ? "已簽收實體單（點擊可取消）" : "Admin 點擊標記已收到實體紙本發票"}
+                    >
+                      {claim.physicalReceiptReceived ? (
+                        <CheckSquare className="w-3.5 h-3.5 text-emerald-600" />
+                      ) : (
+                        <Square className="w-3.5 h-3.5 text-gray-400" />
+                      )}
+                      <span>{claim.physicalReceiptReceived ? '已收正本' : '簽收紙本'}</span>
+                    </button>
+                  )}
+
+                  {/* Master Approval Actions */}
                   {isMaster && claim.status === 'pending' && (
                     <div className="flex items-center gap-1 shrink-0">
                       <button
@@ -1173,7 +1354,7 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
                     </div>
                   )}
 
-                  {/* Delete Button (Master can delete any claim including approved; applicant can delete if pending) */}
+                  {/* Delete Button */}
                   {(isMaster || (isOwner && claim.status === 'pending')) && (
                     <button
                       type="button"
@@ -1191,7 +1372,7 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
         </div>
       )}
 
-      {/* MODAL 1: SUBMIT NEW CLAIM (電子單據報銷) */}
+      {/* MODAL 1: SUBMIT NEW CLAIM (電子單據 / 實體單據報銷) */}
       {isSubmitModalOpen && (
         <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 z-50 animate-in fade-in">
           <div className="bg-white dark:bg-dark-card border border-gray-100 dark:border-dark-border rounded-3xl w-full max-w-xl shadow-2xl overflow-hidden flex flex-col max-h-[90vh]">
@@ -1203,8 +1384,8 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
                   <Receipt className="w-5 h-5 text-white" />
                 </div>
                 <div>
-                  <h3 className="text-base font-black text-white">申請電子單據費用報銷</h3>
-                  <p className="text-[10px] text-emerald-100 font-medium">只限總校電子單據，批准後併入【月度薪資與打卡審計】發放</p>
+                  <h3 className="text-base font-black text-white">申請費用報銷</h3>
+                  <p className="text-[10px] text-emerald-100 font-medium">支援實體單與電子單據，批准後併入【月度薪資與打卡審計】發放</p>
                 </div>
               </div>
               <button
@@ -1218,15 +1399,81 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
             {/* Modal Body */}
             <form onSubmit={handleSubmitClaim} className="p-5 overflow-y-auto space-y-4 text-xs flex-1">
               
-              {/* Mandatory Notice */}
-              <div className="bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/50 p-3 rounded-2xl flex items-start gap-2.5">
-                <AlertCircle className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
-                <div className="space-y-0.5 text-emerald-900 dark:text-emerald-200">
-                  <span className="font-black text-xs block">單據與發放規範：</span>
-                  <p className="text-[11px] leading-relaxed">
-                    本系統<strong>只限電子單據</strong>（如：電子發票、線上付款截圖、掃描單據）。提交後將送交 Master 審核，批准後將<strong>自動併入【月度薪資與打卡審計】中隨同月薪一同結算發放</strong>，無需上傳轉數截圖。
-                  </p>
+              {/* Receipt Type Selection: Physical vs Electronic */}
+              <div className="p-3.5 bg-gray-50 dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-2xl space-y-2.5">
+                <label className="font-black text-gray-800 dark:text-gray-200 flex items-center justify-between">
+                  <span>單據類型 <span className="text-rose-500">*</span></span>
+                  <span className="text-[10px] font-bold text-gray-500">請按單據形式選擇</span>
+                </label>
+
+                <div className="grid grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => setFormIsPhysical(true)}
+                    className={`p-3 rounded-xl border text-left transition-all flex items-start gap-2.5 ${
+                      formIsPhysical
+                        ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-400 text-amber-950 dark:text-amber-200 ring-2 ring-amber-400/30'
+                        : 'bg-white dark:bg-dark-card border-gray-200 dark:border-dark-border text-gray-600 dark:text-gray-400 hover:bg-gray-100'
+                    }`}
+                  >
+                    <div className={`p-2 rounded-lg shrink-0 ${formIsPhysical ? 'bg-amber-500 text-white' : 'bg-gray-100 text-gray-500'}`}>
+                      <FileText className="w-4 h-4" />
+                    </div>
+                    <div className="space-y-0.5 min-w-0">
+                      <div className="font-black text-xs flex items-center gap-1">
+                        <span>📄 實體單據</span>
+                        {formIsPhysical && <span className="text-[10px] bg-amber-500 text-white px-1.5 py-0.2 rounded">已選</span>}
+                      </div>
+                      <p className="text-[10px] text-gray-500 dark:text-gray-400 leading-tight">
+                        紙本發票/手寫單 (需拍照並將紙本連同 PDF 交 Admin)
+                      </p>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setFormIsPhysical(false)}
+                    className={`p-3 rounded-xl border text-left transition-all flex items-start gap-2.5 ${
+                      !formIsPhysical
+                        ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-500 text-emerald-950 dark:text-emerald-200 ring-2 ring-emerald-500/30'
+                        : 'bg-white dark:bg-dark-card border-gray-200 dark:border-dark-border text-gray-600 dark:text-gray-400 hover:bg-gray-100'
+                    }`}
+                  >
+                    <div className={`p-2 rounded-lg shrink-0 ${!formIsPhysical ? 'bg-emerald-600 text-white' : 'bg-gray-100 text-gray-500'}`}>
+                      <Receipt className="w-4 h-4" />
+                    </div>
+                    <div className="space-y-0.5 min-w-0">
+                      <div className="font-black text-xs flex items-center gap-1">
+                        <span>📱 電子單據</span>
+                        {!formIsPhysical && <span className="text-[10px] bg-emerald-600 text-white px-1.5 py-0.2 rounded">已選</span>}
+                      </div>
+                      <p className="text-[10px] text-gray-500 dark:text-gray-400 leading-tight">
+                        電子發票 / 網上訂單付款截圖 (無需遞交紙本)
+                      </p>
+                    </div>
+                  </button>
                 </div>
+
+                {/* Instruction banner based on selection */}
+                {formIsPhysical ? (
+                  <div className="p-2.5 bg-amber-100/80 dark:bg-amber-950/60 border border-amber-300 dark:border-amber-800 rounded-xl text-[11px] text-amber-900 dark:text-amber-200 space-y-1">
+                    <div className="font-black flex items-center gap-1">
+                      <AlertCircle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                      <span>實體單據報銷步驟：</span>
+                    </div>
+                    <ol className="list-decimal list-inside space-y-0.5 text-[10.5px] pl-1">
+                      <li>影下實體單據相片並上傳到系統。</li>
+                      <li>提交後系統會即時產生專屬 <strong>報銷編號</strong>。</li>
+                      <li>導師<strong>列印生成的 PDF 憑證</strong>，連同<strong>實體單據正本</strong>一同交給 Admin 申請。</li>
+                      <li>經 Master 批准後，金額自動併入月薪發放。</li>
+                    </ol>
+                  </div>
+                ) : (
+                  <div className="p-2.5 bg-emerald-100/80 dark:bg-emerald-950/60 border border-emerald-300 dark:border-emerald-800 rounded-xl text-[11px] text-emerald-900 dark:text-emerald-200 flex items-start gap-1.5">
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0 mt-0.5" />
+                    <span>上傳電子單據相片後即可送交 Master 審批，批准後自動併入【月度薪資與打卡審計】隨同月薪發放。</span>
+                  </div>
+                )}
               </div>
 
               {/* Basic Fields Grid */}
@@ -1307,10 +1554,12 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
                 </div>
               </div>
 
-              {/* Electronic Receipt Upload Section */}
+              {/* Receipt Upload Section (Physical photo or Electronic image) */}
               <div className="space-y-1.5 pt-2 border-t border-gray-100 dark:border-dark-border">
                 <label className="font-black text-gray-800 dark:text-gray-200 flex items-center justify-between">
-                  <span>上傳電子單據圖片 <span className="text-rose-500">* (只限電子單據相片)</span></span>
+                  <span>
+                    {formIsPhysical ? '影下實體單據相片上傳' : '上傳電子單據圖片'} <span className="text-rose-500">*</span>
+                  </span>
                   {receiptUrl && <span className="text-emerald-600 font-bold text-[10px]">✓ 已完成上傳</span>}
                 </label>
 
@@ -1318,20 +1567,22 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
                   <div className="relative group rounded-2xl overflow-hidden border-2 border-emerald-500/30 bg-gray-50 dark:bg-dark-bg p-2 flex items-center justify-between gap-3">
                     <img
                       src={receiptUrl}
-                      alt="電子單據預覽"
+                      alt="單據相片預覽"
                       className="w-16 h-16 object-cover rounded-xl border border-gray-200 shrink-0 cursor-pointer hover:opacity-90"
                       onClick={() => setZoomImageUrl(receiptUrl)}
                     />
                     <div className="flex-1 min-w-0">
-                      <p className="font-bold text-gray-800 dark:text-gray-200 truncate">電子單據已成功載入</p>
-                      <p className="text-[10px] text-gray-400">可點擊圖片放大預覽審核效果</p>
+                      <p className="font-bold text-gray-800 dark:text-gray-200 truncate">
+                        {formIsPhysical ? '實體單相片已成功載入' : '電子單據已成功載入'}
+                      </p>
+                      <p className="text-[10px] text-gray-400">點擊可放大預覽清晰度</p>
                     </div>
                     <button
                       type="button"
                       onClick={() => setReceiptUrl('')}
                       className="p-1.5 bg-rose-50 text-rose-600 hover:bg-rose-100 rounded-xl text-xs font-bold transition-colors"
                     >
-                      重新上傳
+                      重新拍照/上傳
                     </button>
                   </div>
                 ) : (
@@ -1339,6 +1590,7 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
                     <input
                       type="file"
                       accept="image/*"
+                      capture="environment"
                       className="hidden"
                       onChange={handleReceiptFileChange}
                       disabled={isUploadingReceipt}
@@ -1350,9 +1602,11 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
                       </div>
                     ) : (
                       <div className="space-y-1">
-                        <Upload className="w-7 h-7 text-gray-400 mx-auto" />
-                        <div className="font-black text-gray-700 dark:text-gray-300">點擊選擇電子單據相片</div>
-                        <p className="text-[10px] text-gray-400 font-medium">支援 JPEG, PNG, WebP 電子發票或收據截圖</p>
+                        <Camera className="w-7 h-7 text-gray-400 mx-auto" />
+                        <div className="font-black text-gray-700 dark:text-gray-300">
+                          {formIsPhysical ? '點擊拍照或選擇實體單據相片' : '點擊選擇電子單據相片'}
+                        </div>
+                        <p className="text-[10px] text-gray-400 font-medium">支援手機拍照或上傳 JPEG, PNG 圖片</p>
                       </div>
                     )}
                   </label>
@@ -1417,7 +1671,80 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
         </div>
       )}
 
-      {/* MODAL 2: CLAIM DETAIL VIEW (查看報銷審核與細節) */}
+      {/* MODAL 2: SUCCESS DIALOG WITH CLAIM NUMBER & PDF PRINT PROMPT */}
+      {submittedSuccessClaim && (
+        <div className="fixed inset-0 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4 z-50 animate-in zoom-in-95">
+          <div className="bg-white dark:bg-dark-card border border-emerald-500/40 rounded-3xl w-full max-w-lg shadow-2xl overflow-hidden text-center p-6 sm:p-8 space-y-5">
+            
+            <div className="w-16 h-16 bg-emerald-100 text-emerald-600 rounded-3xl mx-auto flex items-center justify-center shadow-inner">
+              <CheckCircle2 className="w-10 h-10" />
+            </div>
+
+            <div className="space-y-1">
+              <h3 className="text-xl font-black text-gray-900 dark:text-white">
+                報銷申請已成功提交！
+              </h3>
+              <p className="text-xs text-gray-500">
+                系統已為您建立報銷記錄並產生專屬報銷編號
+              </p>
+            </div>
+
+            {/* Claim Number Box */}
+            <div className="p-4 bg-gray-50 dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-2xl space-y-1.5">
+              <span className="text-[10px] uppercase font-black tracking-wider text-gray-400">
+                報銷編號
+              </span>
+              <div className="text-2xl font-mono font-black text-emerald-600 dark:text-emerald-400 tracking-wider">
+                {submittedSuccessClaim.claimNumber || submittedSuccessClaim.id}
+              </div>
+              <div className="text-xs font-bold text-gray-600 dark:text-gray-300">
+                {submittedSuccessClaim.title} • HK$ {submittedSuccessClaim.amount.toLocaleString()}
+              </div>
+            </div>
+
+            {/* Physical Claim Specific Instructions */}
+            {submittedSuccessClaim.isPhysical ? (
+              <div className="p-4 bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 rounded-2xl text-left text-xs text-amber-950 dark:text-amber-200 space-y-2">
+                <div className="font-black text-sm flex items-center gap-1.5 text-amber-800 dark:text-amber-300">
+                  <Printer className="w-4 h-4" />
+                  <span>實體單重要交收指引：</span>
+                </div>
+                <p className="text-[11px] leading-relaxed">
+                  請導師<strong>立即列印此報銷憑證 (PDF)</strong>，並<strong>連同實體單據正本一同交給校務處 Admin 申請</strong>。Admin 簽收及 Master 批準後，將與電子單一樣隨月薪發放。
+                </p>
+              </div>
+            ) : (
+              <div className="p-3 bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/40 rounded-2xl text-xs text-emerald-800 dark:text-emerald-300 font-bold">
+                電子單據已排入 Master 審核佇列，批准後將自動併入【月度薪資與打卡審計】隨同月薪發放。
+              </div>
+            )}
+
+            {/* Action Buttons */}
+            <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-2">
+              <button
+                type="button"
+                onClick={() => handleExportClaimPDF(submittedSuccessClaim)}
+                disabled={isExportingPDF}
+                className="w-full sm:w-auto px-6 py-3 bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs rounded-2xl shadow-lg transition-all flex items-center justify-center gap-2"
+              >
+                <Printer className="w-4 h-4" />
+                <span>{isExportingPDF ? '正在產生 PDF...' : '列印 / 下載 PDF 報銷憑證'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setSubmittedSuccessClaim(null)}
+                className="w-full sm:w-auto px-5 py-3 bg-gray-100 hover:bg-gray-200 dark:bg-dark-bg dark:hover:bg-gray-800 text-gray-700 dark:text-gray-300 font-bold text-xs rounded-2xl transition-colors"
+              >
+                完成並關閉
+              </button>
+            </div>
+
+          </div>
+        </div>
+      )}
+
+      {/* MODAL 3: CLAIM DETAIL VIEW (查看報銷審核與細節) */}
       {selectedClaim && (
         <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 z-50 animate-in fade-in">
           <div className="bg-white dark:bg-dark-card border border-gray-100 dark:border-dark-border rounded-3xl w-full max-w-xl shadow-2xl overflow-hidden flex flex-col max-h-[90vh]">
@@ -1431,9 +1758,13 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
                 <div>
                   <h3 className="text-base font-black text-white flex items-center gap-2">
                     <span>報銷單據詳情</span>
-                    <span className="text-[10px] text-gray-400 font-mono font-normal">#{selectedClaim.id}</span>
+                    <span className="text-[10px] text-emerald-400 font-mono font-bold">
+                      {selectedClaim.claimNumber || selectedClaim.id}
+                    </span>
                   </h3>
-                  <p className="text-[10px] text-gray-400">查看單據細節、核准狀態與電子單據</p>
+                  <p className="text-[10px] text-gray-400">
+                    {selectedClaim.isPhysical ? '📄 實體單據報銷 (需遞交紙本給 Admin)' : '📱 電子單據報銷'}
+                  </p>
                 </div>
               </div>
               <button
@@ -1451,7 +1782,14 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
               <div className="flex items-center justify-between p-3.5 bg-gray-50 dark:bg-dark-bg rounded-2xl border border-gray-100 dark:border-dark-border">
                 <div>
                   <span className="text-[10px] text-gray-400 font-bold block">目前處理狀態</span>
-                  <div className="mt-0.5">{getStatusBadge(selectedClaim.status)}</div>
+                  <div className="mt-0.5 flex items-center gap-2">
+                    {getStatusBadge(selectedClaim.status)}
+                    {selectedClaim.isPhysical && (
+                      <span className="px-2 py-0.5 bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30 rounded-md text-[10px] font-black">
+                        實體單據
+                      </span>
+                    )}
+                  </div>
                 </div>
                 <div className="text-right">
                   <span className="text-[10px] text-gray-400 font-bold block">報銷總額</span>
@@ -1460,6 +1798,42 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
                   </span>
                 </div>
               </div>
+
+              {/* Physical Receipt Handover Status */}
+              {selectedClaim.isPhysical && (
+                <div className={`p-3 rounded-2xl border flex items-center justify-between ${
+                  selectedClaim.physicalReceiptReceived
+                    ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-300 dark:border-emerald-800 text-emerald-900 dark:text-emerald-200'
+                    : 'bg-amber-50 dark:bg-amber-950/30 border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-200'
+                }`}>
+                  <div className="space-y-0.5">
+                    <div className="font-black flex items-center gap-1.5">
+                      <FileCheck className="w-4 h-4" />
+                      <span>實體紙本單據交收狀態：</span>
+                      <span>{selectedClaim.physicalReceiptReceived ? '✅ 已收到正本' : '⚠️ 尚未交收實體單'}</span>
+                    </div>
+                    <p className="text-[10px] text-gray-500 dark:text-gray-400">
+                      {selectedClaim.physicalReceiptReceived
+                        ? `簽收人：${selectedClaim.physicalReceiptReceivedBy || 'Admin'} (${selectedClaim.physicalReceiptReceivedAt || '已確認'})`
+                        : '導師須列印 PDF 並連同實體單交給校務處 Admin 簽收'}
+                    </p>
+                  </div>
+
+                  {isPrivilegedUser && (
+                    <button
+                      type="button"
+                      onClick={() => handleTogglePhysicalReceiptReceived(selectedClaim)}
+                      className={`px-3 py-1.5 rounded-xl font-black text-[10px] border transition-all ${
+                        selectedClaim.physicalReceiptReceived
+                          ? 'bg-white text-gray-700 border-gray-300 hover:bg-gray-100'
+                          : 'bg-emerald-600 text-white border-emerald-700 hover:bg-emerald-700 shadow-xs'
+                      }`}
+                    >
+                      {selectedClaim.physicalReceiptReceived ? '取消簽收' : '確認收到紙本'}
+                    </button>
+                  )}
+                </div>
+              )}
 
               {/* Status Note for Approved */}
               {(selectedClaim.status === 'approved' || selectedClaim.status === 'claimed') && (
@@ -1483,6 +1857,13 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
               {/* Info Grid */}
               <div className="grid grid-cols-2 gap-3 bg-gray-50/50 dark:bg-dark-bg/50 p-3.5 rounded-2xl border border-gray-100 dark:border-dark-border">
                 <div>
+                  <span className="text-gray-400 font-medium text-[10px] block">報銷編號</span>
+                  <span className="font-mono font-black text-gray-900 dark:text-white text-xs">
+                    {selectedClaim.claimNumber || selectedClaim.id}
+                  </span>
+                </div>
+
+                <div>
                   <span className="text-gray-400 font-medium text-[10px] block">報銷事由 / 項目</span>
                   <span className="font-black text-gray-900 dark:text-white text-xs">{selectedClaim.title}</span>
                 </div>
@@ -1505,17 +1886,24 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
                   <span className="text-gray-400 font-medium text-[10px] block">申請時間</span>
                   <span className="font-bold text-gray-800 dark:text-gray-200 text-xs">{selectedClaim.createdAt}</span>
                 </div>
+
+                <div>
+                  <span className="text-gray-400 font-medium text-[10px] block">支薪方式</span>
+                  <span className="font-bold text-emerald-700 dark:text-emerald-400 text-xs">
+                    {selectedClaim.paymentAccountInfo || '併入月薪一同發放'}
+                  </span>
+                </div>
               </div>
 
-              {/* Electronic Receipt Image View */}
+              {/* Electronic/Physical Receipt Image View */}
               <div className="space-y-1.5">
                 <span className="font-black text-gray-800 dark:text-gray-200 text-xs block">
-                  電子單據相片 (已驗證)：
+                  {selectedClaim.isPhysical ? '實體單據照片存檔：' : '電子單據相片 (已驗證)：'}
                 </span>
                 <div className="relative group rounded-2xl overflow-hidden border border-gray-200 dark:border-dark-border bg-gray-900 p-2 text-center">
                   <img
                     src={selectedClaim.receiptUrl}
-                    alt="電子單據相片"
+                    alt="單據相片"
                     className="max-h-60 mx-auto object-contain rounded-xl cursor-pointer hover:opacity-90 transition-opacity"
                     onClick={() => setZoomImageUrl(selectedClaim.receiptUrl)}
                   />
@@ -1550,18 +1938,17 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
                     關閉
                   </button>
 
-                  {/* Export PDF Button inside detail modal for approved claim */}
-                  {(selectedClaim.status === 'approved' || selectedClaim.status === 'claimed') && (
-                    <button
-                      type="button"
-                      onClick={() => handleExportClaimPDF(selectedClaim)}
-                      disabled={isExportingPDF}
-                      className="px-4 py-2 bg-brand-blue hover:bg-blue-700 text-white font-black text-xs rounded-xl shadow-md transition-all flex items-center gap-1.5 disabled:opacity-50"
-                    >
-                      <Download className="w-4 h-4" />
-                      <span>下載會計報銷單據 (PDF)</span>
-                    </button>
-                  )}
+                  {/* Print / Export PDF Button */}
+                  <button
+                    type="button"
+                    onClick={() => handleExportClaimPDF(selectedClaim)}
+                    disabled={isExportingPDF}
+                    className="px-4 py-2 bg-brand-blue hover:bg-blue-700 text-white font-black text-xs rounded-xl shadow-md transition-all flex items-center gap-1.5 disabled:opacity-50"
+                  >
+                    <Printer className="w-4 h-4" />
+                    <span>{selectedClaim.isPhysical ? '列印實體單交收憑證 (PDF)' : '下載會計報銷單據 (PDF)'}</span>
+                  </button>
+
                   {/* Delete Button inside detail modal */}
                   {(isMaster || (selectedClaim.applicantId === currentUser.id && selectedClaim.status === 'pending')) && (
                     <button
@@ -1638,6 +2025,7 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
             const c = pdfExportClaim;
             const applicantUser = users.find(u => u.id === c.applicantId);
             const tutorId = applicantUser?.tutorId || '---';
+            const claimCode = c.claimNumber || (c.id.startsWith('CLM-') ? c.id : `CLM-${c.id.slice(-6).toUpperCase()}`);
             const voucherNo = `EXP-${(c.id || '').replace(/-/g, '').substring(0, 8).toUpperCase()}`;
             const applyDate = (c.createdAt || '').split(' ')[0] || c.createdAt;
             const reviewDate = (c.reviewedAt || c.createdAt || '').split(' ')[0] || c.createdAt;
@@ -1656,27 +2044,42 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
                           ICanCode Limited
                         </h1>
                         <div className="text-xs font-bold text-gray-700">
-                          費用報銷支出憑證 / 請款傳票 (會計與核數專用)
+                          費用報銷支出憑證 / 請款傳票 ({c.isPhysical ? '實體單據交收專用' : '會計與核數專用'})
                         </div>
                       </div>
                     </div>
                     <div className="text-[9px] text-gray-500 font-mono uppercase tracking-wider pl-9">
-                      Official Expense Reimbursement Voucher & Accounting Settlement Copy
+                      {c.isPhysical
+                        ? 'Official Physical Receipt Reimbursement Voucher & Admin Handover Form'
+                        : 'Official Electronic Expense Reimbursement Voucher & Accounting Settlement Copy'}
                     </div>
                   </div>
 
                   <div className="text-right space-y-0.5">
-                    <div className="inline-block px-2.5 py-0.5 bg-emerald-100 text-emerald-800 border border-emerald-300 rounded font-black text-[11px]">
-                      ✅ 總校審批核准 • 隨月薪發放
+                    <div className={`inline-block px-2.5 py-0.5 ${c.isPhysical ? 'bg-amber-100 text-amber-900 border-amber-300' : 'bg-emerald-100 text-emerald-800 border-emerald-300'} border rounded font-black text-[11px]`}>
+                      {c.isPhysical ? '📄 實體單據報銷 • 連同紙本遞交 Admin' : '📱 電子單據報銷 • 隨月薪發放'}
                     </div>
                     <div className="text-xs font-mono font-bold text-gray-700">
-                      傳票編號: <span className="text-gray-900 font-black">{voucherNo}</span>
+                      報銷編號: <span className="text-gray-900 font-black text-sm">{claimCode}</span>
                     </div>
                     <div className="text-[9px] text-gray-400 font-medium">
-                      列印日期: {new Date().toLocaleDateString('zh-HK')}
+                      傳票: {voucherNo} • 列印: {new Date().toLocaleDateString('zh-HK')}
                     </div>
                   </div>
                 </div>
+
+                {/* Physical Claim Specific Notice Banner on PDF */}
+                {c.isPhysical && (
+                  <div className="p-2.5 bg-amber-50 border border-amber-300 rounded-lg text-[10.5px] text-amber-900 flex items-start justify-between">
+                    <div>
+                      <span className="font-black">📌 導師交單指引：</span>
+                      <span>請導師將本 PDF 憑證列印，並將<strong>實體紙本收據/發票正本</strong>釘附於本頁，一同交給校務處 Admin 申請審核。</span>
+                    </div>
+                    <div className="font-mono font-bold text-xs shrink-0 pl-2 text-amber-800">
+                      [{c.physicalReceiptReceived ? '✅ Admin 已簽收正本' : '⚠️ 待 Admin 簽收'}]
+                    </div>
+                  </div>
+                )}
 
                 {/* 2. Compact Unified Information & Breakdown Ledger Table */}
                 <div className="space-y-1.5">
@@ -1689,53 +2092,63 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
                         <td className="p-1.5 font-bold text-gray-900">{tutorId} • {getBranchName(c.branchId)}</td>
                       </tr>
                       <tr className="border-b border-gray-300">
-                        <td className="p-1.5 bg-gray-100 font-bold text-gray-700 border-r border-gray-300">申請/審核日期</td>
-                        <td className="p-1.5 font-mono text-gray-800 border-r border-gray-300">申請: {applyDate} | 核准: {reviewDate}</td>
-                        <td className="p-1.5 bg-gray-100 font-bold text-gray-700 border-r border-gray-300">費用項目/類別</td>
-                        <td className="p-1.5 font-bold text-gray-900">{c.title} <span className="text-gray-500 font-normal">[{c.category}]</span></td>
+                        <td className="p-1.5 bg-gray-100 font-bold text-gray-700 border-r border-gray-300">報銷編號</td>
+                        <td className="p-1.5 font-mono font-black text-emerald-800 border-r border-gray-300">{claimCode}</td>
+                        <td className="p-1.5 bg-gray-100 font-bold text-gray-700 border-r border-gray-300">單據形式 / 類別</td>
+                        <td className="p-1.5 font-bold text-gray-900">
+                          {c.isPhysical ? '📄 實體紙本單據' : '📱 電子單據'} • {c.category}
+                        </td>
                       </tr>
                       <tr className="border-b border-gray-300">
-                        <td className="p-1.5 bg-gray-100 font-bold text-gray-700 border-r border-gray-300">用途備註說明</td>
-                        <td className="p-1.5 text-gray-700 border-r border-gray-300">{c.notes || '教學或分校行政所需之必要電子單據支出'}</td>
-                        <td className="p-1.5 bg-emerald-50 font-black text-emerald-900 border-r border-gray-300">核准報銷金額</td>
+                        <td className="p-1.5 bg-gray-100 font-bold text-gray-700 border-r border-gray-300">申請/審核日期</td>
+                        <td className="p-1.5 font-mono text-gray-800 border-r border-gray-300">申請: {applyDate} | 審核: {reviewDate}</td>
+                        <td className="p-1.5 bg-emerald-50 font-black text-emerald-900 border-r border-gray-300">報銷金額</td>
                         <td className="p-1.5 font-mono font-black text-sm text-emerald-700">
                           HK$ {c.amount.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                        </td>
+                      </tr>
+                      <tr className="border-b border-gray-300">
+                        <td className="p-1.5 bg-gray-100 font-bold text-gray-700 border-r border-gray-300">費用事由說明</td>
+                        <td colSpan={3} className="p-1.5 font-bold text-gray-900">
+                          {c.title} {c.notes ? `(${c.notes})` : ''}
                         </td>
                       </tr>
                       <tr>
                         <td className="p-1.5 bg-gray-100 font-bold text-gray-700 border-r border-gray-300">款項結算方式</td>
                         <td colSpan={3} className="p-1.5 font-black text-emerald-800 bg-emerald-50/50">
-                          📌 已核准並自動併入【月度薪資與打卡審計】隨同月薪結算發放 (隨同當月導師薪酬一同出糧)
+                          📌 經批准後自動併入【月度薪資與打卡審計】隨同月薪結算發放 (隨同當月導師薪酬一同出糧)
                         </td>
                       </tr>
                     </tbody>
                   </table>
                 </div>
 
-                {/* 3. High-Definition Expanded Electronic Receipt Section (佔大半頁 ~60% 頁面空間) */}
+                {/* 3. High-Definition Expanded Electronic/Physical Receipt Section */}
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between text-xs font-black text-gray-900 border-l-4 border-emerald-600 pl-2">
-                    <span>電子發票 / 收據相片原本 (Attached Electronic Receipt Proof)</span>
-                    <span className="text-[10px] text-gray-500 font-normal">原始單據高解析存檔核驗</span>
+                    <span>
+                      {c.isPhysical ? '實體單據照片存證 (Captured Physical Receipt Photo)' : '電子發票 / 收據相片原本 (Attached Electronic Receipt Proof)'}
+                    </span>
+                    <span className="text-[10px] text-gray-500 font-normal">原始單據影像核驗存檔</span>
                   </div>
 
-                  <div className="border-2 border-gray-300 rounded-xl p-3 bg-gray-50/90 text-center min-h-[560px] max-h-[640px] flex flex-col items-center justify-center shadow-xs">
+                  <div className="border-2 border-gray-300 rounded-xl p-3 bg-gray-50/90 text-center min-h-[500px] max-h-[580px] flex flex-col items-center justify-center shadow-xs">
                     {c.receiptUrl ? (
                       <div className="w-full h-full flex flex-col items-center justify-center space-y-2">
                         <img
                           src={c.receiptUrl}
-                          alt="電子收據相片原本"
+                          alt="單據相片原本"
                           crossOrigin="anonymous"
-                          className="max-h-[580px] w-auto max-w-[730px] object-contain mx-auto border border-gray-300 rounded-lg bg-white shadow-md"
+                          className="max-h-[520px] w-auto max-w-[730px] object-contain mx-auto border border-gray-300 rounded-lg bg-white shadow-md"
                         />
                         <div className="text-[9px] text-gray-500 font-mono tracking-wider">
-                          ✓ 電子單據影像已正式歸檔存證 (Receipt Image Captured & Verified for Audit)
+                          ✓ 單據影像已正式歸檔存證 (Receipt Image Captured & Verified for Audit • Claim: {claimCode})
                         </div>
                       </div>
                     ) : (
                       <div className="py-20 text-gray-400 space-y-2">
                         <Receipt className="w-12 h-12 mx-auto text-gray-300" />
-                        <p className="text-xs font-medium">申請人未有檢附電子單據相片</p>
+                        <p className="text-xs font-medium">申請人未有檢附單據相片</p>
                       </div>
                     )}
                   </div>
@@ -1744,28 +2157,34 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
                 {/* 4. Signatures & Accounting Verification Block */}
                 <div className="space-y-1.5 pt-1">
                   <div className="text-xs font-black text-gray-800 border-l-4 border-emerald-600 pl-2">
-                    審批主管與會計覆核簽章 (Sign-off & Accounting Authorization)
+                    {c.isPhysical ? '交收、審批主管與會計覆核簽章 (Handover & Authorization)' : '審批主管與會計覆核簽章 (Sign-off & Accounting Authorization)'}
                   </div>
                   <div className="grid grid-cols-4 gap-2 text-xs border border-gray-300 rounded-lg p-2.5 bg-gray-50/70">
-                    <div className="space-y-4">
-                      <div className="font-bold text-gray-700 text-[11px]">1. 申請人簽署:</div>
+                    <div className="space-y-3">
+                      <div className="font-bold text-gray-700 text-[11px]">1. 申請導師簽署:</div>
                       <div className="border-b border-gray-400 font-bold text-gray-800 pb-0.5">{c.applicantName}</div>
                       <div className="text-[9px] text-gray-500">日期: {applyDate}</div>
                     </div>
 
-                    <div className="space-y-4">
-                      <div className="font-bold text-gray-700 text-[11px]">2. 總校審批主管:</div>
+                    <div className="space-y-3">
+                      <div className="font-bold text-gray-700 text-[11px]">
+                        {c.isPhysical ? '2. 校務 Admin 實體單簽收:' : '2. 總校審批主管:'}
+                      </div>
+                      <div className="border-b border-gray-400 font-bold text-emerald-800 pb-0.5">
+                        {c.isPhysical ? (c.physicalReceiptReceivedBy || '_________________') : (c.reviewedBy || '總校 Master')}
+                      </div>
+                      <div className="text-[9px] text-gray-500">
+                        {c.isPhysical ? `收單日期: ${c.physicalReceiptReceivedAt || '___________'}` : `核准日期: ${reviewDate}`}
+                      </div>
+                    </div>
+
+                    <div className="space-y-3">
+                      <div className="font-bold text-gray-700 text-[11px]">3. 總校審批主管:</div>
                       <div className="border-b border-gray-400 font-bold text-emerald-800 pb-0.5">{c.reviewedBy || '總校 Master'}</div>
-                      <div className="text-[9px] text-gray-500">核准日期: {reviewDate}</div>
+                      <div className="text-[9px] text-gray-500">審批日期: {reviewDate}</div>
                     </div>
 
-                    <div className="space-y-4">
-                      <div className="font-bold text-gray-700 text-[11px]">3. 會計部覆核簽名:</div>
-                      <div className="border-b border-gray-400 font-mono text-gray-300 pb-0.5">_________________</div>
-                      <div className="text-[9px] text-gray-500">核實日期: ___________</div>
-                    </div>
-
-                    <div className="space-y-4">
+                    <div className="space-y-3">
                       <div className="font-bold text-gray-700 text-[11px]">4. 薪資發放對帳月份:</div>
                       <div className="border-b border-gray-400 font-bold text-gray-800 pb-0.5">隨月薪發放</div>
                       <div className="text-[9px] text-gray-500">會計傳票號: _________</div>
@@ -1775,7 +2194,7 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
 
                 {/* 5. Footer Disclaimer */}
                 <div className="pt-1 border-t border-gray-300 text-[9px] text-gray-400 text-center font-mono">
-                  DOCUMENT ID: {c.id} • STATUS: APPROVED • ALL RIGHTS RESERVED
+                  CLAIM ID: {claimCode} • DOC ID: {c.id} • STATUS: {c.status.toUpperCase()} • ALL RIGHTS RESERVED
                 </div>
 
               </div>

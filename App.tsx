@@ -1277,14 +1277,25 @@ const App: React.FC = () => {
     }
   }, [currentUser, setupRealtime]);
 
-  // 分校電腦長時間開啟 / 頁面恢復 / 網路重連自動同步與重連機制
+  // 分校電腦長時間開啟 / 頁面恢復 / 網路重連自動連線機制 (已移除高頻輪詢以節省 Egress 流量)
+  const lastSyncTimeRef = useRef<number>(Date.now());
+
   useEffect(() => {
     const handleWakeAndSync = () => {
       if (document.visibilityState === 'visible' && currentUserRef.current) {
-        console.log('[Tab Activated] Refreshing data and checking server connection...');
-        loadData(false);
+        const now = Date.now();
+        const timeSinceLastSync = now - lastSyncTimeRef.current;
+
+        // 若 Realtime 斷線，或背景休眠超過 15 分鐘，才執行靜默補償加載
         if (!realtimeChannelRef.current) {
+          console.log('[Tab Activated] Reconnecting Realtime channel...');
           setupRealtime();
+          loadData(false);
+          lastSyncTimeRef.current = now;
+        } else if (timeSinceLastSync > 15 * 60 * 1000) {
+          console.log('[Tab Activated after long inactivity] Refreshing data...');
+          loadData(false);
+          lastSyncTimeRef.current = now;
         }
       }
     };
@@ -1294,33 +1305,26 @@ const App: React.FC = () => {
       if (currentUserRef.current) {
         loadData(false);
         setupRealtime();
+        lastSyncTimeRef.current = Date.now();
       }
     };
 
-    const handleFocus = () => {
-      if (currentUserRef.current) {
-        loadData(false);
-      }
-    };
-
-    // 每 60 秒定期後台心跳檢查與靜默數據同步，確保分校整天不重整也隨時保持最新連線
+    // 每 15 分鐘輕量檢查 Realtime 狀態；若斷線則自動修復重連，避免每 60 秒下載全部大表消耗大量流量
     const heartbeatInterval = setInterval(() => {
       if (currentUserRef.current && document.visibilityState === 'visible') {
-        loadData(false);
         if (!realtimeChannelRef.current) {
+          console.log('[Heartbeat] Realtime disconnected, reconnecting...');
           setupRealtime();
         }
       }
-    }, 60000);
+    }, 15 * 60 * 1000);
 
     document.addEventListener('visibilitychange', handleWakeAndSync);
     window.addEventListener('online', handleOnline);
-    window.addEventListener('focus', handleFocus);
 
     return () => {
       document.removeEventListener('visibilitychange', handleWakeAndSync);
       window.removeEventListener('online', handleOnline);
-      window.removeEventListener('focus', handleFocus);
       clearInterval(heartbeatInterval);
       if (reconnectTimeoutRef.current) clearTimeout(reconnectTimeoutRef.current);
     };
