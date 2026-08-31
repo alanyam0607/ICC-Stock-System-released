@@ -999,80 +999,253 @@ export default function PayrollAudit({
     }
   };
 
-  // Export Full Month PDF (with itemized breakdowns, 1 employee per page)
-  const handleExportPDF = async () => {
-    setIsExportingPDF(true);
-    notify('正在繪製並生成「一頁一員工」PDF 審計報告，請稍候...', 'info');
+  // Helper for Summary Overview Pagination (Prioritizes single-page up to 22 tutors)
+  const paginateSummaryList = (tutors: TutorAuditData[]) => {
+    if (tutors.length <= 22) {
+      return [{
+        pageIndex: 0,
+        totalPages: 1,
+        tutors,
+        isFirstPage: true,
+        isLastPage: true
+      }];
+    }
 
-    try {
-      const pdf = new jsPDF('p', 'mm', 'a4');
-      const pdfWidth = pdf.internal.pageSize.getWidth();
-      const pdfHeight = pdf.internal.pageSize.getHeight();
-      const margin = 8;
-      const imgWidth = pdfWidth - (margin * 2);
+    const pages: { tutors: TutorAuditData[]; isFirstPage: boolean; isLastPage: boolean }[] = [];
+    let idx = 0;
+    let pIdx = 0;
 
-      let isFirstPageAdded = false;
+    while (idx < tutors.length) {
+      const isFirst = pIdx === 0;
+      const remaining = tutors.length - idx;
+      const isLastCandidate = isFirst ? (remaining <= 20) : (remaining <= 24);
+      const capacity = isFirst ? (isLastCandidate ? 20 : 24) : (isLastCandidate ? 24 : 30);
 
-      // 1. Cover / Summary Overview Page
-      if (pdfSummaryRef.current) {
-        const summaryCanvas = await html2canvas(pdfSummaryRef.current, {
-          scale: 2,
-          useCORS: true,
-          logging: false,
-          backgroundColor: '#ffffff'
-        });
-        const imgData = summaryCanvas.toDataURL('image/png');
-        const imgHeight = (summaryCanvas.height * imgWidth) / summaryCanvas.width;
+      const take = Math.min(capacity, tutors.length - idx);
+      const slice = tutors.slice(idx, idx + take);
+      idx += take;
+      const isLast = idx >= tutors.length;
 
-        pdf.addImage(imgData, 'PNG', margin, margin, imgWidth, Math.min(imgHeight, pdfHeight - (margin * 2)));
-        isFirstPageAdded = true;
+      pages.push({
+        tutors: slice,
+        isFirstPage: isFirst,
+        isLastPage: isLast
+      });
+      pIdx++;
+    }
+
+    return pages.map((p, i) => ({
+      ...p,
+      pageIndex: i,
+      totalPages: pages.length
+    }));
+  };
+
+  // Helper for Individual Tutor Audit Statement Multi-Page Pagination (Prioritizes single page up to 18 rows)
+  interface TutorPageStructure {
+    pageIndex: number;
+    totalPages: number;
+    isFirstPage: boolean;
+    isLastPage: boolean;
+    attendanceSlice?: {
+      sessions: AttendanceSessionDetail[];
+      isContinued: boolean;
+      showEmpty?: boolean;
+    };
+    schoolSlice?: {
+      sessions: SchoolSessionDetail[];
+      isContinued: boolean;
+      showEmpty?: boolean;
+    };
+    expenseSlice?: {
+      claims: ExpenseClaimDetail[];
+      isContinued: boolean;
+      showEmpty?: boolean;
+    };
+    showSignatures: boolean;
+  }
+
+  const paginateTutorData = (tutor: TutorAuditData): TutorPageStructure[] => {
+    const attList = tutor.attendanceSessions || [];
+    const schList = tutor.schoolCourseSessions || [];
+    const expList = tutor.expenseClaims || [];
+    const totalRows = attList.length + schList.length + expList.length;
+
+    // Single Page if compact enough to fit nicely with signature block (up to 18 rows)
+    if (totalRows <= 18) {
+      return [{
+        pageIndex: 0,
+        totalPages: 1,
+        isFirstPage: true,
+        isLastPage: true,
+        attendanceSlice: { sessions: attList, isContinued: false, showEmpty: attList.length === 0 },
+        schoolSlice: { sessions: schList, isContinued: false, showEmpty: schList.length === 0 },
+        expenseSlice: { claims: expList, isContinued: false, showEmpty: expList.length === 0 },
+        showSignatures: true
+      }];
+    }
+
+    // Multi-page distribution (only when extra long)
+    const pages: Omit<TutorPageStructure, 'pageIndex' | 'totalPages'>[] = [];
+    let attIdx = 0;
+    let schIdx = 0;
+    let expIdx = 0;
+    let pageNum = 0;
+
+    while (attIdx < attList.length || schIdx < schList.length || expIdx < expList.length || pages.length === 0) {
+      const isFirst = pageNum === 0;
+      const remainingCount = (attList.length - attIdx) + (schList.length - schIdx) + (expList.length - expIdx);
+      
+      const maxCapacityWithoutSig = isFirst ? 22 : 28;
+      const maxCapacityWithSig = isFirst ? 18 : 22;
+      const canBeLastPage = remainingCount <= maxCapacityWithSig;
+      const capacity = canBeLastPage ? maxCapacityWithSig : maxCapacityWithoutSig;
+
+      let spaceLeft = capacity;
+
+      let pageAtt: AttendanceSessionDetail[] | undefined;
+      let pageAttContinued = false;
+      let pageAttEmpty = false;
+
+      let pageSch: SchoolSessionDetail[] | undefined;
+      let pageSchContinued = false;
+      let pageSchEmpty = false;
+
+      let pageExp: ExpenseClaimDetail[] | undefined;
+      let pageExpContinued = false;
+      let pageExpEmpty = false;
+
+      // 1. Attendance
+      if (attIdx < attList.length) {
+        pageAttContinued = attIdx > 0;
+        const take = Math.min(spaceLeft - (pageAttContinued ? 1 : 2), attList.length - attIdx);
+        if (take > 0) {
+          pageAtt = attList.slice(attIdx, attIdx + take);
+          attIdx += take;
+          spaceLeft -= (take + 1);
+        }
+      } else if (attList.length === 0 && isFirst) {
+        pageAttEmpty = true;
+        spaceLeft -= 1;
       }
 
-      // 2. Individual Employee Pages (One employee per page)
-      if (pdfContainerRef.current) {
-        const empElements = pdfContainerRef.current.querySelectorAll<HTMLElement>('.pdf-employee-page');
-        for (let i = 0; i < empElements.length; i++) {
-          const empEl = empElements[i];
-          const canvas = await html2canvas(empEl, {
+      // 2. School Courses
+      if (attIdx >= attList.length && spaceLeft > 2 && schIdx < schList.length) {
+        pageSchContinued = schIdx > 0;
+        const take = Math.min(spaceLeft - 2, schList.length - schIdx);
+        if (take > 0) {
+          pageSch = schList.slice(schIdx, schIdx + take);
+          schIdx += take;
+          spaceLeft -= (take + 1);
+        }
+      } else if (schList.length === 0 && isFirst && attIdx >= attList.length) {
+        pageSchEmpty = true;
+        spaceLeft -= 1;
+      }
+
+      // 3. Expenses
+      if (attIdx >= attList.length && schIdx >= schList.length && spaceLeft > 2 && expIdx < expList.length) {
+        pageExpContinued = expIdx > 0;
+        const take = Math.min(spaceLeft - 2, expList.length - expIdx);
+        if (take > 0) {
+          pageExp = expList.slice(expIdx, expIdx + take);
+          expIdx += take;
+          spaceLeft -= (take + 1);
+        }
+      } else if (expList.length === 0 && isFirst && attIdx >= attList.length && schIdx >= schList.length) {
+        pageExpEmpty = true;
+        spaceLeft -= 1;
+      }
+
+      const allDone = attIdx >= attList.length && schIdx >= schList.length && expIdx >= expList.length;
+
+      pages.push({
+        isFirstPage: isFirst,
+        isLastPage: allDone,
+        attendanceSlice: pageAtt || pageAttEmpty ? { sessions: pageAtt || [], isContinued: pageAttContinued, showEmpty: pageAttEmpty } : undefined,
+        schoolSlice: pageSch || pageSchEmpty ? { sessions: pageSch || [], isContinued: pageSchContinued, showEmpty: pageSchEmpty } : undefined,
+        expenseSlice: pageExp || pageExpEmpty ? { claims: pageExp || [], isContinued: pageExpContinued, showEmpty: pageExpEmpty } : undefined,
+        showSignatures: allDone
+      });
+
+      pageNum++;
+      if (pageNum > 12) break; // Safeguard against infinite loop
+    }
+
+    return pages.map((p, idx) => ({
+      ...p,
+      pageIndex: idx,
+      totalPages: pages.length
+    }));
+  };
+
+  // Export Full Month PDF (Multi-page clean A4 layout)
+  const handleExportPDF = async () => {
+    setIsExportingPDF(true);
+    notify('正在繪製並生成標準 A4 多頁 PDF 審計報告，請稍候...', 'info');
+
+    try {
+      const pdf = new jsPDF({
+        orientation: 'p',
+        unit: 'mm',
+        format: 'a4',
+        compress: true
+      });
+      const pdfWidth = pdf.internal.pageSize.getWidth();
+      const pdfHeight = pdf.internal.pageSize.getHeight();
+      let isFirstPage = true;
+
+      // 1. Cover / Summary Overview Pages
+      if (pdfSummaryRef.current) {
+        const summaryPages = pdfSummaryRef.current.querySelectorAll<HTMLElement>('.pdf-summary-page');
+        for (let i = 0; i < summaryPages.length; i++) {
+          const pageEl = summaryPages[i];
+          const canvas = await html2canvas(pageEl, {
             scale: 2,
             useCORS: true,
             logging: false,
-            backgroundColor: '#ffffff'
+            backgroundColor: '#ffffff',
+            width: 794,
+            height: 1123
           });
-
           const imgData = canvas.toDataURL('image/png');
-          const imgHeight = (canvas.height * imgWidth) / canvas.width;
 
-          if (isFirstPageAdded) {
-            pdf.addPage();
+          if (!isFirstPage) {
+            pdf.addPage('a4', 'p');
           } else {
-            isFirstPageAdded = true;
+            isFirstPage = false;
           }
+          pdf.addImage(imgData, 'PNG', 0, 0, pdfWidth, pdfHeight, undefined, 'FAST');
+        }
+      }
 
-          if (imgHeight <= pdfHeight - (margin * 2)) {
-            pdf.addImage(imgData, 'PNG', margin, margin, imgWidth, imgHeight);
+      // 2. Individual Employee Pages (Standard discrete A4 pages)
+      if (pdfContainerRef.current) {
+        const empPages = pdfContainerRef.current.querySelectorAll<HTMLElement>('.pdf-employee-page');
+        for (let i = 0; i < empPages.length; i++) {
+          const pageEl = empPages[i];
+          const canvas = await html2canvas(pageEl, {
+            scale: 2,
+            useCORS: true,
+            logging: false,
+            backgroundColor: '#ffffff',
+            width: 794,
+            height: 1123
+          });
+          const imgData = canvas.toDataURL('image/png');
+
+          if (!isFirstPage) {
+            pdf.addPage('a4', 'p');
           } else {
-            // In case an employee has an unusually large number of logs, slice cleanly
-            let heightLeft = imgHeight;
-            let position = margin;
-            const pageHeight = pdfHeight - (margin * 2);
-
-            pdf.addImage(imgData, 'PNG', margin, position, imgWidth, imgHeight);
-            heightLeft -= pageHeight;
-
-            while (heightLeft > 0) {
-              position = position - pageHeight;
-              pdf.addPage();
-              pdf.addImage(imgData, 'PNG', margin, position, imgWidth, imgHeight);
-              heightLeft -= pageHeight;
-            }
+            isFirstPage = false;
           }
+          pdf.addImage(imgData, 'PNG', 0, 0, pdfWidth, pdfHeight, undefined, 'FAST');
         }
       }
 
       const fileName = `ICanCode_月度薪資與打卡審計報告_${selectedMonth}.pdf`;
       pdf.save(fileName);
-      notify(`已成功匯出「一頁一員工」PDF 審計報告：${fileName}`, 'success');
+      notify(`已成功匯出標準 A4 PDF 審計報告：${fileName}`, 'success');
     } catch (err: any) {
       console.error(err);
       notify('生成 PDF 失敗，請重試', 'error');
@@ -1086,35 +1259,31 @@ export default function PayrollAudit({
     if (!singleTutorPdfRef.current) return;
     try {
       notify(`正在繪製 ${tutorData.fullName} 個人打卡與薪資細項 PDF...`, 'info');
-      const element = singleTutorPdfRef.current;
-      const canvas = await html2canvas(element, {
-        scale: 2,
-        useCORS: true,
-        logging: false,
-        backgroundColor: '#ffffff'
+      const pdf = new jsPDF({
+        orientation: 'p',
+        unit: 'mm',
+        format: 'a4',
+        compress: true
       });
-
-      const imgData = canvas.toDataURL('image/png');
-      const pdf = new jsPDF('p', 'mm', 'a4');
       const pdfWidth = pdf.internal.pageSize.getWidth();
       const pdfHeight = pdf.internal.pageSize.getHeight();
 
-      const margin = 10;
-      const imgWidth = pdfWidth - (margin * 2);
-      const imgHeight = (canvas.height * imgWidth) / canvas.width;
-      const pageHeight = pdfHeight - (margin * 2);
-
-      let heightLeft = imgHeight;
-      let position = margin;
-
-      pdf.addImage(imgData, 'PNG', margin, position, imgWidth, imgHeight);
-      heightLeft -= pageHeight;
-
-      while (heightLeft > 0) {
-        position = position - pageHeight;
-        pdf.addPage();
-        pdf.addImage(imgData, 'PNG', margin, position, imgWidth, imgHeight);
-        heightLeft -= pageHeight;
+      const tutorPages = singleTutorPdfRef.current.querySelectorAll<HTMLElement>('.pdf-single-tutor-page');
+      for (let i = 0; i < tutorPages.length; i++) {
+        if (i > 0) {
+          pdf.addPage('a4', 'p');
+        }
+        const pageEl = tutorPages[i];
+        const canvas = await html2canvas(pageEl, {
+          scale: 2,
+          useCORS: true,
+          logging: false,
+          backgroundColor: '#ffffff',
+          width: 794,
+          height: 1123
+        });
+        const imgData = canvas.toDataURL('image/png');
+        pdf.addImage(imgData, 'PNG', 0, 0, pdfWidth, pdfHeight, undefined, 'FAST');
       }
 
       const fileName = `ICanCode_導師個人薪資對帳細項_${tutorData.fullName}_${selectedMonth}.pdf`;
@@ -1667,504 +1836,625 @@ export default function PayrollAudit({
       {/* Hidden Printable Container for Single Tutor PDF */}
       {selectedTutorDetail && (
         <div className="absolute -left-[9999px] -top-[9999px]">
-          <div
-            ref={singleTutorPdfRef}
-            className="w-[800px] p-8 bg-white text-gray-900 space-y-6 font-sans"
-          >
-            {/* PDF Header */}
-            <div className="flex items-center justify-between border-b-2 border-brand-blue pb-4">
-              <div>
-                <h1 className="text-xl font-black text-brand-blue tracking-tight">ICanCode Limited • 導師個人薪資與打卡細項對帳單</h1>
-                <p className="text-[10px] font-bold text-gray-500 uppercase tracking-wider">Individual Payroll & Attendance Audit Breakdown Statement</p>
-              </div>
-              <div className="text-right text-xs font-extrabold text-gray-600">
-                <p>導師姓名: <span className="text-gray-900 font-black">{selectedTutorDetail.fullName}</span> ({selectedTutorDetail.tutorId})</p>
-                <p>審計月份: <span className="text-brand-blue font-black">{selectedMonth}</span></p>
-                <p>產出日期: {new Date().toLocaleDateString('zh-HK')}</p>
-              </div>
-            </div>
+          <div ref={singleTutorPdfRef}>
+            {paginateTutorData(selectedTutorDetail).map((page) => (
+              <div
+                key={page.pageIndex}
+                className="pdf-single-tutor-page w-[794px] h-[1123px] min-h-[1123px] max-h-[1123px] p-6 box-border bg-white text-gray-900 flex flex-col justify-between overflow-hidden relative font-sans mb-8"
+              >
+                {/* Top Area */}
+                <div className="space-y-3">
+                  {/* Header */}
+                  {page.isFirstPage ? (
+                    <div>
+                      <div className="flex items-center justify-between border-b-2 border-brand-blue pb-2.5">
+                        <div>
+                          <h1 className="text-xl font-black text-brand-blue tracking-tight">ICanCode Limited • 導師個人薪資與打卡細項對帳單</h1>
+                          <p className="text-[10px] font-bold text-gray-500 uppercase tracking-wider">Individual Payroll & Attendance Audit Statement</p>
+                        </div>
+                        <div className="text-right text-[11px] font-extrabold text-gray-600">
+                          <p>導師: <span className="text-gray-900 font-black">{selectedTutorDetail.fullName}</span> ({selectedTutorDetail.tutorId})</p>
+                          <p>審計月份: <span className="text-brand-blue font-black">{selectedMonth}</span></p>
+                          <p>產出日期: {new Date().toLocaleDateString('zh-HK')}</p>
+                        </div>
+                      </div>
 
-            {/* Summary Cards */}
-            <div className="grid grid-cols-4 gap-3 bg-gray-50 p-4 rounded-xl border border-gray-200 text-center">
-              <div>
-                <span className="text-[10px] font-black uppercase text-gray-400">員工簽到薪資</span>
-                <p className="text-base font-black text-brand-blue">HK$ {Math.round(selectedTutorDetail.attendanceTotalPay).toLocaleString()}</p>
-              </div>
-              <div>
-                <span className="text-[10px] font-black uppercase text-gray-400">到校課程薪資</span>
-                <p className="text-base font-black text-brand-pink">HK$ {Math.round(selectedTutorDetail.schoolCoursePay).toLocaleString()}</p>
-              </div>
-              <div>
-                <span className="text-[10px] font-black uppercase text-gray-400">費用報銷金額</span>
-                <p className="text-base font-black text-amber-600">HK$ {Math.round(selectedTutorDetail.expenseClaimAmount).toLocaleString()}</p>
-              </div>
-              <div>
-                <span className="text-[10px] font-black uppercase text-gray-400">本月應發總金額</span>
-                <p className="text-lg font-black text-emerald-700">HK$ {Math.round(selectedTutorDetail.combinedPay).toLocaleString()}</p>
-              </div>
-            </div>
+                      {/* Summary Cards */}
+                      <div className="grid grid-cols-4 gap-2.5 bg-gray-50 p-2.5 rounded-xl border border-gray-200 text-center mt-2.5">
+                        <div>
+                          <span className="text-[10px] font-black uppercase text-gray-400">員工簽到薪資</span>
+                          <p className="text-sm font-black text-brand-blue">HK$ {Math.round(selectedTutorDetail.attendanceTotalPay).toLocaleString()}</p>
+                        </div>
+                        <div>
+                          <span className="text-[10px] font-black uppercase text-gray-400">到校課程薪資</span>
+                          <p className="text-sm font-black text-brand-pink">HK$ {Math.round(selectedTutorDetail.schoolCoursePay).toLocaleString()}</p>
+                        </div>
+                        <div>
+                          <span className="text-[10px] font-black uppercase text-gray-400">費用報銷金額</span>
+                          <p className="text-sm font-black text-amber-600">HK$ {Math.round(selectedTutorDetail.expenseClaimAmount).toLocaleString()}</p>
+                        </div>
+                        <div>
+                          <span className="text-[10px] font-black uppercase text-gray-400">本月應發總金額</span>
+                          <p className="text-base font-black text-emerald-700">HK$ {Math.round(selectedTutorDetail.combinedPay).toLocaleString()}</p>
+                        </div>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="flex items-center justify-between border-b-2 border-brand-blue pb-2">
+                      <div>
+                        <h1 className="text-base font-black text-brand-blue">ICanCode Limited • 導師個人薪資與打卡細項對帳單 (續頁)</h1>
+                        <p className="text-[10px] text-gray-500 font-bold">導師姓名: {selectedTutorDetail.fullName} ({selectedTutorDetail.tutorId}) • @{selectedTutorDetail.username}</p>
+                      </div>
+                      <div className="text-right text-[11px] font-bold text-gray-600">
+                        <p>審計月份: <span className="text-brand-blue font-black">{selectedMonth}</span></p>
+                        <p>頁數: 第 {page.pageIndex + 1} / {page.totalPages} 頁</p>
+                      </div>
+                    </div>
+                  )}
 
-            {/* Attendance Details Table */}
-            <div className="space-y-2">
-              <h3 className="text-xs font-black text-gray-800 border-l-4 border-brand-blue pl-2">
-                一、員工簽到打卡明細 ({selectedTutorDetail.attendanceSessions.length} 次)
-              </h3>
-              {selectedTutorDetail.attendanceSessions.length > 0 ? (
-                <div className="border border-gray-300 rounded-lg overflow-hidden">
-                  <table className="w-full text-left text-[11px] border-collapse">
-                    <thead className="bg-gray-100 text-gray-600 font-black text-[10px] uppercase border-b border-gray-300">
-                      <tr>
-                        <th className="p-2 border-r border-gray-200">日期</th>
-                        <th className="p-2 border-r border-gray-200">工作目的 / 說明</th>
-                        <th className="p-2 border-r border-gray-200">類別 (時薪)</th>
-                        <th className="p-2 text-center border-r border-gray-200">簽到 - 簽退</th>
-                        <th className="p-2 text-center border-r border-gray-200">工時與計算</th>
-                        <th className="p-2 text-right font-black">小計薪金</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-gray-200">
-                      {selectedTutorDetail.attendanceSessions.map((s, idx) => (
-                        <tr key={idx}>
-                          <td className="p-2 border-r border-gray-200 font-bold whitespace-nowrap">{s.date}</td>
-                          <td className="p-2 border-r border-gray-200">{s.purpose}</td>
-                          <td className="p-2 border-r border-gray-200">{s.category} (${s.rate}/h)</td>
-                          <td className="p-2 border-r border-gray-200 text-center font-mono whitespace-nowrap">{s.inTime} - {s.outTime}</td>
-                          <td className="p-2 border-r border-gray-200 text-center font-bold text-gray-700">{s.timeBreakdown}</td>
-                          <td className="p-2 text-right font-mono font-bold text-brand-blue whitespace-nowrap">HK$ {Math.round(s.pay)}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              ) : (
-                <p className="text-[11px] text-gray-400 italic bg-gray-50 p-3 rounded border border-gray-200">本月無員工簽到打卡紀錄</p>
-              )}
-            </div>
+                  {/* Section 1: Attendance */}
+                  {page.attendanceSlice && (
+                    <div className="space-y-1">
+                      <h3 className="text-xs font-black text-gray-800 border-l-4 border-brand-blue pl-2">
+                        一、員工簽到打卡明細 {page.attendanceSlice.isContinued ? '(續)' : `(${selectedTutorDetail.attendanceSessions.length} 次)`}
+                      </h3>
+                      {page.attendanceSlice.showEmpty ? (
+                        <p className="text-[10px] text-gray-400 italic bg-gray-50 p-1.5 rounded border border-gray-200">本月無員工簽到打卡紀錄</p>
+                      ) : (
+                        <div className="border border-gray-300 rounded-lg overflow-hidden">
+                          <table className="w-full text-left text-[10px] border-collapse">
+                            <thead className="bg-gray-100 text-gray-600 font-black text-[9px] uppercase border-b border-gray-300">
+                              <tr>
+                                <th className="p-1.5 border-r border-gray-200">日期</th>
+                                <th className="p-1.5 border-r border-gray-200">工作目的 / 說明</th>
+                                <th className="p-1.5 border-r border-gray-200">類別 (時薪)</th>
+                                <th className="p-1.5 text-center border-r border-gray-200">簽到 - 簽退</th>
+                                <th className="p-1.5 text-center border-r border-gray-200">工時與計算</th>
+                                <th className="p-1.5 text-right font-black">小計薪金</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-gray-200">
+                              {page.attendanceSlice.sessions.map((s, idx) => (
+                                <tr key={idx}>
+                                  <td className="p-1.5 border-r border-gray-200 font-bold whitespace-nowrap">{s.date}</td>
+                                  <td className="p-1.5 border-r border-gray-200">{s.purpose}</td>
+                                  <td className="p-1.5 border-r border-gray-200">{s.category} (${s.rate}/h)</td>
+                                  <td className="p-1.5 border-r border-gray-200 text-center font-mono whitespace-nowrap">{s.inTime} - {s.outTime}</td>
+                                  <td className="p-1.5 border-r border-gray-200 text-center font-bold text-gray-700">{s.timeBreakdown}</td>
+                                  <td className="p-1.5 text-right font-mono font-bold text-brand-blue whitespace-nowrap">HK$ {Math.round(s.pay)}</td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                    </div>
+                  )}
 
-            {/* School Course Details Table */}
-            <div className="space-y-2">
-              <h3 className="text-xs font-black text-gray-800 border-l-4 border-brand-pink pl-2">
-                二、到校課程派遣明細 ({selectedTutorDetail.schoolCourseCount} 堂)
-              </h3>
-              {selectedTutorDetail.schoolCourseSessions.length > 0 ? (
-                <div className="border border-gray-300 rounded-lg overflow-hidden">
-                  <table className="w-full text-left text-[11px] border-collapse">
-                    <thead className="bg-gray-100 text-gray-600 font-black text-[10px] uppercase border-b border-gray-300">
-                      <tr>
-                        <th className="p-2 border-r border-gray-200">日期</th>
-                        <th className="p-2 border-r border-gray-200">到校課程名稱</th>
-                        <th className="p-2 border-r border-gray-200 text-center">角色</th>
-                        <th className="p-2 border-r border-gray-200 text-center">時數與分段計算</th>
-                        <th className="p-2 border-r border-gray-200 text-center">時薪</th>
-                        <th className="p-2 border-r border-gray-200 text-center">補貼額與原因</th>
-                        <th className="p-2 text-right font-black">小計薪金</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-gray-200">
-                      {selectedTutorDetail.schoolCourseSessions.map((s, idx) => (
-                        <tr key={idx}>
-                          <td className="p-2 border-r border-gray-200 font-bold whitespace-nowrap">{s.date}</td>
-                          <td className="p-2 border-r border-gray-200">{s.courseName}</td>
-                          <td className="p-2 border-r border-gray-200 text-center font-bold whitespace-nowrap">{s.role}</td>
-                          <td className="p-2 border-r border-gray-200 text-center font-bold text-gray-700">{s.timeBreakdown}</td>
-                          <td className="p-2 border-r border-gray-200 text-center font-mono whitespace-nowrap">{s.isTiered ? '分段時薪' : `$${s.rate}/h`}</td>
-                          <td className="p-2 border-r border-gray-200 text-center font-mono text-gray-700">{s.subsidyNote}</td>
-                          <td className="p-2 text-right font-mono font-bold text-brand-pink whitespace-nowrap">HK$ {Math.round(s.totalPay)}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              ) : (
-                <p className="text-[11px] text-gray-400 italic bg-gray-50 p-3 rounded border border-gray-200">本月無到校課程派遣紀錄</p>
-              )}
-            </div>
+                  {/* Section 2: School Courses */}
+                  {page.schoolSlice && (
+                    <div className="space-y-1">
+                      <h3 className="text-xs font-black text-gray-800 border-l-4 border-brand-pink pl-2">
+                        二、到校課程派遣明細 {page.schoolSlice.isContinued ? '(續)' : `(${selectedTutorDetail.schoolCourseCount} 堂)`}
+                      </h3>
+                      {page.schoolSlice.showEmpty ? (
+                        <p className="text-[10px] text-gray-400 italic bg-gray-50 p-1.5 rounded border border-gray-200">本月無到校課程派遣紀錄</p>
+                      ) : (
+                        <div className="border border-gray-300 rounded-lg overflow-hidden">
+                          <table className="w-full text-left text-[10px] border-collapse">
+                            <thead className="bg-gray-100 text-gray-600 font-black text-[9px] uppercase border-b border-gray-300">
+                              <tr>
+                                <th className="p-1.5 border-r border-gray-200">日期</th>
+                                <th className="p-1.5 border-r border-gray-200">到校課程名稱</th>
+                                <th className="p-1.5 border-r border-gray-200 text-center">角色</th>
+                                <th className="p-1.5 border-r border-gray-200 text-center">時數與分段計算</th>
+                                <th className="p-1.5 border-r border-gray-200 text-center">時薪</th>
+                                <th className="p-1.5 border-r border-gray-200 text-center">補貼額與原因</th>
+                                <th className="p-1.5 text-right font-black">小計薪金</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-gray-200">
+                              {page.schoolSlice.sessions.map((s, idx) => (
+                                <tr key={idx}>
+                                  <td className="p-1.5 border-r border-gray-200 font-bold whitespace-nowrap">{s.date}</td>
+                                  <td className="p-1.5 border-r border-gray-200">{s.courseName}</td>
+                                  <td className="p-1.5 border-r border-gray-200 text-center font-bold whitespace-nowrap">{s.role}</td>
+                                  <td className="p-1.5 border-r border-gray-200 text-center font-bold text-gray-700">{s.timeBreakdown}</td>
+                                  <td className="p-1.5 border-r border-gray-200 text-center font-mono whitespace-nowrap">{s.isTiered ? '分段時薪' : `$${s.rate}/h`}</td>
+                                  <td className="p-1.5 border-r border-gray-200 text-center font-mono text-gray-700">{s.subsidyNote}</td>
+                                  <td className="p-1.5 text-right font-mono font-bold text-brand-pink whitespace-nowrap">HK$ {Math.round(s.totalPay)}</td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                    </div>
+                  )}
 
-            {/* Expense Claim Details Table */}
-            <div className="space-y-2">
-              <h3 className="text-xs font-black text-gray-800 border-l-4 border-amber-500 pl-2">
-                三、費用報銷項目明細 ({selectedTutorDetail.expenseClaimCount} 項)
-              </h3>
-              {selectedTutorDetail.expenseClaims.length > 0 ? (
-                <div className="border border-gray-300 rounded-lg overflow-hidden">
-                  <table className="w-full text-left text-[11px] border-collapse">
-                    <thead className="bg-gray-100 text-gray-600 font-black text-[10px] uppercase border-b border-gray-300">
-                      <tr>
-                        <th className="p-2 border-r border-gray-200">日期</th>
-                        <th className="p-2 border-r border-gray-200">費用名稱</th>
-                        <th className="p-2 border-r border-gray-200">類別</th>
-                        <th className="p-2 border-r border-gray-200">結算方式</th>
-                        <th className="p-2 text-right font-black">報銷金額</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-gray-200">
-                      {selectedTutorDetail.expenseClaims.map((c, idx) => (
-                        <tr key={idx}>
-                          <td className="p-2 border-r border-gray-200 font-bold whitespace-nowrap">{c.reviewedAt ? c.reviewedAt.split('T')[0] : c.createdAt.split('T')[0]}</td>
-                          <td className="p-2 border-r border-gray-200">{c.title}</td>
-                          <td className="p-2 border-r border-gray-200">{c.category}</td>
-                          <td className="p-2 border-r border-gray-200 font-medium text-gray-600">已併入當月薪資發放</td>
-                          <td className="p-2 text-right font-mono font-bold text-amber-600 whitespace-nowrap">HK$ {Math.round(c.amount)}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
+                  {/* Section 3: Expense Claims */}
+                  {page.expenseSlice && (
+                    <div className="space-y-1">
+                      <h3 className="text-xs font-black text-gray-800 border-l-4 border-amber-500 pl-2">
+                        三、費用報銷項目明細 {page.expenseSlice.isContinued ? '(續)' : `(${selectedTutorDetail.expenseClaimCount} 項)`}
+                      </h3>
+                      {page.expenseSlice.showEmpty ? (
+                        <p className="text-[10px] text-gray-400 italic bg-gray-50 p-1.5 rounded border border-gray-200">本月無費用報銷紀錄</p>
+                      ) : (
+                        <div className="border border-gray-300 rounded-lg overflow-hidden">
+                          <table className="w-full text-left text-[10px] border-collapse">
+                            <thead className="bg-gray-100 text-gray-600 font-black text-[9px] uppercase border-b border-gray-300">
+                              <tr>
+                                <th className="p-1.5 border-r border-gray-200">日期</th>
+                                <th className="p-1.5 border-r border-gray-200">費用名稱</th>
+                                <th className="p-1.5 border-r border-gray-200">類別</th>
+                                <th className="p-1.5 border-r border-gray-200">結算方式</th>
+                                <th className="p-1.5 text-right font-black">報銷金額</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-gray-200">
+                              {page.expenseSlice.claims.map((c, idx) => (
+                                <tr key={idx}>
+                                  <td className="p-1.5 border-r border-gray-200 font-bold whitespace-nowrap">{c.reviewedAt ? c.reviewedAt.split('T')[0] : c.createdAt.split('T')[0]}</td>
+                                  <td className="p-1.5 border-r border-gray-200">{c.title}</td>
+                                  <td className="p-1.5 border-r border-gray-200">{c.category}</td>
+                                  <td className="p-1.5 border-r border-gray-200 font-medium text-gray-600">已併入當月薪資發放</td>
+                                  <td className="p-1.5 text-right font-mono font-bold text-amber-600 whitespace-nowrap">HK$ {Math.round(c.amount)}</td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
-              ) : (
-                <p className="text-[11px] text-gray-400 italic bg-gray-50 p-3 rounded border border-gray-200">本月無費用報銷紀錄</p>
-              )}
-            </div>
 
-            {/* Signature Block */}
-            <div className="pt-4 border-t-2 border-gray-300 space-y-2.5 text-[11px] font-bold text-gray-800 bg-gray-50/60 p-3.5 rounded-lg border border-gray-200">
-              <div className="grid grid-cols-2 gap-x-6 gap-y-3">
-                <div>
-                  <span className="text-gray-800">僱員簽名:</span>
-                  <span className="font-mono text-gray-400 font-normal"> ____________________________</span>
-                </div>
-                <div>
-                  <span className="text-gray-800">僱主簽名:</span>
-                  <span className="font-mono text-gray-400 font-normal"> ____________________________</span>
-                </div>
-                <div>
-                  <span className="text-gray-800">核對人員:</span>
-                  <span className="font-mono text-gray-400 font-normal"> ____________________________</span>
-                </div>
-                <div>
-                  <span className="text-gray-800">薪酬支付支票號碼:</span>
-                  <span className="font-mono text-gray-400 font-normal"> ____________________________</span>
-                </div>
-                <div>
-                  <span className="text-gray-800">支票簽發日期:</span>
-                  <span className="font-mono text-gray-400 font-normal"> ______________________</span>
-                </div>
-                <div>
-                  <span className="text-gray-800">現金支票簽名:</span>
-                  <span className="font-mono text-gray-400 font-normal"> ___________________________________</span>
+                {/* Bottom Area */}
+                <div className="space-y-2 mt-3">
+                  {/* Signatures on Last Page */}
+                  {page.showSignatures && (
+                    <div className="border-t-2 border-gray-300 space-y-1.5 text-[10px] font-bold text-gray-800 bg-gray-50/80 p-2.5 rounded-lg border border-gray-200">
+                      <div className="grid grid-cols-2 gap-x-6 gap-y-1.5">
+                        <div>
+                          <span className="text-gray-800">僱員簽名:</span>
+                          <span className="font-mono text-gray-400 font-normal"> ____________________________</span>
+                        </div>
+                        <div>
+                          <span className="text-gray-800">僱主簽名:</span>
+                          <span className="font-mono text-gray-400 font-normal"> ____________________________</span>
+                        </div>
+                        <div>
+                          <span className="text-gray-800">核對人員:</span>
+                          <span className="font-mono text-gray-400 font-normal"> ____________________________</span>
+                        </div>
+                        <div>
+                          <span className="text-gray-800">薪酬支付支票號碼:</span>
+                          <span className="font-mono text-gray-400 font-normal"> ____________________________</span>
+                        </div>
+                        <div>
+                          <span className="text-gray-800">支票簽發日期:</span>
+                          <span className="font-mono text-gray-400 font-normal"> ______________________</span>
+                        </div>
+                        <div>
+                          <span className="text-gray-800">現金支票簽名:</span>
+                          <span className="font-mono text-gray-400 font-normal"> ___________________________________</span>
+                        </div>
+                      </div>
+                      <div className="pt-1 border-t border-gray-200">
+                        <span className="text-gray-800">備註:</span>
+                        <span className="font-mono text-gray-400 font-normal"> ______________________________________________________________________</span>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Page Footer */}
+                  <div className="flex items-center justify-between text-[9px] text-gray-400 font-mono border-t pt-1.5">
+                    <span>ICanCode Limited Portal • 導師個人薪資與打卡對帳單 • {selectedMonth}</span>
+                    <span className="font-bold text-gray-500">頁數：第 {page.pageIndex + 1} / {page.totalPages} 頁</span>
+                  </div>
                 </div>
               </div>
-              <div className="pt-1 border-t border-gray-200/60">
-                <span className="text-gray-800">備註:</span>
-                <span className="font-mono text-gray-400 font-normal"> ______________________________________________________________________</span>
-              </div>
-            </div>
+            ))}
           </div>
         </div>
       )}
 
       {/* Hidden Printable Container for Full PDF Report Rendering */}
       <div className="absolute -left-[9999px] -top-[9999px]">
-        {/* Page 1: Audit Summary Overview Page */}
-        <div
-          ref={pdfSummaryRef}
-          className="w-[800px] p-8 bg-white text-gray-900 space-y-6 font-sans mb-12"
-        >
-          {/* PDF Report Header */}
-          <div className="flex items-center justify-between border-b-2 border-brand-blue pb-4">
-            <div>
-              <h1 className="text-2xl font-black text-brand-blue tracking-tight">ICanCode Limited • 月度薪資與打卡審計總表</h1>
-              <p className="text-xs font-bold text-gray-500 uppercase tracking-wider">Official Monthly Payroll & Attendance Audit Summary</p>
-            </div>
-            <div className="text-right text-xs font-extrabold text-gray-600">
-              <p>審計月份: <span className="text-brand-blue font-black">{selectedMonth}</span></p>
-              <p>產出日期: {new Date().toLocaleDateString('zh-HK')}</p>
-              <p>審計區域: <span className="text-brand-blue font-black">{selectedBranchId === 'all' ? '所有分校' : (LINKED_MAIN_BRANCHES.includes(selectedBranchId) ? '總校 & 炮台山分校 (共通)' : (branches.find(b => b.id === selectedBranchId)?.name || '本分校'))}</span></p>
-              <p>審計員: {user.fullName || user.username} ({isMaster ? '總校 Master' : '分校 Admin'})</p>
-            </div>
-          </div>
-
-          {/* Stat Cards Row */}
-          <div className="grid grid-cols-5 gap-3 bg-gray-50 p-4 rounded-xl border border-gray-200 text-center">
-            <div>
-              <span className="text-[10px] font-black uppercase text-gray-400">總應發薪資</span>
-              <p className="text-lg font-black text-brand-blue">HK$ {Math.round(totalAuditBudget).toLocaleString()}</p>
-            </div>
-            <div>
-              <span className="text-[10px] font-black uppercase text-gray-400">受薪導師人數</span>
-              <p className="text-lg font-black text-brand-teal">{totalPayableTutors} 人</p>
-            </div>
-            <div>
-              <span className="text-[10px] font-black uppercase text-gray-400">員工簽到薪資</span>
-              <p className="text-lg font-black text-gray-700">HK$ {Math.round(totalAttendanceBudget).toLocaleString()}</p>
-            </div>
-            <div>
-              <span className="text-[10px] font-black uppercase text-gray-400">到校課程薪資</span>
-              <p className="text-lg font-black text-brand-pink">HK$ {Math.round(totalSchoolBudget).toLocaleString()}</p>
-            </div>
-            <div>
-              <span className="text-[10px] font-black uppercase text-gray-400">費用報銷總額</span>
-              <p className="text-lg font-black text-amber-600">HK$ {Math.round(totalExpenseBudget).toLocaleString()}</p>
-            </div>
-          </div>
-
-          {/* Part 1: All Tutors Payroll Audit Summary Table */}
-          <div className="space-y-2">
-            <h2 className="text-xs font-black text-gray-800 border-l-4 border-brand-blue pl-2 uppercase tracking-wider">
-              全校導師月度薪資與打卡對帳總覽
-            </h2>
-            <div className="border border-gray-300 rounded-lg overflow-hidden">
-              <table className="w-full text-left text-xs border-collapse">
-                <thead className="bg-gray-100 text-gray-600 font-black text-[10px] uppercase border-b border-gray-300">
-                  <tr>
-                    <th className="p-2 border-r border-gray-200">導師編號</th>
-                    <th className="p-2 border-r border-gray-200">導師姓名</th>
-                    <th className="p-2 text-center border-r border-gray-200">員工簽到時數</th>
-                    <th className="p-2 text-center border-r border-gray-200">簽到薪金</th>
-                    <th className="p-2 text-center border-r border-gray-200">到校堂數</th>
-                    <th className="p-2 text-center border-r border-gray-200">到校薪金</th>
-                    <th className="p-2 text-center border-r border-gray-200">費用報銷</th>
-                    <th className="p-2 text-right font-black">本月應發總金額</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-gray-200">
-                  {tutorAuditList.filter(t => onlyPayable ? Math.round(t.combinedPay) > 0 : (Math.round(t.combinedPay) > 0 || t.attendanceSessions.length > 0 || t.schoolCourseCount > 0 || t.expenseClaimCount > 0)).map((t, idx) => (
-                    <tr key={idx} className={idx % 2 === 1 ? 'bg-gray-50/50' : ''}>
-                      <td className="p-2 font-mono font-bold text-brand-blue border-r border-gray-200">{t.tutorId}</td>
-                      <td className="p-2 font-bold border-r border-gray-200">{t.fullName}</td>
-                      <td className="p-2 text-center border-r border-gray-200">{(t.attendanceTotalMins / 60).toFixed(1)} h</td>
-                      <td className="p-2 text-center border-r border-gray-200 font-mono">HK$ {Math.round(t.attendanceTotalPay)}</td>
-                      <td className="p-2 text-center border-r border-gray-200">{t.schoolCourseCount} 堂</td>
-                      <td className="p-2 text-center border-r border-gray-200 font-mono">HK$ {Math.round(t.schoolCoursePay)}</td>
-                      <td className="p-2 text-center border-r border-gray-200 font-mono text-amber-600">HK$ {Math.round(t.expenseClaimAmount)}</td>
-                      <td className="p-2 text-right font-black font-mono text-emerald-700">HK$ {Math.round(t.combinedPay).toLocaleString()}</td>
-                    </tr>
-                  ))}
-                </tbody>
-                <tfoot className="bg-gray-100 font-black border-t-2 border-gray-300">
-                  <tr>
-                    <td colSpan={2} className="p-2 text-right border-r border-gray-200">總計 (Grand Total):</td>
-                    <td className="p-2 text-center border-r border-gray-200">{(tutorAuditList.reduce((a, b) => a + b.attendanceTotalMins, 0) / 60).toFixed(1)} h</td>
-                    <td className="p-2 text-center border-r border-gray-200 font-mono">HK$ {Math.round(totalAttendanceBudget).toLocaleString()}</td>
-                    <td className="p-2 text-center border-r border-gray-200">{tutorAuditList.reduce((a, b) => a + b.schoolCourseCount, 0)} 堂</td>
-                    <td className="p-2 text-center border-r border-gray-200 font-mono">HK$ {Math.round(totalSchoolBudget).toLocaleString()}</td>
-                    <td className="p-2 text-center border-r border-gray-200 font-mono text-amber-600">HK$ {Math.round(totalExpenseBudget).toLocaleString()}</td>
-                    <td className="p-2 text-right font-mono text-brand-blue text-sm">HK$ {Math.round(totalAuditBudget).toLocaleString()}</td>
-                  </tr>
-                </tfoot>
-              </table>
-            </div>
-          </div>
-
-          {/* Verification / Signature Section */}
-          <div className="pt-8 border-t border-gray-200 grid grid-cols-2 gap-8 text-xs font-bold text-gray-600">
-            <div>
-              <p className="mb-8">審核人簽署 (Auditor Signature):</p>
-              <div className="border-b-2 border-gray-400 w-48"></div>
-              <p className="text-[10px] text-gray-400 mt-1">日期: ____年____月____日</p>
-            </div>
-            <div>
-              <p className="mb-8">財務/出糧核實蓋印 (Financial Stamp):</p>
-              <div className="border-b-2 border-gray-400 w-48"></div>
-              <p className="text-[10px] text-gray-400 mt-1">ICanCode Limited 行政中心蓋印</p>
-            </div>
-          </div>
-        </div>
-
-        {/* Part 2: Individual Employee Pages (One employee per page) */}
-        <div ref={pdfContainerRef} className="space-y-8 font-sans">
-          {tutorAuditList.filter(t => onlyPayable ? Math.round(t.combinedPay) > 0 : (Math.round(t.combinedPay) > 0 || t.attendanceSessions.length > 0 || t.schoolCourseCount > 0 || t.expenseClaimCount > 0)).map((tutor, tIdx) => (
+        {/* Part 1: Summary Overview Pages */}
+        <div ref={pdfSummaryRef}>
+          {paginateSummaryList(
+            tutorAuditList.filter(t =>
+              onlyPayable
+                ? Math.round(t.combinedPay) > 0
+                : (Math.round(t.combinedPay) > 0 || t.attendanceSessions.length > 0 || t.schoolCourseCount > 0 || t.expenseClaimCount > 0)
+            )
+          ).map((summaryPage) => (
             <div
-              key={tutor.user.id || tIdx}
-              className="pdf-employee-page w-[800px] p-8 bg-white text-gray-900 border border-gray-300 rounded-xl space-y-4 mb-8"
-              style={{ pageBreakAfter: 'always', breakAfter: 'page' }}
+              key={summaryPage.pageIndex}
+              className="pdf-summary-page w-[794px] h-[1123px] min-h-[1123px] max-h-[1123px] p-6 box-border bg-white text-gray-900 flex flex-col justify-between overflow-hidden relative font-sans mb-8"
             >
-              {/* Individual Header */}
-              <div className="flex items-center justify-between border-b-2 border-brand-blue pb-3">
-                <div className="flex items-center gap-2">
-                  <div className="w-8 h-8 rounded-lg bg-brand-blue text-white flex items-center justify-center font-black text-sm">
-                    iC
-                  </div>
+              {/* Top Area */}
+              <div className="space-y-3">
+                {/* Header */}
+                {summaryPage.isFirstPage ? (
                   <div>
-                    <h3 className="text-sm font-black text-gray-900">ICanCode Limited • 導師個人薪資與打卡對帳單</h3>
-                    <p className="text-[10px] text-gray-500 font-mono uppercase">Personal Monthly Payroll & Attendance Audit Statement</p>
-                  </div>
-                </div>
-                <div className="text-right text-[11px] font-bold text-gray-600">
-                  <p>審計月份: <span className="text-brand-blue font-black">{selectedMonth}</span></p>
-                  <p>產出日期: {new Date().toLocaleDateString('zh-HK')}</p>
-                </div>
-              </div>
+                    <div className="flex items-center justify-between border-b-2 border-brand-blue pb-2.5">
+                      <div>
+                        <h1 className="text-2xl font-black text-brand-blue tracking-tight">ICanCode Limited • 月度薪資與打卡審計總表</h1>
+                        <p className="text-xs font-bold text-gray-500 uppercase tracking-wider">Official Monthly Payroll & Attendance Audit Summary</p>
+                      </div>
+                      <div className="text-right text-xs font-extrabold text-gray-600">
+                        <p>審計月份: <span className="text-brand-blue font-black">{selectedMonth}</span></p>
+                        <p>產出日期: {new Date().toLocaleDateString('zh-HK')}</p>
+                        <p>審計區域: <span className="text-brand-blue font-black">{selectedBranchId === 'all' ? '所有分校' : (LINKED_MAIN_BRANCHES.includes(selectedBranchId) ? '總校 & 炮台山分校 (共通)' : (branches.find(b => b.id === selectedBranchId)?.name || '本分校'))}</span></p>
+                        <p>審計員: {user.fullName || user.username} ({isMaster ? '總校 Master' : '分校 Admin'})</p>
+                      </div>
+                    </div>
 
-              {/* Employee Profile Banner */}
-              <div className="flex items-center justify-between bg-gray-50 p-3 rounded-lg border border-gray-200">
-                <div className="flex items-center gap-3">
-                  <span className="text-xs font-black bg-brand-blue text-white px-2.5 py-1 rounded font-mono">{tutor.tutorId}</span>
-                  <div>
-                    <span className="text-base font-black text-gray-900 mr-2">{tutor.fullName}</span>
-                    <span className="text-xs text-gray-500 font-mono">(@{tutor.username})</span>
+                    {/* Stat Cards */}
+                    <div className="grid grid-cols-5 gap-2.5 bg-gray-50 p-2.5 rounded-xl border border-gray-200 text-center mt-2.5">
+                      <div>
+                        <span className="text-[10px] font-black uppercase text-gray-400">總應發薪資</span>
+                        <p className="text-base font-black text-brand-blue">HK$ {Math.round(totalAuditBudget).toLocaleString()}</p>
+                      </div>
+                      <div>
+                        <span className="text-[10px] font-black uppercase text-gray-400">受薪導師人數</span>
+                        <p className="text-base font-black text-brand-teal">{totalPayableTutors} 人</p>
+                      </div>
+                      <div>
+                        <span className="text-[10px] font-black uppercase text-gray-400">員工簽到薪資</span>
+                        <p className="text-base font-black text-gray-700">HK$ {Math.round(totalAttendanceBudget).toLocaleString()}</p>
+                      </div>
+                      <div>
+                        <span className="text-[10px] font-black uppercase text-gray-400">到校課程薪資</span>
+                        <p className="text-base font-black text-brand-pink">HK$ {Math.round(totalSchoolBudget).toLocaleString()}</p>
+                      </div>
+                      <div>
+                        <span className="text-[10px] font-black uppercase text-gray-400">費用報銷總額</span>
+                        <p className="text-base font-black text-amber-600">HK$ {Math.round(totalExpenseBudget).toLocaleString()}</p>
+                      </div>
+                    </div>
                   </div>
-                </div>
-                <div className="text-right">
-                  <span className="text-[10px] text-gray-400 font-bold block uppercase">本月應發總金額</span>
-                  <span className="text-lg font-black text-emerald-700 font-mono">HK$ {Math.round(tutor.combinedPay).toLocaleString()}</span>
-                  <span className="text-[10px] text-gray-500 font-normal block">
-                    (簽到: ${Math.round(tutor.attendanceTotalPay)} | 到校: ${Math.round(tutor.schoolCoursePay)} | 報銷: ${Math.round(tutor.expenseClaimAmount)})
-                  </span>
-                </div>
-              </div>
-
-              {/* 1. Attendance Log Details Table */}
-              <div className="space-y-1">
-                <div className="text-[11px] font-black text-gray-700 flex items-center justify-between">
-                  <span className="flex items-center gap-1">
-                    <span className="w-1.5 h-1.5 bg-brand-blue rounded-full inline-block"></span>
-                    1. 員工簽到打卡記錄 ({tutor.attendanceSessions.length} 次)
-                  </span>
-                  <span className="text-gray-500 font-normal text-[10px]">
-                    總工時: {(tutor.attendanceTotalMins / 60).toFixed(1)} 小時 | 簽到薪金: HK$ {Math.round(tutor.attendanceTotalPay)}
-                  </span>
-                </div>
-                {tutor.attendanceSessions.length > 0 ? (
-                  <table className="w-full text-[10px] text-left border-collapse border border-gray-300 bg-white">
-                    <thead className="bg-gray-100 font-black text-gray-600 border-b border-gray-300">
-                      <tr>
-                        <th className="p-1.5 border-r border-gray-200">日期</th>
-                        <th className="p-1.5 border-r border-gray-200">工作目的 / 說明</th>
-                        <th className="p-1.5 border-r border-gray-200">類別 (時薪)</th>
-                        <th className="p-1.5 text-center border-r border-gray-200">簽到 - 簽退</th>
-                        <th className="p-1.5 text-center border-r border-gray-200">工時與計算</th>
-                        <th className="p-1.5 text-right font-black">小計薪金</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-gray-200">
-                      {tutor.attendanceSessions.map((s, sIdx) => (
-                        <tr key={sIdx}>
-                          <td className="p-1.5 border-r border-gray-200 font-bold whitespace-nowrap">{s.date}</td>
-                          <td className="p-1.5 border-r border-gray-200">{s.purpose}</td>
-                          <td className="p-1.5 border-r border-gray-200">{s.category} (${s.rate}/h)</td>
-                          <td className="p-1.5 border-r border-gray-200 text-center font-mono whitespace-nowrap">{s.inTime} - {s.outTime}</td>
-                          <td className="p-1.5 border-r border-gray-200 text-center font-bold text-gray-700">{s.timeBreakdown}</td>
-                          <td className="p-1.5 text-right font-mono font-bold text-brand-blue whitespace-nowrap">HK$ {Math.round(s.pay)}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
                 ) : (
-                  <p className="text-[10px] text-gray-400 italic bg-white p-2 rounded border border-gray-200">本月無員工簽到打卡紀錄</p>
+                  <div className="flex items-center justify-between border-b-2 border-brand-blue pb-2.5">
+                    <div>
+                      <h1 className="text-lg font-black text-brand-blue tracking-tight">ICanCode Limited • 月度薪資與打卡審計總表 (續頁)</h1>
+                      <p className="text-[10px] font-bold text-gray-500">審計月份: {selectedMonth} • 區域: {selectedBranchId === 'all' ? '所有分校' : (branches.find(b => b.id === selectedBranchId)?.name || '本分校')}</p>
+                    </div>
+                    <div className="text-right text-xs font-bold text-gray-600">
+                      <p>頁數: 第 {summaryPage.pageIndex + 1} / {summaryPage.totalPages} 頁</p>
+                    </div>
+                  </div>
                 )}
-              </div>
 
-              {/* 2. School Course Details Table */}
-              <div className="space-y-1">
-                <div className="text-[11px] font-black text-gray-700 flex items-center justify-between">
-                  <span className="flex items-center gap-1">
-                    <span className="w-1.5 h-1.5 bg-brand-pink rounded-full inline-block"></span>
-                    2. 到校課程派遣記錄 ({tutor.schoolCourseCount} 堂)
-                  </span>
-                  <span className="text-gray-500 font-normal text-[10px]">
-                    到校時數: {(tutor.schoolCourseMins / 60).toFixed(1)} 小時 | 到校薪金: HK$ {Math.round(tutor.schoolCoursePay)}
-                  </span>
-                </div>
-                {tutor.schoolCourseSessions.length > 0 ? (
-                  <table className="w-full text-[10px] text-left border-collapse border border-gray-300 bg-white">
-                    <thead className="bg-gray-100 font-black text-gray-600 border-b border-gray-300">
-                      <tr>
-                        <th className="p-1.5 border-r border-gray-200">日期</th>
-                        <th className="p-1.5 border-r border-gray-200">到校課程名稱</th>
-                        <th className="p-1.5 border-r border-gray-200 text-center">角色</th>
-                        <th className="p-1.5 border-r border-gray-200 text-center">時數與分段計算</th>
-                        <th className="p-1.5 border-r border-gray-200 text-center">時薪</th>
-                        <th className="p-1.5 border-r border-gray-200 text-center">補貼額與原因</th>
-                        <th className="p-1.5 text-right font-black">小計薪金</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-gray-200">
-                      {tutor.schoolCourseSessions.map((s, sIdx) => (
-                        <tr key={sIdx}>
-                          <td className="p-1.5 border-r border-gray-200 font-bold whitespace-nowrap">{s.date}</td>
-                          <td className="p-1.5 border-r border-gray-200">{s.courseName}</td>
-                          <td className="p-1.5 border-r border-gray-200 text-center font-bold whitespace-nowrap">{s.role}</td>
-                          <td className="p-1.5 border-r border-gray-200 text-center font-bold text-gray-700">{s.timeBreakdown}</td>
-                          <td className="p-1.5 border-r border-gray-200 text-center font-mono whitespace-nowrap">{s.isTiered ? '分段時薪' : `$${s.rate}/h`}</td>
-                          <td className="p-1.5 border-r border-gray-200 text-center font-mono text-gray-700">{s.subsidyNote}</td>
-                          <td className="p-1.5 text-right font-mono font-bold text-brand-pink whitespace-nowrap">HK$ {Math.round(s.totalPay)}</td>
+                {/* Summary Table */}
+                <div className="space-y-1">
+                  <h2 className="text-xs font-black text-gray-800 border-l-4 border-brand-blue pl-2 uppercase tracking-wider">
+                    全校導師月度薪資與打卡對帳總覽 {summaryPage.pageIndex > 0 ? '(續)' : ''}
+                  </h2>
+                  <div className="border border-gray-300 rounded-lg overflow-hidden">
+                    <table className="w-full text-left text-[11px] border-collapse">
+                      <thead className="bg-gray-100 text-gray-600 font-black text-[9px] uppercase border-b border-gray-300">
+                        <tr>
+                          <th className="p-1.5 border-r border-gray-200">導師編號</th>
+                          <th className="p-1.5 border-r border-gray-200">導師姓名</th>
+                          <th className="p-1.5 text-center border-r border-gray-200">員工簽到時數</th>
+                          <th className="p-1.5 text-center border-r border-gray-200">簽到薪金</th>
+                          <th className="p-1.5 text-center border-r border-gray-200">到校堂數</th>
+                          <th className="p-1.5 text-center border-r border-gray-200">到校薪金</th>
+                          <th className="p-1.5 text-center border-r border-gray-200">費用報銷</th>
+                          <th className="p-1.5 text-right font-black">本月應發總金額</th>
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                ) : (
-                  <p className="text-[10px] text-gray-400 italic bg-white p-2 rounded border border-gray-200">本月無到校課程派遣紀錄</p>
+                      </thead>
+                      <tbody className="divide-y divide-gray-200">
+                        {summaryPage.tutors.map((t, idx) => (
+                          <tr key={idx} className={idx % 2 === 1 ? 'bg-gray-50/50' : ''}>
+                            <td className="p-1.5 font-mono font-bold text-brand-blue border-r border-gray-200">{t.tutorId}</td>
+                            <td className="p-1.5 font-bold border-r border-gray-200">{t.fullName}</td>
+                            <td className="p-1.5 text-center border-r border-gray-200">{(t.attendanceTotalMins / 60).toFixed(1)} h</td>
+                            <td className="p-1.5 text-center border-r border-gray-200 font-mono">HK$ {Math.round(t.attendanceTotalPay)}</td>
+                            <td className="p-1.5 text-center border-r border-gray-200">{t.schoolCourseCount} 堂</td>
+                            <td className="p-1.5 text-center border-r border-gray-200 font-mono">HK$ {Math.round(t.schoolCoursePay)}</td>
+                            <td className="p-1.5 text-center border-r border-gray-200 font-mono text-amber-600">HK$ {Math.round(t.expenseClaimAmount)}</td>
+                            <td className="p-1.5 text-right font-black font-mono text-emerald-700">HK$ {Math.round(t.combinedPay).toLocaleString()}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                      {summaryPage.isLastPage && (
+                        <tfoot className="bg-gray-100 font-black border-t-2 border-gray-300">
+                          <tr>
+                            <td colSpan={2} className="p-1.5 text-right border-r border-gray-200">總計 (Grand Total):</td>
+                            <td className="p-1.5 text-center border-r border-gray-200">{(tutorAuditList.reduce((a, b) => a + b.attendanceTotalMins, 0) / 60).toFixed(1)} h</td>
+                            <td className="p-1.5 text-center border-r border-gray-200 font-mono">HK$ {Math.round(totalAttendanceBudget).toLocaleString()}</td>
+                            <td className="p-1.5 text-center border-r border-gray-200">{tutorAuditList.reduce((a, b) => a + b.schoolCourseCount, 0)} 堂</td>
+                            <td className="p-1.5 text-center border-r border-gray-200 font-mono">HK$ {Math.round(totalSchoolBudget).toLocaleString()}</td>
+                            <td className="p-1.5 text-center border-r border-gray-200 font-mono text-amber-600">HK$ {Math.round(totalExpenseBudget).toLocaleString()}</td>
+                            <td className="p-1.5 text-right font-mono text-brand-blue text-xs">HK$ {Math.round(totalAuditBudget).toLocaleString()}</td>
+                          </tr>
+                        </tfoot>
+                      )}
+                    </table>
+                  </div>
+                </div>
+              </div>
+
+              {/* Bottom Area */}
+              <div className="space-y-2 mt-3">
+                {summaryPage.isLastPage && (
+                  <div className="pt-3 border-t border-gray-200 grid grid-cols-2 gap-8 text-xs font-bold text-gray-600">
+                    <div>
+                      <p className="mb-5">審核人簽署 (Auditor Signature):</p>
+                      <div className="border-b-2 border-gray-400 w-48"></div>
+                      <p className="text-[10px] text-gray-400 mt-1">日期: ____年____月____日</p>
+                    </div>
+                    <div>
+                      <p className="mb-5">財務/出糧核實蓋印 (Financial Stamp):</p>
+                      <div className="border-b-2 border-gray-400 w-48"></div>
+                      <p className="text-[10px] text-gray-400 mt-1">ICanCode Limited 行政中心蓋印</p>
+                    </div>
+                  </div>
                 )}
-              </div>
 
-              {/* 3. Expense Claims Table */}
-              <div className="space-y-1">
-                <div className="text-[11px] font-black text-gray-700 flex items-center justify-between">
-                  <span className="flex items-center gap-1">
-                    <span className="w-1.5 h-1.5 bg-amber-500 rounded-full inline-block"></span>
-                    3. 費用報銷項目明細 ({tutor.expenseClaimCount} 項)
-                  </span>
-                  <span className="text-gray-500 font-normal text-[10px]">
-                    報銷總額: HK$ {Math.round(tutor.expenseClaimAmount)}
-                  </span>
+                <div className="flex items-center justify-between text-[9px] text-gray-400 font-mono border-t pt-1.5">
+                  <span>ICanCode Limited Portal • 月度薪資與打卡審計總表 • {selectedMonth}</span>
+                  <span className="font-bold text-gray-500">頁數：第 {summaryPage.pageIndex + 1} / {summaryPage.totalPages} 頁</span>
                 </div>
-                {tutor.expenseClaims.length > 0 ? (
-                  <table className="w-full text-[10px] text-left border-collapse border border-gray-300 bg-white">
-                    <thead className="bg-gray-100 font-black text-gray-600 border-b border-gray-300">
-                      <tr>
-                        <th className="p-1.5 border-r border-gray-200">日期</th>
-                        <th className="p-1.5 border-r border-gray-200">費用名稱</th>
-                        <th className="p-1.5 border-r border-gray-200">類別</th>
-                        <th className="p-1.5 border-r border-gray-200">結算方式</th>
-                        <th className="p-1.5 text-right font-black">報銷金額</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-gray-200">
-                      {tutor.expenseClaims.map((c, cIdx) => (
-                        <tr key={cIdx}>
-                          <td className="p-1.5 border-r border-gray-200 font-bold whitespace-nowrap">{c.reviewedAt ? c.reviewedAt.split('T')[0] : c.createdAt.split('T')[0]}</td>
-                          <td className="p-1.5 border-r border-gray-200">{c.title}</td>
-                          <td className="p-1.5 border-r border-gray-200">{c.category}</td>
-                          <td className="p-1.5 border-r border-gray-200 font-medium text-gray-600">已併入當月薪資發放</td>
-                          <td className="p-1.5 text-right font-mono font-bold text-amber-600 whitespace-nowrap">HK$ {Math.round(c.amount)}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                ) : (
-                  <p className="text-[10px] text-gray-400 italic bg-white p-2 rounded border border-gray-200">本月無費用報銷紀錄</p>
-                )}
-              </div>
-
-              {/* Individual Verification Signatures & Payment Details */}
-              <div className="pt-3 border-t-2 border-gray-300 space-y-2 text-[10px] font-bold text-gray-800 bg-gray-50/80 p-3 rounded-lg border border-gray-200">
-                <div className="grid grid-cols-2 gap-x-6 gap-y-2.5">
-                  <div>
-                    <span className="text-gray-800">僱員簽名:</span>
-                    <span className="font-mono text-gray-400 font-normal"> ____________________________</span>
-                  </div>
-                  <div>
-                    <span className="text-gray-800">僱主簽名:</span>
-                    <span className="font-mono text-gray-400 font-normal"> ____________________________</span>
-                  </div>
-                  <div>
-                    <span className="text-gray-800">核對人員:</span>
-                    <span className="font-mono text-gray-400 font-normal"> ____________________________</span>
-                  </div>
-                  <div>
-                    <span className="text-gray-800">薪酬支付支票號碼:</span>
-                    <span className="font-mono text-gray-400 font-normal"> ____________________________</span>
-                  </div>
-                  <div>
-                    <span className="text-gray-800">支票簽發日期:</span>
-                    <span className="font-mono text-gray-400 font-normal"> ______________________</span>
-                  </div>
-                  <div>
-                    <span className="text-gray-800">現金支票簽名:</span>
-                    <span className="font-mono text-gray-400 font-normal"> ___________________________________</span>
-                  </div>
-                </div>
-                <div className="pt-1 border-t border-gray-200">
-                  <span className="text-gray-800">備註:</span>
-                  <span className="font-mono text-gray-400 font-normal"> ______________________________________________________________________</span>
-                </div>
-              </div>
-
-              <div className="text-center text-[9px] text-gray-400 font-mono border-t pt-2">
-                ICanCode Limited Portal • Personal Monthly Payroll Audit Statement • {selectedMonth}
               </div>
             </div>
           ))}
+        </div>
+
+        {/* Part 2: Individual Employee Pages (All Discrete Multi-page A4 containers) */}
+        <div ref={pdfContainerRef}>
+          {tutorAuditList
+            .filter(t =>
+              onlyPayable
+                ? Math.round(t.combinedPay) > 0
+                : (Math.round(t.combinedPay) > 0 || t.attendanceSessions.length > 0 || t.schoolCourseCount > 0 || t.expenseClaimCount > 0)
+            )
+            .flatMap((tutor) =>
+              paginateTutorData(tutor).map((page) => (
+                <div
+                  key={`${tutor.tutorId}-${page.pageIndex}`}
+                  className="pdf-employee-page w-[794px] h-[1123px] min-h-[1123px] max-h-[1123px] p-6 box-border bg-white text-gray-900 flex flex-col justify-between overflow-hidden relative font-sans mb-8"
+                >
+                  {/* Top Content */}
+                  <div className="space-y-3">
+                    {/* Header */}
+                    {page.isFirstPage ? (
+                      <div>
+                        <div className="flex items-center justify-between border-b-2 border-brand-blue pb-2.5">
+                          <div className="flex items-center gap-2">
+                            <div className="w-8 h-8 rounded-lg bg-brand-blue text-white flex items-center justify-center font-black text-sm">
+                              iC
+                            </div>
+                            <div>
+                              <h3 className="text-sm font-black text-gray-900">ICanCode Limited • 導師個人薪資與打卡對帳單</h3>
+                              <p className="text-[10px] text-gray-500 font-mono uppercase">Personal Monthly Payroll & Attendance Audit Statement</p>
+                            </div>
+                          </div>
+                          <div className="text-right text-[11px] font-bold text-gray-600">
+                            <p>審計月份: <span className="text-brand-blue font-black">{selectedMonth}</span></p>
+                            <p>產出日期: {new Date().toLocaleDateString('zh-HK')}</p>
+                          </div>
+                        </div>
+
+                        {/* Profile Banner */}
+                        <div className="flex items-center justify-between bg-gray-50 p-2.5 rounded-lg border border-gray-200 mt-2.5">
+                          <div className="flex items-center gap-3">
+                            <span className="text-xs font-black bg-brand-blue text-white px-2.5 py-1 rounded font-mono">{tutor.tutorId}</span>
+                            <div>
+                              <span className="text-base font-black text-gray-900 mr-2">{tutor.fullName}</span>
+                              <span className="text-xs text-gray-500 font-mono">(@{tutor.username})</span>
+                            </div>
+                          </div>
+                          <div className="text-right">
+                            <span className="text-[10px] text-gray-400 font-bold block uppercase">本月應發總金額</span>
+                            <span className="text-lg font-black text-emerald-700 font-mono">HK$ {Math.round(tutor.combinedPay).toLocaleString()}</span>
+                            <span className="text-[10px] text-gray-500 font-normal block">
+                              (簽到: ${Math.round(tutor.attendanceTotalPay)} | 到校: ${Math.round(tutor.schoolCoursePay)} | 報銷: ${Math.round(tutor.expenseClaimAmount)})
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="flex items-center justify-between border-b-2 border-brand-blue pb-2">
+                        <div>
+                          <h3 className="text-sm font-black text-gray-900">ICanCode Limited • 導師個人薪資與打卡對帳單 (續頁)</h3>
+                          <p className="text-[10px] text-gray-500 font-bold">導師姓名: {tutor.fullName} ({tutor.tutorId}) • @{tutor.username}</p>
+                        </div>
+                        <div className="text-right text-[11px] font-bold text-gray-600">
+                          <p>審計月份: <span className="text-brand-blue font-black">{selectedMonth}</span></p>
+                          <p>頁數: 第 {page.pageIndex + 1} / {page.totalPages} 頁</p>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Section 1: Attendance */}
+                    {page.attendanceSlice && (
+                      <div className="space-y-1">
+                        <div className="text-[11px] font-black text-gray-700 flex items-center justify-between">
+                          <span className="flex items-center gap-1">
+                            <span className="w-1.5 h-1.5 bg-brand-blue rounded-full inline-block"></span>
+                            1. 員工簽到打卡記錄 {page.attendanceSlice.isContinued ? '(續)' : `(${tutor.attendanceSessions.length} 次)`}
+                          </span>
+                          {!page.attendanceSlice.isContinued && (
+                            <span className="text-gray-500 font-normal text-[10px]">
+                              總工時: {(tutor.attendanceTotalMins / 60).toFixed(1)} 小時 | 簽到薪金: HK$ {Math.round(tutor.attendanceTotalPay)}
+                            </span>
+                          )}
+                        </div>
+                        {page.attendanceSlice.showEmpty ? (
+                          <p className="text-[10px] text-gray-400 italic bg-white p-1.5 rounded border border-gray-200">本月無員工簽到打卡紀錄</p>
+                        ) : (
+                          <table className="w-full text-[10px] text-left border-collapse border border-gray-300 bg-white">
+                            <thead className="bg-gray-100 font-black text-gray-600 border-b border-gray-300">
+                              <tr>
+                                <th className="p-1.5 border-r border-gray-200">日期</th>
+                                <th className="p-1.5 border-r border-gray-200">工作目的 / 說明</th>
+                                <th className="p-1.5 border-r border-gray-200">類別 (時薪)</th>
+                                <th className="p-1.5 text-center border-r border-gray-200">簽到 - 簽退</th>
+                                <th className="p-1.5 text-center border-r border-gray-200">工時與計算</th>
+                                <th className="p-1.5 text-right font-black">小計薪金</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-gray-200">
+                              {page.attendanceSlice.sessions.map((s, sIdx) => (
+                                <tr key={sIdx}>
+                                  <td className="p-1.5 border-r border-gray-200 font-bold whitespace-nowrap">{s.date}</td>
+                                  <td className="p-1.5 border-r border-gray-200">{s.purpose}</td>
+                                  <td className="p-1.5 border-r border-gray-200">{s.category} (${s.rate}/h)</td>
+                                  <td className="p-1.5 border-r border-gray-200 text-center font-mono whitespace-nowrap">{s.inTime} - {s.outTime}</td>
+                                  <td className="p-1.5 border-r border-gray-200 text-center font-bold text-gray-700">{s.timeBreakdown}</td>
+                                  <td className="p-1.5 text-right font-mono font-bold text-brand-blue whitespace-nowrap">HK$ {Math.round(s.pay)}</td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Section 2: School Courses */}
+                    {page.schoolSlice && (
+                      <div className="space-y-1">
+                        <div className="text-[11px] font-black text-gray-700 flex items-center justify-between">
+                          <span className="flex items-center gap-1">
+                            <span className="w-1.5 h-1.5 bg-brand-pink rounded-full inline-block"></span>
+                            2. 到校課程派遣記錄 {page.schoolSlice.isContinued ? '(續)' : `(${tutor.schoolCourseCount} 堂)`}
+                          </span>
+                          {!page.schoolSlice.isContinued && (
+                            <span className="text-gray-500 font-normal text-[10px]">
+                              到校時數: {(tutor.schoolCourseMins / 60).toFixed(1)} 小時 | 到校薪金: HK$ {Math.round(tutor.schoolCoursePay)}
+                            </span>
+                          )}
+                        </div>
+                        {page.schoolSlice.showEmpty ? (
+                          <p className="text-[10px] text-gray-400 italic bg-white p-1.5 rounded border border-gray-200">本月無到校課程派遣紀錄</p>
+                        ) : (
+                          <table className="w-full text-[10px] text-left border-collapse border border-gray-300 bg-white">
+                            <thead className="bg-gray-100 font-black text-gray-600 border-b border-gray-300">
+                              <tr>
+                                <th className="p-1.5 border-r border-gray-200">日期</th>
+                                <th className="p-1.5 border-r border-gray-200">到校課程名稱</th>
+                                <th className="p-1.5 border-r border-gray-200 text-center">角色</th>
+                                <th className="p-1.5 border-r border-gray-200 text-center">時數與分段計算</th>
+                                <th className="p-1.5 border-r border-gray-200 text-center">時薪</th>
+                                <th className="p-1.5 border-r border-gray-200 text-center">補貼額與原因</th>
+                                <th className="p-1.5 text-right font-black">小計薪金</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-gray-200">
+                              {page.schoolSlice.sessions.map((s, sIdx) => (
+                                <tr key={sIdx}>
+                                  <td className="p-1.5 border-r border-gray-200 font-bold whitespace-nowrap">{s.date}</td>
+                                  <td className="p-1.5 border-r border-gray-200">{s.courseName}</td>
+                                  <td className="p-1.5 border-r border-gray-200 text-center font-bold whitespace-nowrap">{s.role}</td>
+                                  <td className="p-1.5 border-r border-gray-200 text-center font-bold text-gray-700">{s.timeBreakdown}</td>
+                                  <td className="p-1.5 border-r border-gray-200 text-center font-mono whitespace-nowrap">{s.isTiered ? '分段時薪' : `$${s.rate}/h`}</td>
+                                  <td className="p-1.5 border-r border-gray-200 text-center font-mono text-gray-700">{s.subsidyNote}</td>
+                                  <td className="p-1.5 text-right font-mono font-bold text-brand-pink whitespace-nowrap">HK$ {Math.round(s.totalPay)}</td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Section 3: Expense Claims */}
+                    {page.expenseSlice && (
+                      <div className="space-y-1">
+                        <div className="text-[11px] font-black text-gray-700 flex items-center justify-between">
+                          <span className="flex items-center gap-1">
+                            <span className="w-1.5 h-1.5 bg-amber-500 rounded-full inline-block"></span>
+                            3. 費用報銷項目明細 {page.expenseSlice.isContinued ? '(續)' : `(${tutor.expenseClaimCount} 項)`}
+                          </span>
+                          {!page.expenseSlice.isContinued && (
+                            <span className="text-gray-500 font-normal text-[10px]">
+                              報銷總額: HK$ {Math.round(tutor.expenseClaimAmount)}
+                            </span>
+                          )}
+                        </div>
+                        {page.expenseSlice.showEmpty ? (
+                          <p className="text-[10px] text-gray-400 italic bg-white p-1.5 rounded border border-gray-200">本月無費用報銷紀錄</p>
+                        ) : (
+                          <table className="w-full text-[10px] text-left border-collapse border border-gray-300 bg-white">
+                            <thead className="bg-gray-100 font-black text-gray-600 border-b border-gray-300">
+                              <tr>
+                                <th className="p-1.5 border-r border-gray-200">日期</th>
+                                <th className="p-1.5 border-r border-gray-200">費用名稱</th>
+                                <th className="p-1.5 border-r border-gray-200">類別</th>
+                                <th className="p-1.5 border-r border-gray-200">結算方式</th>
+                                <th className="p-1.5 text-right font-black">報銷金額</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-gray-200">
+                              {page.expenseSlice.claims.map((c, cIdx) => (
+                                <tr key={cIdx}>
+                                  <td className="p-1.5 border-r border-gray-200 font-bold whitespace-nowrap">{c.reviewedAt ? c.reviewedAt.split('T')[0] : c.createdAt.split('T')[0]}</td>
+                                  <td className="p-1.5 border-r border-gray-200">{c.title}</td>
+                                  <td className="p-1.5 border-r border-gray-200">{c.category}</td>
+                                  <td className="p-1.5 border-r border-gray-200 font-medium text-gray-600">已併入當月薪資發放</td>
+                                  <td className="p-1.5 text-right font-mono font-bold text-amber-600 whitespace-nowrap">HK$ {Math.round(c.amount)}</td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Bottom Area */}
+                  <div className="space-y-2 mt-3">
+                    {/* Signatures on Last Page */}
+                    {page.showSignatures && (
+                      <div className="border-t-2 border-gray-300 space-y-1.5 text-[10px] font-bold text-gray-800 bg-gray-50/80 p-2.5 rounded-lg border border-gray-200">
+                        <div className="grid grid-cols-2 gap-x-6 gap-y-1.5">
+                          <div>
+                            <span className="text-gray-800">僱員簽名:</span>
+                            <span className="font-mono text-gray-400 font-normal"> ____________________________</span>
+                          </div>
+                          <div>
+                            <span className="text-gray-800">僱主簽名:</span>
+                            <span className="font-mono text-gray-400 font-normal"> ____________________________</span>
+                          </div>
+                          <div>
+                            <span className="text-gray-800">核對人員:</span>
+                            <span className="font-mono text-gray-400 font-normal"> ____________________________</span>
+                          </div>
+                          <div>
+                            <span className="text-gray-800">薪酬支付支票號碼:</span>
+                            <span className="font-mono text-gray-400 font-normal"> ____________________________</span>
+                          </div>
+                          <div>
+                            <span className="text-gray-800">支票簽發日期:</span>
+                            <span className="font-mono text-gray-400 font-normal"> ______________________</span>
+                          </div>
+                          <div>
+                            <span className="text-gray-800">現金支票簽名:</span>
+                            <span className="font-mono text-gray-400 font-normal"> ___________________________________</span>
+                          </div>
+                        </div>
+                        <div className="pt-1 border-t border-gray-200">
+                          <span className="text-gray-800">備註:</span>
+                          <span className="font-mono text-gray-400 font-normal"> ______________________________________________________________________</span>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Page Footer */}
+                    <div className="flex items-center justify-between text-[9px] text-gray-400 font-mono border-t pt-1.5">
+                      <span>ICanCode Limited Portal • 導師個人薪資與打卡對帳單 • {selectedMonth}</span>
+                      <span className="font-bold text-gray-500">頁數：第 {page.pageIndex + 1} / {page.totalPages} 頁</span>
+                    </div>
+                  </div>
+                </div>
+              ))
+            )}
         </div>
       </div>
 
