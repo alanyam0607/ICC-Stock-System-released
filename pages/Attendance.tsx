@@ -1916,7 +1916,7 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
                         const pay = session.isComplete ? ((session.durationMinutes || 0) / 60) * rate : 0;
 
                         return (
-                          <tr key={idx} className={`hover:bg-gray-50/30 transition-colors animate-in fade-in duration-500 ${isVerified ? 'bg-brand-teal/5' : ''}`}>
+                          <tr key={session.in.id || `my-att-sess-${session.in.timestamp}-${idx}`} className={`hover:bg-gray-50/30 transition-colors animate-in fade-in duration-500 ${isVerified ? 'bg-brand-teal/5' : ''}`}>
                             <td className="px-8 py-5 font-black text-gray-900 dark:text-white">{new Date(session.in.timestamp).toLocaleDateString('zh-HK')}</td>
                             <td className="px-8 py-5"><span className="px-3 py-1 bg-gray-100 dark:bg-dark-bg border rounded-lg text-[10px] font-black uppercase text-gray-400">{session.in.purpose}</span></td>
                             <td className="px-8 py-5 text-center">
@@ -2009,7 +2009,7 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
                       const u = users.find(user => user.id === session.user_id);
                       const isVerified = !!session.in.verified_by;
                       return (
-                        <tr key={idx} className={`hover:bg-gray-50/50 transition-colors group animate-in slide-in-from-left-2 duration-300 ${isVerified ? 'bg-brand-teal/5' : ''}`}>
+                        <tr key={session.in.id || `all-att-sess-${session.user_id}-${session.in.timestamp}-${idx}`} className={`hover:bg-gray-50/50 transition-colors group animate-in slide-in-from-left-2 duration-300 ${isVerified ? 'bg-brand-teal/5' : ''}`}>
                           <td className="px-10 py-5"><span className="font-mono text-[10px] font-black text-brand-blue">{u?.tutorId || '---'}</span></td>
                           <td className="px-10 py-5">
                             <div className="flex flex-col">

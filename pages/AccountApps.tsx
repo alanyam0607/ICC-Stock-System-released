@@ -851,7 +851,7 @@ const AccountApps: React.FC<AccountAppsProps> = ({
           <h3 className="text-xs font-black text-gray-900 dark:text-gray-100 mb-6 flex items-center space-x-2.5 uppercase tracking-widest"><Layers className={`w-4 h-4 ${activeSubTab === 'Certificate' ? 'text-brand-pink' : activeSubTab === 'Account' ? 'text-brand-blue' : 'text-brand-teal'}`} /><span>待提交清單 ({requestBasket.length})</span></h3>
           <div className="flex-1 space-y-3 mb-10 overflow-y-auto max-h-[300px] pr-1 custom-scrollbar">
             {requestBasket.map((item, idx) => (
-              <div key={idx} className={`bg-white dark:bg-dark-card p-4 rounded-xl border-2 transition-all group flex items-center justify-between shadow-sm border-gray-100 dark:border-dark-border ${themeBorderHover}`}>
+              <div key={`basket-item-${item.studentName}-${item.itemId || item.courseName}-${idx}`} className={`bg-white dark:bg-dark-card p-4 rounded-xl border-2 transition-all group flex items-center justify-between shadow-sm border-gray-100 dark:border-dark-border ${themeBorderHover}`}>
                 <div className="flex-1">
                   <p className="font-black text-gray-900 dark:text-gray-100 text-xs">{activeSubTab === 'Exam' ? item.studentName : item.studentName}</p>
                   <p className={`text-[9px] font-black uppercase mt-0.5 ${activeSubTab === 'Certificate' ? 'text-brand-pink' : activeSubTab === 'Account' ? 'text-brand-blue' : 'text-brand-teal'}`}>{item.courseName || items.find(i => i.id === item.itemId)?.name || '已登記'} {item.isPhysical && "(實體版)"}</p>
@@ -940,7 +940,7 @@ const AccountApps: React.FC<AccountAppsProps> = ({
                   const itemKey = `${app.id}-${idx}`;
                   
                   return (
-                    <div key={idx} onClick={() => isPending && toggleItemSelection(app.id, idx, item.requestedQty)} className={`p-4 rounded-xl border-2 flex flex-col justify-between transition-all duration-300 relative overflow-hidden group hover:border-${themeColor}/40 ${isSelected ? `bg-white dark:bg-dark-card border-gray-50 dark:border-dark-border shadow-sm` : 'bg-gray-50 opacity-50 grayscale border-transparent'}`}>
+                    <div key={itemKey} onClick={() => isPending && toggleItemSelection(app.id, idx, item.requestedQty)} className={`p-4 rounded-xl border-2 flex flex-col justify-between transition-all duration-300 relative overflow-hidden group hover:border-${themeColor}/40 ${isSelected ? `bg-white dark:bg-dark-card border-gray-50 dark:border-dark-border shadow-sm` : 'bg-gray-50 opacity-50 grayscale border-transparent'}`}>
                       <div className="flex flex-col flex-1 mt-1">
                         <div className="flex items-center justify-between mb-1">
                           <p className="font-black text-gray-900 dark:text-gray-100 text-xs leading-tight">{item.studentName}</p>

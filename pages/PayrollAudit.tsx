@@ -1705,7 +1705,7 @@ export default function PayrollAudit({
                     </thead>
                     <tbody className="divide-y divide-gray-100 dark:divide-dark-border">
                       {selectedTutorDetail.attendanceSessions.map((s, idx) => (
-                        <tr key={idx} className="hover:bg-gray-50/50">
+                        <tr key={`modal-att-${s.date}-${s.inTime}-${idx}`} className="hover:bg-gray-50/50">
                           <td className="p-3 font-bold">{s.date}</td>
                           <td className="p-3 font-bold text-gray-500">{s.purpose}</td>
                           <td className="p-3">
@@ -1756,7 +1756,7 @@ export default function PayrollAudit({
                       </thead>
                       <tbody className="divide-y divide-gray-100 dark:divide-dark-border">
                         {selectedTutorDetail.schoolCourseSessions.map((s, idx) => (
-                          <tr key={idx} className="hover:bg-gray-50/50">
+                          <tr key={`modal-school-${s.date}-${s.courseName}-${idx}`} className="hover:bg-gray-50/50">
                             <td className="p-3 font-bold">{s.date}</td>
                             <td className="p-3 font-bold text-gray-800 dark:text-gray-200">{s.courseName}</td>
                             <td className="p-3">
@@ -1803,7 +1803,7 @@ export default function PayrollAudit({
                     </thead>
                     <tbody className="divide-y divide-gray-100 dark:divide-dark-border">
                       {selectedTutorDetail.expenseClaims.map((c, idx) => (
-                        <tr key={idx} className="hover:bg-gray-50/50">
+                        <tr key={`modal-expense-${c.id || idx}-${idx}`} className="hover:bg-gray-50/50">
                           <td className="p-3 font-bold">{c.reviewedAt ? c.reviewedAt.split('T')[0] : c.createdAt.split('T')[0]}</td>
                           <td className="p-3 font-bold text-gray-800 dark:text-gray-200">{c.title}</td>
                           <td className="p-3">
@@ -1861,7 +1861,7 @@ export default function PayrollAudit({
           <div ref={singleTutorPdfRef}>
             {paginateTutorData(selectedTutorDetail).map((page) => (
               <div
-                key={page.pageIndex}
+                key={`single-pdf-page-${selectedTutorDetail.user.id}-${page.pageIndex}`}
                 className="pdf-single-tutor-page w-[794px] h-[1123px] min-h-[1123px] max-h-[1123px] p-6 box-border bg-white text-gray-900 flex flex-col justify-between overflow-hidden relative font-sans mb-8"
               >
                 {/* Top Area */}
@@ -1937,7 +1937,7 @@ export default function PayrollAudit({
                             </thead>
                             <tbody className="divide-y divide-gray-200">
                               {page.attendanceSlice.sessions.map((s, idx) => (
-                                <tr key={idx}>
+                                <tr key={`single-pdf-att-${s.date}-${s.inTime}-${idx}`}>
                                   <td className="p-1.5 border-r border-gray-200 font-bold whitespace-nowrap">{s.date}</td>
                                   <td className="p-1.5 border-r border-gray-200">{s.purpose}</td>
                                   <td className="p-1.5 border-r border-gray-200">{s.category} (${s.rate}/h)</td>
@@ -1978,7 +1978,7 @@ export default function PayrollAudit({
                             </thead>
                             <tbody className="divide-y divide-gray-200">
                               {page.schoolSlice.sessions.map((s, idx) => (
-                                <tr key={idx}>
+                                <tr key={`single-pdf-school-${s.date}-${s.courseName}-${idx}`}>
                                   <td className="p-1.5 border-r border-gray-200 font-bold whitespace-nowrap">{s.date}</td>
                                   <td className="p-1.5 border-r border-gray-200">{s.courseName}</td>
                                   <td className="p-1.5 border-r border-gray-200 text-center font-bold whitespace-nowrap">{s.role}</td>
@@ -2018,7 +2018,7 @@ export default function PayrollAudit({
                             </thead>
                             <tbody className="divide-y divide-gray-200">
                               {page.expenseSlice.claims.map((c, idx) => (
-                                <tr key={idx}>
+                                <tr key={`single-pdf-exp-${c.id || idx}-${idx}`}>
                                   <td className="p-1.5 border-r border-gray-200 font-bold whitespace-nowrap">{c.reviewedAt ? c.reviewedAt.split('T')[0] : c.createdAt.split('T')[0]}</td>
                                   <td className="p-1.5 border-r border-gray-200">{c.title}</td>
                                   <td className="p-1.5 border-r border-gray-200">{c.category}</td>
@@ -2174,7 +2174,7 @@ export default function PayrollAudit({
                       </thead>
                       <tbody className="divide-y divide-gray-200">
                         {summaryPage.tutors.map((t, idx) => (
-                          <tr key={idx} className={idx % 2 === 1 ? 'bg-gray-50/50' : ''}>
+                          <tr key={`summary-row-${t.user.id}-${idx}`} className={idx % 2 === 1 ? 'bg-gray-50/50' : ''}>
                             <td className="p-1.5 font-mono font-bold text-brand-blue border-r border-gray-200">{t.tutorId}</td>
                             <td className="p-1.5 font-bold border-r border-gray-200">{t.fullName}</td>
                             <td className="p-1.5 text-center border-r border-gray-200">{(t.attendanceTotalMins / 60).toFixed(1)} h</td>
@@ -2241,7 +2241,7 @@ export default function PayrollAudit({
             .flatMap((tutor) =>
               paginateTutorData(tutor).map((page) => (
                 <div
-                  key={`${tutor.tutorId}-${page.pageIndex}`}
+                  key={`employee-page-${tutor.user.id}-${page.pageIndex}`}
                   className="pdf-employee-page w-[794px] h-[1123px] min-h-[1123px] max-h-[1123px] p-6 box-border bg-white text-gray-900 flex flex-col justify-between overflow-hidden relative font-sans mb-8"
                 >
                   {/* Top Content */}
@@ -2326,7 +2326,7 @@ export default function PayrollAudit({
                             </thead>
                             <tbody className="divide-y divide-gray-200">
                               {page.attendanceSlice.sessions.map((s, sIdx) => (
-                                <tr key={sIdx}>
+                                <tr key={`batch-att-${tutor.user.id}-${s.date}-${s.inTime}-${sIdx}`}>
                                   <td className="p-1.5 border-r border-gray-200 font-bold whitespace-nowrap">{s.date}</td>
                                   <td className="p-1.5 border-r border-gray-200">{s.purpose}</td>
                                   <td className="p-1.5 border-r border-gray-200">{s.category} (${s.rate}/h)</td>
@@ -2373,7 +2373,7 @@ export default function PayrollAudit({
                             </thead>
                             <tbody className="divide-y divide-gray-200">
                               {page.schoolSlice.sessions.map((s, sIdx) => (
-                                <tr key={sIdx}>
+                                <tr key={`batch-school-${tutor.user.id}-${s.date}-${s.courseName}-${sIdx}`}>
                                   <td className="p-1.5 border-r border-gray-200 font-bold whitespace-nowrap">{s.date}</td>
                                   <td className="p-1.5 border-r border-gray-200">{s.courseName}</td>
                                   <td className="p-1.5 border-r border-gray-200 text-center font-bold whitespace-nowrap">{s.role}</td>
@@ -2419,7 +2419,7 @@ export default function PayrollAudit({
                             </thead>
                             <tbody className="divide-y divide-gray-200">
                               {page.expenseSlice.claims.map((c, cIdx) => (
-                                <tr key={cIdx}>
+                                <tr key={`batch-exp-${tutor.user.id}-${c.id || cIdx}-${cIdx}`}>
                                   <td className="p-1.5 border-r border-gray-200 font-bold whitespace-nowrap">{c.reviewedAt ? c.reviewedAt.split('T')[0] : c.createdAt.split('T')[0]}</td>
                                   <td className="p-1.5 border-r border-gray-200">{c.title}</td>
                                   <td className="p-1.5 border-r border-gray-200">{c.category}</td>
