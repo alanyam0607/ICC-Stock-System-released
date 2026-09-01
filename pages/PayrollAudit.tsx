@@ -58,6 +58,10 @@ interface SchoolSessionDetail {
   date: string;
   courseName: string;
   role: '主教' | '助教';
+  startTime?: string;
+  endTime?: string;
+  timeSlot?: string;
+  timeWithHours?: string;
   duration: number;
   baseDuration: number;
   mealBreakDuration: number;
@@ -589,10 +593,24 @@ export default function PayrollAudit({
             subsidyNote = '無';
           }
 
+          const sStartTime = s.start_time || course?.start_time || '';
+          const sEndTime = s.end_time || course?.end_time || '';
+          let timeSlot = '';
+          if (sStartTime && sEndTime) {
+            timeSlot = `${sStartTime} - ${sEndTime}`;
+          } else if (sStartTime) {
+            timeSlot = sStartTime;
+          }
+          const timeWithHours = timeSlot ? `${timeSlot} (${duration}h)` : `${duration} 小時`;
+
           userSessions.push({
             date: s.session_date || '',
             courseName: course?.course_name || s.course_name || '到校課程',
             role: isMain ? '主教' : '助教',
+            startTime: sStartTime,
+            endTime: sEndTime,
+            timeSlot: timeSlot,
+            timeWithHours: timeWithHours,
             duration: calc.netDuration,
             baseDuration: duration,
             mealBreakDuration: mealBreak,
@@ -815,7 +833,7 @@ export default function PayrollAudit({
       XLSX.utils.book_append_sheet(wb, wsAtt, "全體簽到明細");
 
       // Sheet 3: School Course Details
-      const schHeaders = ["導師編號", "導師全名", "日期", "到校課程名稱", "角色", "課堂原時數", "膳食扣減", "淨時數", "時薪 / 分段時薪", "分段時間計算說明", "補貼金額 ($)", "補貼原因", "堂數薪金 (HK$)"];
+      const schHeaders = ["導師編號", "導師全名", "日期", "到校課程名稱", "角色", "上課時間 (時數)", "課堂原時數", "膳食扣減", "淨時數", "時薪 / 分段時薪", "分段時間計算說明", "補貼金額 ($)", "補貼原因", "堂數薪金 (HK$)"];
       const schRows: any[][] = [];
 
       exportList.forEach(t => {
@@ -826,6 +844,7 @@ export default function PayrollAudit({
             s.date,
             s.courseName,
             s.role,
+            s.timeWithHours || `${s.duration}h`,
             `${s.baseDuration} 小時`,
             `${s.mealBreakDuration} 小時`,
             `${s.duration} 小時`,
@@ -936,7 +955,7 @@ export default function PayrollAudit({
           "",
           `到校薪金: HK$ ${Math.round(t.schoolCoursePay)}`
         ]);
-        empRows.push(["日期", "到校課程名稱", "角色", "課堂時數與分段計算", "時薪 ($/h)", "補貼額與原因", "堂數薪金 (HK$)"]);
+        empRows.push(["日期", "到校課程名稱", "角色", "上課時間 (時數)", "課堂時數與分段計算", "時薪 ($/h)", "補貼額與原因", "堂數薪金 (HK$)"]);
 
         if (t.schoolCourseSessions.length > 0) {
           t.schoolCourseSessions.forEach(s => {
@@ -944,6 +963,7 @@ export default function PayrollAudit({
               s.date,
               s.courseName,
               s.role,
+              s.timeWithHours || `${s.duration}h`,
               s.timeBreakdown,
               s.isTiered ? '分段時薪' : `$${s.rate}`,
               s.subsidyNote,
@@ -1727,6 +1747,7 @@ export default function PayrollAudit({
                           <th className="p-3">日期</th>
                           <th className="p-3">課程名稱</th>
                           <th className="p-3">角色</th>
+                          <th className="p-3 text-center">上課時間 (時數)</th>
                           <th className="p-3 text-center">時數與分段計算</th>
                           <th className="p-3 text-center">時薪</th>
                           <th className="p-3 text-center">補貼與原因</th>
@@ -1743,6 +1764,7 @@ export default function PayrollAudit({
                                 {s.role}
                               </span>
                             </td>
+                            <td className="p-3 text-center font-mono font-bold text-xs text-gray-700 dark:text-gray-300 whitespace-nowrap">{s.timeWithHours || `${s.duration}h`}</td>
                             <td className="p-3 text-center font-bold text-gray-700 dark:text-gray-300">{s.timeBreakdown}</td>
                             <td className="p-3 text-center font-mono text-[11px]">{s.isTiered ? '分段時薪' : `$${s.rate}/h`}</td>
                             <td className="p-3 text-center font-mono text-[11px] text-amber-700 dark:text-amber-400">{s.subsidyNote}</td>
@@ -1751,7 +1773,7 @@ export default function PayrollAudit({
                         ))}
                         {selectedTutorDetail.schoolCourseSessions.length === 0 && (
                           <tr>
-                            <td colSpan={7} className="text-center p-6 text-gray-400 font-bold">本月無到校課程紀錄</td>
+                            <td colSpan={8} className="text-center p-6 text-gray-400 font-bold">本月無到校課程紀錄</td>
                           </tr>
                         )}
                       </tbody>
@@ -1947,6 +1969,7 @@ export default function PayrollAudit({
                                 <th className="p-1.5 border-r border-gray-200">日期</th>
                                 <th className="p-1.5 border-r border-gray-200">到校課程名稱</th>
                                 <th className="p-1.5 border-r border-gray-200 text-center">角色</th>
+                                <th className="p-1.5 border-r border-gray-200 text-center">上課時間 (時數)</th>
                                 <th className="p-1.5 border-r border-gray-200 text-center">時數與分段計算</th>
                                 <th className="p-1.5 border-r border-gray-200 text-center">時薪</th>
                                 <th className="p-1.5 border-r border-gray-200 text-center">補貼額與原因</th>
@@ -1959,6 +1982,7 @@ export default function PayrollAudit({
                                   <td className="p-1.5 border-r border-gray-200 font-bold whitespace-nowrap">{s.date}</td>
                                   <td className="p-1.5 border-r border-gray-200">{s.courseName}</td>
                                   <td className="p-1.5 border-r border-gray-200 text-center font-bold whitespace-nowrap">{s.role}</td>
+                                  <td className="p-1.5 border-r border-gray-200 text-center font-mono whitespace-nowrap">{s.timeWithHours || `${s.duration}h`}</td>
                                   <td className="p-1.5 border-r border-gray-200 text-center font-bold text-gray-700">{s.timeBreakdown}</td>
                                   <td className="p-1.5 border-r border-gray-200 text-center font-mono whitespace-nowrap">{s.isTiered ? '分段時薪' : `$${s.rate}/h`}</td>
                                   <td className="p-1.5 border-r border-gray-200 text-center font-mono text-gray-700">{s.subsidyNote}</td>
@@ -2340,6 +2364,7 @@ export default function PayrollAudit({
                                 <th className="p-1.5 border-r border-gray-200">日期</th>
                                 <th className="p-1.5 border-r border-gray-200">到校課程名稱</th>
                                 <th className="p-1.5 border-r border-gray-200 text-center">角色</th>
+                                <th className="p-1.5 border-r border-gray-200 text-center">上課時間 (時數)</th>
                                 <th className="p-1.5 border-r border-gray-200 text-center">時數與分段計算</th>
                                 <th className="p-1.5 border-r border-gray-200 text-center">時薪</th>
                                 <th className="p-1.5 border-r border-gray-200 text-center">補貼額與原因</th>
@@ -2352,6 +2377,7 @@ export default function PayrollAudit({
                                   <td className="p-1.5 border-r border-gray-200 font-bold whitespace-nowrap">{s.date}</td>
                                   <td className="p-1.5 border-r border-gray-200">{s.courseName}</td>
                                   <td className="p-1.5 border-r border-gray-200 text-center font-bold whitespace-nowrap">{s.role}</td>
+                                  <td className="p-1.5 border-r border-gray-200 text-center font-mono whitespace-nowrap">{s.timeWithHours || `${s.duration}h`}</td>
                                   <td className="p-1.5 border-r border-gray-200 text-center font-bold text-gray-700">{s.timeBreakdown}</td>
                                   <td className="p-1.5 border-r border-gray-200 text-center font-mono whitespace-nowrap">{s.isTiered ? '分段時薪' : `$${s.rate}/h`}</td>
                                   <td className="p-1.5 border-r border-gray-200 text-center font-mono text-gray-700">{s.subsidyNote}</td>
