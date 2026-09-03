@@ -34,7 +34,8 @@ import {
   Camera,
   CheckSquare,
   Square,
-  FileCheck
+  FileCheck,
+  Pencil
 } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import * as XLSX from 'xlsx';
@@ -130,8 +131,9 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
   const [selectedBranchId, setSelectedBranchId] = useState<string>('all');
   const [selectedReceiptType, setSelectedReceiptType] = useState<string>('all'); // 'all' | 'physical' | 'electronic'
 
-  // Submit Claim Modal State
+  // Submit / Edit Claim Modal State
   const [isSubmitModalOpen, setIsSubmitModalOpen] = useState<boolean>(false);
+  const [editingClaim, setEditingClaim] = useState<ExpenseClaim | null>(null);
   const [submitting, setSubmitting] = useState<boolean>(false);
 
   // New Claim Form Fields
@@ -383,8 +385,9 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
     }
   };
 
-  // Reset New Claim Form
+  // Reset Claim Form
   const resetForm = () => {
+    setEditingClaim(null);
     setFormTitle('');
     setFormCategory('教材雜費');
     setFormBranchId(currentUser.branchId || 'main');
@@ -396,7 +399,25 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
     setPaymentAccountInfo('');
   };
 
-  // Submit New Claim Handler
+  // Open Edit Claim Modal (Pre-populate with existing claim data)
+  const handleOpenEditModal = (claim: ExpenseClaim) => {
+    setEditingClaim(claim);
+    setFormTitle(claim.title || '');
+    setFormCategory(claim.category || '教材雜費');
+    setFormBranchId(claim.branchId || currentUser.branchId || 'main');
+    setFormAmount(claim.amount !== undefined ? String(claim.amount) : '');
+    // Strip [實體單] / [實體單據] prefix for clean editing experience
+    const rawNotes = claim.notes || '';
+    const cleanedNotes = rawNotes.replace(/\[實體單據?\]\s*/g, '').trim();
+    setFormNotes(cleanedNotes);
+    setFormIsPhysical(Boolean(claim.isPhysical));
+    setReceiptUrl(claim.receiptUrl || '');
+    setPaymentMethod(claim.paymentMethod || 'fps_phone');
+    setPaymentAccountInfo(claim.paymentAccountInfo || '');
+    setIsSubmitModalOpen(true);
+  };
+
+  // Submit New or Modified Claim Handler
   const handleSubmitClaim = async (e: React.FormEvent) => {
     e.preventDefault();
 
@@ -423,7 +444,6 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
 
     setSubmitting(true);
     const now = getNowTimestamp();
-    const claimNumber = generateClaimNumber();
     const isPhys = Boolean(formIsPhysical);
     const receiptType: ExpenseClaimReceiptType = isPhys ? 'physical' : 'electronic';
     
@@ -433,6 +453,82 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
       ? (baseNotes ? (baseNotes.includes('實體單') ? baseNotes : `[實體單] ${baseNotes}`) : '[實體單據]') 
       : (baseNotes || undefined);
 
+    // ==========================================
+    // CASE A: EDITING AN EXISTING CLAIM
+    // ==========================================
+    if (editingClaim) {
+      try {
+        const isResubmit = editingClaim.status === 'rejected';
+        const updatedClaim: ExpenseClaim = {
+          ...editingClaim,
+          branchId: formBranchId,
+          title: formTitle.trim(),
+          category: formCategory,
+          amount: Math.round(numericAmount * 100) / 100,
+          receiptUrl,
+          isPhysical: isPhys,
+          receiptType,
+          paymentMethod: paymentMethod as any,
+          paymentAccountInfo: paymentAccountInfo.trim() || undefined,
+          notes: finalNotes,
+          // If the claim was rejected, resubmitting turns it back to pending for Master review
+          status: isResubmit ? 'pending' : editingClaim.status,
+          rejectReason: isResubmit ? undefined : editingClaim.rejectReason,
+          updatedAt: now
+        };
+
+        const updatePayload = {
+          branch_id: updatedClaim.branchId,
+          title: updatedClaim.title,
+          category: updatedClaim.category,
+          amount: updatedClaim.amount,
+          receipt_url: updatedClaim.receiptUrl,
+          is_physical: isPhys,
+          receipt_type: receiptType,
+          payment_method: updatedClaim.paymentMethod,
+          payment_account_info: updatedClaim.paymentAccountInfo || null,
+          notes: updatedClaim.notes || null,
+          status: updatedClaim.status,
+          reject_reason: isResubmit ? null : (updatedClaim.rejectReason || null),
+          updated_at: now
+        };
+
+        const { error } = await safeSupabaseUpdate('expense_claims', updatePayload, 'id', editingClaim.id);
+        if (error) {
+          console.warn('Supabase update warning:', error.message);
+        }
+
+        const updatedList = claims.map(c => c.id === editingClaim.id ? updatedClaim : c);
+        setClaims(updatedList);
+        saveLocalClaims(updatedList);
+
+        if (selectedClaim?.id === editingClaim.id) {
+          setSelectedClaim(updatedClaim);
+        }
+
+        const claimNumberDisplay = updatedClaim.claimNumber || updatedClaim.id;
+        addNotification(
+          isResubmit
+            ? `報銷申請已修改並重新提交審核（編號：${claimNumberDisplay}）！`
+            : `已成功更新報銷申請內容（編號：${claimNumberDisplay}）！`,
+          'success'
+        );
+
+        setIsSubmitModalOpen(false);
+        resetForm();
+      } catch (err: any) {
+        console.error('Update claim error:', err);
+        addNotification('修改失敗：' + (err.message || '請稍後再試'), 'error');
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
+
+    // ==========================================
+    // CASE B: SUBMITTING A NEW CLAIM
+    // ==========================================
+    const claimNumber = generateClaimNumber();
     const newClaim: ExpenseClaim = {
       id: `CLAIM-${Date.now()}-${Math.random().toString(36).substr(2, 4).toUpperCase()}`,
       claimNumber,
@@ -1710,6 +1806,19 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
                     <span>查看詳情</span>
                   </button>
 
+                  {/* Edit Claim Button (For Owner if pending/rejected, or Master) */}
+                  {(isMaster || (isOwner && (claim.status === 'pending' || claim.status === 'rejected'))) && (
+                    <button
+                      type="button"
+                      onClick={() => handleOpenEditModal(claim)}
+                      className="py-1.5 px-2.5 bg-sky-50 hover:bg-sky-100 dark:bg-sky-950/40 dark:hover:bg-sky-900/50 text-sky-700 dark:text-sky-300 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-1 shrink-0 shadow-xs"
+                      title={claim.status === 'rejected' ? '此申請已被拒絕，點擊修改資料並重新提交審核' : '修改此報銷申請內容'}
+                    >
+                      <Pencil className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
+                      <span>{claim.status === 'rejected' ? '更正重交' : '修改'}</span>
+                    </button>
+                  )}
+
                   {/* Print / Download PDF (Available for all physical claims and approved electronic claims) */}
                   {(claim.isPhysical || claim.status === 'approved' || claim.status === 'claimed') && (
                     <button
@@ -1796,18 +1905,31 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
           <div className="bg-white dark:bg-dark-card border border-gray-100 dark:border-dark-border rounded-3xl w-full max-w-xl shadow-2xl overflow-hidden flex flex-col max-h-[90vh]">
             
             {/* Modal Header */}
-            <div className="p-5 border-b border-gray-100 dark:border-dark-border flex items-center justify-between bg-gradient-to-r from-emerald-600 to-teal-700 text-white shrink-0">
+            <div className={`p-5 border-b border-gray-100 dark:border-dark-border flex items-center justify-between ${
+              editingClaim
+                ? 'bg-gradient-to-r from-sky-600 to-blue-700'
+                : 'bg-gradient-to-r from-emerald-600 to-teal-700'
+            } text-white shrink-0`}>
               <div className="flex items-center gap-3">
                 <div className="w-10 h-10 rounded-2xl bg-white/20 flex items-center justify-center font-black">
-                  <Receipt className="w-5 h-5 text-white" />
+                  {editingClaim ? <Pencil className="w-5 h-5 text-white" /> : <Receipt className="w-5 h-5 text-white" />}
                 </div>
                 <div>
-                  <h3 className="text-base font-black text-white">申請費用報銷</h3>
-                  <p className="text-[10px] text-emerald-100 font-medium">支援實體單與電子單據，批准後併入【月度薪資與打卡審計】發放</p>
+                  <h3 className="text-base font-black text-white">
+                    {editingClaim ? '修改費用報銷申請' : '申請費用報銷'}
+                  </h3>
+                  <p className="text-[10px] text-emerald-100 font-medium">
+                    {editingClaim 
+                      ? `正在編輯編號：${editingClaim.claimNumber || editingClaim.id}（${editingClaim.status === 'rejected' ? '更正資料後將重新提交審核' : '可修改單據、金額及備註'}）`
+                      : '支援實體單與電子單據，批准後併入【月度薪資與打卡審計】發放'}
+                  </p>
                 </div>
               </div>
               <button
-                onClick={() => setIsSubmitModalOpen(false)}
+                onClick={() => {
+                  setIsSubmitModalOpen(false);
+                  resetForm();
+                }}
                 className="p-2 hover:bg-white/20 rounded-xl text-white transition-colors"
               >
                 <X className="w-5 h-5" />
@@ -2069,7 +2191,10 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
               <div className="pt-3 border-t border-gray-100 dark:border-dark-border flex items-center justify-end gap-2 shrink-0">
                 <button
                   type="button"
-                  onClick={() => setIsSubmitModalOpen(false)}
+                  onClick={() => {
+                    setIsSubmitModalOpen(false);
+                    resetForm();
+                  }}
                   className="px-4 py-2 bg-gray-100 hover:bg-gray-200 dark:bg-dark-bg dark:hover:bg-gray-800 text-gray-700 dark:text-gray-300 font-bold rounded-xl transition-colors"
                 >
                   取消
@@ -2077,10 +2202,20 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
                 <button
                   type="submit"
                   disabled={submitting}
-                  className="px-6 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-black rounded-xl shadow-md transition-all flex items-center gap-1.5 disabled:opacity-50"
+                  className={`px-6 py-2 ${
+                    editingClaim 
+                      ? 'bg-sky-600 hover:bg-sky-700' 
+                      : 'bg-emerald-600 hover:bg-emerald-700'
+                  } text-white font-black rounded-xl shadow-md transition-all flex items-center gap-1.5 disabled:opacity-50`}
                 >
-                  <Send className="w-4 h-4" />
-                  <span>{submitting ? '提交申請中...' : '提交報銷申請'}</span>
+                  {editingClaim ? <Check className="w-4 h-4" /> : <Send className="w-4 h-4" />}
+                  <span>
+                    {submitting 
+                      ? '儲存中...' 
+                      : (editingClaim 
+                          ? (editingClaim.status === 'rejected' ? '儲存並重新提交審核' : '儲存修改') 
+                          : '提交報銷申請')}
+                  </span>
                 </button>
               </div>
 
@@ -2281,13 +2416,33 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
               )}
 
               {/* Reject Reason if Rejected */}
-              {selectedClaim.status === 'rejected' && selectedClaim.rejectReason && (
-                <div className="bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800/50 p-3 rounded-2xl space-y-1 text-rose-800 dark:text-rose-200">
-                  <span className="font-black text-xs block flex items-center gap-1">
-                    <XCircle className="w-4 h-4 text-rose-500" />
-                    <span>Master 拒絕原因：</span>
-                  </span>
-                  <p className="text-xs font-bold pl-5">{selectedClaim.rejectReason}</p>
+              {selectedClaim.status === 'rejected' && (
+                <div className="bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800/50 p-3.5 rounded-2xl space-y-2 text-rose-800 dark:text-rose-200">
+                  <div className="space-y-1">
+                    <span className="font-black text-xs block flex items-center gap-1">
+                      <XCircle className="w-4 h-4 text-rose-500" />
+                      <span>Master 拒絕原因：</span>
+                    </span>
+                    <p className="text-xs font-bold pl-5">{selectedClaim.rejectReason || '未註明原因'}</p>
+                  </div>
+
+                  {(isMaster || selectedClaim.applicantId === currentUser.id) && (
+                    <div className="pt-1.5 border-t border-rose-200/60 dark:border-rose-800/40 flex items-center justify-between">
+                      <span className="text-[10px] text-rose-600 dark:text-rose-300 font-medium">你可以修改資料或重新拍攝單據後重新提交審核：</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const target = selectedClaim;
+                          setSelectedClaim(null);
+                          handleOpenEditModal(target);
+                        }}
+                        className="px-3 py-1.5 bg-rose-600 hover:bg-rose-700 text-white text-xs font-black rounded-xl shadow-xs transition-all flex items-center gap-1"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                        <span>立即修改並重交</span>
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -2374,6 +2529,23 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
                   >
                     關閉
                   </button>
+
+                  {/* Edit Button inside detail modal (Owner if pending/rejected or Master) */}
+                  {(isMaster || (selectedClaim.applicantId === currentUser.id && (selectedClaim.status === 'pending' || selectedClaim.status === 'rejected'))) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const target = selectedClaim;
+                        setSelectedClaim(null);
+                        handleOpenEditModal(target);
+                      }}
+                      className="px-3 py-2 bg-sky-50 hover:bg-sky-100 dark:bg-sky-950/40 text-sky-700 dark:text-sky-300 font-bold text-xs rounded-xl transition-all flex items-center gap-1 shadow-xs"
+                      title={selectedClaim.status === 'rejected' ? '修改資料並重新提交' : '修改此報銷申請內容'}
+                    >
+                      <Pencil className="w-3.5 h-3.5" />
+                      <span>{selectedClaim.status === 'rejected' ? '更正重交' : '修改申請'}</span>
+                    </button>
+                  )}
 
                   {/* Print / Export PDF Button */}
                   <button
