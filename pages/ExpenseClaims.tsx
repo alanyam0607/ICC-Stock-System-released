@@ -41,7 +41,7 @@ import * as XLSX from 'xlsx';
 import jsPDF from 'jspdf';
 import html2canvas from 'html2canvas';
 import { User as UserType, UserRole, Branch, ExpenseClaim, ExpenseClaimStatus, ExpenseClaimPaymentMethod, ExpenseClaimReceiptType } from '../types';
-import { supabase, handleSupabaseError, getNowTimestamp, fetchAllSupabaseRows } from '../supabase';
+import { supabase, handleSupabaseError, getNowTimestamp, fetchAllSupabaseRows, safeSupabaseInsert, safeSupabaseUpdate } from '../supabase';
 
 interface ExpenseClaimsProps {
   currentUser: UserType;
@@ -59,6 +59,24 @@ const CATEGORY_OPTIONS = [
   '維修與保養',
   '其他'
 ];
+
+// 正規化日期字串為 YYYY-MM
+export const getNormalizedMonth = (dateStr?: string | null): string => {
+  if (!dateStr) return '';
+  const str = String(dateStr).trim();
+  if (str.includes('/')) {
+    const parts = str.split(' ')[0].split('/');
+    if (parts.length === 3) {
+      const [d, m, y] = parts;
+      return `${y}-${m.padStart(2, '0')}`;
+    }
+  }
+  const match = str.match(/^(\d{4})[-/](\d{1,2})/);
+  if (match) {
+    return `${match[1]}-${match[2].padStart(2, '0')}`;
+  }
+  return str.slice(0, 7);
+};
 
 // 產生簡短且不重複之 Claim 編號 (例如：CLM-2608-X8K9)
 export const generateClaimNumber = (): string => {
@@ -81,8 +99,10 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
   showModal
 }) => {
   const isMaster = currentUser.role === UserRole.MASTER;
+  const isHQAdmin = currentUser.role === UserRole.ADMIN && (!currentUser.branchId || currentUser.branchId === 'main');
+  const isBranchAdmin = currentUser.role === UserRole.ADMIN && currentUser.branchId !== 'main';
   const isPrivilegedUser = isMaster || currentUser.role === UserRole.ADMIN;
-  const isTutorRole = currentUser.role === UserRole.TUTOR || currentUser.role === UserRole.TRAINEE || !isPrivilegedUser;
+  const isTutorRole = currentUser.role === UserRole.TUTOR || currentUser.role === UserRole.TRAINEE;
 
   const [claims, setClaims] = useState<ExpenseClaim[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
@@ -96,14 +116,14 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
   const singleVoucherPdfRef = useRef<HTMLDivElement>(null);
   const batchVoucherPdfRef = useRef<HTMLDivElement>(null);
 
-  // Filter States
+  // Filter States - 預設顯示全部月份，避免因當前月份尚無紀錄而顯示空白
   const currentMonthStr = useMemo(() => {
     const now = new Date();
     const y = now.getFullYear();
     const m = String(now.getMonth() + 1).padStart(2, '0');
     return `${y}-${m}`;
   }, []);
-  const [selectedMonth, setSelectedMonth] = useState<string>(currentMonthStr);
+  const [selectedMonth, setSelectedMonth] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [selectedStatus, setSelectedStatus] = useState<string>('all');
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
@@ -247,43 +267,51 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
 
       if (error) {
         console.warn('Supabase expense_claims query failed or table missing, falling back to local storage:', error.message);
-        setClaims(loadLocalClaims());
-      } else if (data) {
+        const local = loadLocalClaims();
+        setClaims(local);
+      } else if (data && data.length > 0) {
         const mapped: ExpenseClaim[] = data.map((item: any) => {
           const isPhys = item.is_physical ?? item.isPhysical ?? false;
-          const claimNo = item.claim_number || item.claimNumber || (item.id.startsWith('CLM-') ? item.id : `CLM-${(item.id || '').replace(/[^A-Za-z0-9]/g, '').slice(-6).toUpperCase()}`);
+          const claimNo = item.claim_number || item.claimNumber || (item.id && item.id.startsWith('CLM-') ? item.id : `CLM-${(item.id || '').replace(/[^A-Za-z0-9]/g, '').slice(-6).toUpperCase()}`);
           return {
             id: item.id,
             claimNumber: claimNo,
-            applicantId: item.applicant_id,
-            applicantName: item.applicant_name,
-            applicantRole: item.applicant_role as UserRole,
-            branchId: item.branch_id,
-            title: item.title,
-            category: item.category,
+            applicantId: item.applicant_id || item.applicantId,
+            applicantName: item.applicant_name || item.applicantName || '導師',
+            applicantRole: (item.applicant_role || item.applicantRole || UserRole.TUTOR) as UserRole,
+            branchId: item.branch_id || item.branchId || 'main',
+            title: item.title || '費用報銷',
+            category: item.category || '教材雜費',
             amount: Number(item.amount || 0),
-            receiptUrl: item.receipt_url,
+            receiptUrl: item.receipt_url || item.receiptUrl,
             isPhysical: isPhys,
             receiptType: (item.receipt_type || item.receiptType || (isPhys ? 'physical' : 'electronic')) as ExpenseClaimReceiptType,
             physicalReceiptReceived: item.physical_receipt_received ?? item.physicalReceiptReceived ?? false,
             physicalReceiptReceivedAt: item.physical_receipt_received_at || item.physicalReceiptReceivedAt,
             physicalReceiptReceivedBy: item.physical_receipt_received_by || item.physicalReceiptReceivedBy,
-            paymentMethod: item.payment_method as ExpenseClaimPaymentMethod,
-            paymeQrUrl: item.payme_qr_url,
-            paymentAccountInfo: item.payment_account_info,
+            paymentMethod: (item.payment_method || item.paymentMethod || 'fps_phone') as ExpenseClaimPaymentMethod,
+            paymeQrUrl: item.payme_qr_url || item.paymeQrUrl,
+            paymentAccountInfo: item.payment_account_info || item.paymentAccountInfo,
             notes: item.notes,
-            status: item.status as ExpenseClaimStatus,
-            rejectReason: item.reject_reason,
-            masterPaymentProofUrl: item.master_payment_proof_url,
-            masterPaidAt: item.master_paid_at,
-            reviewedBy: item.reviewed_by,
-            reviewedAt: item.reviewed_at,
-            createdAt: item.created_at,
-            updatedAt: item.updated_at
+            status: (item.status as ExpenseClaimStatus) || 'pending',
+            rejectReason: item.reject_reason || item.rejectReason,
+            masterPaymentProofUrl: item.master_payment_proof_url || item.masterPaymentProofUrl,
+            masterPaidAt: item.master_paid_at || item.masterPaidAt,
+            reviewedBy: item.reviewed_by || item.reviewedBy,
+            reviewedAt: item.reviewed_at || item.reviewedAt,
+            createdAt: item.created_at || item.createdAt || getNowTimestamp(),
+            updatedAt: item.updated_at || item.updatedAt || getNowTimestamp()
           };
         });
         setClaims(mapped);
         saveLocalClaims(mapped);
+      } else {
+        const local = loadLocalClaims();
+        if (local && local.length > 0) {
+          setClaims(local);
+        } else {
+          setClaims([]);
+        }
       }
     } catch (err) {
       console.error('Error loading expense claims:', err);
@@ -423,7 +451,7 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
         updated_at: newClaim.updatedAt
       };
 
-      const { error } = await supabase.from('expense_claims').insert([dbRecord]);
+      const { error } = await safeSupabaseInsert('expense_claims', [dbRecord]);
       if (error) {
         console.warn('Supabase insert warning:', error.message);
       }
@@ -465,15 +493,12 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
     };
 
     try {
-      const { error } = await supabase
-        .from('expense_claims')
-        .update({
-          physical_receipt_received: newStatus,
-          physical_receipt_received_at: newStatus ? now : null,
-          physical_receipt_received_by: newStatus ? recipient : null,
-          updated_at: now
-        })
-        .eq('id', claim.id);
+      const { error } = await safeSupabaseUpdate('expense_claims', {
+        physical_receipt_received: newStatus,
+        physical_receipt_received_at: newStatus ? now : null,
+        physical_receipt_received_by: newStatus ? recipient : null,
+        updated_at: now
+      }, 'id', claim.id);
 
       if (error) console.warn('Supabase physical receipt update warning:', error.message);
 
@@ -513,15 +538,12 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
         };
 
         try {
-          const { error } = await supabase
-            .from('expense_claims')
-            .update({
-              status: 'approved',
-              reviewed_by: updatedClaim.reviewedBy,
-              reviewed_at: updatedClaim.reviewedAt,
-              updated_at: updatedClaim.updatedAt
-            })
-            .eq('id', claim.id);
+          const { error } = await safeSupabaseUpdate('expense_claims', {
+            status: 'approved',
+            reviewed_by: updatedClaim.reviewedBy,
+            reviewed_at: updatedClaim.reviewedAt,
+            updated_at: updatedClaim.updatedAt
+          }, 'id', claim.id);
 
           if (error) console.warn('Supabase update warning:', error.message);
 
@@ -565,16 +587,13 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
         };
 
         try {
-          const { error } = await supabase
-            .from('expense_claims')
-            .update({
-              status: 'rejected',
-              reject_reason: reason,
-              reviewed_by: updatedClaim.reviewedBy,
-              reviewed_at: updatedClaim.reviewedAt,
-              updated_at: updatedClaim.updatedAt
-            })
-            .eq('id', claim.id);
+          const { error } = await safeSupabaseUpdate('expense_claims', {
+            status: 'rejected',
+            reject_reason: reason,
+            reviewed_by: updatedClaim.reviewedBy,
+            reviewed_at: updatedClaim.reviewedAt,
+            updated_at: updatedClaim.updatedAt
+          }, 'id', claim.id);
 
           if (error) console.warn('Supabase update warning:', error.message);
 
@@ -893,26 +912,43 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
   };
 
   // Helper to check if a claim belongs to the current user
-  const isOwnClaim = (c: ExpenseClaim) => {
+  const isOwnClaim = useCallback((c: ExpenseClaim) => {
     if (!c) return false;
-    if (c.applicantId && c.applicantId === currentUser.id) return true;
-    if (c.applicantName && (c.applicantName === currentUser.fullName || c.applicantName === currentUser.username)) return true;
+    const currentId = String(currentUser.id || '').trim();
+    const currentTutorId = String(currentUser.tutorId || '').trim();
+    const currentUsername = (currentUser.username || '').toLowerCase().trim();
+    const currentFullName = (currentUser.fullName || '').toLowerCase().trim();
+
+    if (c.applicantId) {
+      const appUserId = String(c.applicantId).trim();
+      if (appUserId && (appUserId === currentId || (currentTutorId && appUserId === currentTutorId))) return true;
+      if (currentUsername && appUserId.toLowerCase() === currentUsername) return true;
+    }
+    if (c.applicantName) {
+      const appName = String(c.applicantName).toLowerCase().trim();
+      if (currentFullName && (appName === currentFullName || appName.includes(currentFullName) || currentFullName.includes(appName))) return true;
+      if (currentUsername && (appName === currentUsername || appName.includes(currentUsername) || currentUsername.includes(appName))) return true;
+    }
     return false;
-  };
+  }, [currentUser]);
 
   // Base accessible claims according to user permissions
-  // 導師只能夠睇到自己既報銷申請 (Tutors can strictly ONLY view their own expense claims)
+  // Master or HQ Admin: see all claims
+  // Branch Admin: see all claims for their branch + their own claims
+  // Terminal role: see claims for their branch
+  // Tutor / Trainee: see their own claims
   const accessibleClaims = useMemo(() => {
-    if (isTutorRole) {
-      return claims.filter(isOwnClaim);
+    if (isMaster || isHQAdmin) {
+      return claims;
     }
-    if (!isMaster) {
-      // Branch admin
+    if (isBranchAdmin) {
       return claims.filter(c => c.branchId === currentUser.branchId || isOwnClaim(c));
     }
-    // Master sees all
-    return claims;
-  }, [claims, isTutorRole, isMaster, currentUser]);
+    if (currentUser.role === UserRole.TERMINAL) {
+      return claims.filter(c => c.branchId === currentUser.branchId);
+    }
+    return claims.filter(isOwnClaim);
+  }, [claims, isMaster, isHQAdmin, isBranchAdmin, isOwnClaim, currentUser]);
 
   // Available Months for filtering (collected from all accessible claims + current month)
   const availableMonths = useMemo(() => {
@@ -920,7 +956,7 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
     monthSet.add(currentMonthStr);
     accessibleClaims.forEach(c => {
       if (c.createdAt) {
-        const m = c.createdAt.slice(0, 7);
+        const m = getNormalizedMonth(c.createdAt);
         if (/^\d{4}-\d{2}$/.test(m)) monthSet.add(m);
       }
     });
@@ -932,7 +968,7 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
     return accessibleClaims.filter(item => {
       // Month filter
       if (selectedMonth !== 'all') {
-        const itemMonth = (item.createdAt || '').slice(0, 7);
+        const itemMonth = getNormalizedMonth(item.createdAt);
         if (itemMonth !== selectedMonth) {
           return false;
         }
@@ -962,10 +998,10 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
       // Search query
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase().trim();
-        const titleMatch = item.title.toLowerCase().includes(q);
-        const nameMatch = item.applicantName.toLowerCase().includes(q);
+        const titleMatch = (item.title || '').toLowerCase().includes(q);
+        const nameMatch = (item.applicantName || '').toLowerCase().includes(q);
         const infoMatch = (item.paymentAccountInfo || '').toLowerCase().includes(q);
-        const idMatch = item.id.toLowerCase().includes(q);
+        const idMatch = (item.id || '').toLowerCase().includes(q);
         const claimNoMatch = (item.claimNumber || '').toLowerCase().includes(q);
         if (!titleMatch && !nameMatch && !infoMatch && !idMatch && !claimNoMatch) {
           return false;
@@ -975,6 +1011,96 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
       return true;
     });
   }, [accessibleClaims, selectedMonth, isMaster, selectedBranchId, selectedStatus, selectedCategory, selectedReceiptType, searchQuery]);
+
+  // Quick Seed Demo Data for testing & demonstration
+  const handleSeedDemoClaims = async () => {
+    const now = getNowTimestamp();
+    const demoItems: ExpenseClaim[] = [
+      {
+        id: `CLAIM-${Date.now()}-A1`,
+        claimNumber: generateClaimNumber(),
+        applicantId: currentUser.id || 'demo-tutor-1',
+        applicantName: currentUser.fullName || currentUser.username || '示範導師',
+        applicantRole: UserRole.TUTOR,
+        branchId: currentUser.branchId || 'main',
+        title: '課堂用樂高機器人感應器電池更換 (AAA 24粒)',
+        category: '教材雜費',
+        amount: 128.5,
+        receiptUrl: 'https://images.unsplash.com/photo-1554415707-9e49017a4198?w=800&auto=format&fit=crop&q=60',
+        isPhysical: false,
+        receiptType: 'electronic',
+        physicalReceiptReceived: false,
+        paymentMethod: 'fps_phone',
+        paymentAccountInfo: '91234567',
+        notes: '沙田分校常規課堂零件補充消耗',
+        status: 'pending',
+        createdAt: now,
+        updatedAt: now
+      },
+      {
+        id: `CLAIM-${Date.now()}-A2`,
+        claimNumber: generateClaimNumber(),
+        applicantId: currentUser.id || 'demo-tutor-2',
+        applicantName: 'Alan Yam',
+        applicantRole: UserRole.TUTOR,
+        branchId: 'fortress_hill',
+        title: '校際比賽教材展示板材料購置 (實體收據)',
+        category: '分校用品',
+        amount: 340.0,
+        receiptUrl: 'https://images.unsplash.com/photo-1586281380349-632531db7ed4?w=800&auto=format&fit=crop&q=60',
+        isPhysical: true,
+        receiptType: 'physical',
+        physicalReceiptReceived: true,
+        physicalReceiptReceivedAt: now,
+        physicalReceiptReceivedBy: 'Master Admin',
+        paymentMethod: 'fps_phone',
+        paymentAccountInfo: '61239876',
+        notes: '已將文具店實體紙本發票正本交予炮台山分校校務處',
+        status: 'approved',
+        reviewedBy: 'Master Admin',
+        reviewedAt: now,
+        createdAt: now,
+        updatedAt: now
+      }
+    ];
+
+    try {
+      for (const item of demoItems) {
+        const dbRecord = {
+          id: item.id,
+          claim_number: item.claimNumber,
+          applicant_id: item.applicantId,
+          applicant_name: item.applicantName,
+          applicant_role: item.applicantRole,
+          branch_id: item.branchId,
+          title: item.title,
+          category: item.category,
+          amount: item.amount,
+          receipt_url: item.receiptUrl,
+          is_physical: item.isPhysical,
+          receipt_type: item.receiptType,
+          physical_receipt_received: item.physicalReceiptReceived,
+          physical_receipt_received_at: item.physicalReceiptReceivedAt,
+          physical_receipt_received_by: item.physicalReceiptReceivedBy,
+          payment_method: item.paymentMethod,
+          payment_account_info: item.paymentAccountInfo,
+          notes: item.notes,
+          status: item.status,
+          reviewed_by: item.reviewedBy,
+          reviewed_at: item.reviewedAt,
+          created_at: item.createdAt,
+          updated_at: item.updatedAt
+        };
+        await safeSupabaseInsert('expense_claims', [dbRecord]);
+      }
+      const combined = [...demoItems, ...claims];
+      setClaims(combined);
+      saveLocalClaims(combined);
+      addNotification('已成功建立示範報銷單據！', 'success');
+    } catch (e: any) {
+      addNotification('建立示範資料失敗：' + (e.message || '請重試'), 'error');
+    }
+  };
 
   // Statistics
   const stats = useMemo(() => {
@@ -1326,25 +1452,83 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
           <p className="text-xs font-bold text-gray-500">正在加載報銷數據...</p>
         </div>
       ) : filteredClaims.length === 0 ? (
-        <div className="bg-white dark:bg-dark-card border border-gray-100 dark:border-dark-border rounded-2xl p-12 text-center space-y-3">
-          <div className="w-16 h-16 rounded-full bg-gray-50 dark:bg-dark-bg text-gray-400 flex items-center justify-center mx-auto">
+        <div className="bg-white dark:bg-dark-card border border-gray-100 dark:border-dark-border rounded-2xl p-12 text-center space-y-4">
+          <div className="w-16 h-16 rounded-full bg-emerald-500/10 dark:bg-emerald-950/30 text-emerald-600 dark:text-emerald-400 flex items-center justify-center mx-auto">
             <Receipt className="w-8 h-8" />
           </div>
-          <h3 className="text-sm font-black text-gray-800 dark:text-gray-200">未有符合條件的報銷單據</h3>
-          <p className="text-xs text-gray-400 max-w-sm mx-auto">
-            可以點擊右上角「申請報銷」提交您的第一筆電子單據報銷申請。
-          </p>
-          <button
-            type="button"
-            onClick={() => {
-              resetForm();
-              setIsSubmitModalOpen(true);
-            }}
-            className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs rounded-xl shadow-md transition-all inline-flex items-center gap-1.5"
-          >
-            <Plus className="w-4 h-4" />
-            <span>立即申請報銷</span>
-          </button>
+          
+          {accessibleClaims.length > 0 ? (
+            <div className="space-y-2">
+              <h3 className="text-base font-black text-gray-800 dark:text-gray-200">
+                目前篩選條件下無符合單據
+              </h3>
+              <p className="text-xs text-gray-500 dark:text-gray-400 max-w-md mx-auto">
+                系統中共有 <span className="font-bold text-emerald-600 dark:text-emerald-400">{accessibleClaims.length} 筆</span> 報銷紀錄，但與您目前選擇的月份/狀態/分校篩選條件不吻合。
+              </p>
+              <div className="pt-2 flex flex-wrap items-center justify-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedMonth('all');
+                    setSelectedStatus('all');
+                    setSelectedBranchId('all');
+                    setSelectedCategory('all');
+                    setSelectedReceiptType('all');
+                    setSearchQuery('');
+                  }}
+                  className="px-4 py-2 bg-gray-100 hover:bg-gray-200 dark:bg-dark-bg dark:hover:bg-dark-border text-gray-800 dark:text-gray-200 font-bold text-xs rounded-xl transition-all inline-flex items-center gap-1.5"
+                >
+                  <RefreshCw className="w-4 h-4" />
+                  <span>清除篩選並查看全部 ({accessibleClaims.length} 筆)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    resetForm();
+                    setIsSubmitModalOpen(true);
+                  }}
+                  className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl shadow-md transition-all inline-flex items-center gap-1.5"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>申請新報銷</span>
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-2">
+              <h3 className="text-base font-black text-gray-800 dark:text-gray-200">
+                目前尚無報銷單據紀錄
+              </h3>
+              <p className="text-xs text-gray-500 dark:text-gray-400 max-w-md mx-auto">
+                {isTutorRole 
+                  ? '您可以點擊下方按鈕填寫並提交您的第一筆電子或實體費用報銷申請。' 
+                  : '目前系統資料庫內尚未有費用報銷單據。您可以新增報銷單據或匯入示範資料進行測試。'}
+              </p>
+              <div className="pt-2 flex flex-wrap items-center justify-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    resetForm();
+                    setIsSubmitModalOpen(true);
+                  }}
+                  className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl shadow-md transition-all inline-flex items-center gap-1.5"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>立即申請報銷</span>
+                </button>
+                {isPrivilegedUser && (
+                  <button
+                    type="button"
+                    onClick={handleSeedDemoClaims}
+                    className="px-4 py-2 bg-amber-500/10 hover:bg-amber-500/20 text-amber-700 dark:text-amber-300 border border-amber-500/30 font-bold text-xs rounded-xl transition-all inline-flex items-center gap-1.5"
+                  >
+                    <Sparkles className="w-4 h-4 text-amber-500" />
+                    <span>建立示範報銷單據 (Demo)</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
