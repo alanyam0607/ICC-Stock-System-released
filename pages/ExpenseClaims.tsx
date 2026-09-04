@@ -35,7 +35,13 @@ import {
   CheckSquare,
   Square,
   FileCheck,
-  Pencil
+  Pencil,
+  Calendar,
+  Wallet,
+  Users,
+  ChevronDown,
+  ChevronUp,
+  TrendingUp
 } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import * as XLSX from 'xlsx';
@@ -130,6 +136,7 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [selectedBranchId, setSelectedBranchId] = useState<string>('all');
   const [selectedReceiptType, setSelectedReceiptType] = useState<string>('all'); // 'all' | 'physical' | 'electronic'
+  const [showTutorMonthlyBreakdown, setShowTutorMonthlyBreakdown] = useState<boolean>(false);
 
   // Submit / Edit Claim Modal State
   const [isSubmitModalOpen, setIsSubmitModalOpen] = useState<boolean>(false);
@@ -1265,7 +1272,147 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
     }
   };
 
-  // Statistics
+  // Target settlement month: defaults to current month if 'all' is selected, or follows selectedMonth
+  const targetSettlementMonth = selectedMonth !== 'all' ? selectedMonth : currentMonthStr;
+
+  // Monthly Claims Stats for CURRENT USER (採月結制，統計該月之報銷金額)
+  const myMonthlyStats = useMemo(() => {
+    // All claims for this user
+    const myAllClaims = accessibleClaims.filter(isOwnClaim);
+
+    // Filter by target settlement month
+    const myTargetMonthClaims = myAllClaims.filter(c => {
+      const m = getNormalizedMonth(c.createdAt);
+      return m === targetSettlementMonth;
+    });
+
+    const approved = myTargetMonthClaims.filter(c => c.status === 'approved' || c.status === 'claimed');
+    const approvedAmount = approved.reduce((sum, c) => sum + c.amount, 0);
+
+    const pending = myTargetMonthClaims.filter(c => c.status === 'pending');
+    const pendingAmount = pending.reduce((sum, c) => sum + c.amount, 0);
+
+    const rejected = myTargetMonthClaims.filter(c => c.status === 'rejected');
+    const rejectedAmount = rejected.reduce((sum, c) => sum + c.amount, 0);
+
+    const totalSubmittedAmount = approvedAmount + pendingAmount;
+    const physicalCount = myTargetMonthClaims.filter(c => c.isPhysical).length;
+    const electronicCount = myTargetMonthClaims.filter(c => !c.isPhysical).length;
+
+    // Current calendar month stats (in case target is a past month)
+    const myCurrentMonthClaims = myAllClaims.filter(c => getNormalizedMonth(c.createdAt) === currentMonthStr);
+    const currentMonthApprovedAmount = myCurrentMonthClaims
+      .filter(c => c.status === 'approved' || c.status === 'claimed')
+      .reduce((sum, c) => sum + c.amount, 0);
+    const currentMonthPendingAmount = myCurrentMonthClaims
+      .filter(c => c.status === 'pending')
+      .reduce((sum, c) => sum + c.amount, 0);
+
+    return {
+      targetMonth: targetSettlementMonth,
+      isCurrentMonth: targetSettlementMonth === currentMonthStr,
+      claims: myTargetMonthClaims,
+      totalCount: myTargetMonthClaims.length,
+      approvedClaims: approved,
+      approvedAmount,
+      approvedCount: approved.length,
+      pendingClaims: pending,
+      pendingAmount,
+      pendingCount: pending.length,
+      rejectedClaims: rejected,
+      rejectedAmount,
+      rejectedCount: rejected.length,
+      totalSubmittedAmount,
+      physicalCount,
+      electronicCount,
+      currentMonthApprovedAmount,
+      currentMonthPendingAmount,
+      currentMonthTotalAmount: currentMonthApprovedAmount + currentMonthPendingAmount
+    };
+  }, [accessibleClaims, isOwnClaim, targetSettlementMonth, currentMonthStr]);
+
+  // All Staff Monthly Claims Stats (for Master / HQ Admin / Branch Admin)
+  const allStaffMonthlyStats = useMemo(() => {
+    const monthClaims = accessibleClaims.filter(c => getNormalizedMonth(c.createdAt) === targetSettlementMonth);
+
+    const approved = monthClaims.filter(c => c.status === 'approved' || c.status === 'claimed');
+    const approvedAmount = approved.reduce((sum, c) => sum + c.amount, 0);
+
+    const pending = monthClaims.filter(c => c.status === 'pending');
+    const pendingAmount = pending.reduce((sum, c) => sum + c.amount, 0);
+
+    const rejected = monthClaims.filter(c => c.status === 'rejected');
+    const rejectedAmount = rejected.reduce((sum, c) => sum + c.amount, 0);
+
+    const totalAmount = approvedAmount + pendingAmount;
+
+    // Group by tutor / applicant for Master breakdown
+    const tutorMap = new Map<string, {
+      applicantId: string;
+      applicantName: string;
+      branchId: string;
+      approvedAmount: number;
+      approvedCount: number;
+      pendingAmount: number;
+      pendingCount: number;
+      totalAmount: number;
+      totalCount: number;
+      physicalCount: number;
+      electronicCount: number;
+      claims: ExpenseClaim[];
+    }>();
+
+    monthClaims.forEach(c => {
+      const key = c.applicantId || c.applicantName || 'unknown';
+      const existing = tutorMap.get(key) || {
+        applicantId: c.applicantId || key,
+        applicantName: c.applicantName || '未知申請人',
+        branchId: c.branchId || 'main',
+        approvedAmount: 0,
+        approvedCount: 0,
+        pendingAmount: 0,
+        pendingCount: 0,
+        totalAmount: 0,
+        totalCount: 0,
+        physicalCount: 0,
+        electronicCount: 0,
+        claims: []
+      };
+
+      existing.claims.push(c);
+      existing.totalCount += 1;
+      existing.totalAmount += c.amount;
+      if (c.isPhysical) existing.physicalCount += 1;
+      else existing.electronicCount += 1;
+
+      if (c.status === 'approved' || c.status === 'claimed') {
+        existing.approvedAmount += c.amount;
+        existing.approvedCount += 1;
+      } else if (c.status === 'pending') {
+        existing.pendingAmount += c.amount;
+        existing.pendingCount += 1;
+      }
+
+      tutorMap.set(key, existing);
+    });
+
+    const tutorBreakdown = Array.from(tutorMap.values()).sort((a, b) => b.totalAmount - a.totalAmount);
+
+    return {
+      monthClaims,
+      approvedAmount,
+      approvedCount: approved.length,
+      pendingAmount,
+      pendingCount: pending.length,
+      rejectedAmount,
+      rejectedCount: rejected.length,
+      totalAmount,
+      totalCount: monthClaims.length,
+      tutorBreakdown
+    };
+  }, [accessibleClaims, targetSettlementMonth]);
+
+  // Overall Historical Statistics
   const stats = useMemo(() => {
     const totalClaimedAmount = accessibleClaims
       .filter(c => c.status === 'claimed')
@@ -1289,7 +1436,7 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
       approvedAmount,
       myPendingCount
     };
-  }, [accessibleClaims, currentUser]);
+  }, [accessibleClaims, isOwnClaim]);
 
   const getBranchName = (bId: string) => {
     const b = branches.find(branch => branch.id === bId);
@@ -1380,54 +1527,281 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
         </div>
       </div>
 
+      {/* 🗓️ Monthly Expense Claims Settlement Board (當月報銷月結看板) */}
+      <div className="bg-white dark:bg-dark-card border border-emerald-500/30 dark:border-emerald-500/20 rounded-3xl p-5 sm:p-6 shadow-md space-y-4 relative overflow-hidden">
+        <div className="absolute top-0 right-0 -mt-8 -mr-8 w-36 h-36 bg-gradient-to-br from-emerald-500/10 to-teal-500/5 rounded-full blur-2xl pointer-events-none" />
+
+        {/* Board Header */}
+        <div className="flex flex-wrap items-center justify-between gap-3 relative z-10 border-b border-gray-100 dark:border-dark-border pb-3.5">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-2xl bg-emerald-500/10 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-400 flex items-center justify-center font-black shrink-0">
+              <Calendar className="w-5 h-5" />
+            </div>
+            <div>
+              <div className="flex items-center gap-2 flex-wrap">
+                <h2 className="text-base sm:text-lg font-black text-gray-900 dark:text-white flex items-center gap-1.5">
+                  <span>{currentUser.fullName || currentUser.username || '用戶'} • {targetSettlementMonth} 月結報銷總額看板</span>
+                </h2>
+                <span className="px-2.5 py-0.5 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20 text-[10px] font-black rounded-full">
+                  {targetSettlementMonth === currentMonthStr ? '當前月結期 (隨本月薪資發放)' : `${targetSettlementMonth} 結算期`}
+                </span>
+              </div>
+              <p className="text-xs text-gray-500 dark:text-gray-400 font-medium mt-0.5">
+                費用報銷採月結制：凡於 {targetSettlementMonth} 獲 Master 批准之報銷單，將自動併入【月度薪資與打卡審計】隨同月薪一同出糧發放。
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            {targetSettlementMonth !== currentMonthStr && (
+              <button
+                type="button"
+                onClick={() => setSelectedMonth(currentMonthStr)}
+                className="px-3 py-1.5 bg-gray-100 hover:bg-gray-200 dark:bg-dark-bg dark:hover:bg-gray-800 text-gray-700 dark:text-gray-300 font-bold text-xs rounded-xl transition-all flex items-center gap-1.5"
+                title="切換查看當前月份"
+              >
+                <RefreshCw className="w-3.5 h-3.5 text-emerald-600" />
+                <span>查看當前月份 ({currentMonthStr})</span>
+              </button>
+            )}
+
+            {(isMaster || isHQAdmin || isBranchAdmin) && (
+              <button
+                type="button"
+                onClick={() => setShowTutorMonthlyBreakdown(!showTutorMonthlyBreakdown)}
+                className={`px-3 py-1.5 rounded-xl font-black text-xs transition-all flex items-center gap-1.5 ${
+                  showTutorMonthlyBreakdown
+                    ? 'bg-emerald-600 text-white shadow-xs'
+                    : 'bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300'
+                }`}
+                title="查看各導師當月報銷明細"
+              >
+                <Users className="w-3.5 h-3.5" />
+                <span>各導師月結清單 ({allStaffMonthlyStats.tutorBreakdown.length}位)</span>
+                {showTutorMonthlyBreakdown ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* 3 Core Metric Blocks for Current User */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 relative z-10">
+          
+          {/* Approved & Settled with Payroll */}
+          <div className="bg-gradient-to-br from-emerald-500/10 via-emerald-500/5 to-transparent dark:from-emerald-950/40 dark:via-emerald-950/20 border border-emerald-500/30 dark:border-emerald-500/30 p-4 rounded-2xl relative overflow-hidden">
+            <div className="flex items-center justify-between gap-1 mb-1">
+              <span className="text-[11px] font-black text-emerald-700 dark:text-emerald-300 uppercase tracking-wider flex items-center gap-1">
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                <span>當月已核准 (隨月薪出糧)</span>
+              </span>
+              <span className="text-[10px] font-black px-2 py-0.5 bg-emerald-600 text-white rounded-md shadow-2xs">
+                已確認出糧
+              </span>
+            </div>
+            <div className="text-2xl sm:text-3xl font-black text-emerald-700 dark:text-emerald-300 tracking-tight">
+              HK$ {myMonthlyStats.approvedAmount.toLocaleString()}
+            </div>
+            <div className="text-[11px] text-emerald-800/80 dark:text-emerald-300/80 font-bold mt-1.5 flex items-center justify-between">
+              <span>共 {myMonthlyStats.approvedCount} 筆單據經核准</span>
+              <span className="text-[10px] bg-white/60 dark:bg-black/20 px-1.5 py-0.5 rounded">隨 {targetSettlementMonth} 月薪發放</span>
+            </div>
+          </div>
+
+          {/* Pending Master Review */}
+          <div className="bg-gradient-to-br from-amber-500/10 via-amber-500/5 to-transparent dark:from-amber-950/40 dark:via-amber-950/20 border border-amber-500/30 dark:border-amber-500/30 p-4 rounded-2xl relative overflow-hidden">
+            <div className="flex items-center justify-between gap-1 mb-1">
+              <span className="text-[11px] font-black text-amber-700 dark:text-amber-300 uppercase tracking-wider flex items-center gap-1">
+                <Clock className="w-3.5 h-3.5 text-amber-500" />
+                <span>當月審核中 (待批准出糧)</span>
+              </span>
+              <span className="text-[10px] font-black px-2 py-0.5 bg-amber-500 text-white rounded-md shadow-2xs">
+                待審核
+              </span>
+            </div>
+            <div className="text-2xl sm:text-3xl font-black text-amber-600 dark:text-amber-400 tracking-tight">
+              HK$ {myMonthlyStats.pendingAmount.toLocaleString()}
+            </div>
+            <div className="text-[11px] text-amber-800/80 dark:text-amber-300/80 font-bold mt-1.5 flex items-center justify-between">
+              <span>共 {myMonthlyStats.pendingCount} 筆單據等待審核</span>
+              <span className="text-[10px] bg-white/60 dark:bg-black/20 px-1.5 py-0.5 rounded">Master 批准後自動發放</span>
+            </div>
+          </div>
+
+          {/* Monthly Total Submitted */}
+          <div className="bg-gradient-to-br from-blue-500/10 via-blue-500/5 to-transparent dark:from-blue-950/40 dark:via-blue-950/20 border border-blue-500/30 dark:border-blue-500/30 p-4 rounded-2xl relative overflow-hidden">
+            <div className="flex items-center justify-between gap-1 mb-1">
+              <span className="text-[11px] font-black text-blue-700 dark:text-blue-300 uppercase tracking-wider flex items-center gap-1">
+                <Receipt className="w-3.5 h-3.5 text-brand-blue" />
+                <span>當月申報總額 (月結總計)</span>
+              </span>
+              <span className="text-[10px] font-black px-2 py-0.5 bg-brand-blue text-white rounded-md shadow-2xs">
+                月度合計
+              </span>
+            </div>
+            <div className="text-2xl sm:text-3xl font-black text-gray-900 dark:text-white tracking-tight">
+              HK$ {myMonthlyStats.totalSubmittedAmount.toLocaleString()}
+            </div>
+            <div className="text-[11px] text-gray-600 dark:text-gray-400 font-bold mt-1.5 flex items-center justify-between">
+              <span>共 {myMonthlyStats.totalCount} 筆申請</span>
+              <span className="text-[10px] bg-white/60 dark:bg-black/20 px-1.5 py-0.5 rounded">
+                實體: {myMonthlyStats.physicalCount} 筆 | 電子: {myMonthlyStats.electronicCount} 筆
+              </span>
+            </div>
+          </div>
+
+        </div>
+
+        {/* Master & Admin School-wide Summary Banner */}
+        {(isMaster || isHQAdmin || isBranchAdmin) && (
+          <div className="bg-gray-50 dark:bg-dark-bg/80 border border-gray-200/80 dark:border-dark-border p-3 rounded-2xl flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div className="flex items-center gap-2 text-gray-700 dark:text-gray-300">
+              <Building2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+              <span>
+                <strong>全體 {targetSettlementMonth} 月結報銷總額：</strong>
+                已核准隨月薪出糧 <span className="font-black text-emerald-600 dark:text-emerald-400">HK$ {allStaffMonthlyStats.approvedAmount.toLocaleString()}</span> ({allStaffMonthlyStats.approvedCount} 筆)
+                ，待審核 <span className="font-black text-amber-500">HK$ {allStaffMonthlyStats.pendingAmount.toLocaleString()}</span> ({allStaffMonthlyStats.pendingCount} 筆)
+                ，申報總計 <span className="font-black text-gray-900 dark:text-white">HK$ {allStaffMonthlyStats.totalAmount.toLocaleString()}</span> ({allStaffMonthlyStats.totalCount} 筆)
+              </span>
+            </div>
+            <span className="text-[11px] text-gray-400 font-bold">
+              共 {allStaffMonthlyStats.tutorBreakdown.length} 位導師/員工於本月有報銷申報
+            </span>
+          </div>
+        )}
+
+        {/* Tutor Breakdown Table (for Master / Admin toggle) */}
+        {(isMaster || isHQAdmin || isBranchAdmin) && showTutorMonthlyBreakdown && (
+          <div className="pt-2 border-t border-gray-100 dark:border-dark-border space-y-2">
+            <div className="flex items-center justify-between">
+              <h4 className="text-xs font-black text-gray-700 dark:text-gray-300 flex items-center gap-1.5">
+                <Users className="w-3.5 h-3.5 text-emerald-600" />
+                <span>各導師【{targetSettlementMonth}】月結報銷一覽表 (共 {allStaffMonthlyStats.tutorBreakdown.length} 位)</span>
+              </h4>
+              <span className="text-[10px] text-gray-400 font-bold">點擊「查看單據」可快速在清單中篩選該導師</span>
+            </div>
+
+            {allStaffMonthlyStats.tutorBreakdown.length === 0 ? (
+              <p className="text-xs text-gray-400 py-3 text-center">本月尚無任何導師提交報銷申請</p>
+            ) : (
+              <div className="overflow-x-auto rounded-xl border border-gray-200 dark:border-dark-border">
+                <table className="w-full text-left text-xs border-collapse">
+                  <thead>
+                    <tr className="bg-gray-100/70 dark:bg-dark-bg text-[11px] font-black text-gray-600 dark:text-gray-400 border-b border-gray-200 dark:border-dark-border">
+                      <th className="p-2.5">申請人 / 導師</th>
+                      <th className="p-2.5">所屬分校</th>
+                      <th className="p-2.5 text-right">已核准 (隨月薪發放)</th>
+                      <th className="p-2.5 text-right">待審核金額</th>
+                      <th className="p-2.5 text-right">本月申報總額</th>
+                      <th className="p-2.5 text-center">單據型式</th>
+                      <th className="p-2.5 text-center">操作</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-gray-100 dark:divide-dark-border">
+                    {allStaffMonthlyStats.tutorBreakdown.map((t, idx) => {
+                      const isMe = t.applicantId === currentUser.id || t.applicantName === currentUser.fullName || t.applicantName === currentUser.username;
+                      return (
+                        <tr
+                          key={`tutor-monthly-${t.applicantId}-${idx}`}
+                          className={`hover:bg-gray-50 dark:hover:bg-dark-bg/60 transition-colors ${
+                            isMe ? 'bg-emerald-50/40 dark:bg-emerald-950/20 font-bold' : ''
+                          }`}
+                        >
+                          <td className="p-2.5 font-bold text-gray-900 dark:text-white flex items-center gap-1.5">
+                            <span>{t.applicantName}</span>
+                            {isMe && (
+                              <span className="px-1.5 py-0.2 bg-emerald-100 text-emerald-800 dark:bg-emerald-900 dark:text-emerald-200 text-[9px] font-black rounded">
+                                本人
+                              </span>
+                            )}
+                          </td>
+                          <td className="p-2.5 text-gray-500 dark:text-gray-400">{getBranchName(t.branchId)}</td>
+                          <td className="p-2.5 text-right font-black text-emerald-600 dark:text-emerald-400 font-mono">
+                            HK$ {t.approvedAmount.toLocaleString()}
+                            <span className="text-[10px] text-gray-400 font-normal ml-1">({t.approvedCount}筆)</span>
+                          </td>
+                          <td className="p-2.5 text-right font-black text-amber-500 font-mono">
+                            HK$ {t.pendingAmount.toLocaleString()}
+                            <span className="text-[10px] text-gray-400 font-normal ml-1">({t.pendingCount}筆)</span>
+                          </td>
+                          <td className="p-2.5 text-right font-black text-gray-900 dark:text-white font-mono">
+                            HK$ {t.totalAmount.toLocaleString()}
+                            <span className="text-[10px] text-gray-400 font-normal ml-1">({t.totalCount}筆)</span>
+                          </td>
+                          <td className="p-2.5 text-center text-[10px] text-gray-500">
+                            實體 {t.physicalCount} / 電子 {t.electronicCount}
+                          </td>
+                          <td className="p-2.5 text-center">
+                            <button
+                              type="button"
+                              onClick={() => setSearchQuery(t.applicantName)}
+                              className="px-2 py-1 bg-gray-100 hover:bg-emerald-50 hover:text-emerald-700 dark:bg-dark-bg dark:hover:bg-dark-border rounded-lg text-[10px] font-bold text-gray-600 dark:text-gray-300 transition-colors"
+                            >
+                              查看單據
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
       {/* Summary Statistics Cards */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-3 sm:gap-4">
         <div className="bg-white dark:bg-dark-card border border-gray-100 dark:border-dark-border p-4 rounded-2xl shadow-sm space-y-1">
           <div className="text-[10px] font-black text-gray-400 uppercase tracking-wider flex items-center gap-1">
             <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />
-            <span>{isTutorRole ? '個人累積核准總額' : '累積核准報銷總額'}</span>
+            <span>{isTutorRole ? '個人當月核准 (隨薪發放)' : '當月月結核准 (隨薪發放)'}</span>
           </div>
           <div className="text-xl sm:text-2xl font-black text-emerald-600 dark:text-emerald-400">
-            HK$ {(stats.approvedAmount + stats.totalClaimedAmount).toLocaleString()}
+            HK$ {(isTutorRole ? myMonthlyStats.approvedAmount : allStaffMonthlyStats.approvedAmount).toLocaleString()}
           </div>
-          <div className="text-[10px] text-gray-400 font-bold">{isTutorRole ? '已批准並隨同月薪發放' : '已批准並併入月薪核算'}</div>
+          <div className="text-[10px] text-gray-400 font-bold">
+            {targetSettlementMonth} 月薪結算 ({isTutorRole ? myMonthlyStats.approvedCount : allStaffMonthlyStats.approvedCount} 筆已批准)
+          </div>
         </div>
 
         <div className="bg-white dark:bg-dark-card border border-gray-100 dark:border-dark-border p-4 rounded-2xl shadow-sm space-y-1">
           <div className="text-[10px] font-black text-amber-500 uppercase tracking-wider flex items-center gap-1">
             <Clock className="w-3.5 h-3.5" />
-            <span>{isTutorRole ? '個人待審核申請' : '待 Master 審核'}</span>
+            <span>{isTutorRole ? '個人當月待審核單據' : '當月待 Master 審核'}</span>
           </div>
           <div className="text-xl sm:text-2xl font-black text-amber-500">
-            {stats.pendingReviewCount} <span className="text-xs font-normal text-gray-400">筆</span>
+            {isTutorRole ? myMonthlyStats.pendingCount : allStaffMonthlyStats.pendingCount} <span className="text-xs font-normal text-gray-400">筆</span>
           </div>
           <div className="text-[10px] text-gray-400 font-bold">
-            涉及 HK$ {stats.pendingReviewAmount.toLocaleString()}
+            涉及 HK$ {(isTutorRole ? myMonthlyStats.pendingAmount : allStaffMonthlyStats.pendingAmount).toLocaleString()}
           </div>
         </div>
 
         <div className="bg-white dark:bg-dark-card border border-gray-100 dark:border-dark-border p-4 rounded-2xl shadow-sm space-y-1">
-          <div className="text-[10px] font-black text-emerald-600 dark:text-emerald-400 uppercase tracking-wider flex items-center gap-1">
-            <DollarSign className="w-3.5 h-3.5" />
-            <span>{isTutorRole ? '個人已核准筆數' : '已核准報銷筆數'}</span>
+          <div className="text-[10px] font-black text-brand-blue uppercase tracking-wider flex items-center gap-1">
+            <Receipt className="w-3.5 h-3.5" />
+            <span>{isTutorRole ? '個人當月申報總額' : '當月全體申報總額'}</span>
           </div>
-          <div className="text-xl sm:text-2xl font-black text-emerald-600 dark:text-emerald-400">
-            {stats.approvedCount} <span className="text-xs font-normal text-gray-400">筆</span>
+          <div className="text-xl sm:text-2xl font-black text-gray-900 dark:text-white">
+            HK$ {(isTutorRole ? myMonthlyStats.totalSubmittedAmount : allStaffMonthlyStats.totalAmount).toLocaleString()}
           </div>
           <div className="text-[10px] text-gray-400 font-bold">
-            併入月薪共 HK$ {stats.approvedAmount.toLocaleString()}
+            {targetSettlementMonth} 月度合計 (共 {isTutorRole ? myMonthlyStats.totalCount : allStaffMonthlyStats.totalCount} 筆)
           </div>
         </div>
 
         <div className="bg-white dark:bg-dark-card border border-gray-100 dark:border-dark-border p-4 rounded-2xl shadow-sm space-y-1">
           <div className="text-[10px] font-black text-gray-400 uppercase tracking-wider flex items-center gap-1">
-            <User className="w-3.5 h-3.5 text-brand-blue" />
-            <span>{isTutorRole ? '我的待處理進度' : '我的待審核單據'}</span>
+            <Award className="w-3.5 h-3.5 text-purple-500" />
+            <span>{isTutorRole ? '個人歷史累積核准' : '歷年累積核准總額'}</span>
           </div>
           <div className="text-xl sm:text-2xl font-black text-gray-800 dark:text-gray-200">
-            {stats.myPendingCount} <span className="text-xs font-normal text-gray-400">筆</span>
+            HK$ {(stats.approvedAmount + stats.totalClaimedAmount).toLocaleString()}
           </div>
-          <div className="text-[10px] text-gray-400 font-bold">本人提交之申請</div>
+          <div className="text-[10px] text-gray-400 font-bold">
+            {isTutorRole ? '本人歷史所有已核准款項' : '全校歷年已核准出糧總額'}
+          </div>
         </div>
       </div>
 
@@ -1554,6 +1928,46 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
                 <span>Excel 匯出</span>
               </button>
             </div>
+          </div>
+        </div>
+
+        {/* Monthly Settlement Notice Banner */}
+        <div className="flex items-center justify-between flex-wrap gap-2 text-xs bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200/60 dark:border-emerald-900/40 px-3.5 py-2 rounded-xl">
+          <div className="flex items-center gap-2">
+            <Calendar className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+            <span className="text-gray-700 dark:text-gray-300">
+              <strong>月結檢視期：</strong>
+              <span className="font-bold text-emerald-700 dark:text-emerald-300">【{targetSettlementMonth}】</span>
+              {targetSettlementMonth === currentMonthStr ? (
+                <span className="text-[10px] bg-emerald-100 text-emerald-800 dark:bg-emerald-900 dark:text-emerald-200 font-black px-1.5 py-0.5 rounded ml-1">
+                  當前月結期
+                </span>
+              ) : (
+                <span className="text-[10px] bg-gray-100 text-gray-700 dark:bg-gray-800 dark:text-gray-300 font-black px-1.5 py-0.5 rounded ml-1">
+                  歷史月份
+                </span>
+              )}
+            </span>
+          </div>
+          <div className="flex items-center gap-2 font-bold text-gray-600 dark:text-gray-400 text-xs">
+            <span>您的當月報銷總額：</span>
+            <span className="text-gray-950 dark:text-white font-black font-mono">
+              HK$ {myMonthlyStats.totalSubmittedAmount.toLocaleString()}
+            </span>
+            <span className="text-gray-300 dark:text-gray-600">|</span>
+            <span>已核准隨月薪發放：</span>
+            <span className="text-emerald-600 dark:text-emerald-400 font-black font-mono">
+              HK$ {myMonthlyStats.approvedAmount.toLocaleString()}
+            </span>
+            {myMonthlyStats.pendingAmount > 0 && (
+              <>
+                <span className="text-gray-300 dark:text-gray-600">|</span>
+                <span>審核中：</span>
+                <span className="text-amber-500 font-black font-mono">
+                  HK$ {myMonthlyStats.pendingAmount.toLocaleString()}
+                </span>
+              </>
+            )}
           </div>
         </div>
 
