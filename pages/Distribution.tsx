@@ -32,6 +32,23 @@ import {
 import { DistributionRecord, Branch, User as UserType, InventoryItem, ApplicationRequest, UserRole, StockMovement, Stock } from '../types';
 import { supabase, handleSupabaseError, getNowTimestamp, toDBRecord } from '../supabase';
 
+// 輔助函數：正規化與彈性比對 ID，處理可能的前綴不一致 (如 'item-' 或 'branch-')
+const robustNormalizeId = (id: any): string => {
+  if (id === null || id === undefined) return '';
+  return String(id).trim().toLowerCase();
+};
+
+const isIdMatch = (id1: any, id2: any): boolean => {
+  const n1 = robustNormalizeId(id1);
+  const n2 = robustNormalizeId(id2);
+  if (n1 === n2) return true;
+  if (!n1 || !n2) return false;
+  
+  const s1 = n1.replace(/^item-/, '').replace(/^branch-/, '');
+  const s2 = n2.replace(/^item-/, '').replace(/^branch-/, '');
+  return s1 === s2 && s1 !== '';
+};
+
 // 滑動確認組件
 interface SlideToConfirmProps {
   onConfirm: () => void;
@@ -143,6 +160,7 @@ interface DistributionProps {
   recordMovement: (m: Omit<StockMovement, 'id' | 'date' | 'operator'>) => void;
   stocks: Stock[];
   setStocks: React.Dispatch<React.SetStateAction<Stock[]>>;
+  branches?: Branch[];
 }
 
 const parseDateString = (str: string) => {
@@ -173,7 +191,7 @@ const formatDateDMY = (str: string) => {
 };
 
 const Distribution: React.FC<DistributionProps> = ({ 
-  distributionRecords, setDistributionRecords, branch, items, notify, user, applications, setApplications, setCertAccountApps, setTqukApps, showModal, recordMovement, stocks, setStocks
+  distributionRecords, setDistributionRecords, branch, items, notify, user, applications, setApplications, setCertAccountApps, setTqukApps, showModal, recordMovement, stocks, setStocks, branches = []
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
   const [activeTab, setActiveTab] = useState<'pending' | 'history'>('pending');
@@ -183,12 +201,13 @@ const Distribution: React.FC<DistributionProps> = ({
   const [showSummaryModal, setShowSummaryModal] = useState(false);
 
   const isManagement = user.role === UserRole.MASTER || user.role === UserRole.ADMIN;
+  const canManageDistribution = user.role === UserRole.MASTER || user.role === UserRole.ADMIN || user.role === UserRole.TUTOR;
 
   const filteredRecords = useMemo(() => {
     return distributionRecords
-      .filter(r => r.branchId === branch.id)
+      .filter(r => isIdMatch(r.branchId, branch.id))
       .filter(r => {
-        const item = items.find(i => i.id === r.itemId);
+        const item = items.find(i => isIdMatch(i.id, r.itemId));
         const matchesSearch = r.studentName.toLowerCase().includes(searchTerm.toLowerCase()) || 
           r.orderId.toLowerCase().includes(searchTerm.toLowerCase()) ||
           (item?.name || '').toLowerCase().includes(searchTerm.toLowerCase());
@@ -286,9 +305,10 @@ const Distribution: React.FC<DistributionProps> = ({
         
         if (!handleSupabaseError(updateError, notify)) {
           // 注意：庫存已在 Sales.tsx 結帳時扣除，此處僅記錄流水
-          const currentStockQty = stocks.find(s => s.branchId === branch.id && s.itemId === record.itemId)?.quantity || 0;
+          const targetBranchId = record.branchId || branch.id;
+          const currentStockQty = stocks.find(s => isIdMatch(s.branchId, targetBranchId) && isIdMatch(s.itemId, record.itemId))?.quantity || 0;
           recordMovement({
-            branchId: branch.id,
+            branchId: targetBranchId,
             itemId: record.itemId,
             type: 'Distribution',
             change: 0, 
@@ -323,41 +343,186 @@ const Distribution: React.FC<DistributionProps> = ({
   };
 
   /**
+   * 核心退庫與撤回派發邏輯：
+   * 1. 取得目標分校與教材物資資訊
+   * 2. 查詢 Supabase stocks 表取得最新實時庫存數量
+   * 3. 計算 加回 record.qty 後的 finalQty
+   * 4. 寫入 Supabase stocks 表 (upsert)，確保跨終端與重整後數據完全持久化
+   * 5. 刪除 Supabase distribution_records 表中該筆紀錄
+   * 6. 寫入 stock_movements (Recovery 類型)
+   * 7. 同步更新本地 setStocks 與 setDistributionRecords
+   */
+  const executeCancelMaterialAndRestoreStock = async (record: DistributionRecord) => {
+    const targetBranchId = record.branchId || branch.id;
+    const targetItemId = record.itemId;
+    const item = items.find(i => isIdMatch(i.id, targetItemId));
+    const itemName = item?.name || '教材物資';
+    const targetBranch = branches.find(b => isIdMatch(b.id, targetBranchId)) || branch;
+
+    try {
+      // 1. 查詢雲端庫存，獲取該校區物資庫存，精確匹配
+      const { data: dbStocks, error: fetchError } = await supabase
+        .from('stocks')
+        .select('*')
+        .eq('branch_id', targetBranchId);
+
+      if (fetchError) {
+        console.warn("查詢雲端庫存警示:", fetchError);
+      }
+
+      // 尋找對應的庫存紀錄
+      const matchedDbStock = dbStocks?.find((s: any) => isIdMatch(s.item_id, targetItemId));
+      const localStock = stocks.find(s => isIdMatch(s.branchId, targetBranchId) && isIdMatch(s.itemId, targetItemId));
+
+      const baseQty = typeof matchedDbStock?.quantity === 'number'
+        ? matchedDbStock.quantity
+        : (localStock?.quantity ?? 0);
+
+      const finalQty = baseQty + record.qty;
+      const actualDbItemId = matchedDbStock?.item_id || localStock?.itemId || targetItemId;
+      const actualDbBranchId = matchedDbStock?.branch_id || localStock?.branchId || targetBranchId;
+
+      // 2. 寫入 Supabase stocks 表 (upsert)
+      const stockPayload = {
+        branch_id: actualDbBranchId,
+        item_id: actualDbItemId,
+        quantity: finalQty,
+        min_threshold: matchedDbStock?.min_threshold ?? localStock?.minThreshold ?? 10,
+        is_threshold_enabled: matchedDbStock?.is_threshold_enabled ?? localStock?.isThresholdEnabled ?? true
+      };
+
+      const { error: stockError } = await supabase
+        .from('stocks')
+        .upsert([stockPayload], { onConflict: 'branch_id,item_id' });
+
+      if (stockError && handleSupabaseError(stockError, notify)) {
+        return false;
+      }
+
+      // 3. 刪除派發紀錄
+      const { error: distError } = await supabase
+        .from('distribution_records')
+        .delete()
+        .eq('id', record.id);
+
+      if (distError && handleSupabaseError(distError, notify)) {
+        return false;
+      }
+
+      // 4. 記錄庫存流水帳 (Recovery)
+      await recordMovement({
+        branchId: actualDbBranchId,
+        itemId: actualDbItemId,
+        type: 'Recovery',
+        change: record.qty,
+        resultQty: finalQty,
+        note: `[撤回退庫] 學員取消教材需求: ${record.studentName} (${record.orderId})`
+      });
+
+      // 5. 更新本地 stocks 狀態
+      setStocks(prev => {
+        const next = [...prev];
+        const idx = next.findIndex(s => isIdMatch(s.branchId, actualDbBranchId) && isIdMatch(s.itemId, actualDbItemId));
+        if (idx !== -1) {
+          next[idx] = { ...next[idx], quantity: finalQty };
+        } else {
+          next.push({
+            branchId: actualDbBranchId,
+            itemId: actualDbItemId,
+            quantity: finalQty,
+            minThreshold: stockPayload.min_threshold,
+            isThresholdEnabled: stockPayload.is_threshold_enabled
+          });
+        }
+        return next;
+      });
+
+      // 6. 更新本地 distributionRecords 狀態
+      setDistributionRecords(prev => prev.filter(r => r.id !== record.id));
+
+      notify(`已撤回「${record.studentName}」的教材派發，${record.qty} 份「${itemName}」已成功加回「${targetBranch.name}」庫存（更新後庫存: ${finalQty}）。`, "success");
+      return true;
+    } catch (err: any) {
+      console.error("執行退庫失敗:", err);
+      notify(`退庫失敗: ${err.message || '未知錯誤'}`, "error");
+      return false;
+    }
+  };
+
+  /**
    * 撤回待派發功能 (僅限教材)：
    * 1. 刪除派發紀錄
-   * 2. 將教材數量補回校區庫存
+   * 2. 將教材數量即時加回校區庫存並持久化至雲端資料庫
    */
   const handleCancelPendingMaterial = (record: DistributionRecord) => {
-    if (!isManagement) return;
+    if (!canManageDistribution) return;
     const info = getItemInfo(record);
     if (info.category !== 'Material') return;
 
+    const targetBranch = branches.find(b => isIdMatch(b.id, record.branchId || branch.id)) || branch;
+    const item = items.find(i => isIdMatch(i.id, record.itemId));
+    const itemName = item?.name || '教材';
+
     showModal({
-      title: "撤回待派發教材",
-      message: `確定要取消學員「${record.studentName}」的這筆教材派發嗎？\n\n此操作將會：\n1. 移除此派發任務\n2. 將 ${record.qty} 份教材退回到「${branch.name}」的實時庫存中。`,
+      title: "撤回待派發教材並退回庫存",
+      message: `確定要取消學員「${record.studentName}」的這筆教材派發嗎？\n\n此操作將會：\n1. 永久移除此派發任務（單號: ${record.orderId}）\n2. 將 ${record.qty} 份「${itemName}」即時加回「${targetBranch.name}」的實時庫存\n3. 同步儲存至雲端資料庫並記錄【撤回退庫】異動流水。`,
       confirmLabel: "確認撤回並退庫",
       onConfirm: async () => {
-        const { error } = await supabase.from('distribution_records').delete().eq('id', record.id);
-        
-        if (!handleSupabaseError(error, notify)) {
-          // 將教材數量補回庫存
-          setStocks(prev => {
-            const next = prev.map(s => (s.branchId === branch.id && s.itemId === record.itemId) ? { ...s, quantity: s.quantity + record.qty } : s);
-            const finalQty = next.find(s => s.branchId === branch.id && s.itemId === record.itemId)?.quantity || 0;
-            
-            recordMovement({
-              branchId: branch.id,
-              itemId: record.itemId,
-              type: 'Recovery',
-              change: record.qty, 
-              resultQty: finalQty,
-              note: `[撤回退庫] 學員取消教材需求: ${record.studentName} (${record.orderId})`
-            });
-            return next;
-          });
+        await executeCancelMaterialAndRestoreStock(record);
+      }
+    });
+  };
 
-          setDistributionRecords(prev => prev.filter(r => r.id !== record.id));
-          notify(`已撤回 ${record.studentName} 的待派發任務，教材已補回庫存。`, "info");
+  /**
+   * 撤回歷史已領取紀錄：
+   * 可選擇恢復為待派發，或將教材直接退回庫存
+   */
+  const handleRevertDistributedRecord = (record: DistributionRecord) => {
+    if (!canManageDistribution) return;
+    const info = getItemInfo(record);
+    const item = items.find(i => isIdMatch(i.id, record.itemId));
+    const isMaterial = info.category === 'Material';
+    const targetBranch = branches.find(b => isIdMatch(b.id, record.branchId || branch.id)) || branch;
+
+    showModal({
+      title: "撤回已領取紀錄",
+      message: `學員「${record.studentName}」已於 ${formatDateDMY(record.distributedAt || '')} 標記為完成領取。\n\n請選擇您要執行的撤回操作：\n• 【重設為待派發】：將狀態恢復為「待派發」，不變更庫存。\n${isMaterial ? `• 【退回庫存】：移除此紀錄，並將 ${record.qty} 份教材加回「${targetBranch.name}」實時庫存。` : ''}`,
+      fields: isMaterial ? [
+        {
+          id: 'actionType',
+          label: '撤回處理方式',
+          type: 'select',
+          defaultValue: 'reset_pending',
+          options: [
+            { label: '恢復為「待派發」（庫存維持不變）', value: 'reset_pending' },
+            { label: `撤回並退回庫存（+${record.qty} 份至「${targetBranch.name}」實時庫存）`, value: 'return_to_stock' }
+          ]
+        }
+      ] : undefined,
+      confirmLabel: "確認撤回",
+      onConfirm: async (vals: any) => {
+        const actionType = vals?.actionType || 'reset_pending';
+        if (actionType === 'return_to_stock' && isMaterial) {
+          await executeCancelMaterialAndRestoreStock(record);
+        } else {
+          const { error } = await supabase
+            .from('distribution_records')
+            .update({
+              status: 'Pending',
+              distributed_at: null,
+              operator: null
+            })
+            .eq('id', record.id);
+
+          if (!handleSupabaseError(error, notify)) {
+            setDistributionRecords(prev => prev.map(r => r.id === record.id ? { 
+              ...r, 
+              status: 'Pending', 
+              distributedAt: undefined, 
+              operator: undefined 
+            } : r));
+            notify(`已將學員「${record.studentName}」的紀錄恢復為【待派發】狀態。`, "success");
+          }
         }
       }
     });
@@ -366,6 +531,42 @@ const Distribution: React.FC<DistributionProps> = ({
   const handleDeleteRecord = (id: string) => {
     const record = distributionRecords.find(r => r.id === id);
     if (!record) return;
+
+    const info = getItemInfo(record);
+    const isMaterial = info.category === 'Material';
+    const item = items.find(i => isIdMatch(i.id, record.itemId));
+    const itemName = item?.name || '教材物資';
+    const targetBranch = branches.find(b => isIdMatch(b.id, record.branchId || branch.id)) || branch;
+
+    if (isMaterial) {
+      showModal({
+        title: "刪除教材派發紀錄",
+        message: `學員「${record.studentName}」的這筆紀錄為【教材物資】（${record.qty} 份「${itemName}」）。\n\n若該教材尚未被學員領取或需退回庫存，請勾選「同時退回庫存」；若取消勾選，將僅刪除此筆派發紀錄而不改變庫存數量。`,
+        fields: [
+          {
+            id: 'restoreStock',
+            label: `同時將 ${record.qty} 份「${itemName}」退回「${targetBranch.name}」實時庫存`,
+            type: 'tickbox',
+            defaultValue: 'true',
+            required: false
+          }
+        ],
+        confirmLabel: "確認刪除",
+        onConfirm: async (vals: any) => {
+          const shouldRestore = vals?.restoreStock === 'true' || vals?.restoreStock === true;
+          if (shouldRestore) {
+            await executeCancelMaterialAndRestoreStock(record);
+          } else {
+            const { error } = await supabase.from('distribution_records').delete().eq('id', id);
+            if (!handleSupabaseError(error, notify)) {
+              setDistributionRecords(prev => prev.filter(r => r.id !== id));
+              notify("紀錄已從清單中移除（庫存維持不變）。", "info");
+            }
+          }
+        }
+      });
+      return;
+    }
 
     showModal({
       title: "刪除派發紀錄",
@@ -382,7 +583,7 @@ const Distribution: React.FC<DistributionProps> = ({
   };
 
   const getItemInfo = (record: DistributionRecord) => {
-    const item = items.find(i => i.id === record.itemId);
+    const item = items.find(i => isIdMatch(i.id, record.itemId));
     const isExam = record.orderId.startsWith('EXAM');
     const isTquk = record.orderId.startsWith('TQUK');
     const isCert = record.orderId.startsWith('CERT');
@@ -408,14 +609,14 @@ const Distribution: React.FC<DistributionProps> = ({
   };
 
   const pendingRecordsForSummary = useMemo(() => {
-    return distributionRecords.filter(r => r.branchId === branch.id && r.status === 'Pending');
+    return distributionRecords.filter(r => isIdMatch(r.branchId, branch.id) && r.status === 'Pending');
   }, [distributionRecords, branch.id]);
 
   const pendingSummary = useMemo(() => {
     const summary: Record<string, { name: string; category: string; qty: number }> = {};
     
     pendingRecordsForSummary.forEach(r => {
-      const item = items.find(i => i.id === r.itemId);
+      const item = items.find(i => isIdMatch(i.id, r.itemId));
       const resolvedName = item?.name || (r.remarks?.includes('考試課程') ? r.remarks : '物資');
       const info = getItemInfo(r);
       const categoryLabel = info.label;
@@ -517,7 +718,7 @@ const Distribution: React.FC<DistributionProps> = ({
                           <Icon className="w-5 h-5" />
                         </div>
                         <span className="text-xs font-black text-gray-800 dark:text-gray-200 leading-snug line-clamp-2">
-                          {items.find(i => i.id === r.itemId)?.name || (r.remarks?.includes('考試課程') ? r.remarks : '物資')}
+                          {items.find(i => isIdMatch(i.id, r.itemId))?.name || (r.remarks?.includes('考試課程') ? r.remarks : '物資')}
                         </span>
                       </div>
 
@@ -570,7 +771,7 @@ const Distribution: React.FC<DistributionProps> = ({
                                <Clock className="w-3.5 h-3.5 mr-1.5" />
                                建立：{formatDateDMY(r.createdAt)}
                              </div>
-                             {activeTab === 'pending' && isManagement && (
+                             {activeTab === 'pending' && canManageDistribution && (
                                <button 
                                  onClick={() => handleEditDate(r)}
                                  className="flex items-center text-[9px] font-black text-brand-blue hover:underline mt-1"
@@ -581,7 +782,7 @@ const Distribution: React.FC<DistributionProps> = ({
                              )}
                            </div>
                            <div className="flex items-center space-x-1">
-                             {activeTab === 'pending' && isManagement && isMaterial && (
+                             {activeTab === 'pending' && canManageDistribution && isMaterial && (
                                <button 
                                  onClick={() => handleCancelPendingMaterial(r)}
                                  className="p-2 bg-red-50 dark:bg-red-900/20 text-red-500 hover:bg-red-500 hover:text-white rounded-xl transition-all"
@@ -590,11 +791,21 @@ const Distribution: React.FC<DistributionProps> = ({
                                  <RotateCcw className="w-4 h-4" />
                                </button>
                              )}
+                             {activeTab === 'history' && canManageDistribution && (
+                               <button 
+                                 onClick={() => handleRevertDistributedRecord(r)}
+                                 className="p-2 bg-amber-50 dark:bg-amber-900/20 text-amber-600 hover:bg-amber-600 hover:text-white rounded-xl transition-all"
+                                 title={isMaterial ? "撤回已領取狀態 / 退回庫存" : "撤回已領取狀態"}
+                               >
+                                 <RotateCcw className="w-4 h-4" />
+                               </button>
+                             )}
                              {(user.role === UserRole.MASTER) && (
                                <button 
                                  onClick={() => handleDeleteRecord(r.id)}
                                  className="p-1.5 text-gray-300 hover:text-red-500 transition-colors"
-                               >
+                                 title="刪除紀錄"
+                                >
                                  <Trash2 className="w-4 h-4" />
                                </button>
                              )}
@@ -626,7 +837,18 @@ const Distribution: React.FC<DistributionProps> = ({
                                <span className="text-[10px] font-black uppercase flex items-center">
                                  <CheckCircle2 className="w-4 h-4 mr-2" /> 已於 {formatDateDMY(r.distributedAt || '')} {info.category === 'Exam' ? '完成報名' : '完成領取'}
                                </span>
-                               <span className="text-[9px] text-gray-400 font-bold">{r.operator}</span>
+                               <div className="flex items-center space-x-2">
+                                 <span className="text-[9px] text-gray-400 font-bold">{r.operator}</span>
+                                 {canManageDistribution && (
+                                   <button
+                                     onClick={() => handleRevertDistributedRecord(r)}
+                                     className="text-[9px] font-black text-amber-600 dark:text-amber-400 hover:underline flex items-center ml-1"
+                                     title="撤回領取狀態或退回庫存"
+                                   >
+                                     <RotateCcw className="w-2.5 h-2.5 mr-0.5" /> 撤回
+                                   </button>
+                                 )}
+                               </div>
                             </div>
                             
                             {r.remarks && (
