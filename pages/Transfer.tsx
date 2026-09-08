@@ -106,23 +106,48 @@ const Transfer: React.FC<TransferProps> = ({ stocks, setStocks, branch, notify, 
     const dbUpsertPayloads: any[] = [];
     const logs: Omit<StockMovement, 'id' | 'date' | 'operator'>[] = [];
 
+    // 核心修復：預先抓取雲端最新實時庫存，防並發舊 state 閉包覆蓋
+    const involvedBranches = new Set<string>();
+    const involvedItems = new Set<string>();
+    batchItems.forEach(bi => {
+      involvedItems.add(robustNormalizeId(bi.itemId));
+      if (mode === 'restock') involvedBranches.add(robustNormalizeId(bi.restockTo || branch.id));
+      else if (mode === 'pickup') { involvedBranches.add(robustNormalizeId(warehouseId)); involvedBranches.add(robustNormalizeId(branch.id)); }
+      else if (mode === 'return') { involvedBranches.add(robustNormalizeId(sourceBranch)); involvedBranches.add(robustNormalizeId(branch.id)); }
+      else { involvedBranches.add(robustNormalizeId(branch.id)); involvedBranches.add(robustNormalizeId(targetBranch)); }
+    });
+
+    let dbStockMap = new Map<string, any>();
+    if (involvedBranches.size > 0 && involvedItems.size > 0) {
+      const { data: dbStocks } = await supabase
+        .from('stocks')
+        .select('*')
+        .in('branch_id', Array.from(involvedBranches))
+        .in('item_id', Array.from(involvedItems));
+      (dbStocks || []).forEach((s: any) => {
+        dbStockMap.set(`${robustNormalizeId(s.branch_id)}:::${robustNormalizeId(s.item_id)}`, s);
+      });
+    }
+
     const calculateAndUpdate = (bId: string, iId: string, change: number) => {
       const normalizedBId = robustNormalizeId(bId);
       const normalizedIId = robustNormalizeId(iId);
       
       const original = stocks.find(s => isIdMatch(s.branchId, normalizedBId) && isIdMatch(s.itemId, normalizedIId));
+      const dbStock = dbStockMap.get(`${normalizedBId}:::${normalizedIId}`);
       
-      const finalBId = original ? original.branchId : normalizedBId;
-      const finalIId = original ? original.itemId : normalizedIId;
+      const finalBId = dbStock?.branch_id || (original ? original.branchId : normalizedBId);
+      const finalIId = dbStock?.item_id || (original ? original.itemId : normalizedIId);
       
       const key = `${getCanonicalId(finalBId)}_${getCanonicalId(finalIId)}`;
+      const baseQty = dbStock !== undefined ? Number(dbStock.quantity) || 0 : (original?.quantity || 0);
       
       const current = changedStocksMap.get(key) || {
         branchId: finalBId,
         itemId: finalIId,
-        quantity: original?.quantity || 0,
-        minThreshold: original?.minThreshold || 10,
-        isThresholdEnabled: original?.isThresholdEnabled ?? true
+        quantity: baseQty,
+        minThreshold: dbStock?.min_threshold ?? (original?.minThreshold || 10),
+        isThresholdEnabled: dbStock?.is_threshold_enabled ?? (original?.isThresholdEnabled ?? true)
       };
 
       current.quantity += change;

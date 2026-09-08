@@ -486,36 +486,60 @@ const Applications: React.FC<ApplicationsProps> = ({
 
     if (!handleSupabaseError(error, notify)) {
       const stockUpdates: any[] = [];
-      const next = [...stocks];
       const fromBranchName = branches.find(b => b.id === app.fromBranchId)?.name || app.fromBranchId;
+      const fromBranchNorm = String(app.fromBranchId).toLowerCase().trim();
+      const toBranchNorm = String(app.toBranchId).toLowerCase().trim();
+      const itemIdsNorm = shipItems.filter(i => !i.isNonStock).map(i => String(i.itemId).toLowerCase().trim());
+
+      // 核心修復：發貨前查詢 Supabase 最新庫存，杜絕 React state 閉包過期導致並行連點發貨時相互覆蓋
+      let dbStockMap = new Map<string, any>();
+      if (itemIdsNorm.length > 0) {
+        const { data: dbStocks } = await supabase
+          .from('stocks')
+          .select('*')
+          .in('branch_id', [fromBranchNorm, toBranchNorm])
+          .in('item_id', itemIdsNorm);
+        (dbStocks || []).forEach((s: any) => {
+          dbStockMap.set(`${String(s.branch_id).toLowerCase().trim()}:::${String(s.item_id).toLowerCase().trim()}`, s);
+        });
+      }
+
+      const next = [...stocks];
 
       shipItems.forEach(item => {
         if (item.isNonStock) return;
         const qtyToMove = item.confirmedQty;
+        const normItemId = String(item.itemId).toLowerCase().trim();
 
-        // 1. 扣除總校庫存
-        const toIdx = next.findIndex(s => String(s.branchId).toLowerCase().trim() === String(app.toBranchId).toLowerCase().trim() && String(s.itemId).toLowerCase().trim() === String(item.itemId).toLowerCase().trim());
-        let newToQty = 0;
-        if (toIdx !== -1) {
-          newToQty = next[toIdx].quantity - qtyToMove;
-          next[toIdx] = { ...next[toIdx], quantity: newToQty };
-        } else {
-          newToQty = -qtyToMove;
-          next.push({ branchId: String(app.toBranchId).toLowerCase().trim(), itemId: String(item.itemId).toLowerCase().trim(), quantity: newToQty, minThreshold: 10, isThresholdEnabled: true });
-        }
-        stockUpdates.push({ branch_id: String(app.toBranchId).toLowerCase().trim(), item_id: String(item.itemId).toLowerCase().trim(), quantity: newToQty });
+        // 1. 扣除總校庫存 (以資料庫最新庫存為基數)
+        const toKey = `${toBranchNorm}:::${normItemId}`;
+        const existingToDb = dbStockMap.get(toKey);
+        const toLocalIdx = next.findIndex(s => String(s.branchId).toLowerCase().trim() === toBranchNorm && String(s.itemId).toLowerCase().trim() === normItemId);
+        const baseToQty = existingToDb !== undefined ? Number(existingToDb.quantity) || 0 : (toLocalIdx !== -1 ? next[toLocalIdx].quantity : 0);
+        const newToQty = baseToQty - qtyToMove;
 
-        // 2. 增加分校庫存
-        const fromIdx = next.findIndex(s => String(s.branchId).toLowerCase().trim() === String(app.fromBranchId).toLowerCase().trim() && String(s.itemId).toLowerCase().trim() === String(item.itemId).toLowerCase().trim());
-        let newFromQty = 0;
-        if (fromIdx !== -1) {
-          newFromQty = next[fromIdx].quantity + qtyToMove;
-          next[fromIdx] = { ...next[fromIdx], quantity: newFromQty };
+        dbStockMap.set(toKey, { ...(existingToDb || {}), branch_id: toBranchNorm, item_id: normItemId, quantity: newToQty });
+        if (toLocalIdx !== -1) {
+          next[toLocalIdx] = { ...next[toLocalIdx], quantity: newToQty };
         } else {
-          newFromQty = qtyToMove;
-          next.push({ branchId: String(app.fromBranchId).toLowerCase().trim(), itemId: String(item.itemId).toLowerCase().trim(), quantity: newFromQty, minThreshold: 10, isThresholdEnabled: true });
+          next.push({ branchId: toBranchNorm, itemId: normItemId, quantity: newToQty, minThreshold: 10, isThresholdEnabled: true });
         }
-        stockUpdates.push({ branch_id: String(app.fromBranchId).toLowerCase().trim(), item_id: String(item.itemId).toLowerCase().trim(), quantity: newFromQty });
+        stockUpdates.push({ branch_id: toBranchNorm, item_id: normItemId, quantity: newToQty });
+
+        // 2. 增加分校庫存 (以資料庫最新庫存為基數)
+        const fromKey = `${fromBranchNorm}:::${normItemId}`;
+        const existingFromDb = dbStockMap.get(fromKey);
+        const fromLocalIdx = next.findIndex(s => String(s.branchId).toLowerCase().trim() === fromBranchNorm && String(s.itemId).toLowerCase().trim() === normItemId);
+        const baseFromQty = existingFromDb !== undefined ? Number(existingFromDb.quantity) || 0 : (fromLocalIdx !== -1 ? next[fromLocalIdx].quantity : 0);
+        const newFromQty = baseFromQty + qtyToMove;
+
+        dbStockMap.set(fromKey, { ...(existingFromDb || {}), branch_id: fromBranchNorm, item_id: normItemId, quantity: newFromQty });
+        if (fromLocalIdx !== -1) {
+          next[fromLocalIdx] = { ...next[fromLocalIdx], quantity: newFromQty };
+        } else {
+          next.push({ branchId: fromBranchNorm, itemId: normItemId, quantity: newFromQty, minThreshold: 10, isThresholdEnabled: true });
+        }
+        stockUpdates.push({ branch_id: fromBranchNorm, item_id: normItemId, quantity: newFromQty });
 
         // 3. 記錄流水帳
         recordMovement({
@@ -687,29 +711,59 @@ const Applications: React.FC<ApplicationsProps> = ({
 
           if (requiresStockReversal) {
             const stockUpdates: any[] = [];
+            const fromBranchNorm = String(app.fromBranchId).toLowerCase().trim();
+            const toBranchNorm = String(app.toBranchId).toLowerCase().trim();
+            const itemIdsNorm = app.items.filter(i => !i.isNonStock).map(i => String(i.itemId).toLowerCase().trim());
+
+            // 核心修復：退回發貨前查詢 Supabase 最新庫存，杜絕 React state 閉包過期導致並行操作覆蓋
+            let dbStockMap = new Map<string, any>();
+            if (itemIdsNorm.length > 0) {
+              const { data: dbStocks } = await supabase
+                .from('stocks')
+                .select('*')
+                .in('branch_id', [fromBranchNorm, toBranchNorm])
+                .in('item_id', itemIdsNorm);
+              (dbStocks || []).forEach((s: any) => {
+                dbStockMap.set(`${String(s.branch_id).toLowerCase().trim()}:::${String(s.item_id).toLowerCase().trim()}`, s);
+              });
+            }
+
             const next = [...stocks];
             
             app.items.forEach(item => {
               if (item.isNonStock) return;
               const qty = item.confirmedQty || 0;
+              const normItemId = String(item.itemId).toLowerCase().trim();
 
-              // 總校回補
-              const toIdx = next.findIndex(s => String(s.branchId).toLowerCase().trim() === String(app.toBranchId).toLowerCase().trim() && String(s.itemId).toLowerCase().trim() === String(item.itemId).toLowerCase().trim());
-              let newToQty = 0;
-              if (toIdx !== -1) {
-                newToQty = next[toIdx].quantity + qty;
-                next[toIdx] = { ...next[toIdx], quantity: newToQty };
-              }
-              stockUpdates.push({ branch_id: String(app.toBranchId).toLowerCase().trim(), item_id: String(item.itemId).toLowerCase().trim(), quantity: newToQty });
+              // 總校回補 (以資料庫最新庫存為基數)
+              const toKey = `${toBranchNorm}:::${normItemId}`;
+              const existingToDb = dbStockMap.get(toKey);
+              const toLocalIdx = next.findIndex(s => String(s.branchId).toLowerCase().trim() === toBranchNorm && String(s.itemId).toLowerCase().trim() === normItemId);
+              const baseToQty = existingToDb !== undefined ? Number(existingToDb.quantity) || 0 : (toLocalIdx !== -1 ? next[toLocalIdx].quantity : 0);
+              const newToQty = baseToQty + qty;
 
-              // 分校扣除
-              const fromIdx = next.findIndex(s => String(s.branchId).toLowerCase().trim() === String(app.fromBranchId).toLowerCase().trim() && String(s.itemId).toLowerCase().trim() === String(item.itemId).toLowerCase().trim());
-              let newFromQty = 0;
-              if (fromIdx !== -1) {
-                newFromQty = next[fromIdx].quantity - qty;
-                next[fromIdx] = { ...next[fromIdx], quantity: newFromQty };
+              dbStockMap.set(toKey, { ...(existingToDb || {}), branch_id: toBranchNorm, item_id: normItemId, quantity: newToQty });
+              if (toLocalIdx !== -1) {
+                next[toLocalIdx] = { ...next[toLocalIdx], quantity: newToQty };
+              } else {
+                next.push({ branchId: toBranchNorm, itemId: normItemId, quantity: newToQty, minThreshold: 10, isThresholdEnabled: true });
               }
-              stockUpdates.push({ branch_id: String(app.fromBranchId).toLowerCase().trim(), item_id: String(item.itemId).toLowerCase().trim(), quantity: newFromQty });
+              stockUpdates.push({ branch_id: toBranchNorm, item_id: normItemId, quantity: newToQty });
+
+              // 分校扣除 (以資料庫最新庫存為基數)
+              const fromKey = `${fromBranchNorm}:::${normItemId}`;
+              const existingFromDb = dbStockMap.get(fromKey);
+              const fromLocalIdx = next.findIndex(s => String(s.branchId).toLowerCase().trim() === fromBranchNorm && String(s.itemId).toLowerCase().trim() === normItemId);
+              const baseFromQty = existingFromDb !== undefined ? Number(existingFromDb.quantity) || 0 : (fromLocalIdx !== -1 ? next[fromLocalIdx].quantity : 0);
+              const newFromQty = baseFromQty - qty;
+
+              dbStockMap.set(fromKey, { ...(existingFromDb || {}), branch_id: fromBranchNorm, item_id: normItemId, quantity: newFromQty });
+              if (fromLocalIdx !== -1) {
+                next[fromLocalIdx] = { ...next[fromLocalIdx], quantity: newFromQty };
+              } else {
+                next.push({ branchId: fromBranchNorm, itemId: normItemId, quantity: newFromQty, minThreshold: 10, isThresholdEnabled: true });
+              }
+              stockUpdates.push({ branch_id: fromBranchNorm, item_id: normItemId, quantity: newFromQty });
 
               recordMovement({
                 branchId: app.toBranchId, itemId: item.itemId, type: 'Recovery', change: qty,

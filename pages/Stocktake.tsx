@@ -64,6 +64,7 @@ interface StocktakeProps {
   setDistributionRecords: React.Dispatch<React.SetStateAction<DistributionRecord[]>>;
   loadData?: (isManual?: boolean) => Promise<void>;
   movements?: StockMovement[];
+  recordMovements?: (movements: Omit<StockMovement, 'id' | 'date' | 'operator'>[]) => Promise<void>;
   branches?: Branch[];
 }
 
@@ -121,7 +122,7 @@ const getMonthKey = (dateStr: string) => {
   return '';
 };
 
-const Stocktake: React.FC<StocktakeProps> = ({ stocks, setStocks, branch, user, notify, items, showModal, setDistributionRecords, loadData, movements, branches = [] }) => {
+const Stocktake: React.FC<StocktakeProps> = ({ stocks, setStocks, branch, user, notify, items, showModal, setDistributionRecords, loadData, movements, recordMovements, branches = [] }) => {
   const [activeTab, setActiveTab] = useState<'process' | 'history' | 'report'>('process');
   const [selectedSessionId, setSelectedSessionId] = useState<string | null>(null);
   const [selectedMonth, setSelectedMonth] = useState<string>(getCurrentMonthStr());
@@ -679,6 +680,24 @@ const Stocktake: React.FC<StocktakeProps> = ({ stocks, setStocks, branch, user, 
         if (stockUpdates.length > 0) {
           const { error: stockError } = await supabase.from('stocks').upsert(stockUpdates, { onConflict: 'branch_id,item_id' });
           if (stockError) handleSupabaseError(stockError, notify);
+
+          // 核心修復：同步寫入 stock_movements 流水帳，確保盤點產生的差異記錄在流水帳中
+          const movementsToLog: Omit<StockMovement, 'id' | 'date' | 'operator'>[] = [];
+          newRecords.forEach(r => {
+            if (r.monthlyVariance !== 0 && counts[r.itemId] !== undefined) {
+              movementsToLog.push({
+                branchId: robustNormalizeId(branch.id),
+                itemId: robustNormalizeId(r.itemId),
+                type: 'Stocktake',
+                change: r.monthlyVariance,
+                resultQty: r.actualQty,
+                note: `盤點調整 (批次 #${sessionId})`
+              });
+            }
+          });
+          if (movementsToLog.length > 0 && recordMovements) {
+            await recordMovements(movementsToLog);
+          }
         }
       }
     }

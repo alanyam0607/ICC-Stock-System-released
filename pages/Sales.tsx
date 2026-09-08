@@ -103,20 +103,37 @@ const Sales: React.FC<SalesProps> = ({ stocks, setStocks, branch, user, notify, 
       basketTotals[bi.itemId] = (basketTotals[bi.itemId] || 0) + bi.qty;
     });
 
+    const normalizedBranchId = robustNormalizeId(branch.id);
+    const itemIds = Object.keys(basketTotals).map(robustNormalizeId);
+
+    // 核心修復：結帳前查詢 Supabase 最新實時庫存，杜絕 React state 閉包過期導致並行銷售時互相覆蓋庫存
+    let dbStockMap = new Map<string, any>();
+    if (itemIds.length > 0) {
+      const { data: dbStocks } = await supabase
+        .from('stocks')
+        .select('*')
+        .eq('branch_id', normalizedBranchId)
+        .in('item_id', itemIds);
+      (dbStocks || []).forEach((s: any) => {
+        dbStockMap.set(robustNormalizeId(s.item_id), s);
+      });
+    }
+
     Object.entries(basketTotals).forEach(([itemId, totalDeduct]) => {
       const normalizedItemId = robustNormalizeId(itemId);
+      const dbStock = dbStockMap.get(normalizedItemId);
       const idx = localNextStocks.findIndex(s => isIdMatch(s.branchId, branch.id) && isIdMatch(s.itemId, normalizedItemId));
       
-      const targetBranchId = idx !== -1 ? localNextStocks[idx].branchId : robustNormalizeId(branch.id);
-      const targetItemId = idx !== -1 ? localNextStocks[idx].itemId : normalizedItemId;
+      const targetBranchId = dbStock?.branch_id || (idx !== -1 ? localNextStocks[idx].branchId : normalizedBranchId);
+      const targetItemId = dbStock?.item_id || (idx !== -1 ? localNextStocks[idx].itemId : normalizedItemId);
       
-      let finalQty = 0;
+      const currentQty = dbStock !== undefined ? Number(dbStock.quantity) || 0 : (idx !== -1 ? localNextStocks[idx].quantity : 0);
+      const finalQty = currentQty - totalDeduct;
+      
       if (idx !== -1) {
-        localNextStocks[idx].quantity -= totalDeduct;
-        finalQty = localNextStocks[idx].quantity;
+        localNextStocks[idx] = { ...localNextStocks[idx], quantity: finalQty };
       } else {
-        finalQty = -totalDeduct;
-        localNextStocks.push({ branchId: targetBranchId, itemId: targetItemId, quantity: finalQty, minThreshold: 10, isThresholdEnabled: true });
+        localNextStocks.push({ branchId: targetBranchId, itemId: targetItemId, quantity: finalQty, minThreshold: dbStock?.min_threshold ?? 10, isThresholdEnabled: dbStock?.is_threshold_enabled ?? true });
       }
       
       stockUpdates.push({

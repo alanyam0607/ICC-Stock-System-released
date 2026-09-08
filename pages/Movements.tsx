@@ -2,11 +2,12 @@ import React, { useState, useMemo } from 'react';
 import { 
   History, Search, Download, Calendar, ArrowUpRight, ArrowDownRight, 
   User as UserIcon, Tag, MapPin, ClipboardList, XCircle, Trash2, AlertTriangle,
-  Clock, MessageSquare, Hash, Link2
+  Clock, MessageSquare, Hash, Link2, Scale
 } from 'lucide-react';
-import { StockMovement, InventoryItem, User, UserRole, Branch } from '../types';
+import { StockMovement, InventoryItem, User, UserRole, Branch, Stock } from '../types';
 import { CustomSelect, CustomDatePicker } from '../components/UI';
 import { supabase, handleSupabaseError } from '../supabase';
+import { StockReconciliationModal } from '../components/StockReconciliationModal';
 
 interface MovementsProps {
   movements: StockMovement[];
@@ -16,6 +17,9 @@ interface MovementsProps {
   notify: (msg: string, type?: 'success' | 'error' | 'info') => void;
   showModal: (config: any) => void;
   branches: Branch[];
+  stocks?: Stock[];
+  setStocks?: React.Dispatch<React.SetStateAction<Stock[]>> | ((newStocks: Stock[] | ((prev: Stock[]) => Stock[])) => void);
+  branch?: Branch;
 }
 
 const parseDateString = (str: string) => {
@@ -107,16 +111,48 @@ const extractReferenceId = (note?: string) => {
   return { refId: null, cleanNote: note };
 };
 
-const Movements: React.FC<MovementsProps> = ({ movements, setMovements, items, user, notify, showModal, branches }) => {
+const isIdMatchHelper = (id1: any, id2: any): boolean => {
+  if (!id1 || !id2) return false;
+  const s1 = String(id1).toLowerCase().trim().replace(/^item-/, '').replace(/^branch-/, '');
+  const s2 = String(id2).toLowerCase().trim().replace(/^item-/, '').replace(/^branch-/, '');
+  return s1 === s2;
+};
+
+const Movements: React.FC<MovementsProps> = ({ 
+  movements, setMovements, items, user, notify, showModal, branches, stocks = [], setStocks, branch 
+}) => {
   const [searchTerm, setSearchTerm] = useState('');
   const [typeFilter, setTypeFilter] = useState('All');
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
   const [branchFilter, setBranchFilter] = useState(user.role === UserRole.MASTER ? 'All' : user.branchId);
   const [currentPage, setCurrentPage] = useState(1);
+  const [isReconcileOpen, setIsReconcileOpen] = useState(false);
   const itemsPerPage = 50;
 
   const isMaster = user.role === UserRole.MASTER;
+  const currentBranchObj = branch || branches.find(b => isIdMatchHelper(b.id, user.branchId)) || branches[0] || { id: 'main', name: '總校' };
+
+  // 計算目前範圍的差異品項數
+  const quickDiscrepancyCount = useMemo(() => {
+    if (!stocks || stocks.length === 0) return 0;
+    const targetBranches = (isMaster && branchFilter === 'All') 
+      ? branches 
+      : [branches.find(b => isIdMatchHelper(b.id, branchFilter)) || currentBranchObj];
+    
+    let count = 0;
+    targetBranches.forEach(b => {
+      items.forEach(item => {
+        if (['Account', 'Certificate', 'Non-Stock', 'Exam'].includes(item.category)) return;
+        const sQty = stocks.find(s => isIdMatchHelper(s.branchId, b.id) && isIdMatchHelper(s.itemId, item.id))?.quantity || 0;
+        const mSum = movements
+          .filter(m => isIdMatchHelper(m.branchId, b.id) && isIdMatchHelper(m.itemId, item.id))
+          .reduce((acc, m) => acc + (Number(m.change) || 0), 0);
+        if (sQty !== mSum) count++;
+      });
+    });
+    return count;
+  }, [stocks, movements, items, isMaster, branchFilter, branches, currentBranchObj]);
 
   const filteredMovements = useMemo(() => {
     setCurrentPage(1); // Reset to first page when filters change
@@ -224,7 +260,20 @@ const Movements: React.FC<MovementsProps> = ({ movements, setMovements, items, u
               <p className="text-[10px] text-gray-500 dark:text-gray-400 font-black uppercase tracking-[0.15em] mt-1.5">追蹤所有物資進出紀錄</p>
             </div>
           </div>
-          <div className="flex items-center space-x-2 w-full sm:w-auto">
+          <div className="flex flex-wrap items-center space-x-2 w-full sm:w-auto">
+            <button 
+              onClick={() => setIsReconcileOpen(true)} 
+              className="flex-1 sm:flex-none px-4 py-2.5 bg-brand-blue/10 hover:bg-brand-blue text-brand-blue hover:text-white rounded-xl text-[10px] font-black transition-all flex items-center justify-center space-x-2 shadow-sm border border-brand-blue/20 active:scale-95 uppercase tracking-widest"
+              title="將流水帳加減累計數與實體庫存總數核對並雙向對齊"
+            >
+              <Scale className="w-3.5 h-3.5" />
+              <span>流水與庫存對帳</span>
+              {quickDiscrepancyCount > 0 && (
+                <span className="px-1.5 py-0.2 bg-amber-500 text-white rounded-full text-[9px] font-black">
+                  {quickDiscrepancyCount}
+                </span>
+              )}
+            </button>
             {isMaster && (
               <button onClick={handleClearAllRecords} className="flex-1 sm:flex-none px-4 py-2.5 bg-brand-pink/10 text-brand-pink rounded-xl text-[10px] font-black hover:bg-brand-pink hover:text-white transition-all flex items-center justify-center space-x-2 shadow-sm border border-brand-pink/20">
                 <AlertTriangle className="w-3.5 h-3.5" />
@@ -434,6 +483,22 @@ const Movements: React.FC<MovementsProps> = ({ movements, setMovements, items, u
           <p className="font-black italic text-gray-300 dark:text-gray-700 uppercase tracking-[0.2em] text-sm">目前的篩選條件下暫無異動紀錄</p>
         </div>
       )}
+
+      {/* 庫存與流水帳核對彈窗 */}
+      <StockReconciliationModal
+        isOpen={isReconcileOpen}
+        onClose={() => setIsReconcileOpen(false)}
+        stocks={stocks}
+        setStocks={setStocks}
+        movements={movements}
+        setMovements={setMovements}
+        items={items}
+        branches={branches}
+        currentBranch={currentBranchObj}
+        user={user}
+        notify={notify}
+        showModal={showModal}
+      />
     </div>
   );
 };

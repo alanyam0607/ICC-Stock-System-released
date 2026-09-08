@@ -41,10 +41,12 @@ import {
   Gauge,
   Flame,
   LineChart,
-  BarChartBig
+  BarChartBig,
+  Scale
 } from 'lucide-react';
 import { Stock, Branch, User, InventoryItem, UserRole, StockMovement, BranchType, ApplicationRequest } from '../types';
 import { supabase, handleSupabaseError } from '../supabase';
+import { StockReconciliationModal } from '../components/StockReconciliationModal';
 import { Type, GoogleGenAI } from "@google/genai";
 
 // 輔助函數：格式化顯示 SKU (隱藏唯一性後綴)
@@ -129,11 +131,12 @@ interface InventoryProps {
   branches: Branch[];
   applications: ApplicationRequest[]; 
   movements: StockMovement[];
+  setMovements?: React.Dispatch<React.SetStateAction<StockMovement[]>>;
   loadData?: (isManual?: boolean) => Promise<void>;
 }
 
 const Inventory: React.FC<InventoryProps> = ({ 
-  stocks, setStocks, branch, user, items, notify, showModal, recordMovements, branches, applications, movements, loadData
+  stocks, setStocks, branch, user, items, notify, showModal, recordMovements, branches, applications, movements, setMovements, loadData
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedCategories, setSelectedCategories] = useState<string[]>([]);
@@ -142,6 +145,7 @@ const Inventory: React.FC<InventoryProps> = ({
   const [isThresholdMode, setIsThresholdMode] = useState(false);
   const [showAllBranches, setShowAllBranches] = useState(false); 
   const [isSaving, setIsSaving] = useState(false);
+  const [isReconcileOpen, setIsReconcileOpen] = useState(false);
   
   // Gemini 狀態
   const [aiPlanningText, setAiPlanningText] = useState('');
@@ -680,6 +684,16 @@ const Inventory: React.FC<InventoryProps> = ({
               <span>強制刷新庫存</span>
             </button>
             <button onClick={handleExportCSV} className="px-4 py-3 bg-gray-900 dark:bg-gray-100 dark:text-gray-900 text-white rounded-2xl font-black text-[10px] md:text-xs flex items-center justify-center space-x-2 shadow-lg hover:bg-brand-teal hover:text-white transition-all active:scale-95"><Download className="w-3.5 h-3.5" /><span>匯出報告</span></button>
+            {canModify && (
+              <button 
+                onClick={() => setIsReconcileOpen(true)} 
+                className="px-4 py-3 bg-white dark:bg-dark-bg border-2 border-brand-blue/30 text-brand-blue hover:bg-brand-blue hover:text-white rounded-2xl font-black text-[10px] md:text-xs flex items-center justify-center space-x-2 transition-all active:scale-95 shadow-md"
+                title="核對現時庫存總數與流水帳加減累計數"
+              >
+                <Scale className="w-3.5 h-3.5" />
+                <span>庫存流水核對</span>
+              </button>
+            )}
             {canModify && !showAllBranches && (
               <>
                 <button onClick={toggleThresholdMode} className={`px-4 py-3 rounded-2xl font-black text-[10px] md:text-xs flex items-center justify-center space-x-2 transition-all active:scale-95 ${isThresholdMode ? 'bg-brand-pink text-white shadow-lg' : 'bg-white dark:bg-dark-bg border-2 dark:border-dark-border text-gray-500 hover:border-brand-pink hover:text-brand-pink'}`}><Bell className="w-3.5 h-3.5" /><span>預警設定</span></button>
@@ -851,6 +865,22 @@ const Inventory: React.FC<InventoryProps> = ({
           </div>
         </div>
       )}
+
+      {/* 庫存與流水帳核對彈窗 */}
+      <StockReconciliationModal
+        isOpen={isReconcileOpen}
+        onClose={() => setIsReconcileOpen(false)}
+        stocks={stocks}
+        setStocks={setStocks}
+        movements={movements}
+        setMovements={setMovements}
+        items={items}
+        branches={branches}
+        currentBranch={branch}
+        user={user}
+        notify={notify}
+        showModal={showModal}
+      />
     </div>
   );
 };
