@@ -39,6 +39,7 @@ import {
   FileSpreadsheet,
   SlidersHorizontal,
   Sparkles,
+  Loader2,
   X
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
@@ -120,6 +121,7 @@ const AccountApps: React.FC<AccountAppsProps> = ({
   const [refInput, setRefInput] = useState<Record<string, string>>({});
   const [accCredentials, setAccCredentials] = useState<Record<string, Record<number, { u: string, p: string }>>>({});
   const [showPasswords, setShowPasswords] = useState<Record<string, boolean>>({});
+  const [isBatchApproving, setIsBatchApproving] = useState(false);
 
   // Excel 匯出篩選狀態
   const [showExportModal, setShowExportModal] = useState(false);
@@ -574,11 +576,11 @@ const AccountApps: React.FC<AccountAppsProps> = ({
     return applications
       .filter(a => {
         if (a.type !== activeSubTab) return false;
-        if (isMain && selectedBranchFilter !== 'All') return a.fromBranchId === selectedBranchFilter;
-        return isMain || a.fromBranchId === branch.id;
+        if ((isMaster || isMain) && selectedBranchFilter !== 'All') return a.fromBranchId === selectedBranchFilter;
+        return (isMaster || isMain) || a.fromBranchId === branch.id;
       })
       .sort((a, b) => parseDateString(b.createdAt).getTime() - parseDateString(a.createdAt).getTime());
-  }, [applications, isMain, branch.id, activeSubTab, selectedBranchFilter]);
+  }, [applications, isMaster, isMain, branch.id, activeSubTab, selectedBranchFilter]);
 
   const displayApps = useMemo(() => {
     return filteredApps.filter(app => {
@@ -588,6 +590,77 @@ const AccountApps: React.FC<AccountAppsProps> = ({
       return false;
     });
   }, [filteredApps, activeHistoryStatus]);
+
+  // 待核准的純電子證書申請（依照當前分校篩選範圍）
+  const pendingElectronicCertApps = useMemo(() => {
+    if (activeSubTab !== 'Certificate') return [];
+    return filteredApps.filter(app => app.status === 'Pending' && isElectronicCertApp(app));
+  }, [activeSubTab, filteredApps]);
+
+  // Master 一鍵核准所有電子證書申請
+  const handleBatchApproveElectronicCerts = () => {
+    if (pendingElectronicCertApps.length === 0) {
+      notify("目前沒有待核准的電子證書申請", "info");
+      return;
+    }
+
+    const count = pendingElectronicCertApps.length;
+    const totalStudents = pendingElectronicCertApps.reduce((acc, app) => acc + app.items.length, 0);
+    const branchScopeDesc = selectedBranchFilter !== 'All' 
+      ? `【${branches.find(b => b.id === selectedBranchFilter)?.name || ''}】` 
+      : '全部分校';
+
+    showModal({
+      title: "一鍵核准所有電子證書",
+      message: `確定要一鍵核准${branchScopeDesc}共 ${count} 筆待處理的電子證書申請（涵蓋 ${totalStudents} 位學員）嗎？\n\n• 電子證書無需輸入單號\n• 核准後狀態將直接轉為「待付款」\n• 分校可立即進行付款確認與對帳`,
+      confirmLabel: `確認一鍵核准 (${count} 筆)`,
+      onConfirm: async () => {
+        setIsBatchApproving(true);
+        try {
+          const updatedApps: ApplicationRequest[] = [];
+          
+          for (const app of pendingElectronicCertApps) {
+            const confirmedItems = app.items.map(item => ({
+              ...item,
+              confirmedQty: item.requestedQty
+            }));
+            const updatedApp: ApplicationRequest = {
+              ...app,
+              items: confirmedItems,
+              status: 'Pending Payment' as const,
+              referenceId: refInput[app.id]?.trim() || undefined
+            };
+            
+            const { error } = await supabase.from('applications').update(toDBApplication(updatedApp)).eq('id', app.id);
+            if (error) {
+              console.warn(`[Batch Approve Cert] Failed to update app #${app.id}:`, error);
+            } else {
+              updatedApps.push(updatedApp);
+            }
+          }
+
+          if (updatedApps.length > 0) {
+            setApplications(prev => {
+              const updatedMap = new Map(updatedApps.map(a => [a.id, a]));
+              return prev.map(a => updatedMap.get(a.id) || a);
+            });
+          }
+
+          if (updatedApps.length === count) {
+            notify(`🎉 已成功一鍵核准全部 ${count} 筆電子證書申請，已轉為「待付款」！`, "success");
+          } else if (updatedApps.length > 0) {
+            notify(`已成功核准 ${updatedApps.length} 筆電子證書，${count - updatedApps.length} 筆更新失敗，請稍後重試`, "warning");
+          } else {
+            notify("批次核准失敗，請檢查網絡連線或稍後再試", "error");
+          }
+        } catch (err: any) {
+          notify(`核准過程發生錯誤: ${err?.message || '請稍後重試'}`, "error");
+        } finally {
+          setIsBatchApproving(false);
+        }
+      }
+    });
+  };
 
   // 即時計算證書匯出統計數據
   const exportPreviewStats = useMemo(() => {
@@ -877,12 +950,27 @@ const AccountApps: React.FC<AccountAppsProps> = ({
         <div className="flex flex-col md:flex-row md:items-center justify-between mb-8 gap-6">
           <h2 className="text-lg font-black text-gray-900 dark:text-gray-100 flex items-center space-x-3 tracking-tight"><CheckCircle className={`w-6 h-6 ${activeSubTab === 'Certificate' ? 'text-brand-pink' : activeSubTab === 'Account' ? 'text-brand-blue' : 'text-brand-teal'}`} /><span>{activeSubTab === 'Exam' ? '考試報名進度' : '進度與發送管理'}</span></h2>
           <div className="flex flex-wrap items-center gap-4">
-             {isMain && <div className="min-w-[200px]"><CustomSelect placeholder="篩選分校" options={[{ value: 'All', label: '所有分校' }, ...branches.map(b => ({ value: b.id, label: b.name }))]} value={selectedBranchFilter} onChange={setSelectedBranchFilter} /></div>}
+             {(isMaster || isMain) && <div className="min-w-[200px]"><CustomSelect placeholder="篩選分校" options={[{ value: 'All', label: '所有分校' }, ...branches.map(b => ({ value: b.id, label: b.name }))]} value={selectedBranchFilter} onChange={setSelectedBranchFilter} /></div>}
              <div className="flex items-center bg-gray-100 dark:bg-dark-bg p-1.5 rounded-2xl">
                 <button onClick={() => setActiveHistoryStatus('ongoing')} className={`px-5 py-2 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all ${activeHistoryStatus === 'ongoing' ? 'bg-white dark:bg-dark-card text-brand-blue shadow-md' : 'text-gray-400'}`}>處理中</button>
                 <button onClick={() => setActiveHistoryStatus('pending_shipment')} className={`px-5 py-2 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all ${activeHistoryStatus === 'pending_shipment' ? 'bg-white dark:bg-dark-card text-brand-yellow shadow-md' : 'text-gray-400'}`}>{activeSubTab === 'Exam' ? '待發送' : '待發送'}</button>
                 <button onClick={() => setActiveHistoryStatus('completed')} className={`px-5 py-2 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all ${activeHistoryStatus === 'completed' ? 'bg-white dark:bg-dark-card text-brand-teal shadow-md' : 'text-gray-400'}`}>{activeSubTab === 'Exam' ? '已登記' : '已發送'}</button>
              </div>
+             {(isMaster || isMain) && activeSubTab === 'Certificate' && activeHistoryStatus === 'ongoing' && pendingElectronicCertApps.length > 0 && (
+               <button 
+                 onClick={handleBatchApproveElectronicCerts} 
+                 disabled={isBatchApproving}
+                 className="h-[48px] px-5 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white rounded-xl text-xs font-black hover:brightness-110 transition-all flex items-center justify-center shadow-lg shadow-emerald-500/20 active:scale-95 gap-2 disabled:opacity-50"
+                 title="一鍵核准所有待處理的純電子證書申請"
+               >
+                 {isBatchApproving ? (
+                   <Loader2 className="w-4 h-4 animate-spin" />
+                 ) : (
+                   <Sparkles className="w-4 h-4 text-emerald-200 animate-pulse" />
+                 )}
+                 <span>一鍵核准電子證書 ({pendingElectronicCertApps.length})</span>
+               </button>
+             )}
              <button 
                onClick={handleExportClick} 
                className="h-[48px] px-6 bg-gray-900 dark:bg-gray-100 dark:text-gray-900 text-white rounded-xl text-xs font-black hover:bg-emerald-600 hover:text-white dark:hover:bg-emerald-600 dark:hover:text-white transition-all flex items-center justify-center shadow-lg active:scale-95 uppercase tracking-widest gap-2"
@@ -893,6 +981,38 @@ const AccountApps: React.FC<AccountAppsProps> = ({
              </button>
           </div>
         </div>
+
+        {(isMaster || isMain) && activeSubTab === 'Certificate' && activeHistoryStatus === 'ongoing' && pendingElectronicCertApps.length > 0 && (
+          <div className="mb-6 p-4 rounded-2xl bg-emerald-50 dark:bg-emerald-950/30 border-2 border-emerald-200 dark:border-emerald-800 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-sm animate-in fade-in slide-in-from-top-2">
+            <div className="flex items-center space-x-3.5">
+              <div className="w-10 h-10 rounded-xl bg-emerald-100 dark:bg-emerald-900/50 flex items-center justify-center text-emerald-600 dark:text-emerald-300 shrink-0">
+                <Award className="w-5 h-5" />
+              </div>
+              <div>
+                <p className="text-xs font-black text-emerald-900 dark:text-emerald-200 flex items-center gap-2">
+                  <span>待核准純電子證書：</span>
+                  <span className="px-2 py-0.5 rounded-full bg-emerald-200 dark:bg-emerald-900 text-emerald-800 dark:text-emerald-200 text-[10px] font-black">{pendingElectronicCertApps.length} 筆</span>
+                  <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-bold">（免單號）</span>
+                </p>
+                <p className="text-[10px] text-emerald-700/80 dark:text-emerald-400/80 font-bold mt-0.5">
+                  Master 可直接一鍵批次通過所有電子證書申請，全數轉為「待付款」，免逐張輸入單號。
+                </p>
+              </div>
+            </div>
+            <button
+              onClick={handleBatchApproveElectronicCerts}
+              disabled={isBatchApproving}
+              className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-black shadow-md shadow-emerald-600/20 active:scale-95 transition-all flex items-center justify-center gap-1.5 self-start sm:self-auto disabled:opacity-50 whitespace-nowrap"
+            >
+              {isBatchApproving ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Sparkles className="w-3.5 h-3.5" />
+              )}
+              <span>一鍵核准全部電子證書 ({pendingElectronicCertApps.length} 筆)</span>
+            </button>
+          </div>
+        )}
 
         <div className="space-y-5">
           {displayApps.map(app => (
@@ -923,7 +1043,7 @@ const AccountApps: React.FC<AccountAppsProps> = ({
                       <Trash2 className="w-4 h-4" />
                     </button>
                   )}
-                  {isMain && app.status === 'Pending' && (
+                  {(isMaster || isMain) && app.status === 'Pending' && (
                     <div className="flex items-center gap-2">
                       {isElectronicCertApp(app) ? (
                         <span className="hidden sm:inline-flex items-center gap-1.5 px-3 py-2 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800 rounded-lg text-xs font-black select-none">
@@ -942,10 +1062,10 @@ const AccountApps: React.FC<AccountAppsProps> = ({
                       <button onClick={() => handleProcessConfirmation(app.id)} className={`px-4 py-2 text-white rounded-lg text-xs font-black shadow-md active:scale-95 transition-all ${themeColor === 'brand-pink' ? 'bg-brand-pink' : themeColor === 'brand-blue' ? 'bg-brand-blue' : themeColor === 'brand-teal' ? 'bg-brand-teal' : ''} hover:brightness-110`}>核准需求</button>
                     </div>
                   )}
-                  {isMain && app.status === 'Pending Payment' && (
+                  {(isMaster || isMain) && app.status === 'Pending Payment' && (
                     <button onClick={() => handleMarkAsPaid(app.id)} className="px-5 py-2 bg-brand-pink text-white rounded-lg text-xs font-black shadow-md flex items-center space-x-2 hover:brightness-110 transition-all active:scale-95"><CreditCard className="w-3.5 h-3.5" /><span>確認已收款</span></button>
                   )}
-                  {isMain && app.status === 'Partially Confirmed' && (
+                  {(isMaster || isMain) && app.status === 'Partially Confirmed' && (
                     <button onClick={() => handleShip(app.id)} className="px-5 py-2 bg-brand-teal text-white rounded-lg text-xs font-black shadow-md flex items-center space-x-2 hover:brightness-110 transition-all flex items-center justify-center min-w-[120px]"><Send className="w-3.5 h-3.5 mr-2" /><span>{app.type === 'Exam' ? '確認完成登記' : '發送憑證/帳戶'}</span></button>
                   )}
                   {!isMain && app.type === 'Exam' && app.status === 'Shipped' && (
