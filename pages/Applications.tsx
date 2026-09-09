@@ -34,7 +34,8 @@ import {
   Phone,
   User as UserIcon,
   Calculator,
-  Copy
+  Copy,
+  Loader2
 } from 'lucide-react';
 import { 
   BarChart, 
@@ -170,6 +171,7 @@ const Applications: React.FC<ApplicationsProps> = ({
   const [selectedAppIds, setSelectedAppIds] = useState<string[]>([]);
   const [showProjectedAnalysis, setShowProjectedAnalysis] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [isBatchPaying, setIsBatchPaying] = useState(false);
 
   const fallbackCopyText = (text: string, keyId: string) => {
     try {
@@ -1135,6 +1137,64 @@ const Applications: React.FC<ApplicationsProps> = ({
     });
   }, [filteredApps, filteredPartsApps, activeHistoryStatus]);
 
+  // 待確認收款的補貨申請
+  const pendingPaymentApps = useMemo(() => {
+    return filteredApps.filter(app => app.status === 'Pending Payment');
+  }, [filteredApps]);
+
+  // Master / Main 一鍵確認所有待付款補貨申請已收款
+  const handleBatchMarkAsPaid = () => {
+    if (pendingPaymentApps.length === 0) {
+      notify("目前沒有待確認收款的申請單", "info");
+      return;
+    }
+
+    const count = pendingPaymentApps.length;
+    const branchScopeDesc = selectedBranchFilter !== 'All' 
+      ? `【${branches.find(b => b.id === selectedBranchFilter)?.name || ''}】` 
+      : '全部分校';
+
+    showModal({
+      title: "一鍵確認已收款",
+      message: `確定要一鍵將${branchScopeDesc}共 ${count} 筆「待付款」補貨申請單確認已完成收款嗎？\n\n• 確認收款後，狀態將全數轉為「待發貨」\n• 可立即前往「待發貨」分頁進行發貨程序`,
+      confirmLabel: `確認全數已收款 (${count} 筆)`,
+      onConfirm: async () => {
+        setIsBatchPaying(true);
+        try {
+          const updatedApps: ApplicationRequest[] = [];
+          for (const app of pendingPaymentApps) {
+            const updatedApp = { ...app, status: 'Partially Confirmed' as const };
+            const { error } = await supabase.from('applications').update(toDBApplication({ status: 'Partially Confirmed' })).eq('id', app.id);
+            if (error) {
+              console.warn(`[Batch Mark Paid] Failed for app #${app.id}:`, error);
+            } else {
+              updatedApps.push(updatedApp);
+            }
+          }
+
+          if (updatedApps.length > 0) {
+            setApplications(prev => {
+              const updatedMap = new Map(updatedApps.map(a => [a.id, a]));
+              return prev.map(a => updatedMap.get(a.id) || a);
+            });
+          }
+
+          if (updatedApps.length === count) {
+            notify(`🎉 已成功一鍵確認全部 ${count} 筆申請單已收款，狀態已轉為「待發貨」！`, "success");
+          } else if (updatedApps.length > 0) {
+            notify(`已成功確認 ${updatedApps.length} 筆收款，${count - updatedApps.length} 筆更新失敗，請稍後重試`, "warning");
+          } else {
+            notify("批次確認收款失敗，請檢查網絡連線或稍後再試", "error");
+          }
+        } catch (err: any) {
+          notify(`確認收款過程發生錯誤: ${err?.message || '請稍後重試'}`, "error");
+        } finally {
+          setIsBatchPaying(false);
+        }
+      }
+    });
+  };
+
   const getStatusStyle = (status: string) => {
     switch (status) {
       case 'Pending': return 'bg-brand-blue/10 text-brand-blue';
@@ -1241,6 +1301,21 @@ const Applications: React.FC<ApplicationsProps> = ({
                 </button>
                 <button onClick={() => setActiveHistoryStatus('completed')} className={`px-5 py-2.5 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all ${activeHistoryStatus === 'completed' ? 'bg-white dark:bg-dark-card text-brand-teal shadow-md' : 'text-gray-400'}`}>已完成</button>
              </div>
+             {(isMaster || isMain) && activeHistoryStatus === 'ongoing' && pendingPaymentApps.length > 0 && (
+               <button 
+                 onClick={handleBatchMarkAsPaid} 
+                 disabled={isBatchPaying}
+                 className="h-[48px] px-5 bg-gradient-to-r from-brand-pink to-rose-600 hover:from-brand-pink/90 hover:to-rose-700 text-white rounded-xl text-xs font-black hover:brightness-110 transition-all flex items-center justify-center shadow-lg shadow-brand-pink/20 active:scale-95 gap-2 disabled:opacity-50"
+                 title="一鍵確認所有待付款的申請已收款"
+               >
+                 {isBatchPaying ? (
+                   <Loader2 className="w-4 h-4 animate-spin" />
+                 ) : (
+                   <CreditCard className="w-4 h-4 text-white" />
+                 )}
+                 <span>一鍵確認已收款 ({pendingPaymentApps.length})</span>
+               </button>
+             )}
              {isMain && (<button onClick={handleExportCSV} className="h-[48px] px-6 bg-gray-900 dark:bg-gray-100 dark:text-gray-900 text-white rounded-xl text-xs font-black hover:bg-brand-teal hover:text-white transition-all flex items-center justify-center shadow-lg active:scale-95"><Download className="w-4 h-4 mr-2" /><span>匯出</span></button>)}
              {activeHistoryStatus === 'pending_shipment' && (
                <div className="flex items-center gap-2">
@@ -1266,6 +1341,38 @@ const Applications: React.FC<ApplicationsProps> = ({
              )}
           </div>
         </div>
+
+        {(isMaster || isMain) && activeHistoryStatus === 'ongoing' && pendingPaymentApps.length > 0 && (
+          <div className="mb-6 p-4 rounded-2xl bg-rose-50 dark:bg-rose-950/30 border-2 border-rose-200 dark:border-rose-800 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-sm animate-in fade-in slide-in-from-top-2">
+            <div className="flex items-center space-x-3.5">
+              <div className="w-10 h-10 rounded-xl bg-rose-100 dark:bg-rose-900/50 flex items-center justify-center text-brand-pink shrink-0">
+                <CreditCard className="w-5 h-5" />
+              </div>
+              <div>
+                <p className="text-xs font-black text-rose-900 dark:text-rose-200 flex items-center gap-2">
+                  <span>待確認收款申請：</span>
+                  <span className="px-2 py-0.5 rounded-full bg-rose-200 dark:bg-rose-900 text-rose-800 dark:text-rose-200 text-[10px] font-black">{pendingPaymentApps.length} 筆</span>
+                  <span className="text-[10px] text-rose-600 dark:text-rose-400 font-bold">（涵蓋 {pendingPaymentApps.reduce((acc, a) => acc + a.items.length, 0)} 種物資項目）</span>
+                </p>
+                <p className="text-[10px] text-rose-700/80 dark:text-rose-400/80 font-bold mt-0.5">
+                  Master 可直接一鍵批次標記已收款，全數轉為「待發貨」，免逐張點擊確認。
+                </p>
+              </div>
+            </div>
+            <button
+              onClick={handleBatchMarkAsPaid}
+              disabled={isBatchPaying}
+              className="px-5 py-2.5 bg-brand-pink hover:bg-rose-600 text-white rounded-xl text-xs font-black shadow-md shadow-brand-pink/20 active:scale-95 transition-all flex items-center justify-center gap-1.5 self-start sm:self-auto disabled:opacity-50 whitespace-nowrap"
+            >
+              {isBatchPaying ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <CheckCircle className="w-3.5 h-3.5" />
+              )}
+              <span>一鍵確認已收款 ({pendingPaymentApps.length} 筆)</span>
+            </button>
+          </div>
+        )}
 
         <div className="space-y-12">
           {(() => {
@@ -1407,7 +1514,7 @@ const Applications: React.FC<ApplicationsProps> = ({
                                 </button>
                               </div>
                             )}
-                            {isMain && app.status === 'Pending Payment' && (
+                            {(isMaster || isMain) && app.status === 'Pending Payment' && (
                               <button onClick={() => handleMarkAsPaid(app.id)} className="px-5 py-2 bg-brand-pink text-white rounded-lg text-xs font-black focus:ring-4 focus:ring-brand-pink/10 outline-none shadow-md active:scale-95 transition-all flex items-center space-x-2">
                                 <CreditCard className="w-3.5 h-3.5" />
                                 <span>確認已付款</span>
