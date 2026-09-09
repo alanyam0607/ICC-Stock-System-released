@@ -89,7 +89,7 @@ export interface ApplicationRequest {
   fromBranchId: string;
   toBranchId: string;
   status: 'Pending' | 'Pending Payment' | 'Partially Confirmed' | 'Confirmed' | 'Shipped' | 'Completed';
-  type: 'Material' | 'Account' | 'TQUK' | 'Exam' | 'Part';
+  type: 'Material' | 'Account' | 'TQUK' | 'Exam' | 'Part' | 'Certificate';
   items: ApplicationItem[];
   createdAt: string;
   shippedAt?: string;

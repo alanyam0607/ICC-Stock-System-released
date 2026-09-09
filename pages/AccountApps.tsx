@@ -208,6 +208,11 @@ const AccountApps: React.FC<AccountAppsProps> = ({
   const isMaster = user.role === UserRole.MASTER;
   const isMain = branch.id === 'main';
 
+  // 判斷是否為純電子證書申請（無任何紙本實體證書項目）
+  const isElectronicCertApp = (app: ApplicationRequest) => {
+    return app.type === 'Certificate' && !app.items.some(item => Boolean(item.isPhysical));
+  };
+
   const themeColor = activeSubTab === 'Certificate' ? 'brand-pink' : activeSubTab === 'Account' ? 'brand-blue' : 'brand-teal';
   const themeBorderHover = activeSubTab === 'Certificate' ? 'hover:border-brand-pink/30' : activeSubTab === 'Account' ? 'hover:border-brand-blue/30' : 'hover:border-brand-teal/30';
 
@@ -436,8 +441,9 @@ const AccountApps: React.FC<AccountAppsProps> = ({
   const handleProcessConfirmation = async (appId: string) => {
     const app = applications.find(a => a.id === appId);
     if (!app) return;
+    const isElectronicCert = isElectronicCertApp(app);
     const currentRefId = refInput[appId]?.trim();
-    if (!currentRefId) { notify("處理申請必須輸入「參考單號」", "error"); return; }
+    if (!isElectronicCert && !currentRefId) { notify("處理申請必須輸入「參考單號」", "error"); return; }
     const currentConfirms = confirmQty[appId] || {};
     const confirmedItems: ApplicationItem[] = [];
     const remainingItems: ApplicationItem[] = [];
@@ -449,7 +455,7 @@ const AccountApps: React.FC<AccountAppsProps> = ({
       }
     });
     if (confirmedItems.length === 0) { notify("請至少選取一個項目進行核准", "error"); return; }
-    const updatedApp = { ...app, items: confirmedItems, status: 'Pending Payment' as const, referenceId: currentRefId };
+    const updatedApp = { ...app, items: confirmedItems, status: 'Pending Payment' as const, referenceId: currentRefId || undefined };
     const { error } = await supabase.from('applications').update(toDBApplication(updatedApp)).eq('id', appId);
     if (!handleSupabaseError(error, notify)) {
       setApplications(prev => {
@@ -892,7 +898,20 @@ const AccountApps: React.FC<AccountAppsProps> = ({
           {displayApps.map(app => (
             <div key={app.id} className="border-2 border-gray-100 dark:border-dark-border rounded-[2.5rem] p-6 hover:bg-gray-50/50 dark:hover:bg-dark-bg/10 hover:border-brand-blue/30 transition-all shadow-sm">
               <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-6 pb-6 border-b-2 dark:border-dark-border">
-                <div className="flex flex-wrap items-center gap-3"><span className={`px-3 py-1 rounded-full text-[9px] font-black uppercase tracking-[0.15em] ${getStatusStyle(app.status)}`}>{getStatusLabel(app.status, app.type)}</span><span className="text-xs font-black text-gray-400 tracking-widest">#{app.id}</span>{app.referenceId && (<span className="flex items-center gap-1.5 px-2.5 py-1 bg-gray-50 dark:bg-dark-bg border dark:border-dark-border rounded-lg text-[9px] font-black text-brand-blue uppercase tracking-wider animate-in zoom-in"><Hash className="w-2.5 h-2.5" />參考單號: {app.referenceId}</span>)}<span className="text-sm font-black text-gray-600 dark:text-gray-400 ml-1">{branches.find(b => b.id === app.fromBranchId)?.name}</span></div>
+                <div className="flex flex-wrap items-center gap-3">
+                  <span className={`px-3 py-1 rounded-full text-[9px] font-black uppercase tracking-[0.15em] ${getStatusStyle(app.status)}`}>{getStatusLabel(app.status, app.type)}</span>
+                  <span className="text-xs font-black text-gray-400 tracking-widest">#{app.id}</span>
+                  {app.referenceId && app.referenceId !== '電子證書' ? (
+                    <span className="flex items-center gap-1.5 px-2.5 py-1 bg-gray-50 dark:bg-dark-bg border dark:border-dark-border rounded-lg text-[9px] font-black text-brand-blue uppercase tracking-wider animate-in zoom-in">
+                      <Hash className="w-2.5 h-2.5" />參考單號: {app.referenceId}
+                    </span>
+                  ) : isElectronicCertApp(app) ? (
+                    <span className="flex items-center gap-1.5 px-2.5 py-1 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 rounded-lg text-[9px] font-black text-emerald-600 dark:text-emerald-400 uppercase tracking-wider animate-in zoom-in">
+                      <Award className="w-2.5 h-2.5" />電子證書 (免單號)
+                    </span>
+                  ) : null}
+                  <span className="text-sm font-black text-gray-600 dark:text-gray-400 ml-1">{branches.find(b => b.id === app.fromBranchId)?.name}</span>
+                </div>
                 <div className="flex items-center space-x-3">
                   {isMaster && app.status !== 'Pending' && (
                     <button onClick={() => handleRollbackStatus(app)} className="p-2 text-gray-300 hover:text-brand-yellow transition-all hover:rotate-[-45deg]" title="退回到上一個階段">
@@ -906,7 +925,20 @@ const AccountApps: React.FC<AccountAppsProps> = ({
                   )}
                   {isMain && app.status === 'Pending' && (
                     <div className="flex items-center gap-2">
-                      <input type="text" placeholder="參考單號" className={`px-3 py-2 bg-white dark:bg-dark-bg border-2 rounded-lg text-xs font-black outline-none w-28 shadow-inner transition-colors ${!refInput[app.id]?.trim() ? 'border-brand-pink/30 focus:border-brand-pink' : 'border-gray-100 dark:border-dark-border focus:border-brand-blue'}`} value={refInput[app.id] || ''} onChange={(e) => setRefInput({...refInput, [app.id]: e.target.value})} />
+                      {isElectronicCertApp(app) ? (
+                        <span className="hidden sm:inline-flex items-center gap-1.5 px-3 py-2 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800 rounded-lg text-xs font-black select-none">
+                          <Award className="w-3.5 h-3.5 text-emerald-500" />
+                          <span>電子證書（免單號）</span>
+                        </span>
+                      ) : (
+                        <input 
+                          type="text" 
+                          placeholder="參考單號" 
+                          className={`px-3 py-2 bg-white dark:bg-dark-bg border-2 rounded-lg text-xs font-black outline-none w-28 shadow-inner transition-colors ${!refInput[app.id]?.trim() ? 'border-brand-pink/30 focus:border-brand-pink' : 'border-gray-100 dark:border-dark-border focus:border-brand-blue'}`} 
+                          value={refInput[app.id] || ''} 
+                          onChange={(e) => setRefInput({...refInput, [app.id]: e.target.value})} 
+                        />
+                      )}
                       <button onClick={() => handleProcessConfirmation(app.id)} className={`px-4 py-2 text-white rounded-lg text-xs font-black shadow-md active:scale-95 transition-all ${themeColor === 'brand-pink' ? 'bg-brand-pink' : themeColor === 'brand-blue' ? 'bg-brand-blue' : themeColor === 'brand-teal' ? 'bg-brand-teal' : ''} hover:brightness-110`}>核准需求</button>
                     </div>
                   )}
@@ -950,7 +982,7 @@ const AccountApps: React.FC<AccountAppsProps> = ({
                             )}
                           </div>
                         </div>
-                        <p className={`text-[9px] font-black uppercase mb-3 ${isSelected ? `text-${themeColor}` : 'text-gray-400'}`}>{item.courseName || items.find(i => i.id === item.itemId)?.name || '已登記'} {item.isPhysical && "(實體版)"}</p>
+                        <p className={`text-[9px] font-black uppercase mb-3 ${isSelected ? `text-${themeColor}` : 'text-gray-400'}`}>{item.courseName || items.find(i => i.id === item.itemId)?.name || '已登記'} {app.type === 'Certificate' ? (item.isPhysical ? "(實體版)" : "(電子版)") : (item.isPhysical && "(實體版)")}</p>
                         {(app.type === 'Account' || app.type === 'Exam') && (
                           <div className="mb-3 p-2.5 bg-gray-50 dark:bg-dark-bg/50 rounded-lg border dark:border-dark-border space-y-1.5 transition-colors">
                              <div className="flex items-center space-x-2"><UserIcon className="w-3 h-3 text-brand-blue" />{isInputtingCreds ? (<input type="text" placeholder="帳號" className="bg-transparent border-b border-gray-200 outline-none text-[10px] font-black w-full" value={accCredentials[app.id]?.[idx]?.u || ''} onClick={(e) => e.stopPropagation()} onChange={(e) => setAccCredentials(prev => ({ ...prev, [app.id]: { ...(prev[app.id] || {}), [idx]: { ...(prev[app.id]?.[idx] || {p:''}), u: e.target.value } } }))} />) : (<span className="text-[10px] font-black dark:text-gray-300 truncate">{item.accountUser || '未提供'}</span>)}</div>
