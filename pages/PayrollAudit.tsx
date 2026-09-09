@@ -146,6 +146,9 @@ export default function PayrollAudit({
   const isBranchRole = !isSystemAdmin && user.role === UserRole.ADMIN;
   const isTutorRole = user.role === UserRole.TUTOR || user.role === UserRole.TRAINEE;
 
+  // Whether user belongs to 總校 (Master, HQ Admin, or assigned to main branch / unassigned)
+  const isHQ = isMaster || user.branchId === 'main' || !user.branchId;
+
   // Master, HQ Admin, Branch Admin, and Tutors can all access
   const canAccess = isSystemAdmin || isBranchRole || isTutorRole;
 
@@ -192,8 +195,12 @@ export default function PayrollAudit({
   });
 
   // Selected branch for independent branch export
+  // 總校 defaults to 'main' (can choose 'main' or 'fortress-hill'); 分校 strictly locked to user.branchId
   const [exportBranchId, setExportBranchId] = useState<string>(() => {
-    return user.branchId && user.branchId !== 'all' ? user.branchId : 'main';
+    if (!isHQ && user.branchId && user.branchId !== 'all') {
+      return user.branchId;
+    }
+    return 'main';
   });
   // Whether independent branch export includes expense claims (defaults to false for clean attendance/sign-in report)
   const [exportBranchIncludeExpenses, setExportBranchIncludeExpenses] = useState(false);
@@ -201,6 +208,13 @@ export default function PayrollAudit({
   const [exportIncludeSummaryCover, setExportIncludeSummaryCover] = useState(true);
   const [isExportModalOpen, setIsExportModalOpen] = useState(false);
   const [exportProgressText, setExportProgressText] = useState('');
+
+  // Enforce branch locking for branch users
+  useEffect(() => {
+    if (!isHQ && user.branchId && user.branchId !== 'all') {
+      setExportBranchId(user.branchId);
+    }
+  }, [isHQ, user.branchId, isExportModalOpen]);
 
   // Month state (YYYY-MM)
   const [selectedMonth, setSelectedMonth] = useState<string>(() => {
@@ -2656,18 +2670,28 @@ export default function PayrollAudit({
                 <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 pt-1">
                   <div className="flex items-center gap-2 flex-1 bg-white dark:bg-dark-card border border-gray-200 dark:border-dark-border rounded-xl px-3 py-2">
                     <span className="text-xs font-bold text-gray-400 whitespace-nowrap">選擇分校:</span>
-                    <select
-                      value={exportBranchId}
-                      onChange={(e) => setExportBranchId(e.target.value)}
-                      className="w-full text-xs font-black bg-transparent border-none focus:outline-none text-brand-teal cursor-pointer"
-                    >
-                      <option value="main">總校 (Main Branch 獨立)</option>
-                      <option value="fortress-hill">炮台山分校 (Fortress Hill 獨立)</option>
-                      <option value="main_combined">總校 & 炮台山分校 (共通合併)</option>
-                      {branches.filter(b => b.id !== 'main' && b.id !== 'fortress-hill').map(b => (
-                        <option key={`export-opt-${b.id}`} value={b.id}>{b.name}</option>
-                      ))}
-                    </select>
+                    {isHQ ? (
+                      <select
+                        value={exportBranchId}
+                        onChange={(e) => setExportBranchId(e.target.value)}
+                        className="w-full text-xs font-black bg-transparent border-none focus:outline-none text-brand-teal cursor-pointer"
+                      >
+                        <option value="main">總校 (Main Branch 獨立)</option>
+                        <option value="fortress-hill">炮台山分校 (Fortress Hill 獨立)</option>
+                        {isMaster && branches.filter(b => b.id !== 'main' && b.id !== 'fortress-hill').map(b => (
+                          <option key={`export-opt-${b.id}`} value={b.id}>{b.name} (獨立)</option>
+                        ))}
+                      </select>
+                    ) : (
+                      <div className="flex items-center justify-between w-full py-0.5">
+                        <span className="text-xs font-black text-brand-teal">
+                          {getBranchDisplayName(user.branchId || 'main')}
+                        </span>
+                        <span className="text-[10px] font-bold text-gray-400 bg-gray-100 dark:bg-dark-bg px-2 py-0.5 rounded-lg border border-gray-200/60">
+                          分校權限：僅限匯出所屬分校
+                        </span>
+                      </div>
+                    )}
                   </div>
 
                   <label className="flex items-center gap-2 cursor-pointer select-none text-xs font-bold text-gray-600 dark:text-gray-300 bg-white dark:bg-dark-card border border-gray-200 dark:border-dark-border rounded-xl px-3 py-2">
