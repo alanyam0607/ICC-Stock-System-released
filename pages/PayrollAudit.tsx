@@ -407,9 +407,10 @@ export default function PayrollAudit({
             }
 
             const pay = (durMins / 60) * rate;
+            const dateFormatted = `${start.getFullYear()}-${String(start.getMonth() + 1).padStart(2, '0')}-${String(start.getDate()).padStart(2, '0')}`;
 
             detailsList.push({
-              date: start.toLocaleDateString('zh-HK'),
+              date: dateFormatted,
               branchId: logBranchId,
               branchName,
               purpose: log.purpose || '一般出勤',
@@ -427,11 +428,27 @@ export default function PayrollAudit({
           }
         }
       }
+
+      // Sort attendance details chronologically by date and inTime
+      detailsList.sort((a, b) => {
+        const dateDiff = (a.date || '').localeCompare(b.date || '');
+        if (dateDiff !== 0) return dateDiff;
+        return (a.inTime || '').localeCompare(b.inTime || '');
+      });
+
       attendanceSessionsByUser[userId] = detailsList;
     });
 
     // 2. Process School Course Sessions for selected month
-    const monthSchoolSessions = dbSchoolSessions.filter(s => s.session_date && s.session_date.startsWith(selectedMonth));
+    const monthSchoolSessions = dbSchoolSessions
+      .filter(s => s.session_date && s.session_date.startsWith(selectedMonth))
+      .sort((a, b) => {
+        const dateDiff = (a.session_date || '').localeCompare(b.session_date || '');
+        if (dateDiff !== 0) return dateDiff;
+        const timeA = a.start_time || '';
+        const timeB = b.start_time || '';
+        return timeA.localeCompare(timeB);
+      });
     const schoolSessionsByUser: Record<string, SchoolSessionDetail[]> = {};
 
     // 3. Process Expense Claims for selected month
@@ -473,6 +490,15 @@ export default function PayrollAudit({
           reviewedAt: claim.reviewed_at || claim.reviewedAt || ''
         });
       }
+    });
+
+    // Sort expense claims for each user chronologically by date
+    Object.values(expenseClaimsByUser).forEach(claims => {
+      claims.sort((a, b) => {
+        const dateA = (a.reviewedAt || a.createdAt || '').split('T')[0];
+        const dateB = (b.reviewedAt || b.createdAt || '').split('T')[0];
+        return dateA.localeCompare(dateB);
+      });
     });
 
     // Gather candidate users based on role and branch selection
@@ -642,6 +668,13 @@ export default function PayrollAudit({
             totalPay: calc.total
           });
         }
+      });
+
+      // Sort user sessions chronologically by date and start time
+      userSessions.sort((a, b) => {
+        const dateDiff = (a.date || '').localeCompare(b.date || '');
+        if (dateDiff !== 0) return dateDiff;
+        return (a.startTime || '').localeCompare(b.startTime || '');
       });
 
       schoolSessionsByUser[tutor.id] = userSessions;
@@ -1166,9 +1199,21 @@ export default function PayrollAudit({
   }
 
   const paginateTutorData = (tutor: TutorAuditData): TutorPageStructure[] => {
-    const attList = tutor.attendanceSessions || [];
-    const schList = tutor.schoolCourseSessions || [];
-    const expList = tutor.expenseClaims || [];
+    const attList = [...(tutor.attendanceSessions || [])].sort((a, b) => {
+      const dateDiff = (a.date || '').localeCompare(b.date || '');
+      if (dateDiff !== 0) return dateDiff;
+      return (a.inTime || '').localeCompare(b.inTime || '');
+    });
+    const schList = [...(tutor.schoolCourseSessions || [])].sort((a, b) => {
+      const dateDiff = (a.date || '').localeCompare(b.date || '');
+      if (dateDiff !== 0) return dateDiff;
+      return (a.startTime || '').localeCompare(b.startTime || '');
+    });
+    const expList = [...(tutor.expenseClaims || [])].sort((a, b) => {
+      const dateA = (a.reviewedAt || a.createdAt || '').split('T')[0];
+      const dateB = (b.reviewedAt || b.createdAt || '').split('T')[0];
+      return dateA.localeCompare(dateB);
+    });
     const totalRows = attList.length + schList.length + expList.length;
 
     // Single Page if compact enough to fit nicely with signature block (up to 18 rows)
