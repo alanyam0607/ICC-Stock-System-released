@@ -29,7 +29,7 @@ import * as XLSX from 'xlsx';
 import jsPDF from 'jspdf';
 import html2canvas from 'html2canvas';
 import { User, UserRole, Branch, BranchType, ExpenseClaim } from '../types';
-import { supabase, handleSupabaseError } from '../supabase';
+import { supabase, handleSupabaseError, fetchAllSupabaseRows } from '../supabase';
 import { calculateTutorPayment, getAssistantTutors } from './SchoolCourses';
 
 interface PayrollAuditProps {
@@ -250,36 +250,34 @@ export default function PayrollAudit({
     if (!canAccess) return;
     setLoading(true);
     try {
-      // 1. Fetch School Courses
-      const { data: coursesData, error: courseErr } = await supabase
-        .from('school_courses')
-        .select('*');
+      // 1. Fetch School Courses (using fetchAllSupabaseRows to ensure no rows are truncated)
+      const { data: coursesData, error: courseErr } = await fetchAllSupabaseRows('school_courses');
 
       // 2. Fetch School Course Sessions for month
-      const { data: sessionsData, error: sessErr } = await supabase
-        .from('school_course_sessions')
-        .select('*');
+      const { data: sessionsData, error: sessErr } = await fetchAllSupabaseRows('school_course_sessions');
 
-      // 3. Fetch Attendance Logs for selected month (with date range + fallback)
-      const startOfMonth = `${selectedMonth}-01T00:00:00.000Z`;
-      const nextMonthDate = new Date(`${selectedMonth}-01T00:00:00Z`);
-      nextMonthDate.setMonth(nextMonthDate.getMonth() + 1);
-      const endOfMonth = nextMonthDate.toISOString();
+      // 3. Fetch Attendance Logs for selected month (with buffered date range to avoid timezone cutoff)
+      const [yearStr, monthStr] = selectedMonth.split('-');
+      const year = parseInt(yearStr, 10);
+      const month = parseInt(monthStr, 10);
+      const prevMonthDate = new Date(year, month - 1, 1);
+      prevMonthDate.setDate(prevMonthDate.getDate() - 3);
+      const nextMonthDate = new Date(year, month, 1);
+      nextMonthDate.setDate(nextMonthDate.getDate() + 3);
+      const rangeStart = prevMonthDate.toISOString().split('T')[0];
+      const rangeEnd = nextMonthDate.toISOString().split('T')[0];
 
-      let { data: logsData, error: logErr } = await supabase
-        .from('attendance_logs')
-        .select('*')
-        .gte('timestamp', `${selectedMonth}-01`)
-        .lt('timestamp', endOfMonth)
-        .order('timestamp', { ascending: true });
+      let { data: logsData, error: logErr } = await fetchAllSupabaseRows(
+        'attendance_logs',
+        q => q.gte('timestamp', rangeStart).lte('timestamp', `${rangeEnd}T23:59:59.999Z`).order('timestamp', { ascending: true })
+      );
 
-      // Fallback if range query returns empty or errors (e.g. custom date formats)
+      // Fallback if range query returns empty or errors
       if (logErr || !logsData || logsData.length === 0) {
-        const { data: fallbackLogs, error: fallbackErr } = await supabase
-          .from('attendance_logs')
-          .select('*')
-          .order('timestamp', { ascending: false })
-          .limit(2000);
+        const { data: fallbackLogs, error: fallbackErr } = await fetchAllSupabaseRows(
+          'attendance_logs',
+          q => q.order('timestamp', { ascending: false })
+        );
         if (!fallbackErr && fallbackLogs) {
           logsData = fallbackLogs;
         }
@@ -288,12 +286,12 @@ export default function PayrollAudit({
       // 4. Fetch Approved/Claimed Expense Claims
       let fetchedClaims: any[] = [];
       try {
-        const { data: claimsData, error: claimsErr } = await supabase
-          .from('expense_claims')
-          .select('*')
-          .in('status', ['approved', 'claimed']);
+        const { data: claimsData, error: claimsErr } = await fetchAllSupabaseRows(
+          'expense_claims',
+          q => q.in('status', ['approved', 'claimed'])
+        );
 
-        if (!claimsErr && claimsData) {
+        if (!claimsErr && claimsData && claimsData.length > 0) {
           fetchedClaims = claimsData;
         } else {
           // Fallback to localStorage backup if Supabase table is absent or error
@@ -334,26 +332,37 @@ export default function PayrollAudit({
   // Helper to match a log to a user profile by id, username, or tutorId
   const findUserForLog = (log: any, usersList: User[]): User | null => {
     if (!log) return null;
-    const targetId = log.user_id || log.username;
-    if (!targetId) return null;
+    const targetId = String(log.user_id || log.username || '').trim().toLowerCase();
+    const logUser = String(log.username || '').trim().toLowerCase();
+    if (!targetId && !logUser) return null;
 
-    return usersList.find(u => 
-      u.id === targetId || 
-      (u.username && u.username === targetId) || 
-      (u.tutorId && u.tutorId === targetId) ||
-      (log.username && (u.username === log.username || u.fullName === log.username))
-    ) || null;
+    return usersList.find(u => {
+      const uid = (u.id || '').trim().toLowerCase();
+      const uUsername = (u.username || '').trim().toLowerCase();
+      const uTutorId = (u.tutorId || '').trim().toLowerCase();
+      const uFullName = (u.fullName || '').trim().toLowerCase();
+
+      return (
+        (targetId && (uid === targetId || uUsername === targetId || uTutorId === targetId || uFullName === targetId)) ||
+        (logUser && (uid === logUser || uUsername === logUser || uTutorId === logUser || uFullName === logUser))
+      );
+    }) || null;
   };
 
-  // Helper to check if a log belongs to selectedMonth
-  const isLogInSelectedMonth = (log: any, monthStr: string): boolean => {
-    if (!log) return false;
-    const ts = log.timestamp || log.original_timestamp || '';
-    if (!ts) return false;
-    if (ts.startsWith(monthStr)) return true;
-    if (ts.split('T')[0].startsWith(monthStr)) return true;
+  // Helper to check if a date string belongs to selectedMonth
+  const isDateInSelectedMonth = (dateStr: string | undefined | null, monthStr: string): boolean => {
+    if (!dateStr) return false;
+    const clean = String(dateStr).trim().replace(/\//g, '-');
+    if (clean.startsWith(monthStr)) return true;
+    if (clean.split('T')[0].startsWith(monthStr)) return true;
     try {
-      const d = new Date(ts);
+      const parts = clean.split('T')[0].split('-');
+      if (parts.length >= 2) {
+        const y = parts[0];
+        const m = parts[1].padStart(2, '0');
+        if (`${y}-${m}` === monthStr) return true;
+      }
+      const d = new Date(clean);
       if (!isNaN(d.getTime())) {
         const yr = d.getFullYear();
         const m = String(d.getMonth() + 1).padStart(2, '0');
@@ -361,6 +370,13 @@ export default function PayrollAudit({
       }
     } catch (e) {}
     return false;
+  };
+
+  // Helper to check if a log belongs to selectedMonth
+  const isLogInSelectedMonth = (log: any, monthStr: string): boolean => {
+    if (!log) return false;
+    const ts = log.timestamp || log.original_timestamp || '';
+    return isDateInSelectedMonth(ts, monthStr);
   };
 
   // Helper to check valid non-empty tutor string IDs
@@ -373,11 +389,16 @@ export default function PayrollAudit({
   // Helper to strictly match session tutor IDs against a user profile
   const isTutorMatch = (sessionTutorId: any, tutor: User): boolean => {
     if (!isValidId(sessionTutorId)) return false;
-    const sid = String(sessionTutorId).trim();
+    const sid = String(sessionTutorId).trim().toLowerCase();
+    const tid = (tutor.id || '').trim().toLowerCase();
+    const tuser = (tutor.username || '').trim().toLowerCase();
+    const tStaffId = (tutor.tutorId || '').trim().toLowerCase();
+    const tName = (tutor.fullName || '').trim().toLowerCase();
     return (
-      (isValidId(tutor.id) && tutor.id.trim() === sid) ||
-      (isValidId(tutor.username) && tutor.username.trim() === sid) ||
-      (isValidId(tutor.tutorId) && tutor.tutorId.trim() === sid)
+      (tid.length > 0 && tid === sid) ||
+      (tuser.length > 0 && tuser === sid) ||
+      (tStaffId.length > 0 && tStaffId === sid) ||
+      (tName.length > 0 && tName === sid)
     );
   };
 
@@ -492,7 +513,7 @@ export default function PayrollAudit({
 
     // 2. Process School Course Sessions for selected month
     const monthSchoolSessions = dbSchoolSessions
-      .filter(s => s.session_date && s.session_date.startsWith(selectedMonth))
+      .filter(s => isDateInSelectedMonth(s.session_date, selectedMonth))
       .sort((a, b) => {
         const dateDiff = (a.session_date || '').localeCompare(b.session_date || '');
         if (dateDiff !== 0) return dateDiff;
@@ -505,8 +526,8 @@ export default function PayrollAudit({
     // 3. Process Expense Claims for selected month
     // Match by created_at or reviewed_at falling within selectedMonth
     const monthExpenseClaims = dbExpenseClaims.filter(c => {
-      const dateToCheck = c.reviewed_at || c.created_at || '';
-      return dateToCheck.startsWith(selectedMonth);
+      const dateToCheck = c.reviewed_at || c.created_at || (c as any).createdAt || (c as any).reviewedAt || '';
+      return isDateInSelectedMonth(dateToCheck, selectedMonth);
     });
 
     const expenseClaimsByUser: Record<string, ExpenseClaimDetail[]> = {};
@@ -514,12 +535,21 @@ export default function PayrollAudit({
     // Helper to match expense claim to a user
     const findUserForClaim = (claim: any, usersList: User[]): User | null => {
       if (!claim) return null;
-      const targetId = claim.applicant_id || claim.applicantId;
-      const targetName = claim.applicant_name || claim.applicantName;
-      return usersList.find(u =>
-        (targetId && (u.id === targetId || u.username === targetId || u.tutorId === targetId)) ||
-        (targetName && (u.username === targetName || u.fullName === targetName))
-      ) || null;
+      const targetId = String(claim.applicant_id || claim.applicantId || '').trim().toLowerCase();
+      const targetName = String(claim.applicant_name || claim.applicantName || '').trim().toLowerCase();
+      if (!targetId && !targetName) return null;
+
+      return usersList.find(u => {
+        const uid = (u.id || '').trim().toLowerCase();
+        const uUsername = (u.username || '').trim().toLowerCase();
+        const uTutorId = (u.tutorId || '').trim().toLowerCase();
+        const uFullName = (u.fullName || '').trim().toLowerCase();
+
+        return (
+          (targetId && (uid === targetId || uUsername === targetId || uTutorId === targetId || uFullName === targetId)) ||
+          (targetName && (uid === targetName || uUsername === targetName || uTutorId === targetName || uFullName === targetName))
+        );
+      }) || null;
     };
 
     // Group expense claims by matched user ID
@@ -570,25 +600,29 @@ export default function PayrollAudit({
       }
     } else {
       // System Admin & Branch Managers
-      users.forEach(u => {
-        if (!u.id) return;
-        const uBranch = u.branchId || 'main';
-        if (!isBranchMatch(uBranch, filterBranchId)) return;
-        candidateUserMap.set(u.id, u);
-      });
+      if (filterBranchId === 'all') {
+        users.forEach(u => {
+          if (u.id) candidateUserMap.set(u.id, u);
+        });
+      } else {
+        users.forEach(u => {
+          if (!u.id) return;
+          const uBranch = u.branchId || 'main';
+          if (isBranchMatch(uBranch, filterBranchId)) {
+            candidateUserMap.set(u.id, u);
+          }
+        });
+      }
 
       monthLogs.forEach(l => {
-        const matched = findUserForLog(l, users);
-        if (matched) {
-          const uBranch = matched.branchId || 'main';
-          if (isBranchMatch(uBranch, filterBranchId)) {
+        const logBranch = l.branch_id || (l as any).branchId || 'main';
+        if (filterBranchId === 'all' || isBranchMatch(logBranch, filterBranchId)) {
+          const matched = findUserForLog(l, users);
+          if (matched) {
             if (!candidateUserMap.has(matched.id)) candidateUserMap.set(matched.id, matched);
-          }
-        } else {
-          const fallbackId = l.user_id || l.username;
-          const logBranch = l.branch_id || 'main';
-          if (fallbackId && isBranchMatch(logBranch, filterBranchId)) {
-            if (!candidateUserMap.has(fallbackId)) {
+          } else {
+            const fallbackId = l.user_id || l.username;
+            if (fallbackId && !candidateUserMap.has(fallbackId)) {
               candidateUserMap.set(fallbackId, {
                 id: fallbackId,
                 username: l.username || fallbackId,
@@ -603,27 +637,45 @@ export default function PayrollAudit({
         }
       });
 
+      // Also include tutors who have school course sessions in this month
+      if (filterBranchId === 'all' || filterBranchId === 'main_combined') {
+        monthSchoolSessions.forEach(s => {
+          if (isValidId(s.main_tutor_id) && s.main_tutor_status !== 'vacant' && s.main_tutor_status !== 'not_needed') {
+            const matched = users.find(u => isTutorMatch(s.main_tutor_id, u));
+            if (matched && !candidateUserMap.has(matched.id)) {
+              candidateUserMap.set(matched.id, matched);
+            }
+          }
+          const asstList = getAssistantTutors(s);
+          asstList.forEach(a => {
+            if (isValidId(a.tutor_id) && a.status !== 'vacant' && a.status !== 'not_needed') {
+              const matched = users.find(u => isTutorMatch(a.tutor_id, u));
+              if (matched && !candidateUserMap.has(matched.id)) {
+                candidateUserMap.set(matched.id, matched);
+              }
+            }
+          });
+        });
+      }
+
       // Include users with approved expense claims in this month (only if expenses are included)
       if (includeExpenses) {
         monthExpenseClaims.forEach(c => {
-          const matched = findUserForClaim(c, users);
-          if (matched) {
-            const uBranch = matched.branchId || 'main';
-            if (isBranchMatch(uBranch, filterBranchId)) {
+          const claimBranch = c.branch_id || c.branchId || 'main';
+          if (filterBranchId === 'all' || isBranchMatch(claimBranch, filterBranchId)) {
+            const matched = findUserForClaim(c, users);
+            if (matched) {
               if (!candidateUserMap.has(matched.id)) candidateUserMap.set(matched.id, matched);
-            }
-          } else {
-            const fallbackId = c.applicant_id || c.applicantId;
-            const applicantName = c.applicant_name || c.applicantName || fallbackId;
-            const branchId = c.branch_id || c.branchId || 'main';
-            if (fallbackId && isBranchMatch(branchId, filterBranchId)) {
-              if (!candidateUserMap.has(fallbackId)) {
+            } else {
+              const fallbackId = c.applicant_id || c.applicantId;
+              const applicantName = c.applicant_name || c.applicantName || fallbackId;
+              if (fallbackId && !candidateUserMap.has(fallbackId)) {
                 candidateUserMap.set(fallbackId, {
                   id: fallbackId,
                   username: applicantName,
                   fullName: applicantName,
                   role: (c.applicant_role || c.applicantRole || UserRole.TUTOR) as UserRole,
-                  branchId: branchId,
+                  branchId: claimBranch,
                   teachingRate: 0,
                   adminRate: 0
                 });
@@ -642,28 +694,36 @@ export default function PayrollAudit({
       monthSchoolSessions.forEach(s => {
         const isMain = isTutorMatch(s.main_tutor_id, tutor) && 
                        s.main_tutor_status !== 'vacant' && 
-                       s.main_tutor_status !== 'not_needed' &&
-                       s.main_tutor_status !== 'leave_requested';
+                       s.main_tutor_status !== 'not_needed';
 
         const asstList = getAssistantTutors(s);
         const targetAsst = !isMain ? asstList.find(a => 
           isTutorMatch(a.tutor_id, tutor) && 
           a.status !== 'vacant' && 
-          a.status !== 'not_needed' &&
-          a.status !== 'leave_requested'
+          a.status !== 'not_needed'
         ) : null;
 
         const isAsst = !isMain && !!targetAsst;
 
         if (isMain || isAsst) {
           const course = dbSchoolCourses.find(c => c.id === s.course_id);
-          const duration = s.base_duration || 1.0;
-          const mealBreak = s.meal_break_duration || 0;
-          const rate = isMain ? (s.main_tutor_rate || 0) : (targetAsst?.rate || s.assistant_tutor_rate || 0);
-          const hrSub = isMain ? (s.main_tutor_hour_subsidy || 0) : (targetAsst?.hour_subsidy || s.assistant_tutor_hour_subsidy || 0);
-          const rateSub = isMain ? (s.main_tutor_rate_subsidy || 0) : (targetAsst?.rate_subsidy || s.assistant_tutor_rate_subsidy || 0);
-          const extraSub = isMain ? (s.main_tutor_extra_subsidy || 0) : (targetAsst?.extra_subsidy || s.assistant_tutor_extra_subsidy || 0);
-          const rateTiers = isMain ? s.main_tutor_rate_tiers : (targetAsst?.rate_tiers || s.assistant_tutor_rate_tiers);
+          const duration = s.base_duration || course?.base_duration || 1.0;
+          const mealBreak = s.meal_break_duration !== undefined && s.meal_break_duration !== null ? s.meal_break_duration : (course?.meal_break_duration || 0);
+          const rate = isMain 
+            ? ((s.main_tutor_rate !== undefined && s.main_tutor_rate !== null && s.main_tutor_rate > 0) ? s.main_tutor_rate : (course?.main_tutor_rate || 0))
+            : (targetAsst?.rate || s.assistant_tutor_rate || course?.assistant_tutor_rate || 0);
+          const hrSub = isMain 
+            ? ((s.main_tutor_hour_subsidy !== undefined && s.main_tutor_hour_subsidy !== null) ? s.main_tutor_hour_subsidy : (course?.main_tutor_hour_subsidy || 0))
+            : (targetAsst?.hour_subsidy || s.assistant_tutor_hour_subsidy || course?.assistant_tutor_hour_subsidy || 0);
+          const rateSub = isMain 
+            ? ((s.main_tutor_rate_subsidy !== undefined && s.main_tutor_rate_subsidy !== null) ? s.main_tutor_rate_subsidy : (course?.main_tutor_rate_subsidy || 0))
+            : (targetAsst?.rate_subsidy || s.assistant_tutor_rate_subsidy || course?.assistant_tutor_rate_subsidy || 0);
+          const extraSub = isMain 
+            ? ((s.main_tutor_extra_subsidy !== undefined && s.main_tutor_extra_subsidy !== null) ? s.main_tutor_extra_subsidy : (course?.main_tutor_extra_subsidy || 0))
+            : (targetAsst?.extra_subsidy || s.assistant_tutor_extra_subsidy || course?.assistant_tutor_extra_subsidy || 0);
+          const rateTiers = isMain 
+            ? (s.main_tutor_rate_tiers || course?.main_tutor_rate_tiers)
+            : (targetAsst?.rate_tiers || s.assistant_tutor_rate_tiers || course?.assistant_tutor_rate_tiers);
 
           const subsidyReason = isMain
             ? (s.main_tutor_subsidy_reason || course?.main_tutor_subsidy_reason || '')
@@ -1021,11 +1081,19 @@ export default function PayrollAudit({
   const totalSchoolBudget = useMemo(() => tutorAuditList.reduce((acc, t) => acc + t.schoolCoursePay, 0), [tutorAuditList]);
   const totalExpenseBudget = useMemo(() => tutorAuditList.reduce((acc, t) => acc + t.expenseClaimAmount, 0), [tutorAuditList]);
 
+  // Totals for All-Tutors (Full Comprehensive Report Export)
+  const allTutorsTotalAuditBudget = useMemo(() => allTutorsAuditList.reduce((acc, t) => acc + t.combinedPay, 0), [allTutorsAuditList]);
+  const allTutorsTotalPayableTutors = useMemo(() => allTutorsAuditList.filter(t => t.combinedPay > 0).length, [allTutorsAuditList]);
+  const allTutorsTotalAttendanceBudget = useMemo(() => allTutorsAuditList.reduce((acc, t) => acc + t.attendanceTotalPay, 0), [allTutorsAuditList]);
+  const allTutorsTotalSchoolBudget = useMemo(() => allTutorsAuditList.reduce((acc, t) => acc + t.schoolCoursePay, 0), [allTutorsAuditList]);
+  const allTutorsTotalExpenseBudget = useMemo(() => allTutorsAuditList.reduce((acc, t) => acc + t.expenseClaimAmount, 0), [allTutorsAuditList]);
+
   // Export Excel
   const handleExportExcel = () => {
     try {
       const wb = XLSX.utils.book_new();
-      const exportList = onlyPayable ? tutorAuditList.filter(t => Math.round(t.combinedPay) > 0) : tutorAuditList;
+      const baseSourceList = (selectedBranchId === 'all' || isMaster) ? allTutorsAuditList : tutorAuditList;
+      const exportList = onlyPayable ? baseSourceList.filter(t => Math.round(t.combinedPay) > 0) : baseSourceList;
 
       // Sheet 1: Audit Summary
       const summaryHeaders = [
@@ -2637,7 +2705,7 @@ export default function PayrollAudit({
                     完整匯出全校審計總表以及每位導師個人簽到出勤、到校課程派遣及費用報銷對帳單
                   </p>
                   <p className="text-[11px] font-mono text-brand-blue">
-                    受薪導師 {totalPayableTutors} 人 • 總額 HK$ {Math.round(totalAuditBudget).toLocaleString()}
+                    受薪導師 {allTutorsTotalPayableTutors} 人 • 總額 HK$ {Math.round(allTutorsTotalAuditBudget).toLocaleString()}
                   </p>
                 </div>
                 <button
