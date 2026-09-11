@@ -189,9 +189,34 @@ export const calculateTutorPayment = (
   rateSubsidy: number = 0,
   extraSubsidy: number = 0,
   mealBreakDuration: number = 0,
-  rateTiers?: RateTier[]
+  rateTiers?: RateTier[],
+  subsidyReason?: string
 ) => {
   const netDuration = Math.max(0, (duration || 0) - (mealBreakDuration || 0));
+
+  // Determine if this is a monthly salaried colleague substitute session
+  // STRICT RULE: ONLY when subsidyReason explicitly contains '月薪' (e.g. '月薪同事代課')
+  const isMonthlyCover = Boolean(subsidyReason && subsidyReason.includes('月薪'));
+
+  if (isMonthlyCover) {
+    return {
+      netDuration,
+      finalHours: 0, // Monthly salary staff substitute does not count towards hourly wage hours
+      payableHours: 0,
+      actualDuration: netDuration,
+      finalRate: 0,
+      baseSalary: 0,
+      hourSubsidy: 0,
+      hourSubsidyAmount: 0,
+      rateSubsidy: 0,
+      effectiveSubsidyRate: 0,
+      extraSubsidy: 0,
+      total: 0,
+      isTiered: false,
+      rateTiers: undefined,
+      isMonthlyCover: true
+    };
+  }
 
   if (rateTiers && rateTiers.length > 0) {
     let tieredBaseSalary = 0;
@@ -215,6 +240,8 @@ export const calculateTutorPayment = (
     return {
       netDuration,
       finalHours,
+      payableHours: finalHours,
+      actualDuration: netDuration,
       finalRate: effectiveSubsidyRate,
       baseSalary: tieredBaseSalary,
       hourSubsidy: hourSubsidy || 0,
@@ -224,7 +251,8 @@ export const calculateTutorPayment = (
       extraSubsidy: extraSubsidy || 0,
       total,
       isTiered: true,
-      rateTiers
+      rateTiers,
+      isMonthlyCover: false
     };
   }
 
@@ -236,6 +264,8 @@ export const calculateTutorPayment = (
   return {
     netDuration,
     finalHours,
+    payableHours: finalHours,
+    actualDuration: netDuration,
     finalRate,
     baseSalary,
     hourSubsidy: hourSubsidy || 0,
@@ -244,7 +274,8 @@ export const calculateTutorPayment = (
     effectiveSubsidyRate: finalRate,
     extraSubsidy: extraSubsidy || 0,
     total,
-    isTiered: false
+    isTiered: false,
+    isMonthlyCover: false
   };
 };
 
@@ -1149,7 +1180,7 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
         monthPay += calc.total;
       });
 
-      return monthPay > 0;
+      return tutorSessions.length > 0;
     }).sort((a, b) => {
       const nameA = a.fullName || a.username || '';
       const nameB = b.fullName || b.username || '';
@@ -2708,7 +2739,7 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
         const reason = isMain ? (session.main_tutor_subsidy_reason || '') : (targetAsst?.subsidy_reason || session.assistant_tutor_subsidy_reason || '');
         const rateTiers = isMain ? session.main_tutor_rate_tiers : (targetAsst?.rate_tiers || session.assistant_tutor_rate_tiers);
 
-        const calculation = calculateTutorPayment(duration, rate, hrSub, rateSub, extraSub, mealBreak, rateTiers);
+        const calculation = calculateTutorPayment(duration, rate, hrSub, rateSub, extraSub, mealBreak, rateTiers, reason);
 
         tutorBaseHours += duration;
         tutorCalcHours += calculation.finalHours;
@@ -2743,7 +2774,7 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
         });
       });
 
-      if (tutorTotalSalary === 0) return;
+      if (tutorSessions.length === 0) return;
 
       // Add summary row displaying monthly total salary for this tutor!
       tutorRows.push({
@@ -5446,7 +5477,8 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
                   const rateSub = isMain ? (s.main_tutor_rate_subsidy || 0) : (targetAsst?.rate_subsidy || s.assistant_tutor_rate_subsidy || 0);
                   const extraSub = isMain ? (s.main_tutor_extra_subsidy || 0) : (targetAsst?.extra_subsidy || s.assistant_tutor_extra_subsidy || 0);
                   const rateTiers = isMain ? s.main_tutor_rate_tiers : (targetAsst?.rate_tiers || s.assistant_tutor_rate_tiers);
-                  const calc = calculateTutorPayment(duration, rate, hrSub, rateSub, extraSub, mealBreak, rateTiers);
+                  const reason = isMain ? (s.main_tutor_subsidy_reason || '') : (targetAsst?.subsidy_reason || s.assistant_tutor_subsidy_reason || '');
+                  const calc = calculateTutorPayment(duration, rate, hrSub, rateSub, extraSub, mealBreak, rateTiers, reason);
                   tutorMonthPay += calc.total;
                 });
 
@@ -5500,7 +5532,8 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
                           s.main_tutor_rate_subsidy || 0,
                           s.main_tutor_extra_subsidy || 0,
                           s.meal_break_duration || 0,
-                          s.main_tutor_rate_tiers
+                          s.main_tutor_rate_tiers,
+                          s.main_tutor_subsidy_reason
                         );
                         totalMonthSalary += calc.total;
                         totalCalcHrs += calc.finalHours;
@@ -5525,7 +5558,8 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
                               a.rate_subsidy || s.assistant_tutor_rate_subsidy || 0,
                               a.extra_subsidy || s.assistant_tutor_extra_subsidy || 0,
                               s.meal_break_duration || 0,
-                              a.rate_tiers || s.assistant_tutor_rate_tiers
+                              a.rate_tiers || s.assistant_tutor_rate_tiers,
+                              a.subsidy_reason || s.assistant_tutor_subsidy_reason
                             );
                             totalMonthSalary += calc.total;
                             totalCalcHrs += calc.finalHours;
@@ -5547,7 +5581,8 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
                           s.assistant_tutor_rate_subsidy || 0,
                           s.assistant_tutor_extra_subsidy || 0,
                           s.meal_break_duration || 0,
-                          s.assistant_tutor_rate_tiers
+                          s.assistant_tutor_rate_tiers,
+                          s.assistant_tutor_subsidy_reason
                         );
                         totalMonthSalary += calc.total;
                         totalCalcHrs += calc.finalHours;
@@ -5658,7 +5693,8 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
                                     s.main_tutor_rate_subsidy || 0,
                                     s.main_tutor_extra_subsidy || 0,
                                     s.meal_break_duration || 0,
-                                    s.main_tutor_rate_tiers
+                                    s.main_tutor_rate_tiers,
+                                    s.main_tutor_subsidy_reason
                                   );
                                   calcHrs += calc.finalHours;
                                   totalPay += calc.total;
@@ -5672,7 +5708,8 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
                                     targetAsst?.rate_subsidy || s.assistant_tutor_rate_subsidy || 0,
                                     targetAsst?.extra_subsidy || s.assistant_tutor_extra_subsidy || 0,
                                     s.meal_break_duration || 0,
-                                    targetAsst?.rate_tiers || s.assistant_tutor_rate_tiers
+                                    targetAsst?.rate_tiers || s.assistant_tutor_rate_tiers,
+                                    targetAsst?.subsidy_reason || s.assistant_tutor_subsidy_reason
                                   );
                                   calcHrs += calc.finalHours;
                                   totalPay += calc.total;
@@ -5680,7 +5717,7 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
                                 }
                               });
 
-                              if (tSessions.length === 0 || totalPay === 0) return null;
+                              if (tSessions.length === 0) return null;
 
                               grandTotalSalary += totalPay;
                               grandTotalClasses += tSessions.length;
@@ -5790,7 +5827,7 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
                   const mealBreak = session.meal_break_duration || 0;
                   const rateTiers = isMain ? session.main_tutor_rate_tiers : (targetAsst?.rate_tiers || session.assistant_tutor_rate_tiers);
 
-                  const calculation = calculateTutorPayment(duration, rate, hrSub, rateSub, extraSub, mealBreak, rateTiers);
+                  const calculation = calculateTutorPayment(duration, rate, hrSub, rateSub, extraSub, mealBreak, rateTiers, reason);
 
                   tutorMonthCalcHrs += calculation.finalHours;
                   tutorMonthTotalPay += calculation.total;
@@ -5908,7 +5945,11 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
                                       </span>
                                     </td>
                                     <td className="px-4 py-2.5 font-mono">
-                                      {item.calculation.isTiered && item.calculation.rateTiers ? (
+                                      {item.calculation.isMonthlyCover ? (
+                                        <span className="px-2 py-0.5 rounded text-[10px] font-black bg-amber-500/10 text-amber-700 dark:text-amber-300">
+                                          $0 (月薪代課)
+                                        </span>
+                                      ) : item.calculation.isTiered && item.calculation.rateTiers ? (
                                         <div>
                                           <span className="px-1.5 py-0.5 rounded text-[9px] font-black bg-purple-500/10 text-purple-600 dark:text-purple-400 inline-block mb-1">⚡ 特別分段時薪</span>
                                           <div className="text-[10px] text-gray-600 dark:text-gray-300 space-y-0.5">
@@ -5922,18 +5963,30 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
                                       )}
                                     </td>
                                     <td className="px-4 py-2.5 text-[11px] text-gray-600 dark:text-gray-400 space-y-0.5">
-                                      {item.session.meal_break_duration ? <div className="text-amber-600 dark:text-amber-400 font-bold">🍱 扣飯鐘: -{item.session.meal_break_duration}h</div> : null}
-                                      {item.calculation.isTiered ? <div className="font-bold text-gray-800 dark:text-gray-200">分段底薪: ${item.calculation.baseSalary}</div> : null}
-                                      {item.hrSub > 0 && <div>鐘數補貼: +{item.hrSub}h {item.calculation.isTiered ? `(@$${item.calculation.effectiveSubsidyRate} = +$${item.calculation.hourSubsidyAmount})` : ''}</div>}
-                                      {item.rateSub > 0 && <div>補貼特別時薪: ${item.rateSub}/h</div>}
-                                      {item.extraSub > 0 && <div>額外加貼: +${item.extraSub}</div>}
-                                      {!item.session.meal_break_duration && !item.calculation.isTiered && item.hrSub === 0 && item.rateSub === 0 && item.extraSub === 0 && <span className="text-gray-400">無</span>}
+                                      {item.calculation.isMonthlyCover ? (
+                                        <div className="text-amber-600 dark:text-amber-400 font-bold">月薪同事代課 ($0 • 不計時薪)</div>
+                                      ) : (
+                                        <>
+                                          {item.session.meal_break_duration ? <div className="text-amber-600 dark:text-amber-400 font-bold">🍱 扣飯鐘: -{item.session.meal_break_duration}h</div> : null}
+                                          {item.calculation.isTiered ? <div className="font-bold text-gray-800 dark:text-gray-200">分段底薪: ${item.calculation.baseSalary}</div> : null}
+                                          {item.hrSub > 0 && <div>鐘數補貼: +{item.hrSub}h {item.calculation.isTiered ? `(@$${item.calculation.effectiveSubsidyRate} = +$${item.calculation.hourSubsidyAmount})` : ''}</div>}
+                                          {item.rateSub > 0 && <div>補貼特別時薪: ${item.rateSub}/h</div>}
+                                          {item.extraSub > 0 && <div>額外加貼: +${item.extraSub}</div>}
+                                          {!item.session.meal_break_duration && !item.calculation.isTiered && item.hrSub === 0 && item.rateSub === 0 && item.extraSub === 0 && <span className="text-gray-400">無</span>}
+                                        </>
+                                      )}
                                     </td>
                                     <td className="px-4 py-2.5 text-[11px] text-gray-500 max-w-[150px] truncate" title={item.reason}>
                                       {item.reason || '--'}
                                     </td>
                                     <td className="px-4 py-2.5 text-center font-mono font-bold">
-                                      {item.calculation.finalHours} h
+                                      {item.calculation.isMonthlyCover ? (
+                                        <span className="text-amber-600 dark:text-amber-400 font-extrabold text-[11px]" title="月薪同事代課：原課堂時長不計入時薪鐘數">
+                                          0 h <span className="text-[9px] font-normal text-gray-400 dark:text-gray-500">(原{item.calculation.netDuration}h)</span>
+                                        </span>
+                                      ) : (
+                                        `${item.calculation.finalHours} h`
+                                      )}
                                     </td>
                                     <td className="px-4 py-2.5 text-right font-black text-green-600 dark:text-green-400">
                                       ${item.calculation.total}

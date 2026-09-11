@@ -84,6 +84,7 @@ interface SchoolSessionDetail {
   isTiered: boolean;
   rateTiers?: any[];
   totalPay: number;
+  isMonthlyCover?: boolean;
 }
 
 interface ExpenseClaimDetail {
@@ -313,8 +314,47 @@ export default function PayrollAudit({
       if (sessErr) console.warn('Session fetch error:', sessErr.message);
       if (logErr) console.warn('Logs fetch error:', logErr.message);
 
-      setDbSchoolCourses(coursesData || []);
-      setDbSchoolSessions(sessionsData || []);
+      // Merge Supabase school courses and sessions with local storage from SchoolCourses to ensure all inputs are directly included
+      let mergedCourses = coursesData || [];
+      try {
+        const localCoursesStr = localStorage.getItem('ic_school_courses_v1');
+        if (localCoursesStr) {
+          const localCourses = JSON.parse(localCoursesStr);
+          if (Array.isArray(localCourses) && localCourses.length > 0) {
+            const courseMap = new Map<string, any>();
+            mergedCourses.forEach(c => courseMap.set(c.id, c));
+            localCourses.forEach(c => {
+              const existing = courseMap.get(c.id);
+              courseMap.set(c.id, existing ? { ...existing, ...c } : c);
+            });
+            mergedCourses = Array.from(courseMap.values());
+          }
+        }
+      } catch (e) {
+        console.warn('Error merging local courses:', e);
+      }
+
+      let mergedSessions = sessionsData || [];
+      try {
+        const localSessionsStr = localStorage.getItem('ic_school_course_sessions_v1');
+        if (localSessionsStr) {
+          const localSessions = JSON.parse(localSessionsStr);
+          if (Array.isArray(localSessions) && localSessions.length > 0) {
+            const sessionMap = new Map<string, any>();
+            mergedSessions.forEach(s => sessionMap.set(s.id, s));
+            localSessions.forEach(s => {
+              const existing = sessionMap.get(s.id);
+              sessionMap.set(s.id, existing ? { ...existing, ...s } : s);
+            });
+            mergedSessions = Array.from(sessionMap.values());
+          }
+        }
+      } catch (e) {
+        console.warn('Error merging local sessions:', e);
+      }
+
+      setDbSchoolCourses(mergedCourses);
+      setDbSchoolSessions(mergedSessions);
       setDbAttendanceLogs(logsData || []);
       setDbExpenseClaims(fetchedClaims || []);
     } catch (err: any) {
@@ -709,30 +749,53 @@ export default function PayrollAudit({
           const course = dbSchoolCourses.find(c => c.id === s.course_id);
           const duration = s.base_duration || course?.base_duration || 1.0;
           const mealBreak = s.meal_break_duration !== undefined && s.meal_break_duration !== null ? s.meal_break_duration : (course?.meal_break_duration || 0);
-          const rate = isMain 
-            ? ((s.main_tutor_rate !== undefined && s.main_tutor_rate !== null && s.main_tutor_rate > 0) ? s.main_tutor_rate : (course?.main_tutor_rate || 0))
-            : (targetAsst?.rate || s.assistant_tutor_rate || course?.assistant_tutor_rate || 0);
-          const hrSub = isMain 
-            ? ((s.main_tutor_hour_subsidy !== undefined && s.main_tutor_hour_subsidy !== null) ? s.main_tutor_hour_subsidy : (course?.main_tutor_hour_subsidy || 0))
-            : (targetAsst?.hour_subsidy || s.assistant_tutor_hour_subsidy || course?.assistant_tutor_hour_subsidy || 0);
-          const rateSub = isMain 
-            ? ((s.main_tutor_rate_subsidy !== undefined && s.main_tutor_rate_subsidy !== null) ? s.main_tutor_rate_subsidy : (course?.main_tutor_rate_subsidy || 0))
-            : (targetAsst?.rate_subsidy || s.assistant_tutor_rate_subsidy || course?.assistant_tutor_rate_subsidy || 0);
-          const extraSub = isMain 
-            ? ((s.main_tutor_extra_subsidy !== undefined && s.main_tutor_extra_subsidy !== null) ? s.main_tutor_extra_subsidy : (course?.main_tutor_extra_subsidy || 0))
-            : (targetAsst?.extra_subsidy || s.assistant_tutor_extra_subsidy || course?.assistant_tutor_extra_subsidy || 0);
-          const rateTiers = isMain 
-            ? (s.main_tutor_rate_tiers || course?.main_tutor_rate_tiers)
-            : (targetAsst?.rate_tiers || s.assistant_tutor_rate_tiers || course?.assistant_tutor_rate_tiers);
 
           const subsidyReason = isMain
             ? (s.main_tutor_subsidy_reason || course?.main_tutor_subsidy_reason || '')
             : (targetAsst?.subsidy_reason || s.assistant_tutor_subsidy_reason || course?.assistant_tutor_subsidy_reason || '');
 
-          const calc = calculateTutorPayment(duration, rate, hrSub, rateSub, extraSub, mealBreak, rateTiers);
+          // Detect monthly-salaried colleague cover session ($0)
+          // STRICT RULE: ONLY when subsidyReason explicitly contains '月薪' (e.g. '月薪同事代課')
+          const isMonthlyCover = Boolean(subsidyReason && subsidyReason.includes('月薪'));
+
+          let rate = 0;
+          if (isMonthlyCover) {
+            rate = 0;
+          } else if (isMain) {
+            if (s.main_tutor_rate !== undefined && s.main_tutor_rate !== null) {
+              rate = Number(s.main_tutor_rate);
+            } else {
+              rate = Number(course?.main_tutor_rate || 0);
+            }
+          } else {
+            if (targetAsst?.rate !== undefined && targetAsst?.rate !== null) {
+              rate = Number(targetAsst.rate);
+            } else if (s.assistant_tutor_rate !== undefined && s.assistant_tutor_rate !== null) {
+              rate = Number(s.assistant_tutor_rate);
+            } else {
+              rate = Number(course?.assistant_tutor_rate || 0);
+            }
+          }
+
+          const hrSub = isMonthlyCover ? 0 : (isMain 
+            ? ((s.main_tutor_hour_subsidy !== undefined && s.main_tutor_hour_subsidy !== null) ? Number(s.main_tutor_hour_subsidy) : Number(course?.main_tutor_hour_subsidy || 0))
+            : Number(targetAsst?.hour_subsidy ?? s.assistant_tutor_hour_subsidy ?? course?.assistant_tutor_hour_subsidy ?? 0));
+          const rateSub = isMonthlyCover ? 0 : (isMain 
+            ? ((s.main_tutor_rate_subsidy !== undefined && s.main_tutor_rate_subsidy !== null) ? Number(s.main_tutor_rate_subsidy) : Number(course?.main_tutor_rate_subsidy || 0))
+            : Number(targetAsst?.rate_subsidy ?? s.assistant_tutor_rate_subsidy ?? course?.assistant_tutor_rate_subsidy ?? 0));
+          const extraSub = isMonthlyCover ? 0 : (isMain 
+            ? ((s.main_tutor_extra_subsidy !== undefined && s.main_tutor_extra_subsidy !== null) ? Number(s.main_tutor_extra_subsidy) : Number(course?.main_tutor_extra_subsidy || 0))
+            : Number(targetAsst?.extra_subsidy ?? s.assistant_tutor_extra_subsidy ?? course?.assistant_tutor_extra_subsidy ?? 0));
+          const rateTiers = isMonthlyCover ? undefined : (isMain 
+            ? (s.main_tutor_rate_tiers || course?.main_tutor_rate_tiers)
+            : (targetAsst?.rate_tiers || s.assistant_tutor_rate_tiers || course?.assistant_tutor_rate_tiers));
+
+          const calc = calculateTutorPayment(duration, rate, hrSub, rateSub, extraSub, mealBreak, rateTiers, subsidyReason);
 
           let timeBreakdown = '';
-          if (calc.isTiered && rateTiers && rateTiers.length > 0) {
+          if (calc.isMonthlyCover) {
+            timeBreakdown = `月薪代課 (計薪 0h • 原課堂 ${calc.netDuration}h 不計入時薪)`;
+          } else if (calc.isTiered && rateTiers && rateTiers.length > 0) {
             timeBreakdown = `分段時薪: ` + rateTiers.map(t => `${t.hours}h@$${t.rate}`).join(' + ');
             if (mealBreak > 0) {
               timeBreakdown += ` (扣除 ${mealBreak}h 膳食)`;
@@ -746,7 +809,9 @@ export default function PayrollAudit({
 
           let subsidyNote = '';
           const totalSubAmount = calc.hourSubsidyAmount + calc.extraSubsidy;
-          if (totalSubAmount > 0) {
+          if (calc.isMonthlyCover) {
+            subsidyNote = '月薪同事代課 ($0)';
+          } else if (totalSubAmount > 0) {
             const parts = [];
             if (calc.hourSubsidy > 0) parts.push(`+${calc.hourSubsidy}h時數補貼($${calc.hourSubsidyAmount})`);
             if (calc.extraSubsidy > 0) parts.push(`+$${calc.extraSubsidy}額外補貼`);
@@ -765,7 +830,9 @@ export default function PayrollAudit({
           } else if (sStartTime) {
             timeSlot = sStartTime;
           }
-          const timeWithHours = timeSlot ? `${timeSlot} (${duration}h)` : `${duration} 小時`;
+          const timeWithHours = calc.isMonthlyCover
+            ? (timeSlot ? `${timeSlot} (月薪代課 0h)` : '0 小時 (月薪代課)')
+            : (timeSlot ? `${timeSlot} (${duration}h)` : `${duration} 小時`);
 
           userSessions.push({
             date: s.session_date || '',
@@ -775,7 +842,7 @@ export default function PayrollAudit({
             endTime: sEndTime,
             timeSlot: timeSlot,
             timeWithHours: timeWithHours,
-            duration: calc.netDuration,
+            duration: calc.isMonthlyCover ? 0 : calc.netDuration, // 0 payable hours for monthly staff cover
             baseDuration: duration,
             mealBreakDuration: mealBreak,
             rate: calc.finalRate,
@@ -785,7 +852,8 @@ export default function PayrollAudit({
             subsidyNote: subsidyNote,
             isTiered: !!calc.isTiered,
             rateTiers: rateTiers,
-            totalPay: calc.total
+            totalPay: calc.total,
+            isMonthlyCover: !!calc.isMonthlyCover
           });
         }
       });
@@ -883,12 +951,14 @@ export default function PayrollAudit({
       const summaryParts: string[] = [];
 
       schList.forEach(s => {
-        if (s.isTiered) {
+        if (s.isMonthlyCover) {
+          summaryParts.push(`${s.date} [${s.courseName}] 月薪同事代課 ($0 • 不計入時薪工時)`);
+        } else if (s.isTiered) {
           summaryParts.push(`${s.date} [${s.courseName}] ${s.timeBreakdown}`);
         } else if (s.mealBreakDuration > 0) {
           summaryParts.push(`${s.date} [${s.courseName}] 扣除 ${s.mealBreakDuration}h 膳食`);
         }
-        if (s.subsidies > 0 || s.subsidyReason) {
+        if (!s.isMonthlyCover && (s.subsidies > 0 || s.subsidyReason)) {
           summaryParts.push(`${s.date} [${s.courseName}] 補貼 $${s.subsidies}${s.subsidyReason ? ` (原因: ${s.subsidyReason})` : ''}`);
         }
       });
@@ -1208,10 +1278,10 @@ export default function PayrollAudit({
             `${s.baseDuration} 小時`,
             `${s.mealBreakDuration} 小時`,
             `${s.duration} 小時`,
-            s.isTiered ? '分段時薪' : `$${s.rate}`,
+            s.isMonthlyCover ? '$0 (月薪代課)' : (s.isTiered ? '分段時薪' : `$${s.rate}`),
             s.timeBreakdown,
             `$${s.subsidies}`,
-            s.subsidyReason || '無',
+            s.subsidyReason || (s.isMonthlyCover ? '月薪同事代課' : '無'),
             `HK$ ${Math.round(s.totalPay)}`
           ]);
         });
@@ -2544,7 +2614,7 @@ export default function PayrollAudit({
                             </td>
                             <td className="p-3 text-center font-mono font-bold text-xs text-gray-700 dark:text-gray-300 whitespace-nowrap">{s.timeWithHours || `${s.duration}h`}</td>
                             <td className="p-3 text-center font-bold text-gray-700 dark:text-gray-300">{s.timeBreakdown}</td>
-                            <td className="p-3 text-center font-mono text-[11px]">{s.isTiered ? '分段時薪' : `$${s.rate}/h`}</td>
+                            <td className="p-3 text-center font-mono text-[11px]">{s.isMonthlyCover ? <span className="text-amber-600 dark:text-amber-400 font-bold">$0 (月薪代課)</span> : (s.isTiered ? '分段時薪' : `$${s.rate}/h`)}</td>
                             <td className="p-3 text-center font-mono text-[11px] text-amber-700 dark:text-amber-400">{s.subsidyNote}</td>
                             <td className="p-3 text-right font-black text-brand-pink">HK$ {Math.round(s.totalPay)}</td>
                           </tr>
@@ -2979,7 +3049,7 @@ export default function PayrollAudit({
                                   <td className="p-1.5 border-r border-gray-200 text-center font-bold whitespace-nowrap">{s.role}</td>
                                   <td className="p-1.5 border-r border-gray-200 text-center font-mono whitespace-nowrap">{s.timeWithHours || `${s.duration}h`}</td>
                                   <td className="p-1.5 border-r border-gray-200 text-center font-bold text-gray-700">{s.timeBreakdown}</td>
-                                  <td className="p-1.5 border-r border-gray-200 text-center font-mono whitespace-nowrap">{s.isTiered ? '分段時薪' : `$${s.rate}/h`}</td>
+                                  <td className="p-1.5 border-r border-gray-200 text-center font-mono whitespace-nowrap">{s.isMonthlyCover ? '$0 (月薪代課)' : (s.isTiered ? '分段時薪' : `$${s.rate}/h`)}</td>
                                   <td className="p-1.5 border-r border-gray-200 text-center font-mono text-gray-700">{s.subsidyNote}</td>
                                   <td className="p-1.5 text-right font-mono font-bold text-brand-pink whitespace-nowrap">HK$ {Math.round(s.totalPay)}</td>
                                 </tr>
@@ -3400,7 +3470,7 @@ export default function PayrollAudit({
                                   <td className="p-1.5 border-r border-gray-200 text-center font-bold whitespace-nowrap">{s.role}</td>
                                   <td className="p-1.5 border-r border-gray-200 text-center font-mono whitespace-nowrap">{s.timeWithHours || `${s.duration}h`}</td>
                                   <td className="p-1.5 border-r border-gray-200 text-center font-bold text-gray-700">{s.timeBreakdown}</td>
-                                  <td className="p-1.5 border-r border-gray-200 text-center font-mono whitespace-nowrap">{s.isTiered ? '分段時薪' : `$${s.rate}/h`}</td>
+                                  <td className="p-1.5 border-r border-gray-200 text-center font-mono whitespace-nowrap">{s.isMonthlyCover ? '$0 (月薪代課)' : (s.isTiered ? '分段時薪' : `$${s.rate}/h`)}</td>
                                   <td className="p-1.5 border-r border-gray-200 text-center font-mono text-gray-700">{s.subsidyNote}</td>
                                   <td className="p-1.5 text-right font-mono font-bold text-brand-pink whitespace-nowrap">HK$ {Math.round(s.totalPay)}</td>
                                 </tr>

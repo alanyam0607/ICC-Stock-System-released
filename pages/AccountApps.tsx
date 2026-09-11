@@ -123,6 +123,7 @@ const AccountApps: React.FC<AccountAppsProps> = ({
   const [showPasswords, setShowPasswords] = useState<Record<string, boolean>>({});
   const [isBatchApproving, setIsBatchApproving] = useState(false);
   const [isBatchPaying, setIsBatchPaying] = useState(false);
+  const [isBatchShipping, setIsBatchShipping] = useState(false);
 
   // Excel 匯出篩選狀態
   const [showExportModal, setShowExportModal] = useState(false);
@@ -728,6 +729,187 @@ const AccountApps: React.FC<AccountAppsProps> = ({
     });
   };
 
+  // 待發送的申請（依照當前子分頁及分校篩選範圍，狀態為 Partially Confirmed）
+  const pendingShipmentApps = useMemo(() => {
+    return filteredApps.filter(app => app.status === 'Partially Confirmed');
+  }, [filteredApps]);
+
+  // Master / Main 一鍵發送所有待發送申請
+  const handleBatchShip = () => {
+    if (pendingShipmentApps.length === 0) {
+      notify("目前沒有待發送的申請", "info");
+      return;
+    }
+
+    // 檢查若為帳戶申請，是否有未填寫完整帳號密碼的學員
+    if (activeSubTab === 'Account') {
+      const missingCredApps = pendingShipmentApps.filter(app => {
+        const appCreds = accCredentials[app.id] || {};
+        return app.items.some((item, idx) => {
+          const user = appCreds[idx]?.u?.trim() || item.accountUser?.trim();
+          const pass = appCreds[idx]?.p?.trim() || item.accountPass?.trim();
+          return !user || !pass;
+        });
+      });
+
+      if (missingCredApps.length > 0) {
+        notify(`有 ${missingCredApps.length} 筆帳戶申請尚未填寫完整學員帳號與密碼，請先填寫後再執行一鍵發送`, "error");
+        return;
+      }
+    }
+
+    const count = pendingShipmentApps.length;
+    const totalStudents = pendingShipmentApps.reduce((acc, app) => acc + app.items.length, 0);
+    const branchScopeDesc = selectedBranchFilter !== 'All' 
+      ? `【${branches.find(b => b.id === selectedBranchFilter)?.name || ''}】` 
+      : '全部分校';
+    const typeLabel = activeSubTab === 'Certificate' ? '證書' : activeSubTab === 'Account' ? '帳戶' : '考試登記';
+
+    showModal({
+      title: `一鍵發送所有${typeLabel}`,
+      message: `確定要一鍵將${branchScopeDesc}共 ${count} 筆「待發送」的${typeLabel}申請（涵蓋 ${totalStudents} 位學員/項目）全數發送至派發中心嗎？\n\n• 發送後狀態將直接轉為「已發送」\n• 系統將自動為每位學員建立派發紀錄，分校可即時於教材派發頁面檢視`,
+      confirmLabel: `確認一鍵發送 (${count} 筆)`,
+      onConfirm: async () => {
+        setIsBatchShipping(true);
+        try {
+          const timestamp = getNowTimestamp();
+          const updatedApps: ApplicationRequest[] = [];
+          const allDistRecordsForDB: any[] = [];
+          const tqukCandidates: { studentName: string; enLastName?: string; enFirstName?: string; dob?: string; courseName: string }[] = [];
+
+          for (let appIdx = 0; appIdx < pendingShipmentApps.length; appIdx++) {
+            const app = pendingShipmentApps[appIdx];
+            let itemsToProcess = app.items;
+
+            if (app.type === 'Account') {
+              const appCreds = accCredentials[app.id] || {};
+              itemsToProcess = app.items.map((item, idx) => ({
+                ...item,
+                accountUser: appCreds[idx]?.u?.trim() || item.accountUser || '',
+                accountPass: appCreds[idx]?.p?.trim() || item.accountPass || ''
+              }));
+            }
+
+            const sanitizedItems = itemsToProcess.map(item => ({
+              ...item,
+              itemId: getSafeItemId(item.itemId, app.type)
+            }));
+
+            // 為每位學員建立派發紀錄
+            sanitizedItems.forEach((item, itemIdx) => {
+              allDistRecordsForDB.push({
+                id: `DIST-${Date.now()}-${appIdx}-${itemIdx}-${Math.random().toString(36).substr(2, 4)}`,
+                studentName: item.studentName,
+                orderId: app.id,
+                item_id: item.itemId,
+                branch_id: app.fromBranchId,
+                qty: item.confirmedQty || item.requestedQty || 1,
+                status: 'Pending',
+                created_at: timestamp,
+                application_id: app.id,
+                remarks: app.type === 'Exam' ? `考試課程: ${item.courseName}` : undefined,
+                expected_date: (app.type === 'Exam') ? item.metaDate : (item.expectedDate && item.expectedDate !== '' ? item.expectedDate : '未定'),
+                account_user: item.accountUser,
+                account_pass: item.accountPass
+              });
+
+              // TQUK 聯動檢查
+              if (app.type === 'Certificate') {
+                const info = items.find(i => i.id === item.itemId);
+                if (info?.linkedTqukCourse) {
+                  tqukCandidates.push({
+                    studentName: item.studentName || '',
+                    enLastName: item.enLastName || '',
+                    enFirstName: item.enFirstName || '',
+                    dob: item.dob || '',
+                    courseName: info.linkedTqukCourse
+                  });
+                }
+              }
+            });
+
+            const updatedApp: ApplicationRequest = {
+              ...app,
+              status: 'Shipped' as const,
+              shippedAt: timestamp,
+              items: sanitizedItems
+            };
+
+            const { error: appErr } = await supabase.from('applications').update(toDBApplication({
+              status: 'Shipped',
+              shippedAt: timestamp,
+              items: sanitizedItems
+            })).eq('id', app.id);
+
+            if (appErr) {
+              console.warn(`[Batch Ship] Failed to update app #${app.id}:`, appErr);
+            } else {
+              updatedApps.push(updatedApp);
+            }
+          }
+
+          // 批次寫入派發中心紀錄
+          if (allDistRecordsForDB.length > 0) {
+            const { error: distError } = await supabase.from('distribution_records').insert(allDistRecordsForDB.map(toDBRecord));
+            if (distError) {
+              console.warn('[Batch Ship] Distribution insert warning:', distError);
+            } else {
+              const mappedNewDistRecords: DistributionRecord[] = allDistRecordsForDB.map(d => ({
+                id: d.id,
+                studentName: d.studentName,
+                orderId: d.orderId,
+                itemId: d.item_id,
+                branchId: d.branch_id,
+                qty: d.qty,
+                status: 'Pending',
+                createdAt: d.created_at,
+                applicationId: d.application_id,
+                remarks: d.remarks,
+                expectedDate: d.expected_date,
+                accountUser: d.account_user,
+                accountPass: d.account_pass
+              }));
+              setDistributionRecords(prev => [...mappedNewDistRecords, ...prev]);
+            }
+          }
+
+          if (updatedApps.length > 0) {
+            setApplications(prev => {
+              const updatedMap = new Map(updatedApps.map(a => [a.id, a]));
+              return prev.map(a => updatedMap.get(a.id) || a);
+            });
+          }
+
+          if (updatedApps.length === count) {
+            notify(`🎉 已成功一鍵發送全部 ${count} 筆${typeLabel}申請至派發中心！`, "success");
+          } else if (updatedApps.length > 0) {
+            notify(`已成功發送 ${updatedApps.length} 筆${typeLabel}，${count - updatedApps.length} 筆發送失敗，請稍後重試`, "warning");
+          } else {
+            notify("批次發送失敗，請檢查網絡連線或稍後再試", "error");
+          }
+
+          if (tqukCandidates.length > 0 && onTqukPreFill) {
+            setTimeout(() => {
+              showModal({
+                title: "TQUK 課程聯動提示",
+                message: `本次發送的證書中有 ${tqukCandidates.length} 位學員可登記 TQUK 課程（如「${tqukCandidates[0].studentName} - ${tqukCandidates[0].courseName}」等）。需要前往登記嗎？`,
+                confirmLabel: "立即前往登記第一位",
+                cancelLabel: "稍後手動處理",
+                onConfirm: () => {
+                  onTqukPreFill(tqukCandidates[0]);
+                }
+              });
+            }, 500);
+          }
+        } catch (err: any) {
+          notify(`一鍵發送過程發生錯誤: ${err?.message || '請稍後重試'}`, "error");
+        } finally {
+          setIsBatchShipping(false);
+        }
+      }
+    });
+  };
+
   // 即時計算證書匯出統計數據
   const exportPreviewStats = useMemo(() => {
     if (activeSubTab !== 'Certificate') return { total: 0, physical: 0, nonPhysical: 0, robotic: 0, nonRobotic: 0, matching: 0 };
@@ -1052,6 +1234,21 @@ const AccountApps: React.FC<AccountAppsProps> = ({
                  <span>一鍵確認已收款 ({pendingPaymentApps.length})</span>
                </button>
              )}
+             {(isMaster || isMain) && activeHistoryStatus === 'pending_shipment' && pendingShipmentApps.length > 0 && (
+               <button 
+                 onClick={handleBatchShip} 
+                 disabled={isBatchShipping}
+                 className="h-[48px] px-5 bg-gradient-to-r from-brand-teal to-emerald-600 hover:from-brand-teal/90 hover:to-emerald-700 text-white rounded-xl text-xs font-black hover:brightness-110 transition-all flex items-center justify-center shadow-lg shadow-brand-teal/20 active:scale-95 gap-2 disabled:opacity-50"
+                 title={`一鍵發送所有待發送的${activeSubTab === 'Certificate' ? '證書' : activeSubTab === 'Account' ? '帳戶' : '考試登記'}至派發中心`}
+               >
+                 {isBatchShipping ? (
+                   <Loader2 className="w-4 h-4 animate-spin" />
+                 ) : (
+                   <Send className="w-4 h-4 text-white" />
+                 )}
+                 <span>一鍵發送全部 ({pendingShipmentApps.length})</span>
+               </button>
+             )}
              <button 
                onClick={handleExportClick} 
                className="h-[48px] px-6 bg-gray-900 dark:bg-gray-100 dark:text-gray-900 text-white rounded-xl text-xs font-black hover:bg-emerald-600 hover:text-white dark:hover:bg-emerald-600 dark:hover:text-white transition-all flex items-center justify-center shadow-lg active:scale-95 uppercase tracking-widest gap-2"
@@ -1123,6 +1320,38 @@ const AccountApps: React.FC<AccountAppsProps> = ({
                 <CheckCircle className="w-3.5 h-3.5" />
               )}
               <span>一鍵確認已收款 ({pendingPaymentApps.length} 筆)</span>
+            </button>
+          </div>
+        )}
+
+        {(isMaster || isMain) && activeHistoryStatus === 'pending_shipment' && pendingShipmentApps.length > 0 && (
+          <div className="mb-6 p-4 rounded-2xl bg-teal-50 dark:bg-teal-950/30 border-2 border-teal-200 dark:border-teal-800 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-sm animate-in fade-in slide-in-from-top-2">
+            <div className="flex items-center space-x-3.5">
+              <div className="w-10 h-10 rounded-xl bg-teal-100 dark:bg-teal-900/50 flex items-center justify-center text-brand-teal shrink-0">
+                <Send className="w-5 h-5" />
+              </div>
+              <div>
+                <p className="text-xs font-black text-teal-900 dark:text-teal-200 flex items-center gap-2">
+                  <span>待發送{activeSubTab === 'Certificate' ? '證書' : activeSubTab === 'Account' ? '帳戶' : '考試登記'}申請：</span>
+                  <span className="px-2 py-0.5 rounded-full bg-teal-200 dark:bg-teal-900 text-teal-800 dark:text-teal-200 text-[10px] font-black">{pendingShipmentApps.length} 筆</span>
+                  <span className="text-[10px] text-teal-600 dark:text-teal-400 font-bold">（涵蓋 {pendingShipmentApps.reduce((acc, a) => acc + a.items.length, 0)} 位學員/項目）</span>
+                </p>
+                <p className="text-[10px] text-teal-700/80 dark:text-teal-400/80 font-bold mt-0.5">
+                  Master / 總校可直接一鍵批次發送所有待發送申請，全數轉為「已發送」，並自動建立派發中心紀錄。
+                </p>
+              </div>
+            </div>
+            <button
+              onClick={handleBatchShip}
+              disabled={isBatchShipping}
+              className="px-5 py-2.5 bg-brand-teal hover:bg-teal-600 text-white rounded-xl text-xs font-black shadow-md shadow-brand-teal/20 active:scale-95 transition-all flex items-center justify-center gap-1.5 self-start sm:self-auto disabled:opacity-50 whitespace-nowrap"
+            >
+              {isBatchShipping ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Send className="w-3.5 h-3.5" />
+              )}
+              <span>一鍵發送全部 ({pendingShipmentApps.length} 筆)</span>
             </button>
           </div>
         )}
