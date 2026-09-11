@@ -1,4 +1,5 @@
 import { createClient } from '@supabase/supabase-js';
+import { Competition } from './types';
 
 const supabaseUrl = import.meta.env.VITE_SUPABASE_URL || 'https://pocgwmobffznphahkdzi.supabase.co';
 const supabaseKey = import.meta.env.VITE_SUPABASE_ANON_KEY || 'sb_publishable_e-SU_cuaA3lpBZdSKBOrjQ_zc-i1gWX';
@@ -409,4 +410,26 @@ export const toDBApplication = (app: any) => {
   
   // 使用通用正規化工具 (處理日期格式)
   return toDBRecord(mapped);
+};
+
+/**
+ * 輔助函數：將 Supabase 競賽資料庫記錄轉換為標準前端 Competition 資料結構
+ */
+export const mapCompetition = (c: any): Competition => {
+  const customData = c.custom_fields || {};
+  const isOldArray = Array.isArray(customData);
+  
+  return {
+    id: c.id,
+    title: c.title,
+    openDate: isOldArray ? c.deadline : (customData.open_date || c.deadline),
+    deadline: c.deadline,
+    fee: Number(c.fee),
+    quota: Number(c.quota),
+    customFields: isOldArray ? customData : (customData.fields || []),
+    prefix: isOldArray ? undefined : customData.prefix,
+    isShared: isOldArray ? undefined : customData.is_shared,
+    isArchived: isOldArray ? false : (customData.is_archived || false),
+    createdAt: c.created_at
+  };
 };

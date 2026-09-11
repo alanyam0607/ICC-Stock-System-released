@@ -32,11 +32,12 @@ import {
   Radio,
   Archive,
   ArchiveRestore,
-  RotateCcw
+  RotateCcw,
+  Copy
 } from 'lucide-react';
 import { Branch, User, Competition, CompetitionRegistration, UserRole, CompetitionField, CompetitionFieldType } from '../types';
 import { CustomSelect, CustomDatePicker, CustomDateTimePicker } from '../components/UI';
-import { supabase, handleSupabaseError, getNowTimestamp, toDBRecord } from '../supabase';
+import { supabase, handleSupabaseError, getNowTimestamp, toDBRecord, mapCompetition, parseDateTimeToTimestamp } from '../supabase';
 
 interface CompetitionAppsProps {
   branch: Branch;
@@ -101,6 +102,8 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
   // --- Master 專用：發佈比賽狀態 ---
   const [isCreating, setIsCreating] = useState(false);
   const [editingCompId, setEditingCompId] = useState<string | null>(null);
+  const [duplicatingFromTitle, setDuplicatingFromTitle] = useState<string | null>(null);
+  const [isSaving, setIsSaving] = useState(false);
   const [newComp, setNewComp] = useState<Omit<Competition, 'id' | 'createdAt'>>({
     title: '',
     openDate: '',
@@ -137,8 +140,41 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
     }));
   };
 
+  // --- 複製比賽項目 ---
+  const handleDuplicateCompetition = (comp: Competition) => {
+    setEditingCompId(null);
+    setDuplicatingFromTitle(comp.title);
+
+    // 複製自訂欄位並生成新的唯一 fieldId，完整保留名稱、類型、必填、選項與額外費用
+    const clonedFields: CompetitionField[] = (comp.customFields || []).map((f, idx) => ({
+      id: `field-${Date.now().toString(36)}-${idx}-${Math.random().toString(36).substr(2, 4)}`,
+      label: f.label,
+      type: f.type,
+      required: f.required ?? true,
+      options: f.options ? [...f.options] : [],
+      optionsText: f.optionsText || (f.options?.join(', ') || ''),
+      extraFee: f.extraFee || 0
+    }));
+
+    setNewComp({
+      title: `${comp.title} (副本)`,
+      openDate: comp.openDate || '',
+      deadline: comp.deadline || '',
+      fee: comp.fee || 0,
+      quota: comp.quota || 50,
+      customFields: clonedFields,
+      prefix: comp.prefix || '',
+      isShared: comp.isShared || false
+    });
+
+    setIsCreating(true);
+    setActiveTab('available');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+    notify(`已成功複製「${comp.title}」之設定資料，請檢視與調整後由 Master 確認發佈`, 'info');
+  };
+
   const handleSaveCompetition = async () => {
-    if (!newComp.title || !newComp.deadline) {
+    if (!newComp.title?.trim() || !newComp.deadline?.trim()) {
       return notify("請填寫比賽名稱與截止日期", "error");
     }
     if (newComp.customFields.some(f => !f.label.trim())) {
@@ -153,46 +189,119 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
       extraFee: f.type === 'tickbox' ? (f.extraFee || 0) : 0
     }));
 
-    const competitionData: any = {
-      title: newComp.title,
-      deadline: newComp.deadline,
-      fee: newComp.fee,
-      quota: newComp.quota,
-      custom_fields: {
-        fields: processedFields,
-        prefix: newComp.prefix || '',
-        is_shared: newComp.isShared,
-        open_date: newComp.openDate || newComp.deadline,
-        is_archived: editingCompId ? (competitions.find(c => c.id === editingCompId)?.isArchived || false) : false
-      }
-    };
+    const isEdit = !!editingCompId;
+    const actionTitle = isEdit 
+      ? "確認更新比賽項目" 
+      : duplicatingFromTitle 
+        ? "Master 確認發佈新項目 (由副本複製)" 
+        : "Master 確認發佈比賽項目";
 
-    if (editingCompId) {
-      // 更新現有比賽
-      const { error } = await supabase.from('competitions')
-        .update(competitionData)
-        .eq('id', editingCompId);
-      
-      if (!handleSupabaseError(error, notify)) {
-        notify("比賽項目已更新", "success");
-        setIsCreating(false);
-        setEditingCompId(null);
-        setNewComp({ title: '', openDate: '', deadline: '', fee: 0, quota: 50, customFields: [], prefix: '', isShared: false });
+    const actionMessage = isEdit
+      ? `確定要儲存「${newComp.title}」的各項變更資料嗎？`
+      : `請 Master 檢視並確認以下全新比賽項目資料，確認無誤後將正式發佈並即時開放至全港分校：\n\n` +
+        `• 比賽名稱：${newComp.title}\n` +
+        `• 開放時間：${newComp.openDate || '即時開放'}\n` +
+        `• 截止日期：${newComp.deadline}\n` +
+        `• 報名費用：HKD ${newComp.fee}\n` +
+        `• 名額上限：${newComp.quota} 人\n` +
+        `• 編號前綴：${newComp.prefix || '無'}\n` +
+        `• 共用編號：${newComp.isShared ? '已啟用' : '停用'}\n` +
+        `• 自訂欄位：共 ${processedFields.length} 個欄位${processedFields.length > 0 ? `（${processedFields.map(f => f.label).join('、')}）` : ''}\n` +
+        (duplicatingFromTitle ? `\n(此項目以「${duplicatingFromTitle}」為範本複製建立)` : '');
+
+    showModal({
+      title: actionTitle,
+      message: actionMessage,
+      confirmLabel: isEdit ? "確認更新" : "確認發佈新項目",
+      onConfirm: async () => {
+        setIsSaving(true);
+        try {
+          const compId = editingCompId || `COMP-${Date.now().toString().slice(-6)}`;
+          const nowTime = getNowTimestamp();
+          const existingComp = editingCompId ? competitions.find(c => c.id === editingCompId) : null;
+
+          const competitionData: any = {
+            id: compId,
+            title: newComp.title.trim(),
+            deadline: newComp.deadline,
+            fee: newComp.fee,
+            quota: newComp.quota,
+            custom_fields: {
+              fields: processedFields,
+              prefix: newComp.prefix || '',
+              is_shared: newComp.isShared,
+              open_date: newComp.openDate || newComp.deadline,
+              is_archived: existingComp ? (existingComp.isArchived || false) : false
+            },
+            created_at: existingComp ? existingComp.createdAt : nowTime
+          };
+
+          const savedComp: Competition = {
+            id: compId,
+            title: newComp.title.trim(),
+            openDate: newComp.openDate || newComp.deadline,
+            deadline: newComp.deadline,
+            fee: Number(newComp.fee),
+            quota: Number(newComp.quota),
+            customFields: processedFields,
+            prefix: newComp.prefix || undefined,
+            isShared: newComp.isShared,
+            isArchived: existingComp ? (existingComp.isArchived || false) : false,
+            createdAt: existingComp ? existingComp.createdAt : nowTime
+          };
+
+          if (isEdit) {
+            // 更新現有比賽
+            const { error } = await supabase.from('competitions')
+              .update(toDBRecord(competitionData))
+              .eq('id', editingCompId);
+            
+            if (!handleSupabaseError(error, notify)) {
+              notify("比賽項目已更新", "success");
+              // 即時更新本地 state
+              setCompetitions(prev => prev.map(c => c.id === compId ? savedComp : c));
+              window.dispatchEvent(new CustomEvent('competitions-updated', { detail: savedComp }));
+              setIsCreating(false);
+              setEditingCompId(null);
+              setDuplicatingFromTitle(null);
+              setNewComp({ title: '', openDate: '', deadline: '', fee: 0, quota: 50, customFields: [], prefix: '', isShared: false });
+            }
+          } else {
+            // 插入新比賽
+            const { error } = await supabase.from('competitions').insert([toDBRecord(competitionData)]);
+            if (!handleSupabaseError(error, notify)) {
+              notify("🎉 比賽項目已成功發佈！分校現已可即時查看與報名", "success");
+              // 立即更新本地 state，徹底解決無需重新整理即可見到！
+              setCompetitions(prev => [savedComp, ...prev.filter(c => c.id !== compId)]);
+              window.dispatchEvent(new CustomEvent('competitions-updated', { detail: savedComp }));
+              setIsCreating(false);
+              setEditingCompId(null);
+              setDuplicatingFromTitle(null);
+              setNewComp({ title: '', openDate: '', deadline: '', fee: 0, quota: 50, customFields: [], prefix: '', isShared: false });
+
+              // 背景拉取確保資料庫完全同步
+              supabase.from('competitions').select('*').then(({ data }) => {
+                if (data) {
+                  const mapped = data.map(mapCompetition).sort((a: any, b: any) => 
+                    parseDateTimeToTimestamp(b.createdAt) - parseDateTimeToTimestamp(a.createdAt)
+                  );
+                  setCompetitions(mapped);
+                }
+              });
+            }
+          }
+        } catch (err: any) {
+          notify(`發佈過程發生異常: ${err?.message || '請稍後再試'}`, 'error');
+        } finally {
+          setIsSaving(false);
+        }
       }
-    } else {
-      // 插入新比賽
-      competitionData.id = `COMP-${Date.now().toString().slice(-6)}`;
-      const { error } = await supabase.from('competitions').insert([toDBRecord(competitionData)]);
-      if (!handleSupabaseError(error, notify)) {
-        notify("比賽項目已成功發佈至雲端", "success");
-        setIsCreating(false);
-        setNewComp({ title: '', openDate: '', deadline: '', fee: 0, quota: 50, customFields: [], prefix: '', isShared: false });
-      }
-    }
+    });
   };
 
   const handleEditCompetition = (comp: Competition) => {
     setEditingCompId(comp.id);
+    setDuplicatingFromTitle(null);
     setNewComp({
       title: comp.title,
       openDate: comp.openDate,
@@ -201,12 +310,14 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
       quota: comp.quota,
       customFields: comp.customFields.map(f => ({
         ...f,
-        optionsText: f.options?.join(', ') || ''
+        optionsText: f.optionsText || f.options?.join(', ') || ''
       })),
       prefix: comp.prefix || '',
       isShared: comp.isShared || false
     });
     setIsCreating(true);
+    setActiveTab('available');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   // --- 匯出 CSV 功能 ---
@@ -512,6 +623,8 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
         const { error } = await supabase.from('competitions').delete().eq('id', comp.id);
         if (!handleSupabaseError(error, notify)) {
           notify("項目已從雲端移除", "info");
+          setCompetitions(prev => prev.filter(c => c.id !== comp.id));
+          window.dispatchEvent(new CustomEvent('competitions-updated', { detail: { id: comp.id, deleted: true } }));
           if (selectedCompId === comp.id) setSelectedCompId(null);
         }
       }
@@ -636,7 +749,7 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
                    <input type="text" placeholder="搜尋比賽名稱..." className="w-full pl-10 pr-4 py-3 bg-gray-50 dark:bg-dark-bg border dark:border-dark-border rounded-xl text-xs font-bold outline-none" value={searchTerm} onChange={(e)=>setSearchTerm(e.target.value)} />
                 </div>
                 {isMaster && !isCreating && (
-                  <button onClick={() => { setIsCreating(true); setEditingCompId(null); setNewComp({ title: '', openDate: '', deadline: '', fee: 0, quota: 50, customFields: [], prefix: '', isShared: false }); }} className="px-5 py-3 bg-brand-blue text-white rounded-xl text-xs font-black shadow-lg hover:scale-105 transition-all flex items-center gap-2"><PlusCircle className="w-4 h-4" /><span>發佈新比賽</span></button>
+                  <button onClick={() => { setIsCreating(true); setEditingCompId(null); setDuplicatingFromTitle(null); setNewComp({ title: '', openDate: '', deadline: '', fee: 0, quota: 50, customFields: [], prefix: '', isShared: false }); }} className="px-5 py-3 bg-brand-blue text-white rounded-xl text-xs font-black shadow-lg hover:scale-105 transition-all flex items-center gap-2"><PlusCircle className="w-4 h-4" /><span>發佈新比賽</span></button>
                 )}
              </div>
           </div>
@@ -645,11 +758,45 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
             <div className="bg-white dark:bg-dark-card rounded-[3rem] border-2 border-brand-blue/30 shadow-2xl overflow-visible animate-in slide-in-from-top-4 duration-500">
                <div className="p-8 border-b-2 dark:border-dark-border bg-brand-blue/5 flex items-center justify-between">
                   <div className="flex items-center space-x-3">
-                    <div className="p-2.5 bg-brand-blue text-white rounded-xl shadow-lg">{editingCompId ? <Edit3 className="w-5 h-5" /> : <Plus className="w-5 h-5" />}</div>
-                    <h3 className="text-xl font-black text-gray-900 dark:text-gray-100">{editingCompId ? '修改比賽項目' : '發佈全新賽事項目'}</h3>
+                    <div className="p-2.5 bg-brand-blue text-white rounded-xl shadow-lg">
+                      {editingCompId ? <Edit3 className="w-5 h-5" /> : duplicatingFromTitle ? <Copy className="w-5 h-5" /> : <Plus className="w-5 h-5" />}
+                    </div>
+                    <div>
+                      <h3 className="text-xl font-black text-gray-900 dark:text-gray-100">
+                        {editingCompId ? '修改比賽項目' : duplicatingFromTitle ? '複製並編輯新項目' : '發佈全新賽事項目'}
+                      </h3>
+                      {duplicatingFromTitle && (
+                        <p className="text-xs text-purple-600 dark:text-purple-400 font-bold mt-0.5">
+                          以「{duplicatingFromTitle}」為資料範本建立
+                        </p>
+                      )}
+                    </div>
                   </div>
-                  <button onClick={() => { setIsCreating(false); setEditingCompId(null); }} className="p-2 hover:bg-gray-100 dark:hover:bg-dark-bg rounded-full transition-colors"><X className="w-6 h-6 text-gray-400" /></button>
+                  <button onClick={() => { setIsCreating(false); setEditingCompId(null); setDuplicatingFromTitle(null); }} className="p-2 hover:bg-gray-100 dark:hover:bg-dark-bg rounded-full transition-colors"><X className="w-6 h-6 text-gray-400" /></button>
                </div>
+               {duplicatingFromTitle && (
+                 <div className="mx-8 mt-6 px-5 py-3.5 rounded-2xl bg-purple-50 dark:bg-purple-950/30 border-2 border-purple-200 dark:border-purple-800 flex items-center justify-between gap-3 animate-in fade-in">
+                   <div className="flex items-center space-x-3">
+                     <div className="p-2 bg-purple-100 dark:bg-purple-900/50 rounded-xl text-purple-600 dark:text-purple-300">
+                       <Copy className="w-4 h-4" />
+                     </div>
+                     <div>
+                       <p className="text-xs font-black text-purple-900 dark:text-purple-200">
+                         複製範本模式：以「{duplicatingFromTitle}」為基礎建立全新項目
+                       </p>
+                       <p className="text-[10px] text-purple-700/80 dark:text-purple-300/80 font-bold">
+                         已自動帶入原項目的時間、名額、費用與自訂欄位。可自由修改，確認後由 Master 批准發佈。
+                       </p>
+                     </div>
+                   </div>
+                   <button
+                     onClick={() => setDuplicatingFromTitle(null)}
+                     className="text-[10px] font-black text-purple-600 dark:text-purple-400 hover:text-purple-800 px-3 py-1.5 rounded-xl hover:bg-purple-100 dark:hover:bg-purple-900/40 transition-colors whitespace-nowrap"
+                   >
+                     清除範本提示
+                   </button>
+                 </div>
+               )}
                <div className="p-8 grid grid-cols-1 lg:grid-cols-2 gap-10">
                   <div className="space-y-6">
                     <h4 className="text-xs font-black text-gray-400 uppercase tracking-widest flex items-center"><Layers className="w-4 h-4 mr-2" /> 基本資訊設定</h4>
@@ -744,8 +891,29 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
                   </div>
                </div>
                <div className="p-8 bg-gray-50/50 dark:bg-dark-bg/50 border-t-2 dark:border-dark-border flex justify-end space-x-4">
-                  <button onClick={() => { setIsCreating(false); setEditingCompId(null); }} className="px-8 py-3 text-gray-400 font-black text-xs uppercase tracking-widest hover:bg-gray-100 dark:hover:bg-dark-bg rounded-xl transition-all">取消</button>
-                  <button onClick={handleSaveCompetition} className="px-10 py-3 bg-brand-blue text-white rounded-xl text-xs font-black shadow-xl hover:scale-105 transition-all">{editingCompId ? '儲存變更' : '確認發佈比賽'}</button>
+                  <button onClick={() => { setIsCreating(false); setEditingCompId(null); setDuplicatingFromTitle(null); }} className="px-8 py-3 text-gray-400 font-black text-xs uppercase tracking-widest hover:bg-gray-100 dark:hover:bg-dark-bg rounded-xl transition-all">取消</button>
+                  <button 
+                    disabled={isSaving}
+                    onClick={handleSaveCompetition} 
+                    className="px-10 py-3 bg-brand-blue text-white rounded-xl text-xs font-black shadow-xl hover:scale-105 transition-all disabled:opacity-50 disabled:scale-100 flex items-center gap-2"
+                  >
+                    {editingCompId ? (
+                      <>
+                        <Edit3 className="w-4 h-4" />
+                        <span>儲存變更</span>
+                      </>
+                    ) : duplicatingFromTitle ? (
+                      <>
+                        <Copy className="w-4 h-4" />
+                        <span>Master 確認發佈新項目</span>
+                      </>
+                    ) : (
+                      <>
+                        <PlusCircle className="w-4 h-4" />
+                        <span>確認發佈比賽</span>
+                      </>
+                    )}
+                  </button>
                </div>
             </div>
           ) : (
@@ -790,12 +958,15 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
                 return (
                   <div key={comp.id} className="bg-white dark:bg-dark-card rounded-[2.5rem] border-2 dark:border-dark-border shadow-xl p-6 flex flex-col hover-lift relative group overflow-hidden">
                     {isMaster && (
-                      <div className="absolute top-4 right-4 flex items-center space-x-2 z-10">
-                        <button onClick={() => handleArchiveCompetition(comp)} className={`p-2 transition-colors ${comp.isArchived ? 'text-brand-teal hover:text-brand-teal/80' : 'text-gray-300 hover:text-brand-teal'}`} title={comp.isArchived ? "取消封存" : "封存項目"}>
+                      <div className="absolute top-4 right-4 flex items-center space-x-1.5 z-10 bg-white/90 dark:bg-dark-card/90 backdrop-blur-md p-1 rounded-2xl border border-gray-100 dark:border-dark-border shadow-sm">
+                        <button onClick={() => handleArchiveCompetition(comp)} className={`p-2 rounded-xl transition-colors ${comp.isArchived ? 'text-brand-teal hover:bg-brand-teal/10' : 'text-gray-400 hover:text-brand-teal hover:bg-brand-teal/10'}`} title={comp.isArchived ? "取消封存" : "封存項目"}>
                           {comp.isArchived ? <ArchiveRestore className="w-4 h-4" /> : <Archive className="w-4 h-4" />}
                         </button>
-                        <button onClick={() => handleEditCompetition(comp)} className="p-2 text-gray-300 hover:text-brand-blue transition-colors"><Edit3 className="w-4 h-4" /></button>
-                        <button onClick={() => handleDeleteCompetition(comp)} className="p-2 text-gray-300 hover:text-red-500 transition-colors"><Trash2 className="w-4 h-4" /></button>
+                        <button onClick={() => handleDuplicateCompetition(comp)} className="p-2 rounded-xl text-gray-400 hover:text-purple-600 hover:bg-purple-50 dark:hover:bg-purple-900/20 transition-colors" title="複製此項目並編輯新比賽">
+                          <Copy className="w-4 h-4" />
+                        </button>
+                        <button onClick={() => handleEditCompetition(comp)} className="p-2 rounded-xl text-gray-400 hover:text-brand-blue hover:bg-brand-blue/10 transition-colors" title="修改項目"><Edit3 className="w-4 h-4" /></button>
+                        <button onClick={() => handleDeleteCompetition(comp)} className="p-2 rounded-xl text-gray-400 hover:text-red-500 hover:bg-red-500/10 transition-colors" title="刪除項目"><Trash2 className="w-4 h-4" /></button>
                       </div>
                     )}
                     <h3 className="text-lg font-black text-gray-900 dark:text-gray-100 mb-4 h-14 line-clamp-2 leading-tight pr-6">{comp.title}</h3>
@@ -904,17 +1075,26 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
                          <span>已封存</span>
                        </span>
                      )}
-                     {isMaster && (
-                       <button 
-                         onClick={() => handleArchiveCompetition(competitions.find(c => c.id === selectedCompId)!)}
-                         className="p-1.5 text-gray-400 hover:text-brand-teal transition-colors"
-                         title={competitions.find(c => c.id === selectedCompId)?.isArchived ? "取消封存" : "封存此比賽"}
-                       >
-                         {competitions.find(c => c.id === selectedCompId)?.isArchived ? <ArchiveRestore className="w-4 h-4" /> : <Archive className="w-4 h-4" />}
-                       </button>
-                     )}
-                   </div>
-                 )}
+                    {isMaster && (
+                      <div className="flex items-center space-x-1">
+                        <button 
+                          onClick={() => handleDuplicateCompetition(competitions.find(c => c.id === selectedCompId)!)}
+                          className="p-1.5 text-gray-400 hover:text-purple-600 transition-colors"
+                          title="複製此項目並編輯新比賽"
+                        >
+                          <Copy className="w-4 h-4" />
+                        </button>
+                        <button 
+                          onClick={() => handleArchiveCompetition(competitions.find(c => c.id === selectedCompId)!)}
+                          className="p-1.5 text-gray-400 hover:text-brand-teal transition-colors"
+                          title={competitions.find(c => c.id === selectedCompId)?.isArchived ? "取消封存" : "封存此比賽"}
+                        >
+                          {competitions.find(c => c.id === selectedCompId)?.isArchived ? <ArchiveRestore className="w-4 h-4" /> : <Archive className="w-4 h-4" />}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
                  {isRealtimeActive && (
                    <div className="flex items-center space-x-1 px-2 py-0.5 bg-brand-teal/10 text-brand-teal rounded-full text-[8px] font-black uppercase tracking-widest border border-brand-teal/20 animate-pulse">
                      <Radio className="w-2.5 h-2.5" />

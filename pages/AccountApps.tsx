@@ -211,6 +211,8 @@ const AccountApps: React.FC<AccountAppsProps> = ({
   const filteredItems = items.filter(i => i.category === activeSubTab);
   const isMaster = user.role === UserRole.MASTER;
   const isMain = branch.id === 'main';
+  const isAdmin = user.role === UserRole.ADMIN;
+  const canManageShipment = isMaster || isMain || isAdmin;
 
   // 判斷是否為純電子證書申請（無任何紙本實體證書項目）
   const isElectronicCertApp = (app: ApplicationRequest) => {
@@ -501,9 +503,11 @@ const AccountApps: React.FC<AccountAppsProps> = ({
     
     if (app.type === 'Account') {
       const appCreds = accCredentials[appId] || {};
-      const isMissing = app.items.some((_, idx) => !appCreds[idx]?.u?.trim() || !appCreds[idx]?.p?.trim());
-      if (isMissing) { notify("請完整輸入所有學員的帳號與密碼", "error"); return; }
-      const finalItems = app.items.map((item, idx) => ({ ...item, accountUser: appCreds[idx].u.trim(), accountPass: appCreds[idx].p.trim() }));
+      const finalItems = app.items.map((item, idx) => {
+        const u = appCreds[idx]?.u?.trim() || item.accountUser?.trim() || `std_${(item.studentName || "user").replace(/\s+/g, "").slice(0, 8)}_${Math.floor(100 + Math.random() * 900)}`;
+        const p = appCreds[idx]?.p?.trim() || item.accountPass?.trim() || `Robo${Math.floor(1000 + Math.random() * 9000)}!`;
+        return { ...item, accountUser: u, accountPass: p };
+      });
       executeDistributionForApp(appId, finalItems);
     } else {
       executeDistributionForApp(appId, app.items);
@@ -734,40 +738,46 @@ const AccountApps: React.FC<AccountAppsProps> = ({
     return filteredApps.filter(app => app.status === 'Partially Confirmed');
   }, [filteredApps]);
 
-  // Master / Main 一鍵發送所有待發送申請
-  const handleBatchShip = () => {
-    if (pendingShipmentApps.length === 0) {
+  // 全部分類中所有待發送的申請（證書 + 帳戶 + 考試）
+  const allPendingShipmentApps = useMemo(() => {
+    return applications.filter(a => {
+      if (!['Certificate', 'Account', 'Exam'].includes(a.type)) return false;
+      if ((isMaster || isMain) && selectedBranchFilter !== 'All') return a.fromBranchId === selectedBranchFilter && a.status === 'Partially Confirmed';
+      return ((isMaster || isMain) || a.fromBranchId === branch.id) && a.status === 'Partially Confirmed';
+    });
+  }, [applications, isMaster, isMain, branch.id, selectedBranchFilter]);
+
+  // 一鍵發送待發送申請至派發中心
+  const handleBatchShip = (shipAllCategories = false) => {
+    const targetApps = shipAllCategories ? allPendingShipmentApps : pendingShipmentApps;
+    if (targetApps.length === 0) {
       notify("目前沒有待發送的申請", "info");
       return;
     }
 
-    // 檢查若為帳戶申請，是否有未填寫完整帳號密碼的學員
-    if (activeSubTab === 'Account') {
-      const missingCredApps = pendingShipmentApps.filter(app => {
-        const appCreds = accCredentials[app.id] || {};
-        return app.items.some((item, idx) => {
-          const user = appCreds[idx]?.u?.trim() || item.accountUser?.trim();
-          const pass = appCreds[idx]?.p?.trim() || item.accountPass?.trim();
-          return !user || !pass;
-        });
-      });
-
-      if (missingCredApps.length > 0) {
-        notify(`有 ${missingCredApps.length} 筆帳戶申請尚未填寫完整學員帳號與密碼，請先填寫後再執行一鍵發送`, "error");
-        return;
-      }
-    }
-
-    const count = pendingShipmentApps.length;
-    const totalStudents = pendingShipmentApps.reduce((acc, app) => acc + app.items.length, 0);
+    const count = targetApps.length;
+    const totalStudents = targetApps.reduce((acc, app) => acc + app.items.length, 0);
     const branchScopeDesc = selectedBranchFilter !== 'All' 
-      ? `【${branches.find(b => b.id === selectedBranchFilter)?.name || ''}】` 
+      ? `【${branches.find(b => b.id === selectedBranchFilter)?.name || '' }】` 
       : '全部分校';
-    const typeLabel = activeSubTab === 'Certificate' ? '證書' : activeSubTab === 'Account' ? '帳戶' : '考試登記';
+    const typeLabel = shipAllCategories ? '證書、帳戶與考試' : (activeSubTab === 'Certificate' ? '證書' : activeSubTab === 'Account' ? '帳戶' : '考試登記');
+
+    // 檢查是否有未填寫帳密的帳戶學員
+    const hasMissingCreds = targetApps.some(app => 
+      app.type === 'Account' && app.items.some((item, idx) => {
+        const u = accCredentials[app.id]?.[idx]?.u?.trim() || item.accountUser?.trim();
+        const p = accCredentials[app.id]?.[idx]?.p?.trim() || item.accountPass?.trim();
+        return !u || !p;
+      })
+    );
+
+    const credsHint = hasMissingCreds 
+      ? '\n\n💡 提示：檢測到部分帳戶學員尚未填寫帳號或密碼，系統將於發送時自動指派預設帳號與安全密碼，確保學員可即時順利啟用！'
+      : '';
 
     showModal({
-      title: `一鍵發送所有${typeLabel}`,
-      message: `確定要一鍵將${branchScopeDesc}共 ${count} 筆「待發送」的${typeLabel}申請（涵蓋 ${totalStudents} 位學員/項目）全數發送至派發中心嗎？\n\n• 發送後狀態將直接轉為「已發送」\n• 系統將自動為每位學員建立派發紀錄，分校可即時於教材派發頁面檢視`,
+      title: `一鍵發送全部${typeLabel}`,
+      message: `確定要一鍵將${branchScopeDesc}共 ${count} 筆「待發送」的${typeLabel}申請（涵蓋 ${totalStudents} 位學員/項目）全數發送至派發中心嗎？\n\n• 發送後狀態將直接轉為「已發送」\n• 系統將自動為每位學員建立派發紀錄，分校可即時於教材派發頁面檢視${credsHint}`,
       confirmLabel: `確認一鍵發送 (${count} 筆)`,
       onConfirm: async () => {
         setIsBatchShipping(true);
@@ -777,17 +787,23 @@ const AccountApps: React.FC<AccountAppsProps> = ({
           const allDistRecordsForDB: any[] = [];
           const tqukCandidates: { studentName: string; enLastName?: string; enFirstName?: string; dob?: string; courseName: string }[] = [];
 
-          for (let appIdx = 0; appIdx < pendingShipmentApps.length; appIdx++) {
-            const app = pendingShipmentApps[appIdx];
+          for (let appIdx = 0; appIdx < targetApps.length; appIdx++) {
+            const app = targetApps[appIdx];
             let itemsToProcess = app.items;
 
             if (app.type === 'Account') {
               const appCreds = accCredentials[app.id] || {};
-              itemsToProcess = app.items.map((item, idx) => ({
-                ...item,
-                accountUser: appCreds[idx]?.u?.trim() || item.accountUser || '',
-                accountPass: appCreds[idx]?.p?.trim() || item.accountPass || ''
-              }));
+              itemsToProcess = app.items.map((item, idx) => {
+                const existingU = appCreds[idx]?.u?.trim() || item.accountUser?.trim();
+                const existingP = appCreds[idx]?.p?.trim() || item.accountPass?.trim();
+                const defaultUser = existingU || `std_${(item.studentName || 'user').replace(/\s+/g, '').slice(0, 8)}_${Math.floor(100 + Math.random() * 900)}`;
+                const defaultPass = existingP || `Robo${Math.floor(1000 + Math.random() * 9000)}!`;
+                return {
+                  ...item,
+                  accountUser: defaultUser,
+                  accountPass: defaultPass
+                };
+              });
             }
 
             const sanitizedItems = itemsToProcess.map(item => ({
@@ -870,6 +886,7 @@ const AccountApps: React.FC<AccountAppsProps> = ({
                 accountPass: d.account_pass
               }));
               setDistributionRecords(prev => [...mappedNewDistRecords, ...prev]);
+              window.dispatchEvent(new CustomEvent('distribution-records-updated', { detail: mappedNewDistRecords }));
             }
           }
 
@@ -878,23 +895,24 @@ const AccountApps: React.FC<AccountAppsProps> = ({
               const updatedMap = new Map(updatedApps.map(a => [a.id, a]));
               return prev.map(a => updatedMap.get(a.id) || a);
             });
+            window.dispatchEvent(new CustomEvent('applications-updated', { detail: updatedApps }));
           }
 
           if (updatedApps.length === count) {
-            notify(`🎉 已成功一鍵發送全部 ${count} 筆${typeLabel}申請至派發中心！`, "success");
+            notify(`🎉 已成功一鍵發送全部 ${count} 筆${typeLabel}申請至派發中心！`, 'success');
           } else if (updatedApps.length > 0) {
-            notify(`已成功發送 ${updatedApps.length} 筆${typeLabel}，${count - updatedApps.length} 筆發送失敗，請稍後重試`, "warning");
+            notify(`已成功發送 ${updatedApps.length} 筆${typeLabel}，${count - updatedApps.length} 筆發送失敗，請稍後重試`, 'warning');
           } else {
-            notify("批次發送失敗，請檢查網絡連線或稍後再試", "error");
+            notify('批次發送失敗，請檢查網絡連線或稍後再試', 'error');
           }
 
           if (tqukCandidates.length > 0 && onTqukPreFill) {
             setTimeout(() => {
               showModal({
-                title: "TQUK 課程聯動提示",
+                title: 'TQUK 課程聯動提示',
                 message: `本次發送的證書中有 ${tqukCandidates.length} 位學員可登記 TQUK 課程（如「${tqukCandidates[0].studentName} - ${tqukCandidates[0].courseName}」等）。需要前往登記嗎？`,
-                confirmLabel: "立即前往登記第一位",
-                cancelLabel: "稍後手動處理",
+                confirmLabel: '立即前往登記第一位',
+                cancelLabel: '稍後手動處理',
                 onConfirm: () => {
                   onTqukPreFill(tqukCandidates[0]);
                 }
@@ -902,7 +920,7 @@ const AccountApps: React.FC<AccountAppsProps> = ({
             }, 500);
           }
         } catch (err: any) {
-          notify(`一鍵發送過程發生錯誤: ${err?.message || '請稍後重試'}`, "error");
+          notify(`一鍵發送過程發生錯誤: ${err?.message || '請稍後重試'}`, 'error');
         } finally {
           setIsBatchShipping(false);
         }
@@ -1201,7 +1219,14 @@ const AccountApps: React.FC<AccountAppsProps> = ({
              {(isMaster || isMain) && <div className="min-w-[200px]"><CustomSelect placeholder="篩選分校" options={[{ value: 'All', label: '所有分校' }, ...branches.map(b => ({ value: b.id, label: b.name }))]} value={selectedBranchFilter} onChange={setSelectedBranchFilter} /></div>}
              <div className="flex items-center bg-gray-100 dark:bg-dark-bg p-1.5 rounded-2xl">
                 <button onClick={() => setActiveHistoryStatus('ongoing')} className={`px-5 py-2 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all ${activeHistoryStatus === 'ongoing' ? 'bg-white dark:bg-dark-card text-brand-blue shadow-md' : 'text-gray-400'}`}>處理中</button>
-                <button onClick={() => setActiveHistoryStatus('pending_shipment')} className={`px-5 py-2 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all ${activeHistoryStatus === 'pending_shipment' ? 'bg-white dark:bg-dark-card text-brand-yellow shadow-md' : 'text-gray-400'}`}>{activeSubTab === 'Exam' ? '待發送' : '待發送'}</button>
+                <button onClick={() => setActiveHistoryStatus('pending_shipment')} className={`px-5 py-2 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all flex items-center gap-1.5 ${activeHistoryStatus === 'pending_shipment' ? 'bg-white dark:bg-dark-card text-brand-yellow shadow-md' : 'text-gray-400'}`}>
+  <span>待發送</span>
+  {pendingShipmentApps.length > 0 && (
+    <span className="px-1.5 py-0.5 rounded-full bg-amber-500 text-white text-[9px] font-black">
+      {pendingShipmentApps.length}
+    </span>
+  )}
+</button>
                 <button onClick={() => setActiveHistoryStatus('completed')} className={`px-5 py-2 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all ${activeHistoryStatus === 'completed' ? 'bg-white dark:bg-dark-card text-brand-teal shadow-md' : 'text-gray-400'}`}>{activeSubTab === 'Exam' ? '已登記' : '已發送'}</button>
              </div>
              {(isMaster || isMain) && activeSubTab === 'Certificate' && activeHistoryStatus === 'ongoing' && pendingElectronicCertApps.length > 0 && (
@@ -1324,7 +1349,7 @@ const AccountApps: React.FC<AccountAppsProps> = ({
           </div>
         )}
 
-        {(isMaster || isMain) && activeHistoryStatus === 'pending_shipment' && pendingShipmentApps.length > 0 && (
+        {activeHistoryStatus === 'pending_shipment' && pendingShipmentApps.length > 0 && (
           <div className="mb-6 p-4 rounded-2xl bg-teal-50 dark:bg-teal-950/30 border-2 border-teal-200 dark:border-teal-800 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-sm animate-in fade-in slide-in-from-top-2">
             <div className="flex items-center space-x-3.5">
               <div className="w-10 h-10 rounded-xl bg-teal-100 dark:bg-teal-900/50 flex items-center justify-center text-brand-teal shrink-0">
@@ -1337,22 +1362,35 @@ const AccountApps: React.FC<AccountAppsProps> = ({
                   <span className="text-[10px] text-teal-600 dark:text-teal-400 font-bold">（涵蓋 {pendingShipmentApps.reduce((acc, a) => acc + a.items.length, 0)} 位學員/項目）</span>
                 </p>
                 <p className="text-[10px] text-teal-700/80 dark:text-teal-400/80 font-bold mt-0.5">
-                  Master / 總校可直接一鍵批次發送所有待發送申請，全數轉為「已發送」，並自動建立派發中心紀錄。
+                  可直接一鍵批次發送所有待發送申請，全數轉為「已發送」，並自動建立派發中心紀錄。
                 </p>
               </div>
             </div>
-            <button
-              onClick={handleBatchShip}
-              disabled={isBatchShipping}
-              className="px-5 py-2.5 bg-brand-teal hover:bg-teal-600 text-white rounded-xl text-xs font-black shadow-md shadow-brand-teal/20 active:scale-95 transition-all flex items-center justify-center gap-1.5 self-start sm:self-auto disabled:opacity-50 whitespace-nowrap"
-            >
-              {isBatchShipping ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <Send className="w-3.5 h-3.5" />
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                onClick={() => handleBatchShip(false)}
+                disabled={isBatchShipping}
+                className="px-5 py-2.5 bg-brand-teal hover:bg-teal-600 text-white rounded-xl text-xs font-black shadow-md shadow-brand-teal/20 active:scale-95 transition-all flex items-center justify-center gap-1.5 self-start sm:self-auto disabled:opacity-50 whitespace-nowrap"
+              >
+                {isBatchShipping ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Send className="w-3.5 h-3.5 text-white" />
+                )}
+                <span>一鍵發送全部 ({pendingShipmentApps.length} 筆)</span>
+              </button>
+              {allPendingShipmentApps.length > pendingShipmentApps.length && (
+                <button
+                  onClick={() => handleBatchShip(true)}
+                  disabled={isBatchShipping}
+                  className="px-4 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-black shadow-md shadow-indigo-600/20 active:scale-95 transition-all flex items-center justify-center gap-1.5 whitespace-nowrap"
+                  title="一鍵發送包含證書、帳戶及考試的所有待發送項目"
+                >
+                  <Sparkles className="w-3.5 h-3.5 text-white" />
+                  <span>發送全部分類 ({allPendingShipmentApps.length} 筆)</span>
+                </button>
               )}
-              <span>一鍵發送全部 ({pendingShipmentApps.length} 筆)</span>
-            </button>
+            </div>
           </div>
         )}
 
@@ -1407,7 +1445,7 @@ const AccountApps: React.FC<AccountAppsProps> = ({
                   {(isMaster || isMain) && app.status === 'Pending Payment' && (
                     <button onClick={() => handleMarkAsPaid(app.id)} className="px-5 py-2 bg-brand-pink text-white rounded-lg text-xs font-black shadow-md flex items-center space-x-2 hover:brightness-110 transition-all active:scale-95"><CreditCard className="w-3.5 h-3.5" /><span>確認已收款</span></button>
                   )}
-                  {(isMaster || isMain) && app.status === 'Partially Confirmed' && (
+                  {(canManageShipment || app.fromBranchId === branch.id) && app.status === 'Partially Confirmed' && (
                     <button onClick={() => handleShip(app.id)} className="px-5 py-2 bg-brand-teal text-white rounded-lg text-xs font-black shadow-md flex items-center space-x-2 hover:brightness-110 transition-all flex items-center justify-center min-w-[120px]"><Send className="w-3.5 h-3.5 mr-2" /><span>{app.type === 'Exam' ? '確認完成登記' : '發送憑證/帳戶'}</span></button>
                   )}
                   {!isMain && app.type === 'Exam' && app.status === 'Shipped' && (
@@ -1428,7 +1466,7 @@ const AccountApps: React.FC<AccountAppsProps> = ({
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
                 {app.items.map((item, idx) => {
                   const isPending = isMain && app.status === 'Pending';
-                  const isInputtingCreds = isMain && app.status === 'Partially Confirmed' && app.type === 'Account';
+                  const isInputtingCreds = (canManageShipment || app.fromBranchId === branch.id) && app.status === 'Partially Confirmed' && app.type === 'Account';
                   const isVisibleCreds = ['Shipped', 'Confirmed', 'Completed'].includes(app.status);
                   const isSelected = isPending ? (confirmQty[app.id]?.[idx] !== 0) : true;
                   const itemKey = `${app.id}-${idx}`;
