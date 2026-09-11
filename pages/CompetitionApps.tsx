@@ -33,7 +33,12 @@ import {
   Archive,
   ArchiveRestore,
   RotateCcw,
-  Copy
+  Copy,
+  ArrowDownUp,
+  Shuffle,
+  Share2,
+  Info,
+  Sparkles
 } from 'lucide-react';
 import { Branch, User, Competition, CompetitionRegistration, UserRole, CompetitionField, CompetitionFieldType } from '../types';
 import { CustomSelect, CustomDatePicker, CustomDateTimePicker } from '../components/UI';
@@ -98,13 +103,12 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
     const timer = setInterval(() => setNow(new Date()), 1000);
     return () => clearInterval(timer);
   }, []);
-
   // --- Master 專用：發佈比賽狀態 ---
   const [isCreating, setIsCreating] = useState(false);
   const [editingCompId, setEditingCompId] = useState<string | null>(null);
   const [duplicatingFromTitle, setDuplicatingFromTitle] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
-  const [newComp, setNewComp] = useState<Omit<Competition, 'id' | 'createdAt'>>({
+  const initialCompState: Omit<Competition, 'id' | 'createdAt'> = {
     title: '',
     openDate: '',
     deadline: '',
@@ -112,8 +116,12 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
     quota: 50,
     customFields: [],
     prefix: '',
-    isShared: false
-  });
+    isShared: false,
+    sharedCompetitionIds: [],
+    numberingType: 'sequential'
+  };
+
+  const [newComp, setNewComp] = useState<Omit<Competition, 'id' | 'createdAt'>>(initialCompState);
 
   const isMaster = user.role === UserRole.MASTER;
 
@@ -164,7 +172,9 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
       quota: comp.quota || 50,
       customFields: clonedFields,
       prefix: comp.prefix || '',
-      isShared: comp.isShared || false
+      isShared: comp.isShared || false,
+      sharedCompetitionIds: comp.sharedCompetitionIds ? [...comp.sharedCompetitionIds] : [],
+      numberingType: comp.numberingType || 'sequential'
     });
 
     setIsCreating(true);
@@ -204,8 +214,14 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
         `• 截止日期：${newComp.deadline}\n` +
         `• 報名費用：HKD ${newComp.fee}\n` +
         `• 名額上限：${newComp.quota} 人\n` +
-        `• 編號前綴：${newComp.prefix || '無'}\n` +
+        `• 編號前綴：${newComp.prefix || '無 (預設 COMP)'}\n` +
+        `• 編號方式：${newComp.numberingType === 'random' ? '隨機編號 (4 位隨機數 1000-9999)' : '順報名次序 (流水號 0001, 0002...)'}\n` +
         `• 共用編號：${newComp.isShared ? '已啟用' : '停用'}\n` +
+        (newComp.isShared ? (
+          (newComp.sharedCompetitionIds?.length || 0) > 0 
+            ? `• 共享指定比賽 (${newComp.sharedCompetitionIds?.length} 個)：${competitions.filter(c => newComp.sharedCompetitionIds?.includes(c.id)).map(c => c.title).join('、')}\n`
+            : `• 共享範圍：所有啟用共用的比賽群組\n`
+        ) : '') +
         `• 自訂欄位：共 ${processedFields.length} 個欄位${processedFields.length > 0 ? `（${processedFields.map(f => f.label).join('、')}）` : ''}\n` +
         (duplicatingFromTitle ? `\n(此項目以「${duplicatingFromTitle}」為範本複製建立)` : '');
 
@@ -230,6 +246,8 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
               fields: processedFields,
               prefix: newComp.prefix || '',
               is_shared: newComp.isShared,
+              shared_competition_ids: newComp.isShared ? (newComp.sharedCompetitionIds || []) : [],
+              numbering_type: newComp.numberingType || 'sequential',
               open_date: newComp.openDate || newComp.deadline,
               is_archived: existingComp ? (existingComp.isArchived || false) : false
             },
@@ -246,6 +264,8 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
             customFields: processedFields,
             prefix: newComp.prefix || undefined,
             isShared: newComp.isShared,
+            sharedCompetitionIds: newComp.isShared ? (newComp.sharedCompetitionIds || []) : [],
+            numberingType: newComp.numberingType || 'sequential',
             isArchived: existingComp ? (existingComp.isArchived || false) : false,
             createdAt: existingComp ? existingComp.createdAt : nowTime
           };
@@ -264,7 +284,7 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
               setIsCreating(false);
               setEditingCompId(null);
               setDuplicatingFromTitle(null);
-              setNewComp({ title: '', openDate: '', deadline: '', fee: 0, quota: 50, customFields: [], prefix: '', isShared: false });
+              setNewComp(initialCompState);
             }
           } else {
             // 插入新比賽
@@ -277,7 +297,7 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
               setIsCreating(false);
               setEditingCompId(null);
               setDuplicatingFromTitle(null);
-              setNewComp({ title: '', openDate: '', deadline: '', fee: 0, quota: 50, customFields: [], prefix: '', isShared: false });
+              setNewComp(initialCompState);
 
               // 背景拉取確保資料庫完全同步
               supabase.from('competitions').select('*').then(({ data }) => {
@@ -313,7 +333,9 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
         optionsText: f.optionsText || f.options?.join(', ') || ''
       })),
       prefix: comp.prefix || '',
-      isShared: comp.isShared || false
+      isShared: comp.isShared || false,
+      sharedCompetitionIds: comp.sharedCompetitionIds ? [...comp.sharedCompetitionIds] : [],
+      numberingType: comp.numberingType || 'sequential'
     });
     setIsCreating(true);
     setActiveTab('available');
@@ -417,12 +439,39 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
         let competitionNumber = '';
         let finalFieldData = { ...fieldData };
 
-        // 如果是共用比賽，檢查是否有現有報名
+        // 取得與當前比賽共享編號的所有關聯比賽 ID 集合 (以防編號重覆)
+        const getRelatedSharedCompIds = (targetComp: Competition): string[] => {
+          if (!targetComp.isShared) return [targetComp.id];
+          const relatedIds = new Set<string>([targetComp.id]);
+          
+          if (targetComp.sharedCompetitionIds && targetComp.sharedCompetitionIds.length > 0) {
+            targetComp.sharedCompetitionIds.forEach(id => relatedIds.add(id));
+          }
+          
+          // 雙向相容：其他比賽若主動勾選了 targetComp，亦納入共用群組
+          competitions.forEach(c => {
+            if (c.isShared && c.sharedCompetitionIds?.includes(targetComp.id)) {
+              relatedIds.add(c.id);
+            }
+          });
+
+          // 向後相容：若未指定具體清單，則與未指定清單的共用比賽共享
+          if (!targetComp.sharedCompetitionIds || targetComp.sharedCompetitionIds.length === 0) {
+            competitions
+              .filter(c => c.isShared && (!c.sharedCompetitionIds || c.sharedCompetitionIds.length === 0))
+              .forEach(c => relatedIds.add(c.id));
+          }
+
+          return Array.from(relatedIds);
+        };
+
+        const sharedPoolIds = getRelatedSharedCompIds(comp);
+
+        // 如果是共用比賽，檢查該學員是否已在共享比賽池中擁有報名與編號
         if (comp.isShared) {
-          const sharedCompIds = competitions.filter(c => c.isShared).map(c => c.id);
           const existingReg = registrations.find(r => 
-            r.studentName === studentName.trim() && 
-            sharedCompIds.includes(r.competitionId) &&
+            r.studentName.trim().toLowerCase() === studentName.trim().toLowerCase() && 
+            sharedPoolIds.includes(r.competitionId) &&
             r.competitionNumber
           );
 
@@ -433,24 +482,51 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
           }
         }
 
-        // 如果沒有現有編號，生成一個
+        // 如果沒有現有編號，根據設定之「順報名次序」或「隨機編號」生成全新編號
         if (!competitionNumber) {
           const prefix = comp.prefix || 'COMP';
+          // 排除當前池中（共用池或單項比賽）所有已佔用的編號，確保絕不重複！
           const existingNumbers = registrations
-            .filter(r => {
-              const rComp = competitions.find(c => c.id === r.competitionId);
-              // 如果是共用，則排除所有共用比賽的編號；如果不是，只排除本比賽的
-              if (comp.isShared) return rComp?.isShared;
-              return r.competitionId === comp.id;
-            })
+            .filter(r => sharedPoolIds.includes(r.competitionId))
             .map(r => r.competitionNumber)
             .filter(Boolean) as string[];
 
-          let num: string;
-          do {
-            num = Math.floor(1000 + Math.random() * 9000).toString();
-          } while (existingNumbers.includes(`${prefix}-${num}`));
-          competitionNumber = `${prefix}-${num}`;
+          const numberingType = comp.numberingType || 'sequential';
+
+          if (numberingType === 'sequential') {
+            // 順報名次序 (尋找當前前綴的最大流水號，再 +1)
+            let maxSeq = 0;
+            const prefixRegex = new RegExp(`^${prefix}-(\\d+)$`, 'i');
+            existingNumbers.forEach(numStr => {
+              const match = numStr.match(prefixRegex);
+              if (match) {
+                const val = parseInt(match[1], 10);
+                if (!isNaN(val) && val > maxSeq) {
+                  maxSeq = val;
+                }
+              }
+            });
+
+            let nextSeq = maxSeq + 1;
+            let candidate = `${prefix}-${String(nextSeq).padStart(4, '0')}`;
+            while (existingNumbers.includes(candidate)) {
+              nextSeq++;
+              candidate = `${prefix}-${String(nextSeq).padStart(4, '0')}`;
+            }
+            competitionNumber = candidate;
+          } else {
+            // 隨機編號 (4 位隨機數 1000 - 9999)
+            let num: string;
+            let attempts = 0;
+            do {
+              num = Math.floor(1000 + Math.random() * 9000).toString();
+              attempts++;
+              if (attempts > 9000) {
+                num = Math.floor(10000 + Math.random() * 90000).toString();
+              }
+            } while (existingNumbers.includes(`${prefix}-${num}`));
+            competitionNumber = `${prefix}-${num}`;
+          }
         }
 
         const regData = {
@@ -749,7 +825,7 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
                    <input type="text" placeholder="搜尋比賽名稱..." className="w-full pl-10 pr-4 py-3 bg-gray-50 dark:bg-dark-bg border dark:border-dark-border rounded-xl text-xs font-bold outline-none" value={searchTerm} onChange={(e)=>setSearchTerm(e.target.value)} />
                 </div>
                 {isMaster && !isCreating && (
-                  <button onClick={() => { setIsCreating(true); setEditingCompId(null); setDuplicatingFromTitle(null); setNewComp({ title: '', openDate: '', deadline: '', fee: 0, quota: 50, customFields: [], prefix: '', isShared: false }); }} className="px-5 py-3 bg-brand-blue text-white rounded-xl text-xs font-black shadow-lg hover:scale-105 transition-all flex items-center gap-2"><PlusCircle className="w-4 h-4" /><span>發佈新比賽</span></button>
+                  <button onClick={() => { setIsCreating(true); setEditingCompId(null); setDuplicatingFromTitle(null); setNewComp(initialCompState); }} className="px-5 py-3 bg-brand-blue text-white rounded-xl text-xs font-black shadow-lg hover:scale-105 transition-all flex items-center gap-2"><PlusCircle className="w-4 h-4" /><span>發佈新比賽</span></button>
                 )}
              </div>
           </div>
@@ -807,22 +883,194 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
                         <CustomDatePicker label="截止報名日期" value={newComp.deadline} onChange={val => setNewComp({...newComp, deadline: val})} />
                       </div>
                       <div className="grid grid-cols-2 gap-4">
-                        <div className="space-y-1.5"><label className="text-[10px] font-black uppercase text-gray-500 ml-1">名額上限</label><input type="number" className="w-full px-5 py-3.5 bg-gray-50 dark:bg-dark-bg border-2 border-gray-100 dark:border-dark-border rounded-2xl font-bold" value={newComp.quota} onChange={e => setNewComp({...newComp, quota: parseInt(e.target.value) || 0})} /></div>
-                      </div>
-                      <div className="grid grid-cols-2 gap-4">
-                        <div className="space-y-1.5"><label className="text-[10px] font-black uppercase text-gray-500 ml-1">編號前綴 (Prefix)</label><input type="text" className="w-full px-5 py-3.5 bg-gray-50 dark:bg-dark-bg border-2 border-gray-100 dark:border-dark-border rounded-2xl font-bold" placeholder="例如: MATH" value={newComp.prefix} onChange={e => setNewComp({...newComp, prefix: e.target.value.toUpperCase()})} /></div>
                         <div className="space-y-1.5">
-                          <label className="text-[10px] font-black uppercase text-gray-500 ml-1">共用編號與資料</label>
-                          <div className="flex items-center h-[54px] px-5 bg-gray-50 dark:bg-dark-bg border-2 border-gray-100 dark:border-dark-border rounded-2xl">
-                            <label className="flex items-center cursor-pointer">
-                              <input type="checkbox" className="sr-only peer" checked={newComp.isShared} onChange={e => setNewComp({...newComp, isShared: e.target.checked})} />
-                              <div className="relative w-11 h-6 bg-gray-200 peer-focus:outline-none rounded-full peer dark:bg-gray-700 peer-checked:after:translate-x-full rtl:peer-checked:after:-translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:start-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all dark:border-gray-600 peer-checked:bg-brand-blue"></div>
-                              <span className="ms-3 text-xs font-bold text-gray-500 dark:text-gray-400">啟用</span>
-                            </label>
+                          <label className="text-[10px] font-black uppercase text-gray-500 ml-1">名額上限</label>
+                          <input type="number" className="w-full px-5 py-3.5 bg-gray-50 dark:bg-dark-bg border-2 border-gray-100 dark:border-dark-border rounded-2xl font-bold" value={newComp.quota} onChange={e => setNewComp({...newComp, quota: parseInt(e.target.value) || 0})} />
+                        </div>
+                        <div className="space-y-1.5">
+                          <label className="text-[10px] font-black uppercase text-gray-500 ml-1">報名費用 (HKD)</label>
+                          <div className="relative">
+                            <DollarSign className="absolute left-4 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
+                            <input type="number" className="w-full pl-10 pr-5 py-3.5 bg-gray-50 dark:bg-dark-bg border-2 border-gray-100 dark:border-dark-border rounded-2xl font-bold" value={newComp.fee} onChange={e => setNewComp({...newComp, fee: parseFloat(e.target.value) || 0})} />
                           </div>
                         </div>
                       </div>
-                      <div className="space-y-1.5"><label className="text-[10px] font-black uppercase text-gray-500 ml-1">報名費用 (HKD)</label><div className="relative"><DollarSign className="absolute left-4 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" /><input type="number" className="w-full pl-10 pr-5 py-3.5 bg-gray-50 dark:bg-dark-bg border-2 border-gray-100 dark:border-dark-border rounded-2xl font-bold" value={newComp.fee} onChange={e => setNewComp({...newComp, fee: parseFloat(e.target.value) || 0})} /></div></div>
+
+                      {/* 編號生成方式與前綴 */}
+                      <div className="space-y-3 p-4 bg-gray-50/80 dark:bg-dark-bg/60 border-2 border-gray-100 dark:border-dark-border rounded-2xl">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                          <div className="space-y-1.5">
+                            <label className="text-[10px] font-black uppercase text-gray-500 ml-1">編號前綴 (Prefix)</label>
+                            <input 
+                              type="text" 
+                              className="w-full px-4 py-3 bg-white dark:bg-dark-card border-2 border-gray-100 dark:border-dark-border rounded-xl font-bold text-xs" 
+                              placeholder="例如: MATH、CODE (預設 COMP)" 
+                              value={newComp.prefix} 
+                              onChange={e => setNewComp({...newComp, prefix: e.target.value.toUpperCase()})} 
+                            />
+                          </div>
+                          <div className="space-y-1.5">
+                            <label className="text-[10px] font-black uppercase text-gray-500 ml-1 flex items-center justify-between">
+                              <span>編號生成方式</span>
+                              <span className="text-[9px] text-gray-400 font-bold">
+                                {newComp.numberingType === 'random' ? '4 位隨機數' : '流水號順序'}
+                              </span>
+                            </label>
+                            <div className="grid grid-cols-2 gap-1.5 p-1 bg-white dark:bg-dark-card border-2 border-gray-100 dark:border-dark-border rounded-xl">
+                              <button
+                                type="button"
+                                onClick={() => setNewComp({ ...newComp, numberingType: 'sequential' })}
+                                className={`py-2 px-2 rounded-lg text-xs font-black transition-all flex items-center justify-center gap-1.5 ${
+                                  newComp.numberingType === 'sequential'
+                                    ? 'bg-brand-blue text-white shadow-sm'
+                                    : 'text-gray-400 hover:text-gray-600 dark:hover:text-gray-300'
+                                }`}
+                              >
+                                <ArrowDownUp className="w-3.5 h-3.5 shrink-0" />
+                                <span className="whitespace-nowrap">順次序</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setNewComp({ ...newComp, numberingType: 'random' })}
+                                className={`py-2 px-2 rounded-lg text-xs font-black transition-all flex items-center justify-center gap-1.5 ${
+                                  newComp.numberingType === 'random'
+                                    ? 'bg-purple-600 text-white shadow-sm'
+                                    : 'text-gray-400 hover:text-gray-600 dark:hover:text-gray-300'
+                                }`}
+                              >
+                                <Shuffle className="w-3.5 h-3.5 shrink-0" />
+                                <span className="whitespace-nowrap">隨機</span>
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                        <div className="text-[10px] text-gray-400 font-bold px-1">
+                          {newComp.numberingType === 'random' 
+                            ? '🎲 隨機編號模式：系統將由 1000 - 9999 隨機抽取號碼並自動防重。' 
+                            : '🔢 順序次序模式：系統將按報名先後次序自動遞增 (例如 0001, 0002...)。'}
+                        </div>
+                      </div>
+
+                      {/* 共用編號與資料設定 */}
+                      <div className="space-y-3 p-4 bg-gray-50/80 dark:bg-dark-bg/60 border-2 border-gray-100 dark:border-dark-border rounded-2xl">
+                        <div className="flex items-center justify-between">
+                          <div className="space-y-0.5">
+                            <label className="text-xs font-black text-gray-700 dark:text-gray-200 flex items-center gap-1.5">
+                              <Share2 className="w-4 h-4 text-brand-blue" />
+                              <span>共用編號與學員資料</span>
+                            </label>
+                            <p className="text-[10px] text-gray-400 font-bold">
+                              與指定比賽共享編號池，學員重覆報名時自動沿用編號，新號碼跨比賽不重覆
+                            </p>
+                          </div>
+                          <label className="flex items-center cursor-pointer">
+                            <input 
+                              type="checkbox" 
+                              className="sr-only peer" 
+                              checked={newComp.isShared} 
+                              onChange={e => {
+                                const checked = e.target.checked;
+                                setNewComp(prev => ({
+                                  ...prev,
+                                  isShared: checked,
+                                  sharedCompetitionIds: checked ? (prev.sharedCompetitionIds || []) : []
+                                }));
+                              }} 
+                            />
+                            <div className="relative w-11 h-6 bg-gray-200 peer-focus:outline-none rounded-full peer dark:bg-gray-700 peer-checked:after:translate-x-full rtl:peer-checked:after:-translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:start-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all dark:border-gray-600 peer-checked:bg-brand-blue"></div>
+                            <span className="ms-2.5 text-xs font-black text-gray-600 dark:text-gray-300">
+                              {newComp.isShared ? '已啟用' : '停用'}
+                            </span>
+                          </label>
+                        </div>
+
+                        {newComp.isShared && (
+                          <div className="mt-3 pt-3 border-t border-gray-200/60 dark:border-dark-border space-y-2.5 animate-in fade-in slide-in-from-top-2 duration-300">
+                            <div className="flex items-center justify-between">
+                              <span className="text-[10px] font-black uppercase text-gray-500 tracking-wider">
+                                選擇需要共享編號的比賽項目（以免編號重覆）：
+                              </span>
+                              {competitions.filter(c => c.id !== editingCompId).length > 0 && (
+                                <div className="flex items-center gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const allOtherIds = competitions.filter(c => c.id !== editingCompId).map(c => c.id);
+                                      setNewComp(prev => ({ ...prev, sharedCompetitionIds: allOtherIds }));
+                                    }}
+                                    className="text-[9px] font-black text-brand-blue hover:underline px-1.5 py-0.5"
+                                  >
+                                    全選全部
+                                  </button>
+                                  <span className="text-gray-300 text-xs">|</span>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setNewComp(prev => ({ ...prev, sharedCompetitionIds: [] }));
+                                    }}
+                                    className="text-[9px] font-black text-gray-400 hover:text-gray-600 hover:underline px-1.5 py-0.5"
+                                  >
+                                    清空
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+
+                            {competitions.filter(c => c.id !== editingCompId).length === 0 ? (
+                              <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/50 text-[11px] font-bold text-amber-700 dark:text-amber-300 flex items-center gap-2">
+                                <Info className="w-4 h-4 shrink-0" />
+                                <span>目前暫無其他比賽。此項目已啟用共用，日後建立其他比賽時可直接勾選與此比賽共享。</span>
+                              </div>
+                            ) : (
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-[170px] overflow-y-auto pr-1 custom-scrollbar">
+                                {competitions
+                                  .filter(c => c.id !== editingCompId)
+                                  .map(otherComp => {
+                                    const isSelected = newComp.sharedCompetitionIds?.includes(otherComp.id);
+                                    return (
+                                      <label
+                                        key={otherComp.id}
+                                        className={`flex items-start gap-2.5 p-2.5 rounded-xl border-2 cursor-pointer transition-all ${
+                                          isSelected
+                                            ? 'bg-blue-50/80 dark:bg-blue-950/40 border-brand-blue text-gray-900 dark:text-gray-100 shadow-sm'
+                                            : 'bg-white dark:bg-dark-card border-gray-100 dark:border-dark-border text-gray-500 hover:border-gray-200'
+                                        }`}
+                                      >
+                                        <input
+                                          type="checkbox"
+                                          className="mt-0.5 rounded text-brand-blue focus:ring-brand-blue w-4 h-4"
+                                          checked={isSelected}
+                                          onChange={e => {
+                                            const checked = e.target.checked;
+                                            setNewComp(prev => {
+                                              const current = prev.sharedCompetitionIds || [];
+                                              const next = checked
+                                                ? [...current, otherComp.id]
+                                                : current.filter(id => id !== otherComp.id);
+                                              return { ...prev, sharedCompetitionIds: next };
+                                            });
+                                          }}
+                                        />
+                                        <div className="min-w-0 flex-1">
+                                          <div className="text-xs font-black truncate">{otherComp.title}</div>
+                                          <div className="text-[9px] font-bold text-gray-400 flex items-center gap-2 mt-0.5">
+                                            {otherComp.prefix && <span>前綴: {otherComp.prefix}</span>}
+                                            <span>{otherComp.isShared ? '🟢 已設共用' : '⚪ 未設共用'}</span>
+                                          </div>
+                                        </div>
+                                      </label>
+                                    );
+                                  })}
+                              </div>
+                            )}
+
+                            <div className="p-2.5 bg-blue-500/5 rounded-xl border border-blue-500/10 text-[10px] text-blue-800 dark:text-blue-300 font-bold flex items-center gap-2">
+                              <Sparkles className="w-3.5 h-3.5 text-brand-blue shrink-0" />
+                              <span>已選取 {newComp.sharedCompetitionIds?.length || 0} 個共享比賽。同一學員報名時將自動共用編號，新號碼亦將跨項目自動排重以免撞號。</span>
+                            </div>
+                          </div>
+                        )}
+                      </div>
                     </div>
                   </div>
 
@@ -969,7 +1217,40 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
                         <button onClick={() => handleDeleteCompetition(comp)} className="p-2 rounded-xl text-gray-400 hover:text-red-500 hover:bg-red-500/10 transition-colors" title="刪除項目"><Trash2 className="w-4 h-4" /></button>
                       </div>
                     )}
-                    <h3 className="text-lg font-black text-gray-900 dark:text-gray-100 mb-4 h-14 line-clamp-2 leading-tight pr-6">{comp.title}</h3>
+                    <h3 className="text-lg font-black text-gray-900 dark:text-gray-100 mb-2 h-14 line-clamp-2 leading-tight pr-6">{comp.title}</h3>
+                    <div className="flex flex-wrap items-center gap-1.5 mb-4">
+                      {comp.prefix && (
+                        <span className="px-2 py-0.5 bg-gray-100 dark:bg-dark-bg text-gray-600 dark:text-gray-300 rounded-lg text-[9px] font-black tracking-wider">
+                          前綴: {comp.prefix}
+                        </span>
+                      )}
+                      <span className="px-2 py-0.5 bg-brand-blue/10 text-brand-blue rounded-lg text-[9px] font-black flex items-center gap-1">
+                        {comp.numberingType === 'random' ? (
+                          <>
+                            <Shuffle className="w-2.5 h-2.5" />
+                            <span>隨機編號</span>
+                          </>
+                        ) : (
+                          <>
+                            <ArrowDownUp className="w-2.5 h-2.5" />
+                            <span>順序編號</span>
+                          </>
+                        )}
+                      </span>
+                      {comp.isShared && (
+                        <span 
+                          className="px-2 py-0.5 bg-indigo-50 dark:bg-indigo-950/40 text-indigo-600 dark:text-indigo-400 rounded-lg text-[9px] font-black flex items-center gap-1"
+                          title={
+                            comp.sharedCompetitionIds && comp.sharedCompetitionIds.length > 0
+                              ? `與 ${competitions.filter(c => comp.sharedCompetitionIds?.includes(c.id)).map(c => c.title).join('、')} 共享編號`
+                              : '共用編號池'
+                          }
+                        >
+                          <Share2 className="w-2.5 h-2.5" />
+                          <span>共用編號{comp.sharedCompetitionIds && comp.sharedCompetitionIds.length > 0 ? ` (${comp.sharedCompetitionIds.length})` : ''}</span>
+                        </span>
+                      )}
+                    </div>
                     <div className="space-y-3 mb-6 flex-1">
                       {isNotYetOpen && (
                         <div className="space-y-2">

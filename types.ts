@@ -173,6 +173,8 @@ export interface Competition {
   createdAt: string;
   prefix?: string;
   isShared?: boolean;
+  sharedCompetitionIds?: string[];
+  numberingType?: 'sequential' | 'random';
   isArchived?: boolean;
 }
 

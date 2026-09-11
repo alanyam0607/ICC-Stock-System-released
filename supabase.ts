@@ -429,6 +429,8 @@ export const mapCompetition = (c: any): Competition => {
     customFields: isOldArray ? customData : (customData.fields || []),
     prefix: isOldArray ? undefined : customData.prefix,
     isShared: isOldArray ? undefined : customData.is_shared,
+    sharedCompetitionIds: isOldArray ? [] : (customData.shared_competition_ids || customData.sharedCompetitionIds || []),
+    numberingType: isOldArray ? 'sequential' : (customData.numbering_type || customData.numberingType || 'sequential'),
     isArchived: isOldArray ? false : (customData.is_archived || false),
     createdAt: c.created_at
   };
