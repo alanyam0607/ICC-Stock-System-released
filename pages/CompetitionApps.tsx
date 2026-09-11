@@ -84,6 +84,63 @@ const formatDateDMY = (str: string) => {
   return `${day}/${month}/${year}`;
 };
 
+// --- 雙向/群組共用比賽 ID 解析函式 ---
+// 當 A 與 B, C, D, E 共用時，B、C、D、E 彼此之間及與 A 均自動屬於同一個「共用編號群組」
+export const getConnectedSharedCompetitionIds = (targetComp: Competition, allComps: Competition[]): string[] => {
+  if (!targetComp) return [];
+  
+  // 檢查該比賽是否直接啟用共用，或被任何其他比賽列入共享清單
+  const isDirectlyShared = !!targetComp.isShared;
+  const isReferencedByOthers = allComps.some(c => c.id !== targetComp.id && c.isShared && c.sharedCompetitionIds?.includes(targetComp.id));
+
+  if (!isDirectlyShared && !isReferencedByOthers) {
+    return [targetComp.id];
+  }
+
+  const group = new Set<string>([targetComp.id]);
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const c of allComps) {
+      if (group.has(c.id)) {
+        // c 已在群組中，將 c 指向的所有比賽加入群組
+        if (c.sharedCompetitionIds && c.sharedCompetitionIds.length > 0) {
+          for (const sid of c.sharedCompetitionIds) {
+            if (!group.has(sid)) {
+              group.add(sid);
+              changed = true;
+            }
+          }
+        }
+      } else {
+        // c 尚未在群組中，但若 c 開啟了共用且其共享名單包含群組中的成員，或群組中已有成員指向 c
+        if (c.isShared) {
+          const pointsToGroup = c.sharedCompetitionIds?.some(sid => group.has(sid));
+          const groupPointsToC = Array.from(group).some(gid => {
+            const gc = allComps.find(item => item.id === gid);
+            return gc?.sharedCompetitionIds?.includes(c.id);
+          });
+          if (pointsToGroup || groupPointsToC) {
+            group.add(c.id);
+            changed = true;
+          }
+        }
+      }
+    }
+  }
+
+  // 向後相容：未設 sharedCompetitionIds 但開啟了 isShared 的舊有比賽群
+  if (targetComp.isShared && (!targetComp.sharedCompetitionIds || targetComp.sharedCompetitionIds.length === 0)) {
+    allComps.forEach(c => {
+      if (c.isShared && (!c.sharedCompetitionIds || c.sharedCompetitionIds.length === 0)) {
+        group.add(c.id);
+      }
+    });
+  }
+
+  return Array.from(group);
+};
+
 const CompetitionApps: React.FC<CompetitionAppsProps> = ({ 
   branch, user, notify, showModal, branches,
   competitions, setCompetitions,
@@ -164,6 +221,13 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
       extraFee: f.extraFee || 0
     }));
 
+    const connectedSharedIds = getConnectedSharedCompetitionIds(comp, competitions).filter(id => id !== comp.id);
+    const isShared = comp.isShared || connectedSharedIds.length > 0;
+    const sharedCompetitionIds = Array.from(new Set([
+      ...(comp.sharedCompetitionIds || []),
+      ...connectedSharedIds
+    ]));
+
     setNewComp({
       title: `${comp.title} (副本)`,
       openDate: comp.openDate || '',
@@ -172,8 +236,8 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
       quota: comp.quota || 50,
       customFields: clonedFields,
       prefix: comp.prefix || '',
-      isShared: comp.isShared || false,
-      sharedCompetitionIds: comp.sharedCompetitionIds ? [...comp.sharedCompetitionIds] : [],
+      isShared: isShared,
+      sharedCompetitionIds: sharedCompetitionIds,
       numberingType: comp.numberingType || 'sequential'
     });
 
@@ -219,7 +283,7 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
         `• 共用編號：${newComp.isShared ? '已啟用' : '停用'}\n` +
         (newComp.isShared ? (
           (newComp.sharedCompetitionIds?.length || 0) > 0 
-            ? `• 共享指定比賽 (${newComp.sharedCompetitionIds?.length} 個)：${competitions.filter(c => newComp.sharedCompetitionIds?.includes(c.id)).map(c => c.title).join('、')}\n`
+            ? `• 共享指定比賽 (${newComp.sharedCompetitionIds?.length} 個)：${competitions.filter(c => newComp.sharedCompetitionIds?.includes(c.id)).map(c => c.title).join('、')}\n  (系統將自動雙向同步，所選比賽亦會自動標記與本項目共用)\n`
             : `• 共享範圍：所有啟用共用的比賽群組\n`
         ) : '') +
         `• 自訂欄位：共 ${processedFields.length} 個欄位${processedFields.length > 0 ? `（${processedFields.map(f => f.label).join('、')}）` : ''}\n` +
@@ -270,6 +334,72 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
             createdAt: existingComp ? existingComp.createdAt : nowTime
           };
 
+          // --- 雙向群組自動同步 (Bidirectional Group Synchronization) ---
+          // 當 A 設定與 B, C, D, E 共用時，B, C, D, E 彼此及與 A 均自動設定為共用群組
+          const targetGroupIds = newComp.isShared 
+            ? Array.from(new Set([compId, ...(newComp.sharedCompetitionIds || [])]))
+            : [];
+
+          const prevGroupIds = existingComp?.isShared
+            ? Array.from(new Set([compId, ...(existingComp.sharedCompetitionIds || [])]))
+            : [];
+
+          const siblingUpdates: Competition[] = [];
+
+          // 1. 群組內的其他所有比賽：自動標記 isShared = true，且其 sharedCompetitionIds 包含其餘所有成員
+          if (newComp.isShared && targetGroupIds.length > 1) {
+            for (const otherId of targetGroupIds) {
+              if (otherId === compId) continue;
+              const sibling = competitions.find(c => c.id === otherId);
+              if (sibling) {
+                const otherMembers = targetGroupIds.filter(id => id !== otherId);
+                const mergedIds = Array.from(new Set([...(sibling.sharedCompetitionIds || []), ...otherMembers]));
+                siblingUpdates.push({
+                  ...sibling,
+                  isShared: true,
+                  sharedCompetitionIds: mergedIds
+                });
+              }
+            }
+          }
+
+          // 2. 原本在群組中，但本次被取消勾選的比賽：將 compId 從其名單移除
+          const removedIds = prevGroupIds.filter(id => id !== compId && !targetGroupIds.includes(id));
+          for (const remId of removedIds) {
+            const sibling = competitions.find(c => c.id === remId);
+            if (sibling) {
+              const updatedIds = (sibling.sharedCompetitionIds || []).filter(id => id !== compId);
+              siblingUpdates.push({
+                ...sibling,
+                isShared: updatedIds.length > 0,
+                sharedCompetitionIds: updatedIds
+              });
+            }
+          }
+
+          // 同步雲端資料庫更新關聯比賽
+          if (siblingUpdates.length > 0) {
+            await Promise.all(siblingUpdates.map(sib => {
+              return supabase.from('competitions').update(toDBRecord({
+                id: sib.id,
+                title: sib.title,
+                deadline: sib.deadline,
+                fee: sib.fee,
+                quota: sib.quota,
+                custom_fields: {
+                  fields: sib.customFields,
+                  prefix: sib.prefix || '',
+                  is_shared: sib.isShared,
+                  shared_competition_ids: sib.sharedCompetitionIds || [],
+                  numbering_type: sib.numberingType || 'sequential',
+                  open_date: sib.openDate || sib.deadline,
+                  is_archived: sib.isArchived || false
+                },
+                created_at: sib.createdAt
+              })).eq('id', sib.id);
+            }));
+          }
+
           if (isEdit) {
             // 更新現有比賽
             const { error } = await supabase.from('competitions')
@@ -277,9 +407,15 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
               .eq('id', editingCompId);
             
             if (!handleSupabaseError(error, notify)) {
-              notify("比賽項目已更新", "success");
+              notify("比賽項目及關聯共用項目已成功更新", "success");
               // 即時更新本地 state
-              setCompetitions(prev => prev.map(c => c.id === compId ? savedComp : c));
+              setCompetitions(prev => {
+                let list = prev.map(c => c.id === compId ? savedComp : c);
+                siblingUpdates.forEach(sib => {
+                  list = list.map(c => c.id === sib.id ? sib : c);
+                });
+                return list;
+              });
               window.dispatchEvent(new CustomEvent('competitions-updated', { detail: savedComp }));
               setIsCreating(false);
               setEditingCompId(null);
@@ -291,8 +427,14 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
             const { error } = await supabase.from('competitions').insert([toDBRecord(competitionData)]);
             if (!handleSupabaseError(error, notify)) {
               notify("🎉 比賽項目已成功發佈！分校現已可即時查看與報名", "success");
-              // 立即更新本地 state，徹底解決無需重新整理即可見到！
-              setCompetitions(prev => [savedComp, ...prev.filter(c => c.id !== compId)]);
+              // 立即更新本地 state，包括關聯之共享項目
+              setCompetitions(prev => {
+                let list = [savedComp, ...prev.filter(c => c.id !== compId)];
+                siblingUpdates.forEach(sib => {
+                  list = list.map(c => c.id === sib.id ? sib : c);
+                });
+                return list;
+              });
               window.dispatchEvent(new CustomEvent('competitions-updated', { detail: savedComp }));
               setIsCreating(false);
               setEditingCompId(null);
@@ -320,6 +462,13 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
   };
 
   const handleEditCompetition = (comp: Competition) => {
+    const connectedSharedIds = getConnectedSharedCompetitionIds(comp, competitions).filter(id => id !== comp.id);
+    const isShared = comp.isShared || connectedSharedIds.length > 0;
+    const sharedCompetitionIds = Array.from(new Set([
+      ...(comp.sharedCompetitionIds || []),
+      ...connectedSharedIds
+    ]));
+
     setEditingCompId(comp.id);
     setDuplicatingFromTitle(null);
     setNewComp({
@@ -333,8 +482,8 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
         optionsText: f.optionsText || f.options?.join(', ') || ''
       })),
       prefix: comp.prefix || '',
-      isShared: comp.isShared || false,
-      sharedCompetitionIds: comp.sharedCompetitionIds ? [...comp.sharedCompetitionIds] : [],
+      isShared: isShared,
+      sharedCompetitionIds: sharedCompetitionIds,
       numberingType: comp.numberingType || 'sequential'
     });
     setIsCreating(true);
@@ -439,36 +588,12 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
         let competitionNumber = '';
         let finalFieldData = { ...fieldData };
 
-        // 取得與當前比賽共享編號的所有關聯比賽 ID 集合 (以防編號重覆)
-        const getRelatedSharedCompIds = (targetComp: Competition): string[] => {
-          if (!targetComp.isShared) return [targetComp.id];
-          const relatedIds = new Set<string>([targetComp.id]);
-          
-          if (targetComp.sharedCompetitionIds && targetComp.sharedCompetitionIds.length > 0) {
-            targetComp.sharedCompetitionIds.forEach(id => relatedIds.add(id));
-          }
-          
-          // 雙向相容：其他比賽若主動勾選了 targetComp，亦納入共用群組
-          competitions.forEach(c => {
-            if (c.isShared && c.sharedCompetitionIds?.includes(targetComp.id)) {
-              relatedIds.add(c.id);
-            }
-          });
-
-          // 向後相容：若未指定具體清單，則與未指定清單的共用比賽共享
-          if (!targetComp.sharedCompetitionIds || targetComp.sharedCompetitionIds.length === 0) {
-            competitions
-              .filter(c => c.isShared && (!c.sharedCompetitionIds || c.sharedCompetitionIds.length === 0))
-              .forEach(c => relatedIds.add(c.id));
-          }
-
-          return Array.from(relatedIds);
-        };
-
-        const sharedPoolIds = getRelatedSharedCompIds(comp);
+        // 取得與當前比賽共享編號之完整群組比賽 ID 集合 (以防編號重覆及自動沿用編號)
+        const sharedPoolIds = getConnectedSharedCompetitionIds(comp, competitions);
+        const isCompShared = comp.isShared || sharedPoolIds.length > 1;
 
         // 如果是共用比賽，檢查該學員是否已在共享比賽池中擁有報名與編號
-        if (comp.isShared) {
+        if (isCompShared) {
           const existingReg = registrations.find(r => 
             r.studentName.trim().toLowerCase() === studentName.trim().toLowerCase() && 
             sharedPoolIds.includes(r.competitionId) &&
@@ -699,7 +824,49 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
         const { error } = await supabase.from('competitions').delete().eq('id', comp.id);
         if (!handleSupabaseError(error, notify)) {
           notify("項目已從雲端移除", "info");
-          setCompetitions(prev => prev.filter(c => c.id !== comp.id));
+
+          // 若其他比賽包含此項目的共用連結，自動將其移除並同步
+          const siblingUpdates: Competition[] = [];
+          competitions.forEach(c => {
+            if (c.id !== comp.id && c.sharedCompetitionIds?.includes(comp.id)) {
+              const updatedIds = c.sharedCompetitionIds.filter(id => id !== comp.id);
+              siblingUpdates.push({
+                ...c,
+                isShared: updatedIds.length > 0,
+                sharedCompetitionIds: updatedIds
+              });
+            }
+          });
+
+          if (siblingUpdates.length > 0) {
+            siblingUpdates.forEach(async sib => {
+              await supabase.from('competitions').update(toDBRecord({
+                id: sib.id,
+                title: sib.title,
+                deadline: sib.deadline,
+                fee: sib.fee,
+                quota: sib.quota,
+                custom_fields: {
+                  fields: sib.customFields,
+                  prefix: sib.prefix || '',
+                  is_shared: sib.isShared,
+                  shared_competition_ids: sib.sharedCompetitionIds || [],
+                  numbering_type: sib.numberingType || 'sequential',
+                  open_date: sib.openDate || sib.deadline,
+                  is_archived: sib.isArchived || false
+                },
+                created_at: sib.createdAt
+              })).eq('id', sib.id);
+            });
+          }
+
+          setCompetitions(prev => {
+            let list = prev.filter(c => c.id !== comp.id);
+            siblingUpdates.forEach(sib => {
+              list = list.map(c => c.id === sib.id ? sib : c);
+            });
+            return list;
+          });
           window.dispatchEvent(new CustomEvent('competitions-updated', { detail: { id: comp.id, deleted: true } }));
           if (selectedCompId === comp.id) setSelectedCompId(null);
         }
@@ -1066,7 +1233,7 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
 
                             <div className="p-2.5 bg-blue-500/5 rounded-xl border border-blue-500/10 text-[10px] text-blue-800 dark:text-blue-300 font-bold flex items-center gap-2">
                               <Sparkles className="w-3.5 h-3.5 text-brand-blue shrink-0" />
-                              <span>已選取 {newComp.sharedCompetitionIds?.length || 0} 個共享比賽。同一學員報名時將自動共用編號，新號碼亦將跨項目自動排重以免撞號。</span>
+                              <span>已選取 {newComp.sharedCompetitionIds?.length || 0} 個共享比賽。系統已具備「雙向群組自動同步」（設定 A 與 B、C、D、E 共享後，B、C、D、E 亦會自動互相關聯與共享），同一學員報名時將自動共用編號，新號碼亦將跨項目自動排重！</span>
                             </div>
                           </div>
                         )}
@@ -1237,19 +1404,25 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
                           </>
                         )}
                       </span>
-                      {comp.isShared && (
-                        <span 
-                          className="px-2 py-0.5 bg-indigo-50 dark:bg-indigo-950/40 text-indigo-600 dark:text-indigo-400 rounded-lg text-[9px] font-black flex items-center gap-1"
-                          title={
-                            comp.sharedCompetitionIds && comp.sharedCompetitionIds.length > 0
-                              ? `與 ${competitions.filter(c => comp.sharedCompetitionIds?.includes(c.id)).map(c => c.title).join('、')} 共享編號`
-                              : '共用編號池'
-                          }
-                        >
-                          <Share2 className="w-2.5 h-2.5" />
-                          <span>共用編號{comp.sharedCompetitionIds && comp.sharedCompetitionIds.length > 0 ? ` (${comp.sharedCompetitionIds.length})` : ''}</span>
-                        </span>
-                      )}
+                      {(() => {
+                        const connectedIds = getConnectedSharedCompetitionIds(comp, competitions).filter(id => id !== comp.id);
+                        const isCompShared = comp.isShared || connectedIds.length > 0;
+                        if (!isCompShared) return null;
+                        const sharedCompsList = competitions.filter(c => connectedIds.includes(c.id));
+                        return (
+                          <span 
+                            className="px-2 py-0.5 bg-indigo-50 dark:bg-indigo-950/40 text-indigo-600 dark:text-indigo-400 rounded-lg text-[9px] font-black flex items-center gap-1"
+                            title={
+                              sharedCompsList.length > 0
+                                ? `共用編號群組（雙向共用）：與 ${sharedCompsList.map(c => c.title).join('、')} 共享編號池`
+                                : '共用編號池'
+                            }
+                          >
+                            <Share2 className="w-2.5 h-2.5" />
+                            <span>共用編號{sharedCompsList.length > 0 ? ` (${sharedCompsList.length})` : ''}</span>
+                          </span>
+                        );
+                      })()}
                     </div>
                     <div className="space-y-3 mb-6 flex-1">
                       {isNotYetOpen && (
