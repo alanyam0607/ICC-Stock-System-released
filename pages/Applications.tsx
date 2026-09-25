@@ -35,7 +35,8 @@ import {
   User as UserIcon,
   Calculator,
   Copy,
-  Loader2
+  Loader2,
+  Sparkles
 } from 'lucide-react';
 import { 
   BarChart, 
@@ -162,6 +163,9 @@ const Applications: React.FC<ApplicationsProps> = ({
   const [selectedNonStockItem, setSelectedNonStockItem] = useState(nonStockTemplateItems[0]?.id || '');
   const [nonStockQty, setNonStockQty] = useState(1);
   const [requestBasket, setRequestBasket] = useState<PendingRequestItem[]>([]);
+  const [deliveryMethod, setDeliveryMethod] = useState<'GOGOVAN' | '順豐到付'>('GOGOVAN');
+  const [recipientName, setRecipientName] = useState<string>('');
+  const [recipientPhone, setRecipientPhone] = useState<string>('');
   
   const [confirmQty, setConfirmQty] = useState<Record<string, Record<string, number>>>({});
   const [refInput, setRefInput] = useState<Record<string, string>>({});
@@ -324,19 +328,42 @@ const Applications: React.FC<ApplicationsProps> = ({
 
   const handleSubmitApplication = () => {
     if (requestBasket.length === 0) return;
+
+    if (deliveryMethod === '順豐到付') {
+      if (!recipientName.trim()) {
+        notify("請輸入順豐到付之收件人姓名", "error");
+        return;
+      }
+      if (!recipientPhone.trim()) {
+        notify("請輸入順豐到付之收件人聯絡電話", "error");
+        return;
+      }
+    }
+
     const summaryList = requestBasket.map(bi => `• ${bi.name} x${bi.qty} ${bi.isNonStock ? '[非庫存]' : ''}`).join('\n');
+    const deliveryDetailText = deliveryMethod === '順豐到付'
+      ? `\n🚚 配送方式：順豐到付\n👤 收件人：${recipientName.trim()}\n📞 收件電話：${recipientPhone.trim()}`
+      : `\n🚚 配送方式：GOGOVAN`;
+
     showModal({
       title: "確認遞交補貨申請至總校",
-      message: `您即將遞交以下補貨清單予總校雲端伺服器，請核對數量：\n\n${summaryList}\n\n確認無誤後請點擊遞交。`,
+      message: `您即將遞交以下補貨清單予總校雲端伺服器，請核對物資數量與配送資料：\n\n${summaryList}\n${deliveryDetailText}\n\n確認無誤後請點擊遞交。`,
       confirmLabel: "確認無誤並遞交至雲端",
       onConfirm: async () => {
         const createdAt = getNowTimestamp();
+        const trimmedRecipientName = recipientName.trim();
+        const trimmedRecipientPhone = recipientPhone.trim();
         const newApp: ApplicationRequest = {
           id: `MAT-${Date.now().toString().slice(-6)}`,
           fromBranchId: branch.id,
           toBranchId: 'main',
           status: 'Pending',
           type: 'Material',
+          deliveryMethod: deliveryMethod,
+          recipientName: deliveryMethod === '順豐到付' ? trimmedRecipientName : undefined,
+          recipientPhone: deliveryMethod === '順豐到付' ? trimmedRecipientPhone : undefined,
+          deliveryContact: deliveryMethod === '順豐到付' ? trimmedRecipientName : undefined,
+          deliveryPhone: deliveryMethod === '順豐到付' ? trimmedRecipientPhone : undefined,
           items: requestBasket.map(bi => ({ 
             itemId: bi.itemId, 
             requestedQty: bi.qty, 
@@ -476,15 +503,27 @@ const Applications: React.FC<ApplicationsProps> = ({
     });
   };
 
-  const executeShip = async (app: ApplicationRequest, shipItems: ApplicationItem[], remainingItems: ApplicationItem[]) => {
+  const executeShip = async (
+    app: ApplicationRequest, 
+    shipItems: ApplicationItem[], 
+    remainingItems: ApplicationItem[],
+    extraTrackingNumber?: string
+  ) => {
     const shippedAt = getNowTimestamp();
+    const finalTrackingNumber = extraTrackingNumber !== undefined ? extraTrackingNumber : app.trackingNumber;
     
     // 更新當前申請單為已發貨，並只保留本次發貨的項目
-    const { error } = await supabase.from('applications').update(toDBApplication({ 
+    const shipPayload: any = { 
       status: 'Shipped', 
       shippedAt: shippedAt,
       items: shipItems 
-    })).eq('id', app.id);
+    };
+    if (finalTrackingNumber !== undefined) {
+      shipPayload.trackingNumber = finalTrackingNumber;
+      shipPayload.tracking_number = finalTrackingNumber;
+    }
+
+    const { error } = await supabase.from('applications').update(toDBApplication(shipPayload)).eq('id', app.id);
 
     if (!handleSupabaseError(error, notify)) {
       const stockUpdates: any[] = [];
@@ -578,9 +617,21 @@ const Applications: React.FC<ApplicationsProps> = ({
         supabase.from('applications').insert([toDBApplication(splitApp)]).then(({ error: insertError }) => {
           if (insertError) handleSupabaseError(insertError, notify);
         });
-        setApplications(prev => [splitApp, ...prev.map(a => a.id === app.id ? { ...a, status: 'Shipped', shippedAt, items: shipItems } : a)]);
+        setApplications(prev => [splitApp, ...prev.map(a => a.id === app.id ? { 
+          ...a, 
+          status: 'Shipped', 
+          shippedAt, 
+          items: shipItems,
+          ...(finalTrackingNumber !== undefined ? { trackingNumber: finalTrackingNumber, sfTrackingNo: finalTrackingNumber } : {})
+        } : a)]);
       } else {
-        setApplications(prev => prev.map(a => a.id === app.id ? { ...a, status: 'Shipped', shippedAt, items: shipItems } : a));
+        setApplications(prev => prev.map(a => a.id === app.id ? { 
+          ...a, 
+          status: 'Shipped', 
+          shippedAt, 
+          items: shipItems,
+          ...(finalTrackingNumber !== undefined ? { trackingNumber: finalTrackingNumber, sfTrackingNo: finalTrackingNumber } : {})
+        } : a));
       }
       
       notify("發貨完成並已同步雲端庫存", "success");
@@ -592,19 +643,58 @@ const Applications: React.FC<ApplicationsProps> = ({
     const app = applications.find(a => a.id === appId) || (partsApps || []).find(a => a.id === appId);
     if (!app) return;
 
-    if (app.type === 'Part') {
-      const shippedAt = getNowTimestamp();
-      const { error } = await supabase.from('applications').update(toDBApplication({ 
-        status: 'Shipped', 
-        shippedAt: shippedAt 
-      })).eq('id', app.id);
+    const isSF = app.deliveryMethod === '順豐到付';
 
-      if (!handleSupabaseError(error, notify)) {
-        if (setPartsApps) {
-          setPartsApps(prev => prev.map(a => a.id === app.id ? { ...a, status: 'Shipped', shippedAt } : a));
+    if (app.type === 'Part') {
+      const doPartShip = async (trackingNo?: string) => {
+        const shippedAt = getNowTimestamp();
+        const updateData: any = { 
+          status: 'Shipped', 
+          shippedAt: shippedAt 
+        };
+        if (trackingNo !== undefined) {
+          updateData.trackingNumber = trackingNo;
+          updateData.tracking_number = trackingNo;
         }
-        notify("零件與配件發貨成功", "success");
+        const { error } = await supabase.from('applications').update(toDBApplication(updateData)).eq('id', app.id);
+
+        if (!handleSupabaseError(error, notify)) {
+          if (setPartsApps) {
+            setPartsApps(prev => prev.map(a => a.id === app.id ? { 
+              ...a, 
+              status: 'Shipped', 
+              shippedAt,
+              ...(trackingNo !== undefined ? { trackingNumber: trackingNo, sfTrackingNo: trackingNo } : {})
+            } : a));
+          }
+          notify("零件與配件發貨成功", "success");
+        }
+      };
+
+      if (isSF) {
+        showModal({
+          title: "📦 順豐到付發貨確認",
+          message: `此零件訂單為「順豐到付」配送。\n收件人：${app.recipientName || app.deliveryContact || '未填寫'} (電話: ${app.recipientPhone || app.deliveryPhone || '未填寫'})\n\n請輸入順豐運單單號：`,
+          fields: [
+            {
+              id: 'trackingNumber',
+              label: '順豐單號 (SF Express Tracking No.)',
+              type: 'text',
+              placeholder: '例如：SF1234567890',
+              defaultValue: app.trackingNumber || app.sfTrackingNo || '',
+              required: false
+            }
+          ],
+          confirmLabel: "確認發貨並記錄單號",
+          onConfirm: async (vals: any) => {
+            const inputTracking = (vals?.trackingNumber || '').trim();
+            await doPartShip(inputTracking || undefined);
+          }
+        });
+        return;
       }
+
+      await doPartShip();
       return;
     }
     
@@ -637,16 +727,43 @@ const Applications: React.FC<ApplicationsProps> = ({
       }
     });
 
-    if (itemsGoingNegative.length > 0) {
+    const proceedWithShip = (extraTracking?: string) => {
+      if (itemsGoingNegative.length > 0) {
+        showModal({
+          title: "⚠️ 總校庫存不足警告",
+          message: `以下項目發貨後，總校庫存將變為負數，是否仍要強制發貨？\n\n${itemsGoingNegative.join('\n')}`,
+          confirmLabel: "確認並強制發貨",
+          onConfirm: () => executeShip(app, shipItems, remainingItems, extraTracking)
+        });
+      } else {
+        executeShip(app, shipItems, remainingItems, extraTracking);
+      }
+    };
+
+    if (isSF) {
       showModal({
-        title: "⚠️ 總校庫存不足警告",
-        message: `以下項目發貨後，總校庫存將變為負數，是否仍要強制發貨？\n\n${itemsGoingNegative.join('\n')}`,
-        confirmLabel: "確認並強制發貨",
-        onConfirm: () => executeShip(app, shipItems, remainingItems)
+        title: "📦 順豐到付發貨確認",
+        message: `此筆補貨申請為「順豐到付」配送。\n收件人：${app.recipientName || app.deliveryContact || '未填寫'} (電話: ${app.recipientPhone || app.deliveryPhone || '未填寫'})\n\n請輸入順豐運單單號，發貨後將自動同步至分校端供即時查詢：`,
+        fields: [
+          {
+            id: 'trackingNumber',
+            label: '順豐單號 (SF Express Tracking No.)',
+            type: 'text',
+            placeholder: '例如：SF1234567890 / 612345678901',
+            defaultValue: app.trackingNumber || app.sfTrackingNo || '',
+            required: false
+          }
+        ],
+        confirmLabel: "確認發貨並記錄單號",
+        onConfirm: async (vals: any) => {
+          const inputTracking = (vals?.trackingNumber || '').trim();
+          proceedWithShip(inputTracking || undefined);
+        }
       });
-    } else {
-      executeShip(app, shipItems, remainingItems);
+      return;
     }
+
+    proceedWithShip();
   };
 
   const handleRollbackStatus = (app: ApplicationRequest) => {
@@ -796,27 +913,75 @@ const Applications: React.FC<ApplicationsProps> = ({
     });
   };
   const handleEditDeliveryInfoForApps = (apps: ApplicationRequest[]) => {
-    if (!isMaster || apps.length === 0) return;
+    if ((!isMaster && !isMain) || apps.length === 0) return;
     
     const firstApp = apps[0];
     const branchName = branches.find(b => b.id === firstApp.fromBranchId)?.name || "該分校";
 
     showModal({
-      title: "📦 設定發貨資訊",
-      message: `請輸入發送至「${branchName}」的預計發貨詳情 (${apps.length} 個批次)，分校將能即時查看。`,
+      title: "📦 設定發貨與物流資訊",
+      message: `請輸入發送至「${branchName}」的物流詳情與發貨進度 (${apps.length} 個批次)，分校將能即時查看。`,
       fields: [
-        { id: 'deliveryDate', label: '預計發貨日期', type: 'date', defaultValue: firstApp.deliveryDate || new Date().toISOString().split('T')[0] },
-        { id: 'deliveryTime', label: '預計發貨時間', type: 'time', defaultValue: firstApp.deliveryTime || '14:00' },
-        { id: 'deliveryContact', label: '聯絡人', type: 'text', placeholder: '例如：司機陳先生', defaultValue: firstApp.deliveryContact || '' },
-        { id: 'deliveryPhone', label: '聯絡電話', type: 'text', placeholder: '例如：98765432', defaultValue: firstApp.deliveryPhone || '' }
+        { 
+          id: 'deliveryMethod', 
+          label: '物流配送方式', 
+          type: 'select', 
+          options: [
+            { value: 'GOGOVAN', label: '🚚 GOGOVAN' },
+            { value: '順豐到付', label: '📦 順豐到付' }
+          ], 
+          defaultValue: firstApp.deliveryMethod || 'GOGOVAN' 
+        },
+        { 
+          id: 'trackingNumber', 
+          label: '順豐單號 (若為順豐到付)', 
+          type: 'text', 
+          placeholder: '例如：SF1234567890', 
+          defaultValue: firstApp.trackingNumber || firstApp.sfTrackingNo || '', 
+          required: false 
+        },
+        { 
+          id: 'deliveryDate', 
+          label: '預計發貨日期', 
+          type: 'date', 
+          defaultValue: firstApp.deliveryDate || new Date().toISOString().split('T')[0],
+          required: false 
+        },
+        { 
+          id: 'deliveryTime', 
+          label: '預計發貨時間', 
+          type: 'time', 
+          defaultValue: firstApp.deliveryTime || '14:00',
+          required: false 
+        },
+        { 
+          id: 'deliveryContact', 
+          label: '收件人 / 聯絡人姓名', 
+          type: 'text', 
+          placeholder: '例如：陳校長 / 司機陳先生', 
+          defaultValue: firstApp.recipientName || firstApp.deliveryContact || '',
+          required: false 
+        },
+        { 
+          id: 'deliveryPhone', 
+          label: '收件人 / 聯絡電話', 
+          type: 'text', 
+          placeholder: '例如：98765432', 
+          defaultValue: firstApp.recipientPhone || firstApp.deliveryPhone || '',
+          required: false 
+        }
       ],
       confirmLabel: "保存發貨資訊",
       onConfirm: async (vals: any) => {
-        const updateData = {
-          delivery_date: vals.deliveryDate,
-          delivery_time: vals.deliveryTime,
-          delivery_contact: vals.deliveryContact,
-          delivery_phone: vals.deliveryPhone
+        const updateData: any = {
+          delivery_method: vals.deliveryMethod,
+          tracking_number: vals.trackingNumber?.trim() || null,
+          delivery_date: vals.deliveryDate || null,
+          delivery_time: vals.deliveryTime || null,
+          delivery_contact: vals.deliveryContact?.trim() || null,
+          delivery_phone: vals.deliveryPhone?.trim() || null,
+          recipient_name: vals.deliveryContact?.trim() || null,
+          recipient_phone: vals.deliveryPhone?.trim() || null
         };
 
         const appIds = apps.map(a => a.id);
@@ -824,16 +989,21 @@ const Applications: React.FC<ApplicationsProps> = ({
         
         if (!handleSupabaseError(error, notify)) {
           const mappedUpdate = {
-            deliveryDate: vals.deliveryDate,
-            deliveryTime: vals.deliveryTime,
-            deliveryContact: vals.deliveryContact,
-            deliveryPhone: vals.deliveryPhone
+            deliveryMethod: vals.deliveryMethod,
+            trackingNumber: vals.trackingNumber?.trim() || undefined,
+            sfTrackingNo: vals.trackingNumber?.trim() || undefined,
+            deliveryDate: vals.deliveryDate || undefined,
+            deliveryTime: vals.deliveryTime || undefined,
+            deliveryContact: vals.deliveryContact?.trim() || undefined,
+            deliveryPhone: vals.deliveryPhone?.trim() || undefined,
+            recipientName: vals.deliveryContact?.trim() || undefined,
+            recipientPhone: vals.deliveryPhone?.trim() || undefined
           };
           setApplications(prev => prev.map(a => appIds.includes(a.id) ? { ...a, ...mappedUpdate } : a));
           if (setPartsApps) {
             setPartsApps(prev => prev.map(a => appIds.includes(a.id) ? { ...a, ...mappedUpdate } : a));
           }
-          notify(`已更新 ${apps.length} 個批次的發貨資訊`, "success");
+          notify(`已更新 ${apps.length} 個批次的發貨與物流資訊`, "success");
           return true;
         }
         return false;
@@ -869,14 +1039,17 @@ const Applications: React.FC<ApplicationsProps> = ({
       const branchName = branches.find(b => b.id === branchId)?.name || branchId;
       const refIds = Array.from(new Set(branchApps.map(a => a.referenceId).filter(Boolean))).join(', ') || branchApps.map(a => a.id).join(', ');
       
-        const deliveryApp = branchApps.find(a => a.deliveryDate) || branchApps[0];
-        const deliveryInfoHtml = deliveryApp.deliveryDate ? `
+        const deliveryApp = branchApps.find(a => a.deliveryDate || a.deliveryMethod || a.trackingNumber) || branchApps[0];
+        const hasDeliveryDetails = Boolean(deliveryApp.deliveryDate || deliveryApp.deliveryMethod || deliveryApp.trackingNumber || deliveryApp.recipientName || deliveryApp.deliveryContact);
+        const deliveryInfoHtml = hasDeliveryDetails ? `
           <div style="margin-top: 20px; padding-top: 15px; border-top: 1px dashed #cbd5e1;">
-            <p style="margin: 0 0 5px 0; color: #64748b; font-size: 10px; font-weight: 900; text-transform: uppercase;">預計發貨資訊 / Delivery Info</p>
-            <div style="display: flex; gap: 20px;">
-              <p style="margin: 0; font-size: 13px; color: #1e293b;"><b>日期:</b> ${formatDisplayDate(deliveryApp.deliveryDate)} ${deliveryApp.deliveryTime || ''}</p>
-              ${deliveryApp.deliveryContact ? `<p style="margin: 0; font-size: 13px; color: #1e293b;"><b>聯絡人:</b> ${deliveryApp.deliveryContact}</p>` : ''}
-              ${deliveryApp.deliveryPhone ? `<p style="margin: 0; font-size: 13px; color: #1e293b;"><b>電話:</b> ${deliveryApp.deliveryPhone}</p>` : ''}
+            <p style="margin: 0 0 5px 0; color: #64748b; font-size: 10px; font-weight: 900; text-transform: uppercase;">預計發貨與物流資訊 / Delivery & Logistics</p>
+            <div style="display: flex; gap: 20px; flex-wrap: wrap;">
+              ${deliveryApp.deliveryMethod ? `<p style="margin: 0; font-size: 13px; color: #1e293b;"><b>物流方式:</b> ${deliveryApp.deliveryMethod}</p>` : ''}
+              ${deliveryApp.trackingNumber ? `<p style="margin: 0; font-size: 13px; color: #1e293b;"><b>順豐單號:</b> ${deliveryApp.trackingNumber}</p>` : ''}
+              ${deliveryApp.deliveryDate ? `<p style="margin: 0; font-size: 13px; color: #1e293b;"><b>發貨日期:</b> ${formatDisplayDate(deliveryApp.deliveryDate)} ${deliveryApp.deliveryTime || ''}</p>` : ''}
+              ${deliveryApp.recipientName || deliveryApp.deliveryContact ? `<p style="margin: 0; font-size: 13px; color: #1e293b;"><b>收件人:</b> ${deliveryApp.recipientName || deliveryApp.deliveryContact}</p>` : ''}
+              ${deliveryApp.recipientPhone || deliveryApp.deliveryPhone ? `<p style="margin: 0; font-size: 13px; color: #1e293b;"><b>收件電話:</b> ${deliveryApp.recipientPhone || deliveryApp.deliveryPhone}</p>` : ''}
             </div>
           </div>
         ` : '';
@@ -1074,9 +1247,13 @@ const Applications: React.FC<ApplicationsProps> = ({
 
   const handleExportCSV = () => {
     if (displayApps.length === 0) return;
-    const headers = ["申請日期", "單號", "分校", "項目名稱", "類型", "申請數量", "核准數量", "狀態", "參考單號"];
+    const headers = ["申請日期", "單號", "分校", "項目名稱", "類型", "申請數量", "核准數量", "狀態", "參考單號", "物流方式", "收件人", "收件電話", "順豐單號"];
     const rows = displayApps.flatMap(app => {
       const branchName = branches.find(b => b.id === app.fromBranchId)?.name || "未知";
+      const recName = app.recipientName || app.deliveryContact || "";
+      const recPhone = app.recipientPhone || app.deliveryPhone || "";
+      const trackNo = app.trackingNumber || app.sfTrackingNo || "";
+      const method = app.deliveryMethod || "";
       return app.items.map(item => {
         const itemObj = items.find(i => i.id === item.itemId);
         const isPart = app.type === 'Part' || itemObj?.category === 'Part';
@@ -1085,7 +1262,8 @@ const Applications: React.FC<ApplicationsProps> = ({
         return [
           formatDateDMY(app.createdAt), app.id, branchName, itemName, 
           item.isNonStock ? "非庫存" : (isPart ? "零件" : "標準教材"),
-          item.requestedQty, item.confirmedQty || 0, getStatusLabel(app.status), app.referenceId || ""
+          item.requestedQty, item.confirmedQty || 0, getStatusLabel(app.status), app.referenceId || "",
+          method, recName, recPhone, trackNo
         ].map(val => `"${val}"`).join(",");
       });
     });
@@ -1272,6 +1450,89 @@ const Applications: React.FC<ApplicationsProps> = ({
               ))}
               {requestBasket.length === 0 && <div className="h-full flex flex-col items-center justify-center text-gray-300 dark:text-gray-700 opacity-20"><ShoppingCart className="w-12 h-12 mb-2" /><p className="font-black italic text-sm">清單目前為空</p></div>}
             </div>
+
+            {/* 物流配送方式選擇 */}
+            <div className="mb-4 pt-3 border-t-2 border-dashed border-gray-200 dark:border-dark-border space-y-3 shrink-0">
+              <div className="flex items-center justify-between">
+                <label className="text-[11px] font-black uppercase text-gray-500 dark:text-gray-400 tracking-wider flex items-center gap-1.5">
+                  <Truck className="w-3.5 h-3.5 text-brand-blue" />
+                  <span>配送物流方式</span>
+                </label>
+                <span className="text-[10px] text-gray-400 font-bold">由分校指定</span>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setDeliveryMethod('GOGOVAN')}
+                  className={`p-2.5 rounded-2xl border-2 flex items-center justify-center gap-2 font-black text-xs transition-all active:scale-95 ${
+                    deliveryMethod === 'GOGOVAN'
+                      ? 'bg-brand-blue/10 border-brand-blue text-brand-blue shadow-sm ring-1 ring-brand-blue'
+                      : 'bg-white dark:bg-dark-card border-gray-200 dark:border-dark-border text-gray-500 hover:border-gray-300'
+                  }`}
+                >
+                  <Truck className="w-4 h-4" />
+                  <span>GOGOVAN</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDeliveryMethod('順豐到付')}
+                  className={`p-2.5 rounded-2xl border-2 flex items-center justify-center gap-2 font-black text-xs transition-all active:scale-95 ${
+                    deliveryMethod === '順豐到付'
+                      ? 'bg-amber-500/10 border-amber-500 text-amber-600 dark:text-amber-400 shadow-sm ring-1 ring-amber-500'
+                      : 'bg-white dark:bg-dark-card border-gray-200 dark:border-dark-border text-gray-500 hover:border-gray-300'
+                  }`}
+                >
+                  <Package className="w-4 h-4" />
+                  <span>順豐到付</span>
+                </button>
+              </div>
+
+              {deliveryMethod === '順豐到付' && (
+                <div className="p-3.5 bg-amber-500/5 rounded-2xl border-2 border-amber-500/20 space-y-2.5 animate-in fade-in slide-in-from-top-2 duration-200">
+                  <div className="flex items-center gap-1.5 text-amber-700 dark:text-amber-400 text-[10px] font-black uppercase tracking-wider">
+                    <Sparkles className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                    <span>順豐到付收件資料（必填）</span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <div>
+                      <label className="text-[9px] font-black text-gray-500 dark:text-gray-400 block mb-0.5">
+                        收件人姓名 <span className="text-red-500">*</span>
+                      </label>
+                      <div className="relative">
+                        <UserIcon className="w-3 h-3 text-gray-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                        <input
+                          type="text"
+                          placeholder="例如：陳校長 / 櫃檯"
+                          value={recipientName}
+                          onChange={(e) => setRecipientName(e.target.value)}
+                          className="w-full pl-7 pr-2.5 py-1.5 bg-white dark:bg-dark-bg border-2 border-amber-500/30 rounded-xl text-xs font-bold text-gray-800 dark:text-gray-200 outline-none focus:border-amber-500 transition-all"
+                        />
+                      </div>
+                    </div>
+                    <div>
+                      <label className="text-[9px] font-black text-gray-500 dark:text-gray-400 block mb-0.5">
+                        收件人電話 <span className="text-red-500">*</span>
+                      </label>
+                      <div className="relative">
+                        <Phone className="w-3 h-3 text-gray-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                        <input
+                          type="tel"
+                          placeholder="例如：91234567"
+                          value={recipientPhone}
+                          onChange={(e) => setRecipientPhone(e.target.value)}
+                          className="w-full pl-7 pr-2.5 py-1.5 bg-white dark:bg-dark-bg border-2 border-amber-500/30 rounded-xl text-xs font-bold text-gray-800 dark:text-gray-200 outline-none focus:border-amber-500 transition-all"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                  <p className="text-[8px] text-amber-700/70 dark:text-amber-400/70 font-bold leading-tight">
+                    * 順豐運費將於到件時由分校直接支付，總校發貨時會填寫順豐單號供追蹤。
+                  </p>
+                </div>
+              )}
+            </div>
+
             <button onClick={handleSubmitApplication} disabled={requestBasket.length === 0} className="w-full py-4 bg-brand-blue text-white rounded-2xl font-black text-base shadow-xl disabled:opacity-30 flex items-center justify-center space-x-2 transition-all active:scale-95 mt-2"><Send className="w-5 h-5" /><span>正式提交申請</span></button>
           </div>
         </div>
@@ -1480,6 +1741,17 @@ const Applications: React.FC<ApplicationsProps> = ({
                                 參考單號: {app.referenceId}
                               </span>
                             )}
+                            {app.deliveryMethod === '順豐到付' ? (
+                              <span className="flex items-center gap-1 px-2.5 py-1 bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/20 rounded-full text-[9px] font-black uppercase tracking-wider">
+                                <Package className="w-3 h-3 text-amber-500" />
+                                <span>順豐到付</span>
+                              </span>
+                            ) : app.deliveryMethod === 'GOGOVAN' ? (
+                              <span className="flex items-center gap-1 px-2.5 py-1 bg-blue-500/10 text-blue-700 dark:text-blue-300 border border-blue-500/20 rounded-full text-[9px] font-black uppercase tracking-wider">
+                                <Truck className="w-3 h-3 text-brand-blue" />
+                                <span>GOGOVAN</span>
+                              </span>
+                            ) : null}
                             <span className="text-sm font-black text-gray-600 dark:text-gray-400 ml-1">
                               {branches.find(b => b.id === app.fromBranchId)?.name}
                             </span>
@@ -1522,14 +1794,14 @@ const Applications: React.FC<ApplicationsProps> = ({
                             )}
                             {isMain && app.status === 'Partially Confirmed' && (
                               <div className="flex items-center gap-2">
-                                {isMaster && (
+                                {(isMaster || isMain) && (
                                   <button 
                                     onClick={() => handleEditDeliveryInfoForApps([app])} 
                                     className="px-4 py-2 bg-brand-blue/10 text-brand-blue rounded-lg text-xs font-black hover:bg-brand-blue hover:text-white transition-all flex items-center space-x-2"
                                     title="設定發貨資訊"
                                   >
                                     <Edit3 className="w-3.5 h-3.5" />
-                                    <span>{app.deliveryDate ? '修改發貨資訊' : '設定發貨資訊'}</span>
+                                    <span>{app.deliveryDate || app.trackingNumber ? '修改發貨資訊' : '設定發貨資訊'}</span>
                                   </button>
                                 )}
                                 <button onClick={() => handleShip(app.id)} className="px-5 py-2 bg-brand-teal text-white rounded-lg text-xs font-black hover:opacity-90 shadow-md active:scale-95 transition-all flex items-center space-x-2">
@@ -1541,15 +1813,58 @@ const Applications: React.FC<ApplicationsProps> = ({
                           </div>
                         </div>
 
-                        {/* 發貨資訊顯示區 */}
-                        {(app.deliveryDate || app.deliveryContact) && (
-                          <div className="mb-5 p-4 bg-brand-blue/5 border-2 border-brand-blue/10 rounded-2xl flex flex-wrap items-center gap-6 animate-in fade-in slide-in-from-left-2">
+                        {/* 發貨與物流資訊顯示區 */}
+                        {(app.deliveryDate || app.deliveryContact || app.deliveryMethod || app.trackingNumber) && (
+                          <div className="mb-5 p-4 bg-brand-blue/5 border-2 border-brand-blue/10 rounded-2xl flex flex-wrap items-center gap-4 sm:gap-6 animate-in fade-in slide-in-from-left-2">
                             <div className="flex items-center space-x-2">
                               <div className="p-1.5 bg-brand-blue/10 text-brand-blue rounded-lg">
                                 <Truck className="w-3.5 h-3.5" />
                               </div>
-                              <span className="text-[10px] font-black text-gray-400 uppercase tracking-widest">發貨資訊</span>
+                              <span className="text-[10px] font-black text-gray-400 uppercase tracking-widest">物流與發貨</span>
                             </div>
+
+                            {app.deliveryMethod && (
+                              <div className="flex items-center space-x-2">
+                                <span className={`px-2.5 py-1 rounded-xl text-xs font-black flex items-center gap-1.5 shadow-sm ${
+                                  app.deliveryMethod === '順豐到付' 
+                                    ? 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border border-amber-500/20' 
+                                    : 'bg-blue-50 dark:bg-blue-950/40 text-brand-blue border border-brand-blue/20'
+                                }`}>
+                                  {app.deliveryMethod === '順豐到付' ? <Package className="w-3.5 h-3.5 text-amber-500" /> : <Truck className="w-3.5 h-3.5 text-brand-blue" />}
+                                  <span>{app.deliveryMethod}</span>
+                                </span>
+                              </div>
+                            )}
+
+                            {app.trackingNumber && (
+                              <div className="flex items-center space-x-2 bg-white dark:bg-dark-bg px-3 py-1.5 rounded-xl border-2 border-amber-500/30 shadow-sm">
+                                <span className="text-[10px] font-black text-amber-600 dark:text-amber-400 uppercase tracking-wider flex items-center gap-1">
+                                  <Package className="w-3 h-3" />
+                                  <span>順豐單號:</span>
+                                </span>
+                                <span className="text-xs font-black font-mono text-gray-900 dark:text-gray-100 select-all">
+                                  {app.trackingNumber}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => fallbackCopyText(app.trackingNumber!, `sf_${app.id}`)}
+                                  className="p-1 text-gray-400 hover:text-brand-blue transition-colors"
+                                  title="複製順豐單號"
+                                >
+                                  {copiedKey === `sf_${app.id}` ? <Check className="w-3.5 h-3.5 text-green-500" /> : <Copy className="w-3.5 h-3.5" />}
+                                </button>
+                                <a
+                                  href={`https://htm.sf-express.com/hk/tc/dynamic_function/waybill/#search/bill-number/${encodeURIComponent(app.trackingNumber)}`}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="text-[10px] font-black text-brand-blue hover:underline ml-1"
+                                  title="前往順豐官網查詢物流狀態"
+                                >
+                                  查件 ↗
+                                </a>
+                              </div>
+                            )}
+
                             {app.deliveryDate && (
                               <div className="flex items-center space-x-2">
                                 <Calendar className="w-3.5 h-3.5 text-brand-blue" />
@@ -1558,16 +1873,22 @@ const Applications: React.FC<ApplicationsProps> = ({
                                 </span>
                               </div>
                             )}
-                            {app.deliveryContact && (
+
+                            {(app.recipientName || app.deliveryContact) && (
                               <div className="flex items-center space-x-2">
                                 <UserIcon className="w-3.5 h-3.5 text-brand-blue" />
-                                <span className="text-xs font-black text-gray-700 dark:text-gray-300">{app.deliveryContact}</span>
+                                <span className="text-xs font-black text-gray-700 dark:text-gray-300">
+                                  收件: {app.recipientName || app.deliveryContact}
+                                </span>
                               </div>
                             )}
-                            {app.deliveryPhone && (
+
+                            {(app.recipientPhone || app.deliveryPhone) && (
                               <div className="flex items-center space-x-2">
                                 <Phone className="w-3.5 h-3.5 text-brand-blue" />
-                                <a href={`tel:${app.deliveryPhone}`} className="text-xs font-black text-brand-blue hover:underline">{app.deliveryPhone}</a>
+                                <a href={`tel:${app.recipientPhone || app.deliveryPhone}`} className="text-xs font-black text-brand-blue hover:underline">
+                                  {app.recipientPhone || app.deliveryPhone}
+                                </a>
                               </div>
                             )}
                           </div>

@@ -430,6 +430,17 @@ DROP POLICY IF EXISTS "Enable public access for expense_claims" ON expense_claim
 CREATE POLICY "Enable public access for expense_claims" 
 ON expense_claims FOR ALL USING (true) WITH CHECK (true);
 
+-- --------------------------------------------------------------------
+-- 10. MIGRATION FOR APPLICATIONS TABLE: 物流方式、收件人與順豐單號支援
+-- --------------------------------------------------------------------
+ALTER TABLE applications ADD COLUMN IF NOT EXISTS delivery_method VARCHAR(50);
+ALTER TABLE applications ADD COLUMN IF NOT EXISTS recipient_name VARCHAR(100);
+ALTER TABLE applications ADD COLUMN IF NOT EXISTS recipient_phone VARCHAR(50);
+ALTER TABLE applications ADD COLUMN IF NOT EXISTS tracking_number VARCHAR(100);
+
+CREATE INDEX IF NOT EXISTS applications_delivery_method_idx ON applications(delivery_method);
+CREATE INDEX IF NOT EXISTS applications_tracking_number_idx ON applications(tracking_number);
+
 
 
 

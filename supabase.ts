@@ -394,12 +394,22 @@ export const toDBApplication = (app: any) => {
   if (app.deliveryTime !== undefined) mapped.delivery_time = app.deliveryTime;
   if (app.deliveryContact !== undefined) mapped.delivery_contact = app.deliveryContact;
   if (app.deliveryPhone !== undefined) mapped.delivery_phone = app.deliveryPhone;
+  if (app.deliveryMethod !== undefined) mapped.delivery_method = app.deliveryMethod;
+  if (app.recipientName !== undefined) mapped.recipient_name = app.recipientName;
+  if (app.recipientPhone !== undefined) mapped.recipient_phone = app.recipientPhone;
+  if (app.trackingNumber !== undefined) mapped.tracking_number = app.trackingNumber;
+  else if (app.sfTrackingNo !== undefined) mapped.tracking_number = app.sfTrackingNo;
 
   // 強制移除前端専用欄位，防止 PostgREST 因找不到欄位而報錯 (例如 deliveryContact)
   delete mapped.deliveryDate;
   delete mapped.deliveryTime;
   delete mapped.deliveryContact;
   delete mapped.deliveryPhone;
+  delete mapped.deliveryMethod;
+  delete mapped.recipientName;
+  delete mapped.recipientPhone;
+  delete mapped.trackingNumber;
+  delete mapped.sfTrackingNo;
 
   // 處理可能存在的 null 值 (回溯時使用)
   if (app.shippedAt === null) mapped.shippedAt = null;

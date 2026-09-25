@@ -98,6 +98,11 @@ export interface ApplicationRequest {
   deliveryTime?: string;
   deliveryContact?: string;
   deliveryPhone?: string;
+  deliveryMethod?: 'GOGOVAN' | '順豐到付' | string;
+  recipientName?: string;
+  recipientPhone?: string;
+  trackingNumber?: string;
+  sfTrackingNo?: string;
 }
 
 export interface User {

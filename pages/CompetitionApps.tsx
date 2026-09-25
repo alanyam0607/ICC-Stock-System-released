@@ -38,7 +38,12 @@ import {
   Shuffle,
   Share2,
   Info,
-  Sparkles
+  Sparkles,
+  Check,
+  CheckSquare,
+  Square,
+  RefreshCw,
+  Loader2
 } from 'lucide-react';
 import { Branch, User, Competition, CompetitionRegistration, UserRole, CompetitionField, CompetitionFieldType } from '../types';
 import { CustomSelect, CustomDatePicker, CustomDateTimePicker } from '../components/UI';
@@ -181,6 +186,220 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
   const [newComp, setNewComp] = useState<Omit<Competition, 'id' | 'createdAt'>>(initialCompState);
 
   const isMaster = user.role === UserRole.MASTER;
+
+  // --- Master 專用：多選項目並重新排序比賽編號 ---
+  const [isReorderModalOpen, setIsReorderModalOpen] = useState(false);
+  const [selectedReorderCompIds, setSelectedReorderCompIds] = useState<string[]>([]);
+  const [reorderSearchTerm, setReorderSearchTerm] = useState('');
+  const [reorderStartSeq, setReorderStartSeq] = useState<number>(1);
+  const [reorderPadLength, setReorderPadLength] = useState<number>(4);
+  const [shareSameNumberForSameStudent, setShareSameNumberForSameStudent] = useState<boolean>(false);
+  const [reorderMode, setReorderMode] = useState<'unified' | 'perCompetition'>('unified');
+  const [isExecutingReorder, setIsExecutingReorder] = useState(false);
+  const [reorderProgress, setReorderProgress] = useState<{ current: number; total: number } | null>(null);
+
+  // 輔助函式：提取該報名原有的前綴，若無則使用比賽的前綴（若皆無則為空字串，僅純數字編號）
+  const getRegistrationPrefix = (reg: CompetitionRegistration, comp?: Competition): string => {
+    if (reg.competitionNumber && reg.competitionNumber.includes('-')) {
+      const lastDashIdx = reg.competitionNumber.lastIndexOf('-');
+      const p = reg.competitionNumber.substring(0, lastDashIdx).trim();
+      if (p) return p;
+    }
+    if (comp?.prefix && comp.prefix.trim()) {
+      return comp.prefix.trim();
+    }
+    return '';
+  };
+
+  const formatNewCompetitionNumber = (prefix: string, seq: number, padLength = 4): string => {
+    const formattedSeq = String(seq).padStart(padLength, '0');
+    if (!prefix) return formattedSeq;
+    return `${prefix}-${formattedSeq}`;
+  };
+
+  interface RenumberPreviewItem {
+    regId: string;
+    studentName: string;
+    compTitle: string;
+    compId: string;
+    createdAt: string;
+    oldNumber: string;
+    newNumber: string;
+    isSharedReused: boolean;
+  }
+
+  // 計算預覽重排編號清單
+  const plannedRenumbering = useMemo((): RenumberPreviewItem[] => {
+    if (selectedReorderCompIds.length === 0) return [];
+
+    const targetRegs = registrations.filter(r => selectedReorderCompIds.includes(r.competitionId));
+    if (targetRegs.length === 0) return [];
+
+    if (reorderMode === 'unified') {
+      // 依學員遞交次序（報名時間 createdAt 由先至後）排序
+      const sorted = [...targetRegs].sort((a, b) => {
+        const timeDiff = parseDateTimeToTimestamp(a.createdAt) - parseDateTimeToTimestamp(b.createdAt);
+        if (timeDiff !== 0) return timeDiff;
+        return a.id.localeCompare(b.id);
+      });
+
+      let currentSeq = reorderStartSeq;
+      const studentSeqMap = new Map<string, number>();
+      const previewList: RenumberPreviewItem[] = [];
+
+      sorted.forEach(reg => {
+        const comp = competitions.find(c => c.id === reg.competitionId);
+        const prefix = getRegistrationPrefix(reg, comp);
+        const studentKey = reg.studentName.trim().toLowerCase();
+
+        let assignedSeq: number;
+        let isSharedReused = false;
+
+        if (shareSameNumberForSameStudent && studentSeqMap.has(studentKey)) {
+          assignedSeq = studentSeqMap.get(studentKey)!;
+          isSharedReused = true;
+        } else {
+          assignedSeq = currentSeq;
+          if (shareSameNumberForSameStudent) {
+            studentSeqMap.set(studentKey, assignedSeq);
+          }
+          currentSeq++;
+        }
+
+        const newNumber = formatNewCompetitionNumber(prefix, assignedSeq, reorderPadLength);
+        previewList.push({
+          regId: reg.id,
+          studentName: reg.studentName,
+          compTitle: comp?.title || '未知項目',
+          compId: reg.competitionId,
+          createdAt: reg.createdAt,
+          oldNumber: reg.competitionNumber || '無編號',
+          newNumber,
+          isSharedReused
+        });
+      });
+
+      return previewList;
+    } else {
+      // 各選定項目獨立從 0001 開始排序
+      const previewList: RenumberPreviewItem[] = [];
+
+      selectedReorderCompIds.forEach(compId => {
+        const comp = competitions.find(c => c.id === compId);
+        const compRegs = targetRegs
+          .filter(r => r.competitionId === compId)
+          .sort((a, b) => {
+            const timeDiff = parseDateTimeToTimestamp(a.createdAt) - parseDateTimeToTimestamp(b.createdAt);
+            if (timeDiff !== 0) return timeDiff;
+            return a.id.localeCompare(b.id);
+          });
+
+        let currentSeq = reorderStartSeq;
+        compRegs.forEach(reg => {
+          const prefix = getRegistrationPrefix(reg, comp);
+          const newNumber = formatNewCompetitionNumber(prefix, currentSeq, reorderPadLength);
+          previewList.push({
+            regId: reg.id,
+            studentName: reg.studentName,
+            compTitle: comp?.title || '未知項目',
+            compId: reg.competitionId,
+            createdAt: reg.createdAt,
+            oldNumber: reg.competitionNumber || '無編號',
+            newNumber,
+            isSharedReused: false
+          });
+          currentSeq++;
+        });
+      });
+
+      return previewList;
+    }
+  }, [selectedReorderCompIds, registrations, competitions, reorderMode, reorderStartSeq, reorderPadLength, shareSameNumberForSameStudent]);
+
+  // 一鍵加入選中比賽的共用群組所有成員
+  const handleAddConnectedSharedComps = (compId: string) => {
+    const targetComp = competitions.find(c => c.id === compId);
+    if (!targetComp) return;
+    const connectedIds = getConnectedSharedCompetitionIds(targetComp, competitions);
+    setSelectedReorderCompIds(prev => Array.from(new Set([...prev, ...connectedIds])));
+    notify(`已加入該共用群組之全部 ${connectedIds.length} 個比賽項目`, "info");
+  };
+
+  // 全選或取消全選比賽
+  const handleToggleSelectAllComps = () => {
+    const activeComps = competitions.filter(c => !c.isArchived);
+    const activeCompIds = activeComps.map(c => c.id);
+    const isAllActiveSelected = activeCompIds.length > 0 && activeCompIds.every(id => selectedReorderCompIds.includes(id));
+    
+    if (isAllActiveSelected) {
+      setSelectedReorderCompIds([]);
+    } else {
+      setSelectedReorderCompIds(activeCompIds);
+    }
+  };
+
+  // 執行批次重新編排編號
+  const handleExecuteReorder = async () => {
+    if (plannedRenumbering.length === 0) return;
+
+    const toUpdate = plannedRenumbering.filter(item => item.oldNumber !== item.newNumber);
+    if (toUpdate.length === 0) {
+      notify("所選項目之比賽編號已符合此排序次序，無需變更", "info");
+      setIsReorderModalOpen(false);
+      return;
+    }
+
+    showModal({
+      title: "確認重新排序比賽編號",
+      message: `您即將依報名遞交次序，為 ${selectedReorderCompIds.length} 個比賽項目重新編排編號（由 0001 起，前綴保持不變）。\n\n共將更新 ${toUpdate.length} 筆學員報名記錄並同步至雲端伺服器。\n\n確認執行此重新編排程序？`,
+      confirmLabel: "確認執行重新排序",
+      onConfirm: async () => {
+        setIsExecutingReorder(true);
+        setReorderProgress({ current: 0, total: toUpdate.length });
+
+        try {
+          const chunkSize = 15;
+          let completed = 0;
+
+          for (let i = 0; i < toUpdate.length; i += chunkSize) {
+            const chunk = toUpdate.slice(i, i + chunkSize);
+            await Promise.all(
+              chunk.map(async (item) => {
+                const originalReg = registrations.find(r => r.id === item.regId);
+                const currentValues = originalReg?.fieldData || {};
+                await supabase.from('competition_registrations').update({
+                  field_data: {
+                    values: currentValues,
+                    competition_number: item.newNumber
+                  }
+                }).eq('id', item.regId);
+              })
+            );
+            completed += chunk.length;
+            setReorderProgress({ current: Math.min(completed, toUpdate.length), total: toUpdate.length });
+          }
+
+          // 更新前端本地狀態
+          const newNumMap = new Map(plannedRenumbering.map(p => [p.regId, p.newNumber]));
+          setRegistrations(prev => prev.map(r => {
+            if (newNumMap.has(r.id)) {
+              return { ...r, competitionNumber: newNumMap.get(r.id) };
+            }
+            return r;
+          }));
+
+          notify(`已成功重新編排 ${selectedReorderCompIds.length} 個賽事，共更新 ${toUpdate.length} 筆編號！`, "success");
+          setIsReorderModalOpen(false);
+        } catch (err) {
+          console.error("Reorder execution error:", err);
+          notify("重新編排過程中發生錯誤，請檢查網路連線", "error");
+        } finally {
+          setIsExecutingReorder(false);
+          setReorderProgress(null);
+        }
+      }
+    });
+  };
 
   // --- 欄位構建器功能 ---
   const addField = () => {
@@ -992,7 +1211,22 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
                    <input type="text" placeholder="搜尋比賽名稱..." className="w-full pl-10 pr-4 py-3 bg-gray-50 dark:bg-dark-bg border dark:border-dark-border rounded-xl text-xs font-bold outline-none" value={searchTerm} onChange={(e)=>setSearchTerm(e.target.value)} />
                 </div>
                 {isMaster && !isCreating && (
-                  <button onClick={() => { setIsCreating(true); setEditingCompId(null); setDuplicatingFromTitle(null); setNewComp(initialCompState); }} className="px-5 py-3 bg-brand-blue text-white rounded-xl text-xs font-black shadow-lg hover:scale-105 transition-all flex items-center gap-2"><PlusCircle className="w-4 h-4" /><span>發佈新比賽</span></button>
+                  <>
+                    <button 
+                      onClick={() => setIsReorderModalOpen(true)} 
+                      className="px-4 py-3 bg-gradient-to-r from-indigo-600 to-brand-blue text-white rounded-xl text-xs font-black shadow-lg hover:brightness-110 transition-all flex items-center gap-2 active:scale-95 whitespace-nowrap"
+                      title="多選比賽項目並依遞交次序重新排序比賽編號 (由 0001 起，前綴不變)"
+                    >
+                      <ArrowDownUp className="w-4 h-4" />
+                      <span>重新排序比賽編號</span>
+                      {selectedReorderCompIds.length > 0 && (
+                        <span className="px-1.5 py-0.5 bg-white/25 rounded-md text-[10px] font-bold">
+                          {selectedReorderCompIds.length}
+                        </span>
+                      )}
+                    </button>
+                    <button onClick={() => { setIsCreating(true); setEditingCompId(null); setDuplicatingFromTitle(null); setNewComp(initialCompState); }} className="px-5 py-3 bg-brand-blue text-white rounded-xl text-xs font-black shadow-lg hover:scale-105 transition-all flex items-center gap-2 whitespace-nowrap"><PlusCircle className="w-4 h-4" /><span>發佈新比賽</span></button>
+                  </>
                 )}
              </div>
           </div>
@@ -1371,7 +1605,33 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
                 };
                 
                 return (
-                  <div key={comp.id} className="bg-white dark:bg-dark-card rounded-[2.5rem] border-2 dark:border-dark-border shadow-xl p-6 flex flex-col hover-lift relative group overflow-hidden">
+                  <div key={comp.id} className={`bg-white dark:bg-dark-card rounded-[2.5rem] border-2 shadow-xl p-6 flex flex-col hover-lift relative group overflow-hidden transition-all ${
+                    selectedReorderCompIds.includes(comp.id) ? 'border-brand-blue ring-2 ring-brand-blue/20' : 'dark:border-dark-border'
+                  }`}>
+                    {isMaster && (
+                      <div className="absolute top-4 left-4 z-10">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setSelectedReorderCompIds(prev =>
+                              prev.includes(comp.id) ? prev.filter(id => id !== comp.id) : [...prev, comp.id]
+                            );
+                          }}
+                          className={`flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-[10px] font-black transition-all shadow-sm ${
+                            selectedReorderCompIds.includes(comp.id)
+                              ? 'bg-brand-blue text-white shadow-brand-blue/30 scale-105'
+                              : 'bg-white/90 dark:bg-dark-card/90 text-gray-400 border border-gray-200 dark:border-dark-border hover:text-brand-blue hover:border-brand-blue/40'
+                          }`}
+                          title="勾選以多選此項目進行重新排序編號"
+                        >
+                          <span className={`w-3.5 h-3.5 rounded flex items-center justify-center ${selectedReorderCompIds.includes(comp.id) ? 'bg-white text-brand-blue' : 'border border-gray-300 dark:border-gray-600'}`}>
+                            {selectedReorderCompIds.includes(comp.id) && <Check className="w-2.5 h-2.5 stroke-[3]" />}
+                          </span>
+                          <span>{selectedReorderCompIds.includes(comp.id) ? '已選取' : '多選'}</span>
+                        </button>
+                      </div>
+                    )}
                     {isMaster && (
                       <div className="absolute top-4 right-4 flex items-center space-x-1.5 z-10 bg-white/90 dark:bg-dark-card/90 backdrop-blur-md p-1 rounded-2xl border border-gray-100 dark:border-dark-border shadow-sm">
                         <button onClick={() => handleArchiveCompetition(comp)} className={`p-2 rounded-xl transition-colors ${comp.isArchived ? 'text-brand-teal hover:bg-brand-teal/10' : 'text-gray-400 hover:text-brand-teal hover:bg-brand-teal/10'}`} title={comp.isArchived ? "取消封存" : "封存項目"}>
@@ -1384,7 +1644,7 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
                         <button onClick={() => handleDeleteCompetition(comp)} className="p-2 rounded-xl text-gray-400 hover:text-red-500 hover:bg-red-500/10 transition-colors" title="刪除項目"><Trash2 className="w-4 h-4" /></button>
                       </div>
                     )}
-                    <h3 className="text-lg font-black text-gray-900 dark:text-gray-100 mb-2 h-14 line-clamp-2 leading-tight pr-6">{comp.title}</h3>
+                    <h3 className={`text-lg font-black text-gray-900 dark:text-gray-100 mb-2 h-14 line-clamp-2 leading-tight ${isMaster ? 'pt-7 pr-4' : 'pr-6'}`}>{comp.title}</h3>
                     <div className="flex flex-wrap items-center gap-1.5 mb-4">
                       {comp.prefix && (
                         <span className="px-2 py-0.5 bg-gray-100 dark:bg-dark-bg text-gray-600 dark:text-gray-300 rounded-lg text-[9px] font-black tracking-wider">
@@ -1567,6 +1827,26 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
                     </select>
                   </div>
                 )}
+                {isMaster && (
+                  <button 
+                    onClick={() => {
+                      if (selectedCompId && !selectedReorderCompIds.includes(selectedCompId)) {
+                        setSelectedReorderCompIds(prev => [...prev, selectedCompId]);
+                      }
+                      setIsReorderModalOpen(true);
+                    }}
+                    className="px-5 py-2.5 bg-gradient-to-r from-indigo-600 to-brand-blue text-white rounded-xl text-[10px] font-black uppercase tracking-widest flex items-center gap-2 shadow-lg hover:brightness-110 transition-all active:scale-95 whitespace-nowrap"
+                    title="多選比賽項目並依遞交次序重新排序比賽編號 (由 0001 起，前綴不變)"
+                  >
+                    <ArrowDownUp className="w-3.5 h-3.5" />
+                    <span>重新排序比賽編號</span>
+                    {selectedReorderCompIds.length > 0 && (
+                      <span className="px-1.5 py-0.5 bg-white/25 rounded-md text-[9px] font-bold">
+                        {selectedReorderCompIds.length}
+                      </span>
+                    )}
+                  </button>
+                )}
                 <button 
                   onClick={handleExportCSV} 
                   className="px-6 py-2.5 bg-gray-900 dark:bg-gray-100 text-white dark:text-gray-900 rounded-xl text-[10px] font-black uppercase tracking-widest flex items-center gap-2 shadow-lg hover:bg-brand-blue hover:text-white transition-all active:scale-95"
@@ -1669,6 +1949,450 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
                 </table>
                 {displayRegs.length === 0 && (<div className="py-24 text-center text-gray-300 dark:text-gray-700 font-black italic text-sm">目前尚無報名紀錄</div>)}
              </div>
+          </div>
+        </div>
+      )}
+      {/* --- Master 專用：批次重新排序比賽編號 Modal --- */}
+      {isReorderModalOpen && (
+        <div className="fixed inset-0 z-[120] flex items-center justify-center p-3 sm:p-6 bg-black/60 backdrop-blur-md animate-in fade-in duration-200">
+          <div className="bg-white dark:bg-dark-card border-2 border-gray-100 dark:border-dark-border rounded-[2.5rem] shadow-2xl w-full max-w-5xl max-h-[92vh] flex flex-col overflow-hidden animate-in zoom-in-95 duration-200">
+            {/* Header */}
+            <div className="p-6 md:p-8 border-b-2 dark:border-dark-border bg-gradient-to-r from-indigo-50/80 via-blue-50/50 to-transparent dark:from-indigo-950/20 dark:via-blue-950/10 flex items-center justify-between shrink-0">
+              <div className="flex items-center space-x-4">
+                <div className="p-3 bg-gradient-to-tr from-indigo-600 to-brand-blue text-white rounded-2xl shadow-lg shadow-brand-blue/20">
+                  <ArrowDownUp className="w-6 h-6" />
+                </div>
+                <div>
+                  <div className="flex items-center gap-2 mb-1 flex-wrap">
+                    <h3 className="text-xl font-black text-gray-900 dark:text-gray-100 tracking-tight">
+                      批次重新排序比賽編號
+                    </h3>
+                    <span className="px-2.5 py-0.5 bg-brand-blue text-white rounded-lg text-[10px] font-black uppercase tracking-wider">
+                      MASTER 專用
+                    </span>
+                    <span className="px-2 py-0.5 bg-indigo-100 dark:bg-indigo-900/40 text-indigo-700 dark:text-indigo-300 rounded-lg text-[10px] font-bold">
+                      按遞交次序 0001 起
+                    </span>
+                    <span className="px-2 py-0.5 bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300 rounded-lg text-[10px] font-bold">
+                      前綴保持不變
+                    </span>
+                  </div>
+                  <p className="text-xs text-gray-500 dark:text-gray-400 font-bold">
+                    可一次過多選比賽（如比賽 A, B, C, D），系統將自動依學員報名遞交次序由 0001 起重新編排編號，並保留原本前綴。
+                  </p>
+                </div>
+              </div>
+              <button 
+                onClick={() => {
+                  if (!isExecutingReorder) setIsReorderModalOpen(false);
+                }}
+                disabled={isExecutingReorder}
+                className="p-2.5 rounded-2xl text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 hover:bg-gray-100 dark:hover:bg-dark-bg transition-colors disabled:opacity-40"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Body */}
+            <div className="flex-1 overflow-y-auto p-6 grid grid-cols-1 lg:grid-cols-12 gap-6 custom-scrollbar">
+              {/* Left Column: 選擇比賽項目 & 排序設定 */}
+              <div className="lg:col-span-5 space-y-5 flex flex-col">
+                {/* 項目選擇器 */}
+                <div className="bg-white dark:bg-dark-bg p-4 rounded-3xl border-2 dark:border-dark-border shadow-sm flex flex-col space-y-3">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center space-x-2">
+                      <Trophy className="w-4 h-4 text-brand-blue" />
+                      <span className="text-xs font-black uppercase tracking-wider text-gray-700 dark:text-gray-300">
+                        1. 勾選欲重排的比賽項目
+                      </span>
+                    </div>
+                    <span className="px-2 py-0.5 bg-brand-blue/10 text-brand-blue rounded-lg text-[10px] font-black">
+                      已選 {selectedReorderCompIds.length} 個
+                    </span>
+                  </div>
+
+                  {/* 搜尋與全選 */}
+                  <div className="flex items-center gap-2">
+                    <div className="relative flex-1">
+                      <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-gray-400" />
+                      <input 
+                        type="text" 
+                        placeholder="搜尋比賽名稱或前綴..." 
+                        className="w-full pl-8 pr-3 py-2 bg-gray-50 dark:bg-dark-card border dark:border-dark-border rounded-xl text-xs font-bold outline-none"
+                        value={reorderSearchTerm}
+                        onChange={(e) => setReorderSearchTerm(e.target.value)}
+                      />
+                    </div>
+                    <button 
+                      onClick={handleToggleSelectAllComps}
+                      className="px-3 py-2 bg-gray-100 dark:bg-dark-card hover:bg-gray-200 dark:hover:bg-dark-border text-gray-700 dark:text-gray-300 rounded-xl text-[10px] font-black whitespace-nowrap transition-colors"
+                    >
+                      {competitions.filter(c => !c.isArchived).every(c => selectedReorderCompIds.includes(c.id)) ? '取消全選' : '全選項目'}
+                    </button>
+                  </div>
+
+                  {/* 比賽清單 */}
+                  <div className="max-h-52 overflow-y-auto space-y-1.5 custom-scrollbar pr-1">
+                    {competitions
+                      .filter(c => {
+                        if (!reorderSearchTerm.trim()) return true;
+                        const t = reorderSearchTerm.toLowerCase();
+                        return c.title.toLowerCase().includes(t) || (c.prefix && c.prefix.toLowerCase().includes(t));
+                      })
+                      .map(comp => {
+                        const isSelected = selectedReorderCompIds.includes(comp.id);
+                        const compRegs = registrations.filter(r => r.competitionId === comp.id);
+                        const connectedSharedIds = getConnectedSharedCompetitionIds(comp, competitions).filter(id => id !== comp.id);
+                        const hasSharedPool = comp.isShared || connectedSharedIds.length > 0;
+
+                        return (
+                          <div 
+                            key={comp.id}
+                            onClick={() => {
+                              setSelectedReorderCompIds(prev => 
+                                isSelected ? prev.filter(id => id !== comp.id) : [...prev, comp.id]
+                              );
+                            }}
+                            className={`p-2.5 rounded-2xl border transition-all cursor-pointer flex items-center justify-between gap-2 ${
+                              isSelected 
+                                ? 'bg-brand-blue/5 dark:bg-brand-blue/10 border-brand-blue/40 shadow-sm' 
+                                : 'bg-gray-50/50 dark:bg-dark-card/50 border-gray-100 dark:border-dark-border hover:bg-gray-100/50'
+                            }`}
+                          >
+                            <div className="flex items-center space-x-2.5 min-w-0 flex-1">
+                              <span className={`w-4 h-4 rounded-md flex items-center justify-center transition-all ${
+                                isSelected ? 'bg-brand-blue text-white' : 'border border-gray-300 dark:border-gray-600'
+                              }`}>
+                                {isSelected && <Check className="w-3 h-3 stroke-[3]" />}
+                              </span>
+                              <div className="min-w-0 flex-1">
+                                <p className="text-xs font-black text-gray-800 dark:text-gray-200 truncate">
+                                  {comp.title}
+                                </p>
+                                <div className="flex items-center gap-1.5 mt-0.5 flex-wrap">
+                                  {comp.prefix ? (
+                                    <span className="px-1.5 py-0.2 bg-gray-200/60 dark:bg-dark-bg text-gray-600 dark:text-gray-300 rounded text-[9px] font-mono font-bold">
+                                      前綴: {comp.prefix}
+                                    </span>
+                                  ) : (
+                                    <span className="text-[9px] text-gray-400 italic">無前綴</span>
+                                  )}
+                                  <span className="text-[9px] text-gray-400 font-bold">
+                                    {compRegs.length} 筆報名
+                                  </span>
+                                  {comp.isArchived && (
+                                    <span className="px-1 py-0.2 bg-gray-200 text-gray-500 rounded text-[8px] font-bold">
+                                      已封存
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+
+                            {hasSharedPool && (
+                              <button 
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleAddConnectedSharedComps(comp.id);
+                                }}
+                                className="px-2 py-1 bg-indigo-50 dark:bg-indigo-950/50 hover:bg-indigo-100 text-indigo-600 dark:text-indigo-300 rounded-lg text-[9px] font-black flex items-center gap-1 shrink-0 transition-colors"
+                                title="一鍵加入該共用群組所有項目"
+                              >
+                                <Share2 className="w-2.5 h-2.5" />
+                                <span>+共用群組</span>
+                              </button>
+                            )}
+                          </div>
+                        );
+                      })}
+                  </div>
+                </div>
+
+                {/* 排序設定 */}
+                <div className="bg-gray-50 dark:bg-dark-bg p-4 rounded-3xl border-2 dark:border-dark-border space-y-4">
+                  <div className="flex items-center space-x-2">
+                    <Sparkles className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+                    <span className="text-xs font-black uppercase tracking-wider text-gray-700 dark:text-gray-300">
+                      2. 排序規則與參數設定
+                    </span>
+                  </div>
+
+                  {/* 模式選擇 */}
+                  <div className="space-y-2">
+                    <label className="text-[10px] font-black uppercase tracking-widest text-gray-400 ml-1">
+                      排序模式
+                    </label>
+                    <div className="grid grid-cols-1 gap-2">
+                      <div 
+                        onClick={() => setReorderMode('unified')}
+                        className={`p-3 rounded-2xl border-2 cursor-pointer transition-all ${
+                          reorderMode === 'unified'
+                            ? 'bg-white dark:bg-dark-card border-brand-blue shadow-md'
+                            : 'bg-white/40 dark:bg-dark-card/40 border-transparent hover:border-gray-200'
+                        }`}
+                      >
+                        <div className="flex items-center space-x-2.5">
+                          <input 
+                            type="radio" 
+                            name="reorderMode" 
+                            checked={reorderMode === 'unified'} 
+                            onChange={() => setReorderMode('unified')} 
+                            className="text-brand-blue" 
+                          />
+                          <span className="text-xs font-black text-gray-900 dark:text-gray-100">
+                            跨項目合併統一排序（推薦）
+                          </span>
+                        </div>
+                        <p className="text-[10px] text-gray-500 dark:text-gray-400 font-bold mt-1 pl-6">
+                          選取的比賽（如 A, B, C, D）所有學員依遞交時間混合統一排 0001, 0002...，各項目各自前綴保持不變。
+                        </p>
+                      </div>
+
+                      <div 
+                        onClick={() => setReorderMode('perCompetition')}
+                        className={`p-3 rounded-2xl border-2 cursor-pointer transition-all ${
+                          reorderMode === 'perCompetition'
+                            ? 'bg-white dark:bg-dark-card border-brand-blue shadow-md'
+                            : 'bg-white/40 dark:bg-dark-card/40 border-transparent hover:border-gray-200'
+                        }`}
+                      >
+                        <div className="flex items-center space-x-2.5">
+                          <input 
+                            type="radio" 
+                            name="reorderMode" 
+                            checked={reorderMode === 'perCompetition'} 
+                            onChange={() => setReorderMode('perCompetition')} 
+                            className="text-brand-blue" 
+                          />
+                          <span className="text-xs font-black text-gray-900 dark:text-gray-100">
+                            各項目獨立重新排序
+                          </span>
+                        </div>
+                        <p className="text-[10px] text-gray-500 dark:text-gray-400 font-bold mt-1 pl-6">
+                          選取的各項目各自按其遞交次序，分別從 0001 起重新編號（例如 A 由 0001 起，B 亦由 0001 起）。
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* 起始序號與位數 */}
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="text-[10px] font-black uppercase tracking-widest text-gray-400 ml-1">
+                        起始序號
+                      </label>
+                      <input 
+                        type="number" 
+                        min={1} 
+                        className="w-full mt-1 px-3 py-2 bg-white dark:bg-dark-card border dark:border-dark-border rounded-xl text-xs font-bold outline-none"
+                        value={reorderStartSeq}
+                        onChange={(e) => setReorderStartSeq(Math.max(1, parseInt(e.target.value) || 1))}
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[10px] font-black uppercase tracking-widest text-gray-400 ml-1">
+                        補零位數
+                      </label>
+                      <select 
+                        className="w-full mt-1 px-3 py-2 bg-white dark:bg-dark-card border dark:border-dark-border rounded-xl text-xs font-bold outline-none"
+                        value={reorderPadLength}
+                        onChange={(e) => setReorderPadLength(parseInt(e.target.value))}
+                      >
+                        <option value={3}>3 位 (如 001)</option>
+                        <option value={4}>4 位 (如 0001，預設)</option>
+                        <option value={5}>5 位 (如 00001)</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  {/* 同一學員共用序號選項 */}
+                  {reorderMode === 'unified' && (
+                    <div 
+                      onClick={() => setShareSameNumberForSameStudent(!shareSameNumberForSameStudent)}
+                      className="p-3 bg-white dark:bg-dark-card rounded-2xl border dark:border-dark-border cursor-pointer flex items-start space-x-2.5 transition-all hover:border-brand-blue/40"
+                    >
+                      <span className={`mt-0.5 w-4 h-4 rounded flex items-center justify-center shrink-0 transition-all ${
+                        shareSameNumberForSameStudent ? 'bg-brand-blue text-white' : 'border border-gray-300 dark:border-gray-600'
+                      }`}>
+                        {shareSameNumberForSameStudent && <Check className="w-3 h-3 stroke-[3]" />}
+                      </span>
+                      <div>
+                        <p className="text-xs font-black text-gray-800 dark:text-gray-200">
+                          同一學員跨項目沿用同一數字序號
+                        </p>
+                        <p className="text-[10px] text-gray-400 font-bold mt-0.5">
+                          若同一學員報名了多個所選比賽，沿用其最先遞交的流水序號（前綴依各比賽各自維持不變）。預設關閉（每筆報名獨立順序流水編號）。
+                        </p>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Right Column: 實時預覽與統計 */}
+              <div className="lg:col-span-7 flex flex-col space-y-4">
+                {/* 統計摘要卡片 */}
+                <div className="grid grid-cols-3 gap-3">
+                  <div className="p-3.5 bg-brand-blue/5 dark:bg-brand-blue/10 border border-brand-blue/20 rounded-2xl text-center">
+                    <p className="text-[10px] font-black uppercase text-brand-blue tracking-wider">選定比賽</p>
+                    <p className="text-xl font-black text-brand-blue mt-0.5">{selectedReorderCompIds.length} <span className="text-xs">項</span></p>
+                  </div>
+                  <div className="p-3.5 bg-indigo-50 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-900/40 rounded-2xl text-center">
+                    <p className="text-[10px] font-black uppercase text-indigo-600 dark:text-indigo-400 tracking-wider">涉及報名</p>
+                    <p className="text-xl font-black text-indigo-600 dark:text-indigo-300 mt-0.5">{plannedRenumbering.length} <span className="text-xs">人次</span></p>
+                  </div>
+                  <div className="p-3.5 bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900/40 rounded-2xl text-center">
+                    <p className="text-[10px] font-black uppercase text-emerald-600 dark:text-emerald-400 tracking-wider">預計更新編號</p>
+                    <p className="text-xl font-black text-emerald-600 dark:text-emerald-300 mt-0.5">
+                      {plannedRenumbering.filter(i => i.oldNumber !== i.newNumber).length} <span className="text-xs">筆</span>
+                    </p>
+                  </div>
+                </div>
+
+                {/* 實時預覽清單 */}
+                <div className="flex-1 bg-white dark:bg-dark-bg border-2 dark:border-dark-border rounded-3xl overflow-hidden flex flex-col shadow-sm">
+                  <div className="p-3.5 bg-gray-50 dark:bg-dark-card border-b dark:border-dark-border flex items-center justify-between">
+                    <div className="flex items-center space-x-2">
+                      <FileText className="w-4 h-4 text-brand-teal" />
+                      <span className="text-xs font-black text-gray-800 dark:text-gray-200">
+                        重新排序即時預覽（按遞交次序）
+                      </span>
+                    </div>
+                    <span className="text-[10px] text-gray-400 font-bold">
+                      共 {plannedRenumbering.length} 筆
+                    </span>
+                  </div>
+
+                  <div className="flex-1 overflow-y-auto max-h-96 custom-scrollbar">
+                    {plannedRenumbering.length > 0 ? (
+                      <table className="w-full text-left text-xs">
+                        <thead className="sticky top-0 bg-gray-100/90 dark:bg-dark-card/90 backdrop-blur-sm text-[9px] font-black text-gray-400 uppercase tracking-wider border-b dark:border-dark-border z-10">
+                          <tr>
+                            <th className="px-3.5 py-2.5">次序 / 遞交時間</th>
+                            <th className="px-3.5 py-2.5">學員姓名</th>
+                            <th className="px-3.5 py-2.5">比賽項目</th>
+                            <th className="px-3.5 py-2.5 text-center">原有編號</th>
+                            <th className="px-3.5 py-2.5 text-center">排序後新編號</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y dark:divide-dark-border">
+                          {plannedRenumbering.map((item, idx) => {
+                            const isChanged = item.oldNumber !== item.newNumber;
+                            return (
+                              <tr key={item.regId} className="hover:bg-gray-50/60 dark:hover:bg-dark-card/40 transition-colors">
+                                <td className="px-3.5 py-2.5 font-mono text-[10px] text-gray-500 whitespace-nowrap">
+                                  <span className="font-bold text-gray-700 dark:text-gray-300 mr-1.5">#{idx + 1}</span>
+                                  <span>{item.createdAt ? item.createdAt.substring(0, 16) : '無時間'}</span>
+                                </td>
+                                <td className="px-3.5 py-2.5 font-black text-gray-900 dark:text-gray-100 whitespace-nowrap">
+                                  {item.studentName}
+                                  {item.isSharedReused && (
+                                    <span className="ml-1.5 px-1.5 py-0.2 bg-purple-50 text-purple-600 rounded text-[8px] font-bold">
+                                      同人同號
+                                    </span>
+                                  )}
+                                </td>
+                                <td className="px-3.5 py-2.5 max-w-[140px] truncate text-[11px] text-gray-600 dark:text-gray-300 font-bold">
+                                  {item.compTitle}
+                                </td>
+                                <td className="px-3.5 py-2.5 text-center font-mono text-[11px] text-gray-400 whitespace-nowrap">
+                                  {item.oldNumber}
+                                </td>
+                                <td className="px-3.5 py-2.5 text-center whitespace-nowrap">
+                                  <span className={`px-2.5 py-1 rounded-lg text-xs font-black font-mono inline-flex items-center gap-1 ${
+                                    isChanged 
+                                      ? 'bg-emerald-50 text-emerald-600 dark:bg-emerald-950/40 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-900/50' 
+                                      : 'bg-gray-100 text-gray-500 dark:bg-dark-card dark:text-gray-400'
+                                  }`}>
+                                    {item.newNumber}
+                                    {isChanged && <span className="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>}
+                                  </span>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    ) : (
+                      <div className="h-64 flex flex-col items-center justify-center text-gray-400 space-y-2 p-6 text-center">
+                        <ArrowDownUp className="w-10 h-10 opacity-30 text-brand-blue" />
+                        <p className="text-xs font-black">
+                          {selectedReorderCompIds.length === 0 
+                            ? '請在左側勾選 1 個或多個比賽項目' 
+                            : '所選比賽項目目前尚無報名資料可重新排序'}
+                        </p>
+                        <p className="text-[10px] text-gray-400 max-w-xs">
+                          選取比賽後，系統會自動按遞交次序計算新編號（由 0001 起，前綴保持不變）並在此即時預覽。
+                        </p>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Footer */}
+            <div className="p-6 border-t-2 dark:border-dark-border bg-gray-50/50 dark:bg-dark-card/50 flex flex-col sm:flex-row items-center justify-between gap-4 shrink-0">
+              <div className="w-full sm:w-auto">
+                {isExecutingReorder && reorderProgress ? (
+                  <div className="space-y-1.5 w-full sm:w-64">
+                    <div className="flex justify-between text-[10px] font-black text-gray-500">
+                      <span>正在更新雲端編號...</span>
+                      <span>{reorderProgress.current} / {reorderProgress.total}</span>
+                    </div>
+                    <div className="w-full h-2 bg-gray-200 dark:bg-dark-bg rounded-full overflow-hidden">
+                      <div 
+                        className="h-full bg-gradient-to-r from-indigo-500 to-brand-blue transition-all duration-300"
+                        style={{ width: `${(reorderProgress.current / Math.max(1, reorderProgress.total)) * 100}%` }}
+                      />
+                    </div>
+                  </div>
+                ) : (
+                  <p className="text-xs font-bold text-gray-500 dark:text-gray-400">
+                    {plannedRenumbering.length > 0 ? (
+                      <>
+                        共選取 <span className="text-brand-blue font-black">{selectedReorderCompIds.length}</span> 個項目，
+                        預計更新 <span className="text-emerald-600 font-black">{plannedRenumbering.filter(i => i.oldNumber !== i.newNumber).length}</span> 筆學員編號
+                      </>
+                    ) : (
+                      '請先選擇比賽項目'
+                    )}
+                  </p>
+                )}
+              </div>
+
+              <div className="flex items-center space-x-3 w-full sm:w-auto justify-end">
+                <button 
+                  onClick={() => setIsReorderModalOpen(false)}
+                  disabled={isExecutingReorder}
+                  className="px-6 py-3 rounded-2xl text-xs font-black text-gray-500 hover:bg-gray-200/50 dark:hover:bg-dark-bg transition-colors disabled:opacity-40"
+                >
+                  取消關閉
+                </button>
+                <button 
+                  onClick={handleExecuteReorder}
+                  disabled={isExecutingReorder || plannedRenumbering.length === 0}
+                  className="px-7 py-3 bg-gradient-to-r from-indigo-600 to-brand-blue text-white rounded-2xl text-xs font-black shadow-lg shadow-brand-blue/30 hover:brightness-110 active:scale-95 transition-all disabled:opacity-40 flex items-center gap-2"
+                >
+                  {isExecutingReorder ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span>正在執行重新編號...</span>
+                    </>
+                  ) : (
+                    <>
+                      <ArrowDownUp className="w-4 h-4" />
+                      <span>
+                        確認執行重新排序
+                        {plannedRenumbering.filter(i => i.oldNumber !== i.newNumber).length > 0 && 
+                          ` (${plannedRenumbering.filter(i => i.oldNumber !== i.newNumber).length} 筆變更)`
+                        }
+                      </span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       )}
