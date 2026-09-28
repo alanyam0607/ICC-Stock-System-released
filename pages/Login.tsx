@@ -1,8 +1,9 @@
 
 import React, { useState, useEffect, useRef } from 'react';
-import { Lock, User as UserIcon, ArrowRight, ShieldCheck, Sun, Moon, AlertCircle } from 'lucide-react';
+import { Lock, User as UserIcon, ArrowRight, ShieldCheck, Sun, Moon, AlertCircle, Loader2 } from 'lucide-react';
 import { User, UserRole } from '../types';
 import { APP_LOGO } from '../constants';
+import { supabase } from '../supabase';
 
 interface LoginProps {
   users: User[];
@@ -15,6 +16,7 @@ const Login: React.FC<LoginProps> = ({ users, onLogin, isDarkMode, setIsDarkMode
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
+  const [isLoading, setIsLoading] = useState(false);
   const [isShaking, setIsShaking] = useState(false);
   const usernameRef = useRef<HTMLInputElement>(null);
 
@@ -25,54 +27,119 @@ const Login: React.FC<LoginProps> = ({ users, onLogin, isDarkMode, setIsDarkMode
     }
   }, []);
 
-  const handleLogin = () => {
-    if (!username.trim() || !password.trim()) {
+  const normalize = (str?: string | null): string => {
+    return (str || '').trim().replace(/\s+/g, '').toLowerCase();
+  };
+
+  const handleLogin = async () => {
+    const rawUser = username.trim();
+    const rawPass = password;
+
+    if (!rawUser || !rawPass.trim()) {
       setError('請輸入帳號與密碼');
       triggerShake();
       return;
     }
 
-    const cleanUser = username.trim().replace(/\s+/g, '');
+    setIsLoading(true);
+    setError('');
 
-    // 1. 先嘗試精確或不區分大小寫比對完整登入帳號（包含 @YMT, @FH 等）
-    let foundUser = users.find(
-      u => u.username.toLowerCase() === cleanUser.toLowerCase() && u.password === password
-    );
+    try {
+      const normInput = normalize(rawUser);
+      const inputBase = normInput.includes('@') ? normInput.split('@')[0] : normInput;
 
-    // 2. 若使用者未手動輸入 '@' 尾綴（例如只輸入了 ChrisChan），智慧比對總校 (@YMT) 或 炮台山 (@FH)
-    if (!foundUser && !cleanUser.includes('@')) {
-      foundUser = users.find(
-        u =>
-          (u.username.toLowerCase() === `${cleanUser.toLowerCase()}@ymt` ||
-           u.username.toLowerCase() === `${cleanUser.toLowerCase()}@fh`) &&
-          u.password === password
-      );
-    }
-    
-    if (foundUser) {
-      if (foundUser.role === UserRole.RESIGNED) {
-        setError('此帳號已被停用 (已離職)');
-        triggerShake();
-        return;
+      // 檢查帳號比對規則
+      const isMatch = (u: any): boolean => {
+        const normDbUser = normalize(u.username);
+        const normDbFull = normalize(u.fullName || u.full_name || u.name);
+
+        // 1. 直接比對帳號名稱（忽略空格與大小寫，例如 "Jackie Chan" == "JackieChan" == "jackie chan"）
+        if (normDbUser === normInput) return true;
+
+        // 2. 比對全名
+        if (normDbFull && normDbFull === normInput) return true;
+
+        // 3. 使用者未輸入 '@' 尾綴時，智慧比對含有分校尾綴的帳號（如 @ymt, @fh 等）
+        // 例如使用者只輸入 "chrischan"，資料庫中是 "chrischan@ymt" 或 "chrischan@fh"
+        if (!normInput.includes('@')) {
+          if (
+            normDbUser === `${normInput}@ymt` ||
+            normDbUser === `${normInput}@fh` ||
+            normDbUser.startsWith(`${normInput}@`)
+          ) {
+            return true;
+          }
+        }
+
+        // 4. 使用者手動輸入了 '@' 尾綴，但資料庫中帳號未帶尾綴（例如輸入 "JackieChan@SM"，資料庫為 "Jackie Chan"）
+        if (normInput.includes('@')) {
+          if (normDbUser === inputBase || (normDbFull && normDbFull === inputBase)) {
+            return true;
+          }
+        }
+
+        return false;
+      };
+
+      const isPasswordMatch = (u: any): boolean => {
+        if (!u.password) return false;
+        return (
+          u.password === rawPass ||
+          u.password === rawPass.trim() ||
+          String(u.password).trim() === rawPass.trim()
+        );
+      };
+
+      // 優先從 props 傳入的 users 查找
+      let candidatePool = [...users];
+
+      // 若候選集為空或未在現有清單中找到候選者，直接向 Supabase 查詢最新用戶資料（防止剛註冊或資料未同步問題）
+      let matchedUsers = candidatePool.filter(isMatch);
+      if (matchedUsers.length === 0) {
+        try {
+          const { data: dbUsers } = await supabase.from('users').select('*');
+          if (dbUsers && dbUsers.length > 0) {
+            candidatePool = dbUsers.map((u: any) => ({
+              ...u,
+              fullName: u.full_name,
+              tutorId: u.tutor_id,
+              scrcUrl: u.scrc_url || u.scrcUrl,
+              teachingRate: u.teaching_rate !== undefined ? Number(u.teaching_rate) : 0,
+              adminRate: u.admin_rate !== undefined ? Number(u.admin_rate) : 0
+            }));
+            matchedUsers = candidatePool.filter(isMatch);
+          }
+        } catch (dbErr) {
+          console.warn('Direct user query error in Login:', dbErr);
+        }
       }
-      onLogin(foundUser);
-    } else {
-      // 檢查是否帳號存在但密碼打錯，或是忘記分校尾綴
-      const matchedUserWithoutSuffix = !cleanUser.includes('@') && users.find(
-        u =>
-          u.username.toLowerCase() === `${cleanUser.toLowerCase()}@ymt` ||
-          u.username.toLowerCase() === `${cleanUser.toLowerCase()}@fh`
-      );
-      const exactUserExists = users.some(u => u.username.toLowerCase() === cleanUser.toLowerCase());
 
-      if (matchedUserWithoutSuffix) {
-        setError(`偵測到該帳號包含分校尾綴（如 ${matchedUserWithoutSuffix.username}），請確認密碼是否正確`);
-      } else if (exactUserExists) {
+      // 優先找出密碼正確的帳號
+      const foundUser = matchedUsers.find(isPasswordMatch);
+
+      if (foundUser) {
+        if (foundUser.role === UserRole.RESIGNED) {
+          setError('此帳號已被停用 (已離職)');
+          triggerShake();
+          setIsLoading(false);
+          return;
+        }
+        onLogin(foundUser);
+      } else if (matchedUsers.length > 0) {
+        // 帳號確實存在，但密碼不正確
         setError('密碼錯誤，請重新輸入');
+        triggerShake();
       } else {
-        setError('用戶名或密碼錯誤。若為總校/炮台山導師，帳號需包含尾綴（如 ChrisChan@YMT 或 ChrisChan@FH）');
+        // 查無此帳號
+        setError('用戶名或密碼錯誤');
+        triggerShake();
       }
+    } catch (e: any) {
+      console.error('Login error:', e);
+      setError('登入處理發生異常，請重試');
       triggerShake();
+    } finally {
+      setIsLoading(false);
     }
   };
 
@@ -85,7 +152,7 @@ const Login: React.FC<LoginProps> = ({ users, onLogin, isDarkMode, setIsDarkMode
    * 處理鍵盤事件，支援 Enter 鍵登入
    */
   const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === 'Enter') {
+    if (e.key === 'Enter' && !isLoading) {
       handleLogin();
     }
   };
@@ -121,14 +188,9 @@ const Login: React.FC<LoginProps> = ({ users, onLogin, isDarkMode, setIsDarkMode
 
         <div className="w-full space-y-4">
           <div className="space-y-1.5">
-            <div className="flex justify-between items-center px-1">
-              <label className="text-[10px] font-black uppercase text-gray-400 dark:text-gray-500 tracking-widest block">
-                登入帳號
-              </label>
-              <span className="text-[9px] text-gray-400 dark:text-gray-500 font-bold">
-                如: ChrisChan@YMT
-              </span>
-            </div>
+            <label className="text-[10px] font-black uppercase text-gray-400 dark:text-gray-500 tracking-widest ml-1 block">
+              登入帳號
+            </label>
             <div className="relative">
               <UserIcon className="absolute left-4 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-300 dark:text-gray-600 transition-colors" />
               <input 
@@ -136,7 +198,7 @@ const Login: React.FC<LoginProps> = ({ users, onLogin, isDarkMode, setIsDarkMode
                 type="text" 
                 autoComplete="username"
                 className="w-full pl-11 pr-4 py-3 bg-gray-50 dark:bg-dark-bg/50 border border-gray-100 dark:border-dark-border rounded-xl outline-none focus:ring-1 focus:ring-brand-blue focus:bg-white dark:focus:bg-dark-bg transition-all font-bold text-sm text-gray-800 dark:text-gray-200"
-                placeholder="用戶名稱 (如 ChrisChan@YMT / @FH)"
+                placeholder="用戶名稱"
                 value={username}
                 onKeyDown={handleKeyDown}
                 onChange={(e) => {
@@ -145,9 +207,6 @@ const Login: React.FC<LoginProps> = ({ users, onLogin, isDarkMode, setIsDarkMode
                 }}
               />
             </div>
-            <p className="text-[10px] text-gray-400 dark:text-gray-500 px-1 pt-0.5 leading-normal">
-              💡 總校導師帳號尾綴為 <span className="font-mono font-bold text-brand-blue">@YMT</span>，炮台山為 <span className="font-mono font-bold text-purple-600">@FH</span>
-            </p>
           </div>
 
           <div className="space-y-1.5">
@@ -178,12 +237,22 @@ const Login: React.FC<LoginProps> = ({ users, onLogin, isDarkMode, setIsDarkMode
 
           <button 
             type="button"
+            disabled={isLoading}
             onClick={handleLogin}
-            className="w-full py-4 bg-brand-blue text-white rounded-xl font-black text-base shadow-lg shadow-brand-blue/20 hover:scale-[1.02] active:scale-95 hover:bg-brand-blue/90 transition-all flex items-center justify-center space-x-2 mt-6 group overflow-hidden relative"
+            className={`w-full py-4 bg-brand-blue text-white rounded-xl font-black text-base shadow-lg shadow-brand-blue/20 hover:scale-[1.02] active:scale-95 hover:bg-brand-blue/90 transition-all flex items-center justify-center space-x-2 mt-6 group overflow-hidden relative ${isLoading ? 'opacity-80 cursor-wait' : ''}`}
           >
             <div className="absolute inset-0 bg-white/10 translate-x-[-100%] group-hover:translate-x-[100%] transition-transform duration-700 skew-x-[-20deg]" />
-            <span className="relative z-10">登入系統</span>
-            <ArrowRight className="w-5 h-5 group-hover:translate-x-1 transition-transform relative z-10" />
+            {isLoading ? (
+              <>
+                <Loader2 className="w-5 h-5 animate-spin relative z-10" />
+                <span className="relative z-10">登入中...</span>
+              </>
+            ) : (
+              <>
+                <span className="relative z-10">登入系統</span>
+                <ArrowRight className="w-5 h-5 group-hover:translate-x-1 transition-transform relative z-10" />
+              </>
+            )}
           </button>
         </div>
 

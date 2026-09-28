@@ -764,7 +764,7 @@ const App: React.FC = () => {
         sRes
       ] = await Promise.all([
         supabase.from('branches').select('*'),
-        supabase.from('users').select('*'),
+        fetchAllSupabaseRows('users'),
         supabase.from('inventory_items').select('*'),
         fetchAllSupabaseRows('applications'),
         fetchAllSupabaseRows('distribution_records'),
