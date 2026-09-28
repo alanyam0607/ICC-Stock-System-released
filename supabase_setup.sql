@@ -441,6 +441,34 @@ ALTER TABLE applications ADD COLUMN IF NOT EXISTS tracking_number VARCHAR(100);
 CREATE INDEX IF NOT EXISTS applications_delivery_method_idx ON applications(delivery_method);
 CREATE INDEX IF NOT EXISTS applications_tracking_number_idx ON applications(tracking_number);
 
+-- --------------------------------------------------------------------
+-- 11. TUTOR INVITATIONS TABLE (分校導師註冊邀請專屬紀錄表)
+-- --------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS tutor_invites (
+    id VARCHAR(100) PRIMARY KEY,
+    branch_id VARCHAR(100) NOT NULL,
+    role VARCHAR(50) DEFAULT 'tutor',
+    token VARCHAR(255) UNIQUE NOT NULL,
+    created_by VARCHAR(100),
+    expires_at TIMESTAMPTZ,
+    status VARCHAR(50) DEFAULT 'active',
+    note TEXT,
+    used_by VARCHAR(100),
+    used_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS tutor_invites_branch_idx ON tutor_invites(branch_id);
+CREATE INDEX IF NOT EXISTS tutor_invites_token_idx ON tutor_invites(token);
+CREATE INDEX IF NOT EXISTS tutor_invites_status_idx ON tutor_invites(status);
+
+ALTER TABLE tutor_invites ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "Enable public access for tutor_invites" ON tutor_invites;
+CREATE POLICY "Enable public access for tutor_invites" 
+ON tutor_invites FOR ALL USING (true) WITH CHECK (true);
+
+
 
 
 

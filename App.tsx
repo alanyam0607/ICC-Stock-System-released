@@ -75,6 +75,7 @@ import TutorShifts from './pages/TutorShifts';
 import PayrollAudit from './pages/PayrollAudit';
 import ExpenseClaims from './pages/ExpenseClaims';
 import Login from './pages/Login';
+import TutorRegister from './pages/TutorRegister';
 
 import DemoAssets from './pages/DemoAssets';
 import { ResourceLibrary } from './pages/ResourceLibrary';
@@ -266,6 +267,30 @@ const App: React.FC = () => {
     try {
       const params = new URLSearchParams(window.location.search);
       return params.get('public_course') || params.get('school_course') || params.get('share_course') || null;
+    } catch (e) {
+      return null;
+    }
+  });
+
+  const [tutorInviteParams, setTutorInviteParams] = useState<{
+    branchId: string;
+    role: string;
+    token: string;
+    exp: string | null;
+  } | null>(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const action = params.get('action');
+      const isRegister = action === 'tutor_register' || params.get('tutor_register') === 'true' || params.get('register') === 'tutor';
+      if (isRegister) {
+        return {
+          branchId: params.get('branch') || params.get('branchId') || '',
+          role: params.get('role') || 'tutor',
+          token: params.get('token') || '',
+          exp: params.get('exp') || null
+        };
+      }
+      return null;
     } catch (e) {
       return null;
     }
@@ -1641,7 +1666,7 @@ const App: React.FC = () => {
         </div>
       )}
 
-      {/* 判斷是否為學校負責人免登入監察連結，或顯示登入介面 */}
+      {/* 判斷是否為學校負責人免登入監察連結、新導師註冊連結，或顯示登入介面 */}
       {publicCourseId ? (
         <div className="flex-1">
           <PublicCourseView
@@ -1649,6 +1674,29 @@ const App: React.FC = () => {
             onGoToLogin={() => {
               window.history.replaceState({}, '', window.location.pathname);
               setPublicCourseId(null);
+            }}
+          />
+        </div>
+      ) : tutorInviteParams ? (
+        <div className="flex-1 flex items-center justify-center p-4">
+          <TutorRegister
+            inviteParams={tutorInviteParams}
+            branches={branches}
+            users={users}
+            setUsers={setUsers}
+            isDarkMode={isDarkMode}
+            setIsDarkMode={setIsDarkMode}
+            notify={addNotification}
+            currentUser={currentUser}
+            onRegisterSuccess={(newUser) => {
+              setCurrentUser(newUser);
+              localStorage.setItem('user_session', JSON.stringify(newUser));
+              window.history.replaceState({}, '', window.location.pathname);
+              setTutorInviteParams(null);
+            }}
+            onBackToLogin={() => {
+              window.history.replaceState({}, '', window.location.pathname);
+              setTutorInviteParams(null);
             }}
           />
         </div>

@@ -26,7 +26,14 @@ import {
   Upload,
   X,
   Check,
-  Coins
+  Coins,
+  Link as LinkIcon,
+  Share2,
+  Send,
+  Clock,
+  CheckCheck,
+  MessageSquare,
+  Sparkles
 } from 'lucide-react';
 import { User, UserRole, Branch, BranchType, InventoryItem } from '../types';
 import { supabase, handleSupabaseError } from '../supabase';
@@ -50,7 +57,140 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
   const [viewingScrcUser, setViewingScrcUser] = useState<User | null>(null);
   const [scrcUploading, setScrcUploading] = useState(false);
 
+  // --- 分校 Admin / Master 專用：導師邀請註冊連結狀態 ---
+  const [isInviteModalOpen, setIsInviteModalOpen] = useState(false);
+  const [inviteBranchId, setInviteBranchId] = useState<string>(user.branchId || branch.id);
+  const [inviteRole, setInviteRole] = useState<'tutor' | 'trainee'>('tutor');
+  const [inviteValidityDays, setInviteValidityDays] = useState<number>(7);
+  const [inviteNote, setInviteNote] = useState<string>('');
+  const [generatedInviteUrl, setGeneratedInviteUrl] = useState<string>('');
+  const [generatedInviteToken, setGeneratedInviteToken] = useState<string>('');
+  const [inviteCopied, setInviteCopied] = useState(false);
+  const [inviteMessageCopied, setInviteMessageCopied] = useState(false);
+  const [inviteHistory, setInviteHistory] = useState<Array<{
+    id: string;
+    branchId: string;
+    role: string;
+    token: string;
+    url: string;
+    expiresAt: number | null;
+    createdAt: string;
+    note?: string;
+  }>>(() => {
+    try {
+      const saved = localStorage.getItem(`tutor_invites_${user.branchId || branch.id}`);
+      return saved ? JSON.parse(saved) : [];
+    } catch (e) {
+      return [];
+    }
+  });
+
   const isMaster = user.role === UserRole.MASTER;
+
+  // 生成導師邀請連結函式
+  const handleGenerateInvite = (
+    targetBranchId = inviteBranchId, 
+    role = inviteRole, 
+    days = inviteValidityDays, 
+    note = inviteNote
+  ) => {
+    const token = `inv_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
+    const expiresAt = days > 0 ? Date.now() + days * 24 * 60 * 60 * 1000 : null;
+    
+    const params = new URLSearchParams();
+    params.set('action', 'tutor_register');
+    params.set('branch', targetBranchId);
+    params.set('role', role);
+    params.set('token', token);
+    if (expiresAt) {
+      params.set('exp', expiresAt.toString());
+    }
+
+    const fullUrl = `${window.location.origin}${window.location.pathname}?${params.toString()}`;
+    setGeneratedInviteUrl(fullUrl);
+    setGeneratedInviteToken(token);
+    setInviteCopied(false);
+    setInviteMessageCopied(false);
+
+    // 儲存於本地歷史紀錄
+    const newRecord = {
+      id: token,
+      branchId: targetBranchId,
+      role: role,
+      token: token,
+      url: fullUrl,
+      expiresAt: expiresAt,
+      createdAt: new Date().toISOString(),
+      note: note.trim() || undefined
+    };
+
+    setInviteHistory(prev => {
+      const updated = [newRecord, ...prev.filter(r => r.token !== token)].slice(0, 30);
+      try {
+        localStorage.setItem(`tutor_invites_${targetBranchId}`, JSON.stringify(updated));
+      } catch (err) {}
+      return updated;
+    });
+
+    // 嘗試同步至 Supabase tutor_invites 資料表 (若資料表存在)
+    supabase.from('tutor_invites').insert([{
+      id: token,
+      branch_id: targetBranchId,
+      role: role,
+      token: token,
+      created_by: user.username,
+      expires_at: expiresAt ? new Date(expiresAt).toISOString() : null,
+      status: 'active',
+      created_at: new Date().toISOString()
+    }]).then(({ error }) => {
+      if (error && error.code !== '42P01') {
+        console.warn('Could not save invite record to Supabase:', error);
+      }
+    });
+
+    notify("已成功生成導師註冊專屬邀請連結！", "success");
+  };
+
+  const handleCopyLinkOnly = (urlToCopy = generatedInviteUrl) => {
+    if (!urlToCopy) return;
+    navigator.clipboard.writeText(urlToCopy).then(() => {
+      setInviteCopied(true);
+      setTimeout(() => setInviteCopied(false), 2500);
+      notify("已複製導師註冊連結至剪貼簿", "success");
+    }).catch(() => {
+      notify("無法複製到剪貼簿，請手動選取複製", "error");
+    });
+  };
+
+  const handleCopyInviteMessage = (record?: any) => {
+    const url = record ? record.url : generatedInviteUrl;
+    const branchObj = branches.find(b => b.id === (record ? record.branchId : inviteBranchId)) || branch;
+    const roleTitle = (record ? record.role : inviteRole) === 'trainee' ? '實習導師' : '導師';
+    const expText = record 
+      ? (record.expiresAt ? new Date(record.expiresAt).toLocaleDateString('zh-HK') : '無期限')
+      : (inviteValidityDays > 0 ? `${inviteValidityDays} 天內有效` : '無期限');
+
+    const message = `【ICanCode 導師帳號註冊邀請】\n\n您好！歡迎加入 ICanCode 導師團隊。\n您所屬的教學分校為：${branchObj.name}\n職位角色：${roleTitle}\n\n請點擊以下專屬連結，填寫個人資料並設定登入密碼：\n🔗 ${url}\n\n⏰ 連結有效期限：${expText}\n完成註冊後即可直接登入 ICanCode Portal，期待與您共同推動編程教育！`;
+
+    navigator.clipboard.writeText(message).then(() => {
+      setInviteMessageCopied(true);
+      setTimeout(() => setInviteMessageCopied(false), 2500);
+      notify("已複製完整 WhatsApp / 訊息邀請通告", "success");
+    }).catch(() => {
+      notify("無法複製到剪貼簿，請手動複製", "error");
+    });
+  };
+
+  const handleOpenInviteModal = (targetBranchId?: string) => {
+    const selectedBranch = targetBranchId || (isMaster ? branch.id : (user.branchId || branch.id));
+    setInviteBranchId(selectedBranch);
+    setInviteRole('tutor');
+    setInviteValidityDays(7);
+    setInviteNote('');
+    // 預先自動生成一筆乾淨連結
+    handleGenerateInvite(selectedBranch, 'tutor', 7, '');
+    setIsInviteModalOpen(true);
+  };
 
   const compressImage = (file: File, maxWidth = 1200, quality = 0.8): Promise<string> => {
     return new Promise((resolve, reject) => {
@@ -580,6 +720,16 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
                    <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
                    <input type="text" placeholder="跨校區搜尋成員姓名..." className="w-full pl-10 pr-4 py-3 bg-white dark:bg-dark-bg border dark:border-dark-border rounded-xl text-xs font-bold outline-none focus:ring-4 focus:ring-brand-blue/5 transition-all dark:text-gray-100" value={searchTerm} onChange={(e)=>setSearchTerm(e.target.value)} />
                 </div>
+                {(isMaster || user.role === UserRole.ADMIN) && (
+                  <button 
+                    onClick={() => handleOpenInviteModal()} 
+                    className="px-5 py-3.5 bg-gradient-to-r from-brand-blue to-indigo-600 text-white rounded-xl text-xs font-black hover:brightness-110 transition-all flex items-center shadow-lg shadow-brand-blue/20 active:scale-95 whitespace-nowrap"
+                    title="生成專屬連結傳送給新導師自行填寫資料註冊帳號"
+                  >
+                    <LinkIcon className="w-4 h-4 mr-2" />
+                    <span>生成導師註冊連結</span>
+                  </button>
+                )}
                 <button onClick={handleAddUser} className="px-5 py-3.5 bg-gray-900 dark:bg-gray-100 dark:text-gray-900 text-white rounded-xl text-xs font-black hover:bg-brand-blue hover:text-white transition-all flex items-center shadow-lg active:scale-95 whitespace-nowrap"><UserPlus className="w-4 h-4 mr-2" />新增成員</button>
               </div>
             </div>
@@ -594,6 +744,17 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
                       <div className="h-px w-24 bg-gray-100 dark:bg-dark-border mx-2" />
                       <span className="text-[10px] font-black text-gray-400 uppercase tracking-tighter bg-gray-100 dark:bg-dark-bg px-2 py-0.5 rounded-lg border dark:border-dark-border">{members.length} 位成員</span>
                     </div>
+
+                    {(isMaster || (user.role === UserRole.ADMIN && user.branchId === groupBranch.id)) && (
+                      <button
+                        onClick={() => handleOpenInviteModal(groupBranch.id)}
+                        className="px-3.5 py-1.5 bg-brand-blue/10 hover:bg-brand-blue text-brand-blue hover:text-white rounded-xl text-[10px] font-black transition-all flex items-center gap-1.5 shadow-sm active:scale-95"
+                        title={`為「${groupBranch.name}」生成導師註冊專屬邀請連結`}
+                      >
+                        <LinkIcon className="w-3 h-3" />
+                        <span>邀請新導師</span>
+                      </button>
+                    )}
                   </div>
 
                   {members.length > 0 ? (
@@ -870,6 +1031,292 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
                   </button>
                 </div>
               )}
+            </div>
+          </div>
+        </div>
+      )}
+      {/* --- 導師註冊專屬邀請連結 Modal --- */}
+      {isInviteModalOpen && (
+        <div className="fixed inset-0 z-[120] flex items-center justify-center p-3 sm:p-6 bg-black/60 backdrop-blur-md animate-in fade-in duration-200">
+          <div className="bg-white dark:bg-dark-card border-2 border-gray-100 dark:border-dark-border rounded-[2.5rem] shadow-2xl w-full max-w-2xl max-h-[92vh] flex flex-col overflow-hidden animate-in zoom-in-95 duration-200">
+            {/* Modal Header */}
+            <div className="p-6 md:p-8 border-b-2 dark:border-dark-border bg-gradient-to-r from-blue-50/80 via-indigo-50/50 to-transparent dark:from-blue-950/20 dark:via-indigo-950/10 flex items-center justify-between shrink-0">
+              <div className="flex items-center space-x-4">
+                <div className="p-3 bg-gradient-to-tr from-brand-blue to-indigo-600 text-white rounded-2xl shadow-lg shadow-brand-blue/20">
+                  <LinkIcon className="w-6 h-6" />
+                </div>
+                <div>
+                  <div className="flex items-center gap-2 mb-1 flex-wrap">
+                    <h3 className="text-xl font-black text-gray-900 dark:text-gray-100 tracking-tight">
+                      生成導師註冊邀請連結
+                    </h3>
+                    <span className="px-2.5 py-0.5 bg-brand-blue text-white rounded-lg text-[10px] font-black uppercase tracking-wider">
+                      分校管理員專屬
+                    </span>
+                  </div>
+                  <p className="text-xs text-gray-500 dark:text-gray-400 font-bold">
+                    產生專屬連結發送給新入職導師，由導師直接填寫個人資料、設定密碼及上傳 SCRC 完成開戶。
+                  </p>
+                </div>
+              </div>
+              <button 
+                onClick={() => setIsInviteModalOpen(false)}
+                className="p-2.5 rounded-2xl text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 hover:bg-gray-100 dark:hover:bg-dark-bg transition-colors"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Modal Body */}
+            <div className="flex-1 overflow-y-auto p-6 md:p-8 space-y-6 custom-scrollbar">
+              {/* 參數設定區 */}
+              <div className="bg-gray-50/80 dark:bg-dark-bg/60 p-5 rounded-3xl border dark:border-dark-border space-y-4">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center space-x-2 text-xs font-black uppercase tracking-wider text-gray-700 dark:text-gray-300">
+                    <Sparkles className="w-4 h-4 text-brand-blue" />
+                    <span>邀請設定</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleGenerateInvite(inviteBranchId, inviteRole, inviteValidityDays, inviteNote)}
+                    className="text-[10px] font-black text-brand-blue hover:underline flex items-center gap-1"
+                  >
+                    <RefreshCw className="w-3 h-3" />
+                    <span>重新生成新 Token</span>
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  {/* 分校選擇 */}
+                  <div>
+                    <label className="text-[10px] font-black uppercase tracking-widest text-gray-400 block mb-1.5">
+                      指派分校
+                    </label>
+                    {isMaster ? (
+                      <select
+                        className="w-full px-3.5 py-2.5 bg-white dark:bg-dark-card border dark:border-dark-border rounded-xl text-xs font-bold outline-none focus:ring-2 focus:ring-brand-blue/20"
+                        value={inviteBranchId}
+                        onChange={(e) => {
+                          const newBId = e.target.value;
+                          setInviteBranchId(newBId);
+                          handleGenerateInvite(newBId, inviteRole, inviteValidityDays, inviteNote);
+                        }}
+                      >
+                        {branches.map(b => (
+                          <option key={b.id} value={b.id}>{b.name}</option>
+                        ))}
+                      </select>
+                    ) : (
+                      <div className="px-3.5 py-2.5 bg-white dark:bg-dark-card border dark:border-dark-border rounded-xl text-xs font-black text-gray-800 dark:text-gray-200 flex items-center justify-between">
+                        <span>{branches.find(b => b.id === inviteBranchId)?.name || branch.name}</span>
+                        <span className="text-[9px] text-gray-400 font-normal">您的分校</span>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* 身份角色 */}
+                  <div>
+                    <label className="text-[10px] font-black uppercase tracking-widest text-gray-400 block mb-1.5">
+                      註冊身份
+                    </label>
+                    <select
+                      className="w-full px-3.5 py-2.5 bg-white dark:bg-dark-card border dark:border-dark-border rounded-xl text-xs font-bold outline-none focus:ring-2 focus:ring-brand-blue/20"
+                      value={inviteRole}
+                      onChange={(e) => {
+                        const newRole = e.target.value as 'tutor' | 'trainee';
+                        setInviteRole(newRole);
+                        handleGenerateInvite(inviteBranchId, newRole, inviteValidityDays, inviteNote);
+                      }}
+                    >
+                      <option value="tutor">導師 (Tutor，預設)</option>
+                      <option value="trainee">實習導師 (Trainee)</option>
+                    </select>
+                  </div>
+
+                  {/* 有效天數 */}
+                  <div>
+                    <label className="text-[10px] font-black uppercase tracking-widest text-gray-400 block mb-1.5">
+                      連結有效期限
+                    </label>
+                    <select
+                      className="w-full px-3.5 py-2.5 bg-white dark:bg-dark-card border dark:border-dark-border rounded-xl text-xs font-bold outline-none focus:ring-2 focus:ring-brand-blue/20"
+                      value={inviteValidityDays}
+                      onChange={(e) => {
+                        const newDays = parseInt(e.target.value);
+                        setInviteValidityDays(newDays);
+                        handleGenerateInvite(inviteBranchId, inviteRole, newDays, inviteNote);
+                      }}
+                    >
+                      <option value={7}>7 天有效 (推薦)</option>
+                      <option value={14}>14 天有效</option>
+                      <option value={30}>30 天有效</option>
+                      <option value={0}>永久有效 (無過期限制)</option>
+                    </select>
+                  </div>
+
+                  {/* 備註說明 */}
+                  <div>
+                    <label className="text-[10px] font-black uppercase tracking-widest text-gray-400 block mb-1.5">
+                      內部備註 (選填)
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="例如：9月份新入職導師"
+                      className="w-full px-3.5 py-2.5 bg-white dark:bg-dark-card border dark:border-dark-border rounded-xl text-xs font-bold outline-none focus:ring-2 focus:ring-brand-blue/20 text-gray-800 dark:text-gray-200"
+                      value={inviteNote}
+                      onChange={(e) => setInviteNote(e.target.value)}
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* 生成的專屬連結顯示盒 */}
+              <div className="p-5 bg-gradient-to-r from-brand-blue/5 via-indigo-50/30 to-purple-50/20 dark:from-brand-blue/10 dark:via-indigo-950/20 rounded-3xl border-2 border-brand-blue/30 space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-[10px] font-black uppercase text-brand-blue tracking-wider flex items-center gap-1.5">
+                    <CheckCheck className="w-3.5 h-3.5" />
+                    <span>已生成專屬註冊網址</span>
+                  </span>
+                  <span className="text-[10px] font-bold text-gray-400">
+                    {inviteValidityDays > 0 ? `${inviteValidityDays} 天後過期` : '永久有效'}
+                  </span>
+                </div>
+
+                <div className="flex items-center gap-2 bg-white dark:bg-dark-card p-2 rounded-2xl border dark:border-dark-border shadow-inner">
+                  <input
+                    type="text"
+                    readOnly
+                    onClick={(e) => (e.target as HTMLInputElement).select()}
+                    value={generatedInviteUrl}
+                    className="flex-1 bg-transparent px-3 text-xs font-mono font-bold text-gray-700 dark:text-gray-200 outline-none select-all"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => handleCopyLinkOnly()}
+                    className={`px-4 py-2 rounded-xl text-xs font-black transition-all flex items-center gap-1.5 shrink-0 shadow-sm ${
+                      inviteCopied
+                        ? 'bg-emerald-500 text-white shadow-emerald-500/30 scale-105'
+                        : 'bg-brand-blue text-white hover:bg-blue-600 active:scale-95'
+                    }`}
+                  >
+                    {inviteCopied ? (
+                      <>
+                        <Check className="w-3.5 h-3.5 stroke-[3]" />
+                        <span>已複製！</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5" />
+                        <span>複製連結</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+
+                {/* 快捷操作按鈕組 */}
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => handleCopyInviteMessage()}
+                    className={`px-4 py-2.5 rounded-xl text-xs font-black transition-all flex items-center gap-2 shadow-md ${
+                      inviteMessageCopied
+                        ? 'bg-emerald-600 text-white shadow-emerald-600/30'
+                        : 'bg-gray-900 dark:bg-gray-100 text-white dark:text-gray-900 hover:bg-brand-blue hover:text-white active:scale-95'
+                    }`}
+                  >
+                    <MessageSquare className="w-4 h-4" />
+                    <span>{inviteMessageCopied ? '已複製通告範本！' : '一鍵複製 WhatsApp 邀請通告'}</span>
+                  </button>
+
+                  <a
+                    href={generatedInviteUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="px-4 py-2.5 bg-white dark:bg-dark-card hover:bg-gray-100 dark:hover:bg-dark-bg text-gray-700 dark:text-gray-300 border dark:border-dark-border rounded-xl text-xs font-black transition-all flex items-center gap-1.5"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    <span>預覽導師註冊頁面</span>
+                  </a>
+                </div>
+              </div>
+
+              {/* WhatsApp 邀請通告範本預覽 */}
+              <div className="space-y-2">
+                <span className="text-[10px] font-black uppercase tracking-widest text-gray-400 block px-1">
+                  通告內容預覽 (發送給新導師)
+                </span>
+                <div className="p-4 bg-gray-50 dark:bg-dark-bg/40 border dark:border-dark-border rounded-2xl text-xs text-gray-600 dark:text-gray-300 font-mono whitespace-pre-line leading-relaxed">
+                  {`【ICanCode 導師帳號註冊邀請】\n\n您好！歡迎加入 ICanCode 導師團隊。\n您所屬的教學分校為：${branches.find(b => b.id === inviteBranchId)?.name || branch.name}\n職位角色：${inviteRole === 'trainee' ? '實習導師' : '導師'}\n\n請點擊以下專屬連結，填寫個人資料並設定登入密碼：\n🔗 ${generatedInviteUrl}\n\n⏰ 連結有效期限：${inviteValidityDays > 0 ? `${inviteValidityDays} 天內有效` : '無期限'}\n完成註冊後即可直接登入 ICanCode Portal，期待與您共同推動編程教育！`}
+                </div>
+              </div>
+
+              {/* 最近生成記錄 (History) */}
+              {inviteHistory.length > 0 && (
+                <div className="space-y-2 pt-2">
+                  <span className="text-[10px] font-black uppercase tracking-widest text-gray-400 block px-1">
+                    本校最近生成的邀請連結 ({inviteHistory.length} 筆)
+                  </span>
+                  <div className="max-h-40 overflow-y-auto space-y-2 pr-1 custom-scrollbar">
+                    {inviteHistory.slice(0, 5).map((rec) => {
+                      const isPast = rec.expiresAt ? Date.now() > rec.expiresAt : false;
+                      const recBranchName = branches.find(b => b.id === rec.branchId)?.name || rec.branchId;
+                      return (
+                        <div
+                          key={rec.token}
+                          className="p-3 bg-white dark:bg-dark-card border dark:border-dark-border rounded-2xl flex items-center justify-between text-xs gap-3"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-2">
+                              <span className="font-black text-gray-800 dark:text-gray-200">
+                                {recBranchName} ({rec.role === 'trainee' ? '實習導師' : '導師'})
+                              </span>
+                              <span className={`px-2 py-0.2 rounded text-[9px] font-bold ${
+                                isPast ? 'bg-red-50 text-red-500' : 'bg-emerald-50 text-emerald-600'
+                              }`}>
+                                {isPast ? '已過期' : '有效中'}
+                              </span>
+                            </div>
+                            <p className="text-[10px] text-gray-400 font-mono mt-0.5 truncate">
+                              生成時間: {new Date(rec.createdAt).toLocaleDateString('zh-HK')} 
+                              {rec.expiresAt && ` · 有效至 ${new Date(rec.expiresAt).toLocaleDateString('zh-HK')}`}
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => handleCopyLinkOnly(rec.url)}
+                              className="px-2.5 py-1 bg-gray-100 hover:bg-gray-200 dark:bg-dark-bg text-gray-700 dark:text-gray-300 rounded-lg text-[10px] font-bold"
+                            >
+                              複製
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleCopyInviteMessage(rec)}
+                              className="px-2.5 py-1 bg-brand-blue/10 hover:bg-brand-blue text-brand-blue hover:text-white rounded-lg text-[10px] font-bold"
+                            >
+                              通告
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Modal Footer */}
+            <div className="p-5 border-t-2 dark:border-dark-border bg-gray-50/50 dark:bg-dark-card/50 flex items-center justify-between shrink-0">
+              <span className="text-[11px] text-gray-400 font-bold">
+                提示：導師註冊完成後，帳號將自動綁定至該分校
+              </span>
+              <button
+                type="button"
+                onClick={() => setIsInviteModalOpen(false)}
+                className="px-6 py-2.5 bg-gray-900 dark:bg-gray-100 text-white dark:text-gray-900 rounded-xl text-xs font-black shadow hover:bg-brand-blue transition-all"
+              >
+                完成並關閉
+              </button>
             </div>
           </div>
         </div>

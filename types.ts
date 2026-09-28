@@ -122,6 +122,20 @@ export interface User {
   admin_rate?: number;
 }
 
+export interface TutorInvite {
+  id: string;
+  branchId: string;
+  role: UserRole;
+  token: string;
+  createdBy?: string;
+  expiresAt: string | null;
+  status: 'active' | 'used' | 'revoked';
+  note?: string;
+  usedBy?: string;
+  usedAt?: string;
+  createdAt: string;
+}
+
 export interface DistributionRecord {
   id: string;
   studentName: string;
