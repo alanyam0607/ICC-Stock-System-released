@@ -32,7 +32,22 @@ const Login: React.FC<LoginProps> = ({ users, onLogin, isDarkMode, setIsDarkMode
       return;
     }
 
-    const foundUser = users.find(u => u.username === username && u.password === password);
+    const cleanUser = username.trim().replace(/\s+/g, '');
+
+    // 1. 先嘗試精確或不區分大小寫比對完整登入帳號（包含 @YMT, @FH 等）
+    let foundUser = users.find(
+      u => u.username.toLowerCase() === cleanUser.toLowerCase() && u.password === password
+    );
+
+    // 2. 若使用者未手動輸入 '@' 尾綴（例如只輸入了 ChrisChan），智慧比對總校 (@YMT) 或 炮台山 (@FH)
+    if (!foundUser && !cleanUser.includes('@')) {
+      foundUser = users.find(
+        u =>
+          (u.username.toLowerCase() === `${cleanUser.toLowerCase()}@ymt` ||
+           u.username.toLowerCase() === `${cleanUser.toLowerCase()}@fh`) &&
+          u.password === password
+      );
+    }
     
     if (foundUser) {
       if (foundUser.role === UserRole.RESIGNED) {
@@ -42,7 +57,21 @@ const Login: React.FC<LoginProps> = ({ users, onLogin, isDarkMode, setIsDarkMode
       }
       onLogin(foundUser);
     } else {
-      setError('用戶名或密碼錯誤');
+      // 檢查是否帳號存在但密碼打錯，或是忘記分校尾綴
+      const matchedUserWithoutSuffix = !cleanUser.includes('@') && users.find(
+        u =>
+          u.username.toLowerCase() === `${cleanUser.toLowerCase()}@ymt` ||
+          u.username.toLowerCase() === `${cleanUser.toLowerCase()}@fh`
+      );
+      const exactUserExists = users.some(u => u.username.toLowerCase() === cleanUser.toLowerCase());
+
+      if (matchedUserWithoutSuffix) {
+        setError(`偵測到該帳號包含分校尾綴（如 ${matchedUserWithoutSuffix.username}），請確認密碼是否正確`);
+      } else if (exactUserExists) {
+        setError('密碼錯誤，請重新輸入');
+      } else {
+        setError('用戶名或密碼錯誤。若為總校/炮台山導師，帳號需包含尾綴（如 ChrisChan@YMT 或 ChrisChan@FH）');
+      }
       triggerShake();
     }
   };
@@ -92,7 +121,14 @@ const Login: React.FC<LoginProps> = ({ users, onLogin, isDarkMode, setIsDarkMode
 
         <div className="w-full space-y-4">
           <div className="space-y-1.5">
-            <label className="text-[10px] font-black uppercase text-gray-400 dark:text-gray-500 tracking-widest ml-1 block">帳號</label>
+            <div className="flex justify-between items-center px-1">
+              <label className="text-[10px] font-black uppercase text-gray-400 dark:text-gray-500 tracking-widest block">
+                登入帳號
+              </label>
+              <span className="text-[9px] text-gray-400 dark:text-gray-500 font-bold">
+                如: ChrisChan@YMT
+              </span>
+            </div>
             <div className="relative">
               <UserIcon className="absolute left-4 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-300 dark:text-gray-600 transition-colors" />
               <input 
@@ -100,7 +136,7 @@ const Login: React.FC<LoginProps> = ({ users, onLogin, isDarkMode, setIsDarkMode
                 type="text" 
                 autoComplete="username"
                 className="w-full pl-11 pr-4 py-3 bg-gray-50 dark:bg-dark-bg/50 border border-gray-100 dark:border-dark-border rounded-xl outline-none focus:ring-1 focus:ring-brand-blue focus:bg-white dark:focus:bg-dark-bg transition-all font-bold text-sm text-gray-800 dark:text-gray-200"
-                placeholder="用戶名稱"
+                placeholder="用戶名稱 (如 ChrisChan@YMT / @FH)"
                 value={username}
                 onKeyDown={handleKeyDown}
                 onChange={(e) => {
@@ -109,6 +145,9 @@ const Login: React.FC<LoginProps> = ({ users, onLogin, isDarkMode, setIsDarkMode
                 }}
               />
             </div>
+            <p className="text-[10px] text-gray-400 dark:text-gray-500 px-1 pt-0.5 leading-normal">
+              💡 總校導師帳號尾綴為 <span className="font-mono font-bold text-brand-blue">@YMT</span>，炮台山為 <span className="font-mono font-bold text-purple-600">@FH</span>
+            </p>
           </div>
 
           <div className="space-y-1.5">

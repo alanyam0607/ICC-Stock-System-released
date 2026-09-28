@@ -26,6 +26,69 @@ export const ITEMS: InventoryItem[] = [
 
 export const APP_LOGO = 'https://irp-cdn.multiscreensite.com/cdddcfe3/dms3rep/multi/logo.svg';
 
+/**
+ * 根據分校自動分配登入帳號強制尾綴：
+ * 總校 (main) -> @YMT
+ * 炮台山 (fortress-hill) -> @FH
+ * （暫時這兩個校區會有強制尾綴，得出最後的登入帳號如 ChrisChan@YMT）
+ */
+export const getBranchUsernameSuffix = (branchId?: string | null, branchName?: string | null): string => {
+  if (!branchId && !branchName) return '';
+  const bId = (branchId || '').toLowerCase().trim();
+  const bName = (branchName || '').toLowerCase().trim();
+
+  // 總校 (油麻地 YMT)
+  if (
+    bId === 'main' || 
+    bId === 'ymt' || 
+    bName.includes('總校') || 
+    bName.includes('油麻地') || 
+    bName.includes('yaumatei') || 
+    bName.includes('yau ma tei')
+  ) {
+    return '@YMT';
+  }
+
+  // 炮台山 (Fortress Hill FH)
+  if (
+    bId === 'fortress-hill' || 
+    bId === 'fortress_hill' || 
+    bId === 'fh' || 
+    bName.includes('炮台山') || 
+    bName.includes('fortress')
+  ) {
+    return '@FH';
+  }
+
+  return '';
+};
+
+/**
+ * 組合並標準化最終登入帳號格式：
+ * 如名字叫 Chris Chan，輸入 ChrisChan，在總校會自動得到 ChrisChan@YMT
+ * 在炮台山會自動得到 ChrisChan@FH
+ */
+export const formatFullUsername = (rawUsername: string, suffix: string = ''): string => {
+  let clean = rawUsername.trim().replace(/\s+/g, '');
+  if (!clean) return '';
+  if (!suffix) return clean;
+
+  const targetSuffix = suffix.startsWith('@') ? suffix : `@${suffix}`;
+  
+  // 若使用者已手動輸入該尾綴（不區分大小寫）
+  if (clean.toLowerCase().endsWith(targetSuffix.toLowerCase())) {
+    const base = clean.slice(0, clean.length - targetSuffix.length);
+    return `${base}${targetSuffix}`;
+  }
+
+  // 若使用者輸入了其他 @ 尾綴，先清除多餘的 @ 部分再接上分校強制尾綴
+  if (clean.includes('@')) {
+    clean = clean.split('@')[0];
+  }
+
+  return `${clean}${targetSuffix}`;
+};
+
 export const TQUK_COURSES = [
   "Certificate in Robotics Engineering (Intermediate)",
   "Certificate in Robotics Engineering (Advanced)",

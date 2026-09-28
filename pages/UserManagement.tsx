@@ -37,6 +37,7 @@ import {
 } from 'lucide-react';
 import { User, UserRole, Branch, BranchType, InventoryItem } from '../types';
 import { supabase, handleSupabaseError } from '../supabase';
+import { getBranchUsernameSuffix, formatFullUsername } from '../constants';
 
 interface UserManagementProps {
   user: User;
@@ -170,7 +171,12 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
       ? (record.expiresAt ? new Date(record.expiresAt).toLocaleDateString('zh-HK') : '無期限')
       : (inviteValidityDays > 0 ? `${inviteValidityDays} 天內有效` : '無期限');
 
-    const message = `【ICanCode 導師帳號註冊邀請】\n\n您好！歡迎加入 ICanCode 導師團隊。\n您所屬的教學分校為：${branchObj.name}\n職位角色：${roleTitle}\n\n請點擊以下專屬連結，填寫個人資料並設定登入密碼：\n🔗 ${url}\n\n⏰ 連結有效期限：${expText}\n完成註冊後即可直接登入 ICanCode Portal，期待與您共同推動編程教育！`;
+    const suffix = getBranchUsernameSuffix(branchObj.id, branchObj.name);
+    const suffixNotice = suffix
+      ? `\n\n📌 登入帳號格式提醒：如你的名字叫 Chris Chan，請輸入 ChrisChan。系統會因分校而自動分配尾綴，如總校會是 @YMT，炮台山會是 @FH（暫時這兩個校區會有強制尾綴），得出最後的登入帳號會是 ChrisChan${suffix}。`
+      : `\n\n📌 登入帳號格式提醒：如你的名字叫 Chris Chan，請輸入 ChrisChan。系統會因分校而自動分配尾綴（總校 @YMT，炮台山 @FH，暫時這兩個校區會有強制尾綴）。`;
+
+    const message = `【ICanCode 導師帳號註冊邀請】\n\n您好！歡迎加入 ICanCode 導師團隊。\n您所屬的教學分校為：${branchObj.name}\n職位角色：${roleTitle}\n\n請點擊以下專屬連結，填寫個人資料並設定登入密碼：\n🔗 ${url}${suffixNotice}\n\n⏰ 連結有效期限：${expText}\n完成註冊後即可直接登入 ICanCode Portal，期待與您共同推動編程教育！`;
 
     navigator.clipboard.writeText(message).then(() => {
       setInviteMessageCopied(true);
@@ -360,7 +366,7 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
     }
 
     const fields: any[] = [
-      { id: 'username', label: '用戶名稱 (Login ID)', type: 'text', placeholder: '輸入登入名稱' },
+      { id: 'username', label: '用戶名稱 (如叫 Chris Chan 請填 ChrisChan)', type: 'text', placeholder: '例如: ChrisChan (總校自動@YMT，炮台山自動@FH)' },
       { id: 'fullName', label: '成員全名', type: 'text', placeholder: '輸入真實全名' },
       { id: 'email', label: '電子郵箱 (Email，選填)', type: 'text', placeholder: '選填 (導師登入後可自行填寫)' },
       { id: 'role', label: '身份組權限', type: 'select', placeholder: '選擇身份', options: roleOptions },
@@ -383,26 +389,35 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
     showModal({
       title: "新增成員帳號",
       message: isMaster 
-        ? "請設定新成員資訊及所屬校區（Email 為選填，可留空由導師登入後自行填寫；預設密碼為 icancode）：" 
-        : `請設定新成員資訊（將加入到「${branch.name}」，Email 為選填項）：`,
+        ? "請設定新成員資訊及所屬校區。帳號格式：如名字叫 Chris Chan 請輸入 ChrisChan；總校自動分配尾綴 @YMT，炮台山自動分配 @FH（得出 ChrisChan@YMT）。預設密碼為 icancode：" 
+        : `請設定新成員資訊（將加入到「${branch.name}」）。帳號格式：如名字叫 Chris Chan 請輸入 ChrisChan；系統將自動分配所屬分校專屬尾綴。預設密碼為 icancode：`,
       fields: fields,
-      confirmLabel: '確認創建',
       onConfirm: async (vals: Record<string, string>) => {
         const { username, role, targetBranchId, tutorId, fullName, email, teachingRate, adminRate } = vals;
         if (!username?.trim() || !role) { notify("資料不完整", "error"); return; }
         
         const finalBranchId = (isMaster || user.role === UserRole.ADMIN) ? (targetBranchId || branch.id) : branch.id;
-        const targetBranchName = branches.find(b => b.id === finalBranchId)?.name || "未知校區";
+        const branchObj = branches.find(b => b.id === finalBranchId);
+        const targetBranchName = branchObj?.name || "未知校區";
+        const suffix = getBranchUsernameSuffix(finalBranchId, targetBranchName);
+        const finalUsername = formatFullUsername(username, suffix);
+
+        // 檢查是否與現存帳號重複
+        if (users.some(u => u.username.toLowerCase() === finalUsername.toLowerCase())) {
+          notify(`帳號「${finalUsername}」已存在，請更換用戶名稱`, "error");
+          return;
+        }
+
         const tRate = teachingRate ? Math.max(0, parseFloat(teachingRate) || 0) : 0;
         const aRate = adminRate ? Math.max(0, parseFloat(adminRate) || 0) : 0;
 
         const newUser: any = { 
           id: `u-${Date.now()}`, 
-          username: username.trim(), 
+          username: finalUsername, 
           password: 'icancode', 
           role: role as UserRole, 
           branchId: finalBranchId,
-          tutor_id: role === UserRole.TUTOR ? tutorId : undefined,
+          tutor_id: (role === UserRole.TUTOR || role === UserRole.TRAINEE) ? tutorId : undefined,
           full_name: fullName?.trim() || undefined,
           email: email?.trim() || undefined,
           teaching_rate: tRate,
@@ -427,7 +442,7 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
             admin_rate: aRate
           };
           setUsers(prev => [...prev, userToState]);
-          notify(`成員「${username}」已成功加入 ${targetBranchName}。`, "success");
+          notify(`成員「${finalUsername}」已成功加入 ${targetBranchName}。`, "success");
         }
       }
     });
@@ -518,15 +533,28 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
         const { username, role, branchId, tutorId, fullName, email, teachingRate, adminRate } = vals;
         if (!username?.trim() || !role) { notify("資料不完整", "error"); return; }
         
+        const targetBranchId = branchId || targetUser.branchId;
+        const targetBranchObj = branches.find(b => b.id === targetBranchId);
+        const suffix = getBranchUsernameSuffix(targetBranchId, targetBranchObj?.name);
+        const finalUsername = formatFullUsername(username, suffix);
+
+        // 如果修改了用戶名，檢查是否與其他成員衝突
+        if (finalUsername.toLowerCase() !== targetUser.username.toLowerCase()) {
+          if (users.some(u => u.id !== targetUser.id && u.username.toLowerCase() === finalUsername.toLowerCase())) {
+            notify(`用戶帳號「${finalUsername}」已存在，請更換`, "error");
+            return;
+          }
+        }
+
         const tRate = teachingRate ? Math.max(0, parseFloat(teachingRate) || 0) : 0;
         const aRate = adminRate ? Math.max(0, parseFloat(adminRate) || 0) : 0;
 
         const updatedUser: any = {
-          username: username.trim(),
+          username: finalUsername,
           role: role as UserRole,
           full_name: fullName?.trim() || undefined,
           tutor_id: (role === UserRole.TUTOR || role === UserRole.TRAINEE) ? tutorId : null as any,
-          branchId: branchId || targetUser.branchId,
+          branchId: targetBranchId,
           email: email?.trim() || null,
           teaching_rate: tRate,
           admin_rate: aRate
@@ -1170,6 +1198,39 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
                 </div>
               </div>
 
+              {/* 分校強制尾綴與帳號格式說明卡 */}
+              {(() => {
+                const currentBranchObj = branches.find(b => b.id === inviteBranchId) || branch;
+                const currentSuffix = getBranchUsernameSuffix(currentBranchObj?.id, currentBranchObj?.name);
+                return (
+                  <div className="p-4 bg-gradient-to-r from-blue-50/80 via-indigo-50/40 to-white dark:from-blue-950/20 dark:via-indigo-950/10 dark:to-dark-card rounded-3xl border-2 border-brand-blue/20 text-xs flex items-start gap-3">
+                    <Sparkles className="w-5 h-5 text-brand-blue shrink-0 mt-0.5" />
+                    <div className="space-y-1.5 flex-1">
+                      <div className="flex items-center justify-between flex-wrap gap-2">
+                        <span className="font-black text-gray-900 dark:text-gray-100">
+                          登入帳號格式與分校強制尾綴說明
+                        </span>
+                        {currentSuffix ? (
+                          <span className="px-2.5 py-0.5 bg-brand-blue text-white rounded-full text-[10px] font-black tracking-wider shadow-sm">
+                            {currentBranchObj.name} 強制尾綴：{currentSuffix}
+                          </span>
+                        ) : (
+                          <span className="px-2 py-0.5 bg-gray-100 dark:bg-gray-800 text-gray-500 rounded-full text-[10px] font-bold">
+                            無特殊尾綴
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-gray-600 dark:text-gray-300 leading-relaxed text-[11px]">
+                        導師註冊帳號提供格式：如名字叫 <strong className="text-gray-900 dark:text-white">Chris Chan</strong>，請輸入 <strong className="text-brand-blue dark:text-brand-teal font-mono">ChrisChan</strong>。
+                      </p>
+                      <p className="text-gray-600 dark:text-gray-300 leading-relaxed text-[11px]">
+                        系統會因分校而自動分配尾綴，如總校會是 <strong className="text-brand-blue font-mono">@YMT</strong>，炮台山會是 <strong className="text-purple-600 dark:text-purple-400 font-mono">@FH</strong>（暫時這兩個校區會有強制尾綴），得出最後的登入帳號會是 <strong className="text-brand-blue font-mono font-black">{currentSuffix ? `ChrisChan${currentSuffix}` : 'ChrisChan@YMT'}</strong>。
+                      </p>
+                    </div>
+                  </div>
+                );
+              })()}
+
               {/* 生成的專屬連結顯示盒 */}
               <div className="p-5 bg-gradient-to-r from-brand-blue/5 via-indigo-50/30 to-purple-50/20 dark:from-brand-blue/10 dark:via-indigo-950/20 rounded-3xl border-2 border-brand-blue/30 space-y-3">
                 <div className="flex items-center justify-between">
@@ -1246,7 +1307,14 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
                   通告內容預覽 (發送給新導師)
                 </span>
                 <div className="p-4 bg-gray-50 dark:bg-dark-bg/40 border dark:border-dark-border rounded-2xl text-xs text-gray-600 dark:text-gray-300 font-mono whitespace-pre-line leading-relaxed">
-                  {`【ICanCode 導師帳號註冊邀請】\n\n您好！歡迎加入 ICanCode 導師團隊。\n您所屬的教學分校為：${branches.find(b => b.id === inviteBranchId)?.name || branch.name}\n職位角色：${inviteRole === 'trainee' ? '實習導師' : '導師'}\n\n請點擊以下專屬連結，填寫個人資料並設定登入密碼：\n🔗 ${generatedInviteUrl}\n\n⏰ 連結有效期限：${inviteValidityDays > 0 ? `${inviteValidityDays} 天內有效` : '無期限'}\n完成註冊後即可直接登入 ICanCode Portal，期待與您共同推動編程教育！`}
+                  {(() => {
+                    const branchObj = branches.find(b => b.id === inviteBranchId) || branch;
+                    const suffix = getBranchUsernameSuffix(branchObj.id, branchObj.name);
+                    const suffixNotice = suffix
+                      ? `\n\n📌 登入帳號格式提醒：如你的名字叫 Chris Chan，請輸入 ChrisChan。系統會因分校而自動分配尾綴，如總校會是 @YMT，炮台山會是 @FH（暫時這兩個校區會有強制尾綴），得出最後的登入帳號會是 ChrisChan${suffix}。`
+                      : `\n\n📌 登入帳號格式提醒：如你的名字叫 Chris Chan，請輸入 ChrisChan。系統會因分校而自動分配尾綴（總校 @YMT，炮台山 @FH，暫時這兩個校區會有強制尾綴）。`;
+                    return `【ICanCode 導師帳號註冊邀請】\n\n您好！歡迎加入 ICanCode 導師團隊。\n您所屬的教學分校為：${branchObj.name}\n職位角色：${inviteRole === 'trainee' ? '實習導師' : '導師'}\n\n請點擊以下專屬連結，填寫個人資料並設定登入密碼：\n🔗 ${generatedInviteUrl}${suffixNotice}\n\n⏰ 連結有效期限：${inviteValidityDays > 0 ? `${inviteValidityDays} 天內有效` : '無期限'}\n完成註冊後即可直接登入 ICanCode Portal，期待與您共同推動編程教育！`;
+                  })()}
                 </div>
               </div>
 

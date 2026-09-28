@@ -21,10 +21,11 @@ import {
   Clock,
   Sparkles,
   CheckCircle2,
-  FileCheck
+  FileCheck,
+  Copy
 } from 'lucide-react';
 import { User, UserRole, Branch } from '../types';
-import { APP_LOGO, BRANCHES } from '../constants';
+import { APP_LOGO, BRANCHES, getBranchUsernameSuffix, formatFullUsername } from '../constants';
 import { supabase, handleSupabaseError } from '../supabase';
 
 interface TutorRegisterProps {
@@ -113,16 +114,28 @@ const TutorRegister: React.FC<TutorRegisterProps> = ({
     });
   }, [inviteParams.exp]);
 
-  // 檢查帳號是否已存在
+  // 取得該分校的專屬強制尾綴 (總校: @YMT, 炮台山: @FH)
+  const branchSuffix = useMemo(() => {
+    return getBranchUsernameSuffix(targetBranch?.id, targetBranch?.name);
+  }, [targetBranch]);
+
+  // 組合標準化最終登入帳號 (例如 ChrisChan + @YMT -> ChrisChan@YMT)
+  const finalUsername = useMemo(() => {
+    return formatFullUsername(username, branchSuffix);
+  }, [username, branchSuffix]);
+
+  // 檢查帳號格式與是否重複
   const usernameCheck = useMemo(() => {
-    const clean = username.trim().toLowerCase();
-    if (!clean) return { valid: false, message: '' };
-    if (clean.length < 3) return { valid: false, message: '用戶名稱長度最少需 3 個字元' };
-    if (!/^[a-zA-Z0-9_.-]+$/.test(clean)) return { valid: false, message: '只可包含英文字母、數字及底線' };
-    const exists = users.some(u => u.username.toLowerCase() === clean);
-    if (exists) return { valid: false, message: '此帳號已被註冊，請換一個' };
-    return { valid: true, message: '此帳號可以使用' };
-  }, [username, users]);
+    const rawBase = username.trim().replace(/\s+/g, '');
+    if (!rawBase) return { valid: false, message: '' };
+    if (rawBase.length < 3) return { valid: false, message: '用戶名稱最少需 3 個字元' };
+    if (!/^[a-zA-Z0-9_.-]+$/.test(rawBase)) return { valid: false, message: '只可包含英文字母、數字及底線 (如 ChrisChan)' };
+    
+    // 檢查最終帳號在系統中是否重複
+    const exists = users.some(u => u.username.toLowerCase() === finalUsername.toLowerCase());
+    if (exists) return { valid: false, message: `帳號「${finalUsername}」已被註冊，請換一個` };
+    return { valid: true, message: `此帳號可以使用：${finalUsername}` };
+  }, [username, finalUsername, users]);
 
   // 圖片壓縮輔助函數
   const compressImage = (file: File, maxWidth = 1200, quality = 0.8): Promise<string> => {
@@ -205,7 +218,7 @@ const TutorRegister: React.FC<TutorRegisterProps> = ({
       return;
     }
 
-    const cleanUsername = username.trim();
+    const cleanUsername = finalUsername;
     const cleanFullName = fullName.trim();
 
     if (!cleanUsername) {
@@ -375,15 +388,35 @@ const TutorRegister: React.FC<TutorRegisterProps> = ({
             您的導師帳號已成功建立並指派至「{targetBranch?.name}」。
           </p>
 
-          <div className="w-full bg-gray-50 dark:bg-dark-bg/60 rounded-2xl p-5 border dark:border-dark-border text-left space-y-2 mb-8">
+          <div className="w-full bg-gray-50 dark:bg-dark-bg/60 rounded-2xl p-5 border dark:border-dark-border text-left space-y-3 mb-6">
             <div className="flex justify-between items-center text-xs">
               <span className="text-gray-400 font-bold">導師姓名：</span>
               <span className="font-black text-gray-800 dark:text-gray-200">{registeredUser.fullName}</span>
             </div>
-            <div className="flex justify-between items-center text-xs">
-              <span className="text-gray-400 font-bold">登入帳號：</span>
-              <span className="font-mono font-black text-brand-blue">{registeredUser.username}</span>
+            
+            {/* 登入帳號突出顯示區 */}
+            <div className="p-3 bg-brand-blue/10 dark:bg-brand-blue/20 rounded-xl border border-brand-blue/20 flex items-center justify-between">
+              <div>
+                <span className="text-[10px] font-black uppercase text-brand-blue tracking-wider block">
+                  最終登入帳號（已含分校尾綴）
+                </span>
+                <span className="font-mono text-base font-black text-brand-blue dark:text-brand-teal">
+                  {registeredUser.username}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  navigator.clipboard.writeText(registeredUser.username);
+                  notify(`已複製登入帳號「${registeredUser.username}」`, "success");
+                }}
+                className="px-3 py-1.5 bg-brand-blue text-white rounded-lg text-xs font-bold hover:bg-blue-600 transition-all flex items-center gap-1 shadow-sm active:scale-95"
+              >
+                <Copy className="w-3.5 h-3.5" />
+                <span>複製帳號</span>
+              </button>
             </div>
+
             <div className="flex justify-between items-center text-xs">
               <span className="text-gray-400 font-bold">所屬分校：</span>
               <span className="font-black text-gray-800 dark:text-gray-200">{targetBranch?.name}</span>
@@ -394,6 +427,10 @@ const TutorRegister: React.FC<TutorRegisterProps> = ({
                 {targetRole === UserRole.TRAINEE ? '實習導師' : '導師'}
               </span>
             </div>
+          </div>
+
+          <div className="text-[11px] text-gray-400 font-bold mb-6 text-center">
+            💡 提示：未來登入系統時，請使用完整帳號 <span className="text-brand-blue font-mono">{registeredUser.username}</span> 及剛才設定的密碼。
           </div>
 
           <button
@@ -534,8 +571,9 @@ const TutorRegister: React.FC<TutorRegisterProps> = ({
           {/* Username */}
           <div className="space-y-1.5">
             <div className="flex justify-between items-center px-1">
-              <label className="text-[10px] font-black uppercase text-gray-400 tracking-widest">
-                登入帳號 <span className="text-brand-pink">*</span>
+              <label className="text-[10px] font-black uppercase text-gray-400 tracking-widest flex items-center gap-1">
+                <span>登入帳號</span>
+                <span className="text-brand-pink">*</span>
               </label>
               {username.trim() && (
                 <span className={`text-[10px] font-bold ${usernameCheck.valid ? 'text-emerald-500' : 'text-red-500'}`}>
@@ -543,27 +581,70 @@ const TutorRegister: React.FC<TutorRegisterProps> = ({
                 </span>
               )}
             </div>
-            <div className="relative">
-              <UserIcon className="absolute left-4 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-300 dark:text-gray-600" />
-              <input 
-                type="text"
-                required
-                autoComplete="username"
-                className={`w-full pl-11 pr-10 py-3 bg-gray-50 dark:bg-dark-bg/60 border rounded-xl outline-none text-xs font-bold transition-all text-gray-800 dark:text-gray-200 ${
-                  username.trim()
-                    ? (usernameCheck.valid ? 'border-emerald-500 focus:ring-2 focus:ring-emerald-500/20' : 'border-red-400 focus:ring-2 focus:ring-red-400/20')
-                    : 'border-gray-100 dark:border-dark-border focus:ring-2 focus:ring-brand-blue/20'
-                }`}
-                placeholder="建議英文或英文+數字 (例如: chan_tutor)"
-                value={username}
-                onChange={(e) => {
-                  setUsername(e.target.value.toLowerCase().replace(/\s+/g, ''));
-                  setError('');
-                }}
-              />
-              {username.trim() && usernameCheck.valid && (
-                <Check className="absolute right-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-emerald-500" />
+            <div className="relative flex items-center">
+              <div className="relative flex-1">
+                <UserIcon className="absolute left-4 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-300 dark:text-gray-600" />
+                <input 
+                  type="text"
+                  required
+                  autoComplete="username"
+                  className={`w-full pl-11 pr-3 py-3 bg-gray-50 dark:bg-dark-bg/60 border outline-none text-xs font-bold transition-all text-gray-800 dark:text-gray-200 ${
+                    branchSuffix ? 'rounded-l-xl' : 'rounded-xl'
+                  } ${
+                    username.trim()
+                      ? (usernameCheck.valid ? 'border-emerald-500 focus:ring-2 focus:ring-emerald-500/20' : 'border-red-400 focus:ring-2 focus:ring-red-400/20')
+                      : 'border-gray-100 dark:border-dark-border focus:ring-2 focus:ring-brand-blue/20'
+                  }`}
+                  placeholder="如你的名字叫 Chris Chan，請輸入 ChrisChan"
+                  value={username}
+                  onChange={(e) => {
+                    let val = e.target.value.replace(/\s+/g, '');
+                    // 若導師貼上或手動輸入了該分校尾綴，自動切除以保持底層輸入簡潔
+                    if (branchSuffix && val.toLowerCase().endsWith(branchSuffix.toLowerCase())) {
+                      val = val.slice(0, val.length - branchSuffix.length);
+                    }
+                    setUsername(val);
+                    setError('');
+                  }}
+                />
+              </div>
+              {branchSuffix && (
+                <div 
+                  className="px-3.5 py-3 bg-brand-blue/10 dark:bg-brand-blue/20 text-brand-blue border border-l-0 border-brand-blue/30 dark:border-brand-blue/40 rounded-r-xl font-mono text-xs font-black flex items-center select-none shrink-0"
+                  title={`「${targetBranch.name}」專屬強制尾綴：${branchSuffix}`}
+                >
+                  <span>{branchSuffix}</span>
+                </div>
               )}
+            </div>
+
+            {/* 帳號格式說明與最終登入帳號實時預覽 */}
+            <div className="p-4 bg-gradient-to-r from-blue-50/80 via-indigo-50/50 to-white dark:from-dark-bg dark:via-dark-bg/80 dark:to-dark-card rounded-2xl border-2 border-brand-blue/20 text-[11px] space-y-2.5">
+              <div className="flex items-start gap-2.5">
+                <Sparkles className="w-4 h-4 text-brand-blue shrink-0 mt-0.5" />
+                <div className="space-y-1">
+                  <p className="font-black text-gray-800 dark:text-gray-200 leading-snug">
+                    帳號格式：如你的名字叫 <strong className="text-gray-900 dark:text-white underline decoration-brand-blue font-black">Chris Chan</strong>，請輸入 <strong className="text-brand-blue dark:text-brand-teal font-mono font-black">ChrisChan</strong>
+                  </p>
+                  <p className="text-gray-600 dark:text-gray-300 leading-relaxed">
+                    系統會因分校而自動分配尾綴，如總校會是 <strong className="text-brand-blue font-mono font-black">@YMT</strong>，炮台山會是 <strong className="text-purple-600 dark:text-purple-400 font-mono font-black">@FH</strong>（暫時這兩個校區會有強制尾綴）。
+                  </p>
+                </div>
+              </div>
+
+              <div className="pt-2 border-t border-brand-blue/10 dark:border-dark-border flex items-center justify-between flex-wrap gap-2">
+                <div className="flex items-center gap-2">
+                  <span className="text-gray-500 dark:text-gray-400 font-bold">得出最後的登入帳號：</span>
+                  <span className="font-mono px-3 py-1 bg-brand-blue text-white rounded-xl font-black text-xs shadow-sm tracking-wide">
+                    {finalUsername || (branchSuffix ? `ChrisChan${branchSuffix}` : 'ChrisChan')}
+                  </span>
+                </div>
+                {branchSuffix && (
+                  <span className="text-[10px] font-black text-brand-blue bg-brand-blue/10 dark:bg-brand-blue/20 px-2.5 py-0.5 rounded-full border border-brand-blue/20">
+                    已自動指派強制尾綴 {branchSuffix}
+                  </span>
+                )}
+              </div>
             </div>
           </div>
 
