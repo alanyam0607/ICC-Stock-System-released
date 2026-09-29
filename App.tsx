@@ -1544,7 +1544,7 @@ const App: React.FC = () => {
         { name: '教學資源庫', id: 'resourceLibrary', icon: Library, roles: [UserRole.MASTER, UserRole.ADMIN, UserRole.TUTOR, UserRole.TERMINAL] },
         { name: '導師培訓中心', id: 'tutorTraining', icon: BookOpen, roles: [UserRole.MASTER, UserRole.ADMIN, UserRole.TUTOR, UserRole.TRAINEE] },
         { name: '導師報更與排班', id: 'tutorShifts', icon: CalendarDays, roles: [UserRole.MASTER, UserRole.ADMIN, UserRole.TUTOR, UserRole.TRAINEE] },
-        { name: '到校課程管理', id: 'schoolCourses', icon: Calendar, roles: [UserRole.MASTER, UserRole.ADMIN, UserRole.TUTOR, UserRole.TRAINEE], allowedBranchTypes: [BranchType.MAIN], allowedBranchIds: ['main'] },
+        { name: '到校課程管理', id: 'schoolCourses', icon: Calendar, roles: [UserRole.MASTER, UserRole.ADMIN, UserRole.TUTOR, UserRole.TRAINEE], allowedBranchTypes: [BranchType.MAIN], allowedBranchIds: ['main', 'fortress-hill'] },
       ]
     },
     {
@@ -1598,7 +1598,16 @@ const App: React.FC = () => {
         const isTypeExcluded = item.excludeBranchTypes && item.excludeBranchTypes.includes(currentBranchType);
         
         let itemAllowed = hasRole && (isTypeAllowed || isIdAllowed) && !isTypeExcluded;
-        if (item.id === 'schoolCourses' || item.id === 'expenseClaims') {
+        if (item.id === 'schoolCourses') {
+          const isMaster = currentUser.role === UserRole.MASTER;
+          const uBranchId = (currentUser.branchId || '').toLowerCase();
+          const currBId = (currentBranchId || '').toLowerCase();
+          const userBranch = branches.find(b => b.id === currentUser.branchId);
+          const uBranchName = userBranch?.name || '';
+          const isFortressHill = uBranchId === 'fortress-hill' || uBranchId === 'fortress_hill' || uBranchId === 'fh' || currBId === 'fortress-hill' || uBranchName.includes('炮台山');
+          const isHQUser = isMaster || currentUser.branchId === 'main' || currBId === 'main' || currentBranchType === BranchType.MAIN || isFortressHill;
+          itemAllowed = hasRole && isHQUser;
+        } else if (item.id === 'expenseClaims') {
           const isMaster = currentUser.role === UserRole.MASTER;
           const isHQUser = isMaster || currentUser.branchId === 'main' || currentBranchType === BranchType.MAIN;
           itemAllowed = hasRole && isHQUser;
@@ -1720,7 +1729,16 @@ const App: React.FC = () => {
                   const isIdAllowed = !item.allowedBranchIds || item.allowedBranchIds.includes(currentBranch?.id || '');
                   const isTypeExcluded = item.excludeBranchTypes && item.excludeBranchTypes.includes(currentBranch?.type || BranchType.BRANCH);
                   let allowed = hasRole && (isTypeAllowed || isIdAllowed) && !isTypeExcluded;
-                  if (item.id === 'schoolCourses' || item.id === 'expenseClaims') {
+                  if (item.id === 'schoolCourses') {
+                    const isMaster = currentUser.role === UserRole.MASTER;
+                    const uBranchId = (currentUser.branchId || '').toLowerCase();
+                    const currBId = (currentBranch?.id || '').toLowerCase();
+                    const userBranch = branches.find(b => b.id === currentUser.branchId);
+                    const uBranchName = userBranch?.name || '';
+                    const isFortressHill = uBranchId === 'fortress-hill' || uBranchId === 'fortress_hill' || uBranchId === 'fh' || currBId === 'fortress-hill' || uBranchName.includes('炮台山');
+                    const isHQUser = isMaster || currentUser.branchId === 'main' || currBId === 'main' || currentBranch?.type === BranchType.MAIN || isFortressHill;
+                    allowed = hasRole && isHQUser;
+                  } else if (item.id === 'expenseClaims') {
                     const isMaster = currentUser.role === UserRole.MASTER;
                     const isHQUser = isMaster || currentUser.branchId === 'main' || currentBranch?.type === BranchType.MAIN;
                     allowed = hasRole && isHQUser;

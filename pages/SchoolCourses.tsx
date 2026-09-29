@@ -372,12 +372,15 @@ function TierHoursInput({
 export default function SchoolCourses({ user, users, branches, notify, showModal }: SchoolCoursesProps) {
   const isMaster = user.role === UserRole.MASTER;
 
-  // 檢查目前使用者是否屬於總校人員 (MASTER 或 branchId === 'main' / BranchType.MAIN)
+  // 檢查目前使用者是否屬於總校或炮台山人員 (MASTER 或 branchId === 'main' / 'fortress-hill' / BranchType.MAIN / 炮台山)
   const isHQUser = useMemo(() => {
     if (user.role === UserRole.MASTER) return true;
-    if (user.branchId === 'main') return true;
+    const bId = (user.branchId || '').toLowerCase();
+    if (bId === 'main' || bId === 'fortress-hill' || bId === 'fortress_hill' || bId === 'fh') return true;
     const userBranch = branches.find(b => b.id === user.branchId);
-    return userBranch?.type === BranchType.MAIN;
+    if (userBranch?.type === BranchType.MAIN) return true;
+    const bName = userBranch?.name || '';
+    return bName.includes('總校') || bName.includes('炮台山') || bName.includes('FORTRESS');
   }, [user, branches]);
 
   // Calendars / schedule dates state
@@ -392,6 +395,7 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
 
   // Filter States
   const [selectedTutorFilter, setSelectedTutorFilter] = useState<string>('all');
+  const [tutorViewScope, setTutorViewScope] = useState<'all' | 'mine' | 'pool'>('all');
   const [scrcPreviewUser, setScrcPreviewUser] = useState<User | null>(null);
 
   // Form State for new/editing courses
@@ -2414,7 +2418,19 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
         if (selectedTutorFilter === 'all') return true;
         return session.main_tutor_id === selectedTutorFilter || getAssistantTutors(session).some(a => a.tutor_id === selectedTutorFilter);
       }
-      // If tutor, ONLY see their own assigned sessions OR classes in the public pool
+
+      // If tutor: 預設與總校共用查看所有到校課程 ('all')，亦可切換「僅我的課堂」或「待代課池」
+      if (tutorViewScope === 'all') {
+        return true;
+      }
+      if (tutorViewScope === 'pool') {
+        const assts = getAssistantTutors(session);
+        const mainVacant = session.main_tutor_status === 'vacant' || !session.main_tutor_id;
+        const asstVacant = assts.some(a => (a.status === 'vacant' || !a.tutor_id) && a.status !== 'not_needed');
+        return session.is_public_pool === true || mainVacant || asstVacant;
+      }
+
+      // tutorViewScope === 'mine': 僅看個人派遣課堂與待代課池
       const isMyMainClass = session.main_tutor_id === user.id && session.main_tutor_status !== 'leave_requested';
       const assts = getAssistantTutors(session);
       const isMyAsstClass = assts.some(a => a.tutor_id === user.id && a.status !== 'leave_requested');
@@ -2428,7 +2444,7 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
       if (dateCompare !== 0) return dateCompare;
       return (a.start_time || '').localeCompare(b.start_time || '');
     });
-  }, [sessions, isMaster, selectedTutorFilter, user.id]);
+  }, [sessions, isMaster, selectedTutorFilter, tutorViewScope, user.id]);
 
   // Master: Leave Request Sessions for Waiting List (Sorted by Date & Start Time)
   const leaveRequestsSessions = useMemo(() => {
@@ -2819,7 +2835,7 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
         </div>
         <h2 className="text-xl font-black text-gray-900 dark:text-gray-100">權限受限：無法檢視到校課程管理</h2>
         <p className="text-sm font-bold text-gray-500 dark:text-gray-400">
-          到校課程管理僅供總校人員檢視與操作。非總校人員無權讀取或指派到校課程。
+          到校課程管理僅供總校及炮台山人員檢視與操作。非相關校區人員無權讀取或指派到校課程。
         </p>
       </div>
     );
@@ -2838,7 +2854,7 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
             到校課程日程與薪酬主控
           </h1>
           <p className="text-sm text-gray-500 dark:text-gray-400 font-medium mt-1">
-            {isMaster ? '管理全部分校及到校課程、審核導師請假、派遣助教、匯出每月計薪出糧。' : '查看個人到校課程派遣時程表，確認時薪與各補貼明細，線上申請請假或補位。'}
+            {isMaster ? '管理全部分校及到校課程、審核導師請假、派遣助教、匯出每月計薪出糧。' : '查看總校與炮台山共用到校課程時程表，確認時薪與各補貼明細，線上申請請假或補位。'}
           </p>
         </div>
 
@@ -3000,6 +3016,51 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
                   <BookOpen className="w-4 h-4 text-indigo-600" />
                   <span>按課程檢視進度與照片</span>
                 </button>
+              </div>
+            )}
+
+            {/* Tutor Scope Filter (All vs My Classes vs Public Pool) */}
+            {!isMaster && (
+              <div className="space-y-1.5 pt-1">
+                <div className="flex items-center justify-between">
+                  <label className="text-[11px] font-bold text-gray-400">課堂顯示範圍</label>
+                  <span className="text-[9px] font-bold text-gray-400">與總校共用數據</span>
+                </div>
+                <div className="grid grid-cols-3 gap-1 bg-gray-50 dark:bg-dark-bg p-1 rounded-xl border border-gray-100 dark:border-dark-border">
+                  <button
+                    type="button"
+                    onClick={() => setTutorViewScope('all')}
+                    className={`py-1.5 px-1 rounded-lg text-[10px] font-black text-center transition-all ${
+                      tutorViewScope === 'all'
+                        ? 'bg-white dark:bg-dark-card text-brand-blue shadow-sm'
+                        : 'text-gray-500 hover:text-gray-700'
+                    }`}
+                  >
+                    全部課堂
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTutorViewScope('mine')}
+                    className={`py-1.5 px-1 rounded-lg text-[10px] font-black text-center transition-all ${
+                      tutorViewScope === 'mine'
+                        ? 'bg-white dark:bg-dark-card text-brand-blue shadow-sm'
+                        : 'text-gray-500 hover:text-gray-700'
+                    }`}
+                  >
+                    我的課堂
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTutorViewScope('pool')}
+                    className={`py-1.5 px-1 rounded-lg text-[10px] font-black text-center transition-all ${
+                      tutorViewScope === 'pool'
+                        ? 'bg-white dark:bg-dark-card text-emerald-600 shadow-sm'
+                        : 'text-gray-500 hover:text-gray-700'
+                    }`}
+                  >
+                    待代課池
+                  </button>
+                </div>
               </div>
             )}
 
@@ -3384,28 +3445,36 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
                         <div className="flex-1 space-y-1.5 overflow-y-auto max-h-[100px] sm:max-h-[120px] md:max-h-[140px] xl:max-h-[165px] scrollbar-thin">
                           {cellSessions.map(session => {
                             const isMyMain = session.main_tutor_id === user.id;
-                            const isMyAsst = session.assistant_tutor_id === user.id;
+                            const assts = getAssistantTutors(session);
+                            const isMyAsst = assts.some(a => a.tutor_id === user.id) || session.assistant_tutor_id === user.id;
+                            const isVacant = session.main_tutor_status === 'vacant' || !session.main_tutor_id || assts.some(a => a.status === 'vacant' || (!a.tutor_id && a.status !== 'not_needed'));
+                            const isPublicPool = session.is_public_pool || isVacant;
                             
                             // Colors
-                            let itemColor = 'bg-brand-blue/10 border-brand-blue/30 text-brand-blue';
-                            if (isMyAsst || (!isMaster && session.assistant_tutor_id === user.id)) {
-                              itemColor = 'bg-teal-500/10 border-teal-500/30 text-teal-600 dark:text-teal-400';
+                            let itemColor = 'bg-brand-blue/10 border-brand-blue/30 text-brand-blue font-bold';
+                            if (isMyMain) {
+                              itemColor = 'bg-brand-blue text-white shadow-2xs font-black';
+                            } else if (isMyAsst) {
+                              itemColor = 'bg-teal-600 text-white shadow-2xs font-black';
+                            } else if (isPublicPool) {
+                              itemColor = 'bg-emerald-500/15 border-emerald-500/40 text-emerald-700 dark:text-emerald-300 border-dashed font-black';
+                            } else if (session.main_tutor_status === 'leave_requested' || session.assistant_tutor_status === 'leave_requested') {
+                              itemColor = 'bg-amber-500/10 border-amber-500/30 text-amber-600 dark:text-amber-400 font-bold';
+                            } else if (!isMaster) {
+                              itemColor = 'bg-gray-100 dark:bg-dark-bg/80 border-gray-200 dark:border-dark-border text-gray-700 dark:text-gray-300 font-medium';
                             }
-                            if (session.is_public_pool) {
-                              itemColor = 'bg-green-500/10 border-green-500/30 text-green-600 dark:text-green-400 border-dashed';
-                            }
-                            if (session.main_tutor_status === 'leave_requested' || session.assistant_tutor_status === 'leave_requested') {
-                              itemColor = 'bg-amber-500/10 border-amber-500/30 text-amber-600 dark:text-amber-400';
-                            }
+
+                            const assignedTutor = tutorUsers.find(u => u.id === session.main_tutor_id);
+                            const tutorName = assignedTutor ? (assignedTutor.fullName || assignedTutor.username) : '';
 
                             return (
                               <div
                                 key={session.id}
                                 onClick={() => setSelectedSession(session)}
-                                className={`p-1 rounded-lg border text-[10px] font-black leading-tight cursor-pointer truncate hover:scale-[1.02] transition-transform ${itemColor}`}
-                                title={`${session.course_name} (${session.start_time})`}
+                                className={`p-1 rounded-lg border text-[10px] leading-tight cursor-pointer truncate hover:scale-[1.02] transition-transform ${itemColor}`}
+                                title={`${session.course_name} (${session.start_time})${tutorName ? ` - 導師: ${tutorName}` : ''}`}
                               >
-                                {session.start_time} {session.course_name}
+                                {session.start_time} {session.course_name} {isMyMain ? '(我任教)' : isMyAsst ? '(我助教)' : isPublicPool ? '(招募中)' : (tutorName ? `(${tutorName})` : '')}
                               </div>
                             );
                           })}
@@ -3443,29 +3512,48 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
                           ) : (
                             daySessions.map(session => {
                               const isMyMain = session.main_tutor_id === user.id;
-                              const isMyAsst = session.assistant_tutor_id === user.id;
+                              const assts = getAssistantTutors(session);
+                              const isMyAsst = assts.some(a => a.tutor_id === user.id) || session.assistant_tutor_id === user.id;
+                              const isVacant = session.main_tutor_status === 'vacant' || !session.main_tutor_id || assts.some(a => a.status === 'vacant' || (!a.tutor_id && a.status !== 'not_needed'));
+                              const isPublicPool = session.is_public_pool || isVacant;
 
                               let cardColor = 'border-l-4 border-brand-blue bg-brand-blue/5 text-brand-blue';
-                              if (isMyAsst) {
-                                cardColor = 'border-l-4 border-teal-500 bg-teal-500/5 text-teal-600 dark:text-teal-400';
+                              if (isMyMain) {
+                                cardColor = 'border-l-4 border-blue-600 bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 font-bold';
+                              } else if (isMyAsst) {
+                                cardColor = 'border-l-4 border-teal-500 bg-teal-50 dark:bg-teal-950/40 text-teal-700 dark:text-teal-300 font-bold';
+                              } else if (isPublicPool) {
+                                cardColor = 'border-l-4 border-emerald-500 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300';
+                              } else if (!isMaster) {
+                                cardColor = 'border-l-4 border-gray-300 bg-gray-50 dark:bg-dark-bg/60 text-gray-700 dark:text-gray-300';
                               }
-                              if (session.is_public_pool) {
-                                cardColor = 'border-l-4 border-green-500 bg-green-500/5 text-green-600 dark:text-green-400';
-                              }
+
+                              const assignedTutor = tutorUsers.find(u => u.id === session.main_tutor_id);
+                              const tutorName = assignedTutor ? (assignedTutor.fullName || assignedTutor.username) : '';
 
                               return (
                                 <div
                                   key={session.id}
                                   onClick={() => setSelectedSession(session)}
-                                  className={`p-2.5 rounded-xl border border-gray-150 dark:border-dark-border/50 text-[10px] font-black leading-tight cursor-pointer hover:scale-[1.02] transition-all ${cardColor}`}
+                                  className={`p-2.5 rounded-xl border border-gray-150 dark:border-dark-border/50 text-[10px] leading-tight cursor-pointer hover:scale-[1.02] transition-all ${cardColor}`}
                                 >
-                                  <div className="flex items-center gap-1 mb-1">
-                                    <Clock className="w-3 h-3 shrink-0" />
-                                    <span>{session.start_time} - {session.end_time}</span>
+                                  <div className="flex items-center justify-between gap-1 mb-1">
+                                    <div className="flex items-center gap-1">
+                                      <Clock className="w-3 h-3 shrink-0" />
+                                      <span className="font-mono">{session.start_time} - {session.end_time}</span>
+                                    </div>
+                                    {isMyMain && <span className="text-[9px] bg-blue-600 text-white px-1.5 py-0.2 rounded font-bold">我主教</span>}
+                                    {isMyAsst && <span className="text-[9px] bg-teal-600 text-white px-1.5 py-0.2 rounded font-bold">我助教</span>}
+                                    {isPublicPool && <span className="text-[9px] bg-emerald-600 text-white px-1.5 py-0.2 rounded font-bold">待代課</span>}
                                   </div>
-                                  <div className="text-gray-900 dark:text-white font-bold leading-normal text-xs line-clamp-2">
+                                  <div className="font-bold leading-normal text-xs line-clamp-2">
                                     {session.course_name}
                                   </div>
+                                  {!isMyMain && !isMyAsst && tutorName && (
+                                    <div className="text-[10px] text-gray-500 dark:text-gray-400 mt-1">
+                                      導師: {tutorName}
+                                    </div>
+                                  )}
                                 </div>
                               );
                             })
