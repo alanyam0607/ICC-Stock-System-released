@@ -108,8 +108,10 @@ export interface SchoolCourse {
   course_name: string;
   start_date: string; // YYYY-MM-DD
   end_date: string; // YYYY-MM-DD
-  recurrence: 'weekly' | 'single';
+  recurrence: 'weekly' | 'single' | 'specific_dates';
   weekdays?: number[]; // Selected weekdays (0=Sun, 1=Mon, ..., 6=Sat) e.g. [1, 3] for Mon & Wed
+  specific_dates?: string[]; // Specific chosen dates (YYYY-MM-DD)
+  custom_dates?: string[];
   start_time: string; // HH:MM
   end_time: string; // HH:MM
   base_duration: number; // hours
@@ -406,8 +408,142 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
   const [courseName, setCourseName] = useState<string>('');
   const [startDate, setStartDate] = useState<string>('');
   const [endDate, setEndDate] = useState<string>('');
-  const [recurrence, setRecurrence] = useState<'weekly' | 'single'>('weekly');
+  const [recurrence, setRecurrence] = useState<'weekly' | 'single' | 'specific_dates'>('weekly');
   const [selectedWeekdays, setSelectedWeekdays] = useState<number[]>([1]); // Default Monday
+  const [selectedSpecificDates, setSelectedSpecificDates] = useState<string[]>([]);
+  const [specificDateInput, setSpecificDateInput] = useState<string>('');
+  const [pickerCalendarMonth, setPickerCalendarMonth] = useState<Date>(() => new Date());
+
+  const WEEKDAY_NAMES = ['日', '一', '二', '三', '四', '五', '六'];
+
+  const getChineseWeekday = (dateStr: string) => {
+    const d = new Date(dateStr);
+    if (isNaN(d.getTime())) return '';
+    return `周${WEEKDAY_NAMES[d.getDay()]}`;
+  };
+
+  const toggleSpecificDate = (dateStr: string) => {
+    if (!dateStr) return;
+    setSelectedSpecificDates(prev => {
+      let next: string[];
+      if (prev.includes(dateStr)) {
+        next = prev.filter(d => d !== dateStr);
+      } else {
+        next = [...prev, dateStr].sort();
+      }
+      if (next.length > 0) {
+        setStartDate(next[0]);
+        setEndDate(next[next.length - 1]);
+      } else {
+        setStartDate('');
+        setEndDate('');
+      }
+      return next;
+    });
+  };
+
+  const addSpecificDateFromInput = () => {
+    if (!specificDateInput) return;
+    toggleSpecificDate(specificDateInput);
+    setSpecificDateInput('');
+  };
+
+  const removeSpecificDate = (dateStr: string) => {
+    setSelectedSpecificDates(prev => {
+      const next = prev.filter(d => d !== dateStr);
+      if (next.length > 0) {
+        setStartDate(next[0]);
+        setEndDate(next[next.length - 1]);
+      } else {
+        setStartDate('');
+        setEndDate('');
+      }
+      return next;
+    });
+  };
+
+  const clearAllSpecificDates = () => {
+    setSelectedSpecificDates([]);
+    setStartDate('');
+    setEndDate('');
+  };
+
+  // 快速選取或取消本月份所有特定星期日子（例如本月所有星期一）
+  const toggleAllWeekdaysInCurrentMonth = (weekdayNum: number) => {
+    const year = pickerCalendarMonth.getFullYear();
+    const month = pickerCalendarMonth.getMonth();
+    const daysInMonth = new Date(year, month + 1, 0).getDate();
+    const targetDates: string[] = [];
+    for (let day = 1; day <= daysInMonth; day++) {
+      const d = new Date(year, month, day);
+      if (d.getDay() === weekdayNum) {
+        const dateStr = `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+        targetDates.push(dateStr);
+      }
+    }
+    setSelectedSpecificDates(prev => {
+      const allSelected = targetDates.every(d => prev.includes(d));
+      let next: string[];
+      if (allSelected) {
+        next = prev.filter(d => !targetDates.includes(d));
+      } else {
+        next = Array.from(new Set([...prev, ...targetDates])).sort();
+      }
+      if (next.length > 0) {
+        setStartDate(next[0]);
+        setEndDate(next[next.length - 1]);
+      } else {
+        setStartDate('');
+        setEndDate('');
+      }
+      return next;
+    });
+  };
+
+  const renderPickerCalendarDays = () => {
+    const year = pickerCalendarMonth.getFullYear();
+    const month = pickerCalendarMonth.getMonth();
+    const firstDay = new Date(year, month, 1).getDay();
+    const daysInMonth = new Date(year, month + 1, 0).getDate();
+    const today = new Date();
+    const todayStr = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+
+    const cells: React.ReactNode[] = [];
+
+    for (let i = 0; i < firstDay; i++) {
+      cells.push(<div key={`empty-${i}`} className="h-8" />);
+    }
+
+    for (let day = 1; day <= daysInMonth; day++) {
+      const dateStr = `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+      const isSelected = selectedSpecificDates.includes(dateStr);
+      const isToday = dateStr === todayStr;
+
+      cells.push(
+        <button
+          key={dateStr}
+          type="button"
+          onClick={() => toggleSpecificDate(dateStr)}
+          className={`h-8 rounded-lg text-xs font-bold transition-all flex flex-col items-center justify-center relative ${
+            isSelected
+              ? 'bg-purple-600 text-white font-black shadow-md shadow-purple-600/30 ring-2 ring-purple-400 scale-105 z-10'
+              : isToday
+              ? 'border border-purple-400 text-purple-600 dark:text-purple-400 hover:bg-purple-50 dark:hover:bg-purple-950/40'
+              : 'hover:bg-gray-100 dark:hover:bg-dark-bg text-gray-700 dark:text-gray-300'
+          }`}
+          title={`${dateStr} (${getChineseWeekday(dateStr)})`}
+        >
+          <span>{day}</span>
+          {isSelected && (
+            <span className="absolute bottom-0.5 w-1 h-1 rounded-full bg-white" />
+          )}
+        </button>
+      );
+    }
+
+    return cells;
+  };
+
   const [startTime, setStartTime] = useState<string>('09:00');
 
   const WEEKDAY_OPTIONS = [
@@ -1363,14 +1499,27 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
     }
   }, [startTime, endTime]);
 
-  // Helper: Generates session dates based on start_date, end_date, recurrence and selected weekdays
-  const generateSessionDates = (start: string, end: string, rec: 'weekly' | 'single', days: number[] = []): string[] => {
+  // Helper: Generates session dates based on start_date, end_date, recurrence and selected weekdays / specific dates
+  const generateSessionDates = (
+    start: string,
+    end: string,
+    rec: 'weekly' | 'single' | 'specific_dates',
+    days: number[] = [],
+    specificDates: string[] = []
+  ): string[] => {
+    if (rec === 'specific_dates') {
+      return Array.from(new Set(specificDates.filter(Boolean))).sort();
+    }
+    if (rec === 'single') {
+      return start ? [start] : [];
+    }
+
     const dates: string[] = [];
     const startDateObj = new Date(start);
     const endDateObj = new Date(end);
 
     if (isNaN(startDateObj.getTime())) return [];
-    if (rec === 'single' || isNaN(endDateObj.getTime()) || endDateObj < startDateObj) {
+    if (isNaN(endDateObj.getTime()) || endDateObj < startDateObj) {
       return [start];
     }
 
@@ -1397,19 +1546,39 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
       notify('請輸入課程名稱', 'error');
       return;
     }
-    if (!startDate) {
-      notify('請設定開始日期', 'error');
-      return;
+
+    let finalStartDate = startDate;
+    let finalEndDate = endDate;
+    let generatedDates: string[] = [];
+
+    if (recurrence === 'specific_dates') {
+      if (selectedSpecificDates.length === 0) {
+        notify('請至少選擇或加入一個指定上課日子', 'error');
+        return;
+      }
+      generatedDates = [...selectedSpecificDates].sort();
+      finalStartDate = generatedDates[0];
+      finalEndDate = generatedDates[generatedDates.length - 1];
+    } else {
+      if (!startDate) {
+        notify('請設定開始日期', 'error');
+        return;
+      }
+      finalEndDate = recurrence === 'single' ? startDate : endDate;
+      if (recurrence === 'weekly' && !finalEndDate) {
+        notify('請設定結束日期', 'error');
+        return;
+      }
+      generatedDates = generateSessionDates(startDate, finalEndDate, recurrence, selectedWeekdays);
     }
-    const finalEndDate = recurrence === 'single' ? startDate : endDate;
-    if (recurrence === 'weekly' && !finalEndDate) {
-      notify('請設定結束日期', 'error');
+
+    if (generatedDates.length === 0) {
+      notify('未能生成任何有效課堂日期，請檢查所選日期', 'error');
       return;
     }
 
     setLoading(true);
 
-    const generatedDates = generateSessionDates(startDate, finalEndDate, recurrence, selectedWeekdays);
     const courseId = editingCourseId || 'course_' + Math.random().toString(36).substr(2, 9);
 
     const finalAssistantTutors: AssistantTutorConfig[] = assistantTutorsList.map((a, i) => ({
@@ -1423,10 +1592,11 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
     const courseObj: SchoolCourse = {
       id: courseId,
       course_name: courseName,
-      start_date: startDate,
+      start_date: finalStartDate,
       end_date: finalEndDate,
       recurrence,
       weekdays: recurrence === 'weekly' ? selectedWeekdays : undefined,
+      specific_dates: recurrence === 'specific_dates' ? generatedDates : undefined,
       start_time: startTime,
       end_time: endTime,
       base_duration: baseDuration,
@@ -1556,6 +1726,8 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
     setEndDate('');
     setRecurrence('weekly');
     setSelectedWeekdays([1]);
+    setSelectedSpecificDates([]);
+    setSpecificDateInput('');
     setStartTime('09:00');
     setEndTime('10:00');
     setBaseDuration(1.0);
@@ -1585,7 +1757,24 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
     setCourseName(course.course_name);
     setStartDate(course.start_date);
     setEndDate(course.end_date || '');
-    setRecurrence(course.recurrence);
+    
+    if (course.recurrence === 'specific_dates' || (course as any).specific_dates?.length > 0) {
+      setRecurrence('specific_dates');
+      const courseSessionDates = sessions
+        .filter(s => s.course_id === course.id)
+        .map(s => s.session_date);
+      const specific = (course as any).specific_dates || (course as any).custom_dates || courseSessionDates;
+      const sorted = Array.from(new Set((specific || []).filter(Boolean))).sort() as string[];
+      setSelectedSpecificDates(sorted);
+      if (sorted.length > 0) {
+        const d = new Date(sorted[0]);
+        if (!isNaN(d.getTime())) setPickerCalendarMonth(d);
+      }
+    } else {
+      setRecurrence(course.recurrence || 'weekly');
+      setSelectedSpecificDates([]);
+    }
+
     if (course.weekdays && course.weekdays.length > 0) {
       setSelectedWeekdays(course.weekdays);
     } else if (course.start_date) {
@@ -3679,36 +3868,49 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                  <div className="space-y-1.5">
-                    <label className="text-xs font-bold text-gray-500 dark:text-gray-400">開始日期</label>
-                    <input
-                      type="date"
-                      value={startDate}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        setStartDate(val);
-                        if (val) {
-                          const d = new Date(val);
-                          if (!isNaN(d.getTime())) {
-                            if (selectedWeekdays.length <= 1) {
-                              setSelectedWeekdays([d.getDay()]);
+                  {recurrence !== 'specific_dates' && (
+                    <div className="space-y-1.5">
+                      <label className="text-xs font-bold text-gray-500 dark:text-gray-400">開始日期</label>
+                      <input
+                        type="date"
+                        value={startDate}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setStartDate(val);
+                          if (val) {
+                            const d = new Date(val);
+                            if (!isNaN(d.getTime())) {
+                              if (selectedWeekdays.length <= 1) {
+                                setSelectedWeekdays([d.getDay()]);
+                              }
                             }
+                          }
+                        }}
+                        className="w-full px-4 py-2 bg-gray-50 dark:bg-dark-bg border border-gray-100 dark:border-dark-border rounded-xl text-xs font-bold"
+                      />
+                    </div>
+                  )}
+
+                  <div className={`space-y-1.5 ${recurrence === 'specific_dates' ? 'sm:col-span-3' : ''}`}>
+                    <label className="text-xs font-bold text-gray-500 dark:text-gray-400">重複與排課規則</label>
+                    <select
+                      value={recurrence}
+                      onChange={(e) => {
+                        const val = e.target.value as any;
+                        setRecurrence(val);
+                        if (val === 'specific_dates' && startDate) {
+                          const d = new Date(startDate);
+                          if (!isNaN(d.getTime())) setPickerCalendarMonth(d);
+                          if (selectedSpecificDates.length === 0) {
+                            toggleSpecificDate(startDate);
                           }
                         }
                       }}
                       className="w-full px-4 py-2 bg-gray-50 dark:bg-dark-bg border border-gray-100 dark:border-dark-border rounded-xl text-xs font-bold"
-                    />
-                  </div>
-
-                  <div className="space-y-1.5">
-                    <label className="text-xs font-bold text-gray-500 dark:text-gray-400">重複規則</label>
-                    <select
-                      value={recurrence}
-                      onChange={(e) => setRecurrence(e.target.value as any)}
-                      className="w-full px-4 py-2 bg-gray-50 dark:bg-dark-bg border border-gray-100 dark:border-dark-border rounded-xl text-xs font-bold"
                     >
-                      <option value="weekly">每週重複 (Weekly / 可多選星期日子)</option>
-                      <option value="single">單堂課程 (Single Date)</option>
+                      <option value="weekly">每週重複 (Weekly / 依星期幾固定上課)</option>
+                      <option value="specific_dates">自選指定多個日子 (可任意點選多個特定日期)</option>
+                      <option value="single">單堂課程 (Single Date / 僅上一堂)</option>
                     </select>
                   </div>
 
@@ -3724,6 +3926,166 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
                     </div>
                   )}
                 </div>
+
+                {/* Specific Dates Multi-Date Picker */}
+                {recurrence === 'specific_dates' && (
+                  <div className="space-y-4 bg-purple-500/5 dark:bg-purple-500/10 p-4 rounded-2xl border border-purple-500/20 animate-in fade-in">
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-purple-200/50 dark:border-purple-800/40 pb-3">
+                      <div>
+                        <label className="text-xs font-black text-purple-700 dark:text-purple-300 flex items-center gap-1.5">
+                          <CalendarRange className="w-4 h-4" />
+                          <span>自選指定多個上課日子 (可任意挑選特定日期)</span>
+                        </label>
+                        <p className="text-[10px] text-gray-500 dark:text-gray-400 font-medium mt-0.5">
+                          直接在下方月曆點擊日期進行選取或取消，或使用日期欄位直接加入。
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs font-black px-2.5 py-1 rounded-full bg-purple-600 text-white shadow-xs">
+                          已選 {selectedSpecificDates.length} 堂課
+                        </span>
+                        {selectedSpecificDates.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={clearAllSpecificDates}
+                            className="text-[10px] font-bold text-red-500 hover:text-red-700 px-2 py-1 rounded-lg hover:bg-red-50 dark:hover:bg-red-950/30 transition-colors"
+                          >
+                            清空全部
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Interactive Mini Calendar */}
+                    <div className="bg-white dark:bg-dark-card border border-purple-100 dark:border-dark-border rounded-xl p-3.5 shadow-xs">
+                      {/* Month Switcher */}
+                      <div className="flex items-center justify-between mb-3 px-1">
+                        <button
+                          type="button"
+                          onClick={() => setPickerCalendarMonth(prev => new Date(prev.getFullYear(), prev.getMonth() - 1, 1))}
+                          className="p-1.5 hover:bg-gray-100 dark:hover:bg-dark-bg rounded-lg text-gray-600 dark:text-gray-300 transition-colors"
+                          title="上一個月"
+                        >
+                          <ChevronLeft className="w-4 h-4" />
+                        </button>
+                        <div className="flex items-center gap-2">
+                          <span className="text-xs font-black text-gray-900 dark:text-white">
+                            {pickerCalendarMonth.getFullYear()}年 {pickerCalendarMonth.getMonth() + 1}月
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setPickerCalendarMonth(new Date())}
+                            className="text-[10px] font-bold text-purple-600 dark:text-purple-400 hover:underline"
+                          >
+                            回到本月
+                          </button>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setPickerCalendarMonth(prev => new Date(prev.getFullYear(), prev.getMonth() + 1, 1))}
+                          className="p-1.5 hover:bg-gray-100 dark:hover:bg-dark-bg rounded-lg text-gray-600 dark:text-gray-300 transition-colors"
+                          title="下一個月"
+                        >
+                          <ChevronRight className="w-4 h-4" />
+                        </button>
+                      </div>
+
+                      {/* Day of Week Headers */}
+                      <div className="grid grid-cols-7 gap-1 text-center mb-1.5">
+                        {['日', '一', '二', '三', '四', '五', '六'].map((day, idx) => (
+                          <div 
+                            key={day} 
+                            className={`text-[10px] font-black py-1 ${
+                              idx === 0 || idx === 6 ? 'text-amber-500' : 'text-gray-400'
+                            }`}
+                          >
+                            {day}
+                          </div>
+                        ))}
+                      </div>
+
+                      {/* Calendar Day Grid */}
+                      <div className="grid grid-cols-7 gap-1 text-center">
+                        {renderPickerCalendarDays()}
+                      </div>
+
+                      {/* Quick Month Actions: Batch select specific weekday */}
+                      <div className="mt-3 pt-2.5 border-t border-gray-100 dark:border-dark-border flex flex-wrap items-center gap-1 text-[10px]">
+                        <span className="font-bold text-gray-400 mr-1">本月快速批量選取:</span>
+                        {[1, 2, 3, 4, 5, 6, 0].map(w => {
+                          const wLabel = ['日', '一', '二', '三', '四', '五', '六'][w];
+                          return (
+                            <button
+                              key={w}
+                              type="button"
+                              onClick={() => toggleAllWeekdaysInCurrentMonth(w)}
+                              className="px-2 py-0.5 rounded bg-gray-50 dark:bg-dark-bg hover:bg-purple-100 dark:hover:bg-purple-900/40 text-gray-600 dark:text-gray-300 font-bold border border-gray-200 dark:border-dark-border transition-colors"
+                            >
+                              選本月周{wLabel}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* Direct Date Input Addition */}
+                    <div className="flex items-center gap-2 bg-white dark:bg-dark-card p-2 rounded-xl border border-purple-100 dark:border-dark-border">
+                      <input
+                        type="date"
+                        value={specificDateInput}
+                        onChange={(e) => setSpecificDateInput(e.target.value)}
+                        className="flex-1 px-3 py-1.5 bg-gray-50 dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-lg text-xs font-bold"
+                      />
+                      <button
+                        type="button"
+                        onClick={addSpecificDateFromInput}
+                        disabled={!specificDateInput}
+                        className="px-3.5 py-1.5 bg-purple-600 disabled:opacity-40 text-white rounded-lg text-xs font-black flex items-center gap-1 hover:bg-purple-700 transition-colors shadow-xs"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>加入指定日期</span>
+                      </button>
+                    </div>
+
+                    {/* Selected Dates Chips List */}
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between text-[11px] font-bold text-gray-500 dark:text-gray-400">
+                        <span>已選定的上課日程清單 ({selectedSpecificDates.length})：</span>
+                        {selectedSpecificDates.length > 0 && (
+                          <span className="text-[10px] text-purple-600 dark:text-purple-400 font-bold">
+                            {selectedSpecificDates[0]} 至 {selectedSpecificDates[selectedSpecificDates.length - 1]}
+                          </span>
+                        )}
+                      </div>
+
+                      {selectedSpecificDates.length === 0 ? (
+                        <div className="p-4 rounded-xl border border-dashed border-purple-200 dark:border-purple-800/40 text-center text-xs text-gray-400">
+                          尚未選取任何上課日子。請在上方月曆點擊日期加入，或使用輸入框添加。
+                        </div>
+                      ) : (
+                        <div className="flex flex-wrap gap-1.5 max-h-40 overflow-y-auto p-2.5 bg-white dark:bg-dark-card border border-purple-100 dark:border-dark-border rounded-xl scrollbar-thin">
+                          {selectedSpecificDates.map(dateStr => (
+                            <span
+                              key={dateStr}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 bg-purple-50 dark:bg-purple-950/50 text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-800/50 rounded-lg text-xs font-bold group shadow-2xs"
+                            >
+                              <span>{dateStr}</span>
+                              <span className="text-[10px] text-purple-500 font-semibold">({getChineseWeekday(dateStr)})</span>
+                              <button
+                                type="button"
+                                onClick={() => removeSpecificDate(dateStr)}
+                                className="ml-0.5 text-purple-400 hover:text-red-500 p-0.5 rounded transition-colors"
+                                title="移除此日期"
+                              >
+                                <X className="w-3 h-3" />
+                              </button>
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
 
                 {recurrence === 'weekly' && (
                   <div className="space-y-2 bg-brand-blue/5 dark:bg-brand-blue/10 p-3.5 rounded-2xl border border-brand-blue/20">
