@@ -1484,7 +1484,7 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
               </div>
               <div>
                 <h1 className="text-xl sm:text-2xl font-black tracking-tight text-white flex items-center gap-2">
-                  <span>費用報銷系統</span>
+                  <span>電子單據費用報銷</span>
                   <span className="text-xs font-black bg-emerald-500 text-gray-950 px-2 py-0.5 rounded-full uppercase">
                     支援電子單 / 實體單
                   </span>
@@ -2214,7 +2214,7 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
                   <button
                     type="button"
                     onClick={() => setSelectedClaim(claim)}
-                    className="flex-1 h-8 px-3 bg-gray-50 hover:bg-gray-100 dark:bg-dark-bg dark:hover:bg-gray-800 text-gray-700 dark:text-gray-200 rounded-xl text-[11px] font-bold transition-colors flex items-center justify-center gap-1"
+                    className="flex-1 h-8 px-2 bg-gray-50 hover:bg-gray-100 dark:bg-dark-bg dark:hover:bg-gray-800 text-gray-700 dark:text-gray-200 rounded-xl text-[11px] font-black transition-colors flex items-center justify-center gap-1 min-w-[70px] whitespace-nowrap border border-gray-200 dark:border-dark-border"
                   >
                     <Eye className="w-3.5 h-3.5 text-gray-500" />
                     <span>查看詳情</span>
@@ -2225,7 +2225,7 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
                     <button
                       type="button"
                       onClick={() => handleOpenEditModal(claim)}
-                      className="h-8 px-2.5 bg-sky-50 hover:bg-sky-100 dark:bg-sky-950/40 dark:hover:bg-sky-900/50 text-sky-700 dark:text-sky-300 rounded-xl text-[11px] font-bold transition-all flex items-center justify-center gap-1 shrink-0 shadow-2xs"
+                      className="flex-1 h-8 px-2 bg-sky-50 hover:bg-sky-100 dark:bg-sky-950/40 dark:hover:bg-sky-900/50 text-sky-700 dark:text-sky-300 rounded-xl text-[11px] font-black transition-all flex items-center justify-center gap-1 min-w-[70px] whitespace-nowrap border border-sky-100 dark:border-sky-900/30"
                       title={claim.status === 'rejected' ? '此申請已被拒絕，點擊修改資料並重新提交審核' : '修改此報銷申請內容'}
                     >
                       <Pencil className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
@@ -2239,11 +2239,11 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
                       type="button"
                       onClick={() => handleExportClaimPDF(claim)}
                       disabled={isExportingPDF}
-                      className={`h-8 px-2.5 ${
+                      className={`flex-1 h-8 px-2 ${
                         claim.isPhysical && claim.status === 'pending'
                           ? 'bg-amber-50 hover:bg-amber-100 text-amber-800 dark:bg-amber-950/40 dark:text-amber-200 border border-amber-200 dark:border-amber-800/40'
-                          : 'bg-blue-50 hover:bg-blue-100 dark:bg-blue-950/40 text-brand-blue dark:text-blue-300'
-                      } rounded-xl text-[11px] font-bold transition-all flex items-center justify-center gap-1 shrink-0`}
+                          : 'bg-blue-50 hover:bg-blue-100 dark:bg-blue-950/40 text-brand-blue dark:text-blue-300 border border-blue-100 dark:border-blue-900/30'
+                      } rounded-xl text-[11px] font-black transition-all flex items-center justify-center gap-1 min-w-[70px] whitespace-nowrap`}
                       title={claim.isPhysical ? "列印實體單交收憑證 (連同紙本單據交 Admin)" : "下載此報銷之會計憑證 (PDF)"}
                     >
                       <Printer className="w-3.5 h-3.5" />
@@ -2256,7 +2256,7 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
                     <button
                       type="button"
                       onClick={() => handleTogglePhysicalReceiptReceived(claim)}
-                      className={`h-8 px-2.5 rounded-xl border text-[11px] font-bold transition-all flex items-center justify-center gap-1 ${
+                      className={`flex-1 h-8 px-2 border text-[11px] font-black transition-all flex items-center justify-center gap-1 min-w-[70px] whitespace-nowrap rounded-xl ${
                         claim.physicalReceiptReceived
                           ? 'bg-emerald-50 text-emerald-700 border-emerald-300 dark:bg-emerald-950/40 dark:text-emerald-300'
                           : 'bg-gray-50 text-gray-600 border-gray-200 hover:bg-emerald-50 hover:text-emerald-700 hover:border-emerald-300 dark:bg-dark-bg dark:border-dark-border dark:hover:bg-emerald-950/20'
@@ -2274,11 +2274,11 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
 
                   {/* Master Approval Actions */}
                   {isMaster && claim.status === 'pending' && (
-                    <div className="flex items-center gap-1 shrink-0">
+                    <>
                       <button
                         type="button"
                         onClick={() => handleApproveClaim(claim)}
-                        className="h-8 px-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-[11px] font-bold shadow-2xs transition-all flex items-center justify-center gap-1 shrink-0"
+                        className="flex-1 h-8 px-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-[11px] font-black transition-all flex items-center justify-center gap-1 min-w-[70px] whitespace-nowrap border border-emerald-700 dark:border-emerald-800"
                         title="批准此報銷並併入月薪"
                       >
                         <Check className="w-3.5 h-3.5" />
@@ -2287,12 +2287,13 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
                       <button
                         type="button"
                         onClick={() => handleRejectClaim(claim)}
-                        className="h-8 px-2.5 bg-rose-50 hover:bg-rose-100 text-rose-600 dark:bg-rose-950/40 dark:text-rose-400 rounded-xl text-[11px] font-bold transition-all flex items-center justify-center gap-1 shrink-0"
+                        className="flex-1 h-8 px-2 bg-rose-50 hover:bg-rose-100 text-rose-600 dark:bg-rose-950/40 dark:text-rose-400 rounded-xl text-[11px] font-black transition-all flex items-center justify-center gap-1 min-w-[70px] whitespace-nowrap border border-rose-100 dark:border-rose-900/30"
                         title="拒絕報銷"
                       >
-                        拒絕
+                        <X className="w-3.5 h-3.5" />
+                        <span>拒絕</span>
                       </button>
-                    </div>
+                    </>
                   )}
 
                   {/* Delete Button */}
@@ -2300,7 +2301,7 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
                     <button
                       type="button"
                       onClick={() => handleDeleteClaim(claim)}
-                      className="h-8 w-8 bg-gray-50 hover:bg-rose-50 dark:bg-dark-bg dark:hover:bg-rose-950/40 text-gray-400 hover:text-rose-500 rounded-xl border dark:border-dark-border transition-colors flex items-center justify-center shrink-0"
+                      className="h-8 w-8 bg-gray-50 hover:bg-rose-50 dark:bg-dark-bg dark:hover:bg-rose-950/40 text-gray-400 hover:text-rose-500 rounded-xl border border-gray-200 dark:border-dark-border transition-colors flex items-center justify-center shrink-0"
                       title={isMaster ? (claim.status === 'approved' || claim.status === 'claimed' ? 'Master 刪除此已核准報銷單據' : '刪除報銷單據') : '撤回/刪除報銷申請'}
                     >
                       <Trash2 className="w-4 h-4" />
