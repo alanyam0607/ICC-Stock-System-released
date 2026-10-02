@@ -1564,7 +1564,7 @@ const App: React.FC = () => {
         { name: 'TQUK 課程登記', id: 'tqukApps', icon: GraduationCap, roles: [UserRole.MASTER, UserRole.ADMIN], excludeBranchTypes: [BranchType.WAREHOUSE] },
         { name: '比賽報名', id: 'competitions', icon: Trophy, roles: [UserRole.MASTER, UserRole.ADMIN], excludeBranchTypes: [BranchType.WAREHOUSE] },
         { name: '中心教具與電腦管理', id: 'demoAssets', icon: Laptop, roles: [UserRole.MASTER, UserRole.ADMIN, UserRole.TUTOR, UserRole.TERMINAL], excludeBranchTypes: [BranchType.WAREHOUSE] },
-        { name: '費用報銷與審批 (Claim錢)', id: 'expenseClaims', icon: Receipt, roles: [UserRole.MASTER, UserRole.ADMIN, UserRole.TUTOR, UserRole.TRAINEE] },
+        { name: '電子單據費用報銷', id: 'expenseClaims', icon: Receipt, roles: [UserRole.MASTER, UserRole.ADMIN, UserRole.TUTOR, UserRole.TRAINEE] },
       ]
     },
     {
