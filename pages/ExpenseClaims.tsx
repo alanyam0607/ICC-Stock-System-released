@@ -41,15 +41,7 @@ import {
   Users,
   ChevronDown,
   ChevronUp,
-  TrendingUp,
-  LayoutList,
-  Grid,
-  Layers,
-  ArrowUpDown,
-  CheckCheck,
-  Inbox,
-  ShieldCheck,
-  SlidersHorizontal
+  TrendingUp
 } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import * as XLSX from 'xlsx';
@@ -57,7 +49,6 @@ import jsPDF from 'jspdf';
 import html2canvas from 'html2canvas';
 import { User as UserType, UserRole, Branch, ExpenseClaim, ExpenseClaimStatus, ExpenseClaimPaymentMethod, ExpenseClaimReceiptType } from '../types';
 import { supabase, handleSupabaseError, getNowTimestamp, fetchAllSupabaseRows, safeSupabaseInsert, safeSupabaseUpdate } from '../supabase';
-import { MasterClaimsTable } from '../components/MasterClaimsTable';
 
 interface ExpenseClaimsProps {
   currentUser: UserType;
@@ -107,15 +98,6 @@ export const generateClaimNumber = (): string => {
   return `CLM-${yy}${mm}-${rand}`;
 };
 
-// 格式化貨幣至小數點後兩位
-export const formatMoney = (val: number | string | undefined | null): string => {
-  const num = Number(val) || 0;
-  return (Math.round((num + Number.EPSILON) * 100) / 100).toLocaleString('en-US', {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2
-  });
-};
-
 export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
   currentUser,
   users = [],
@@ -128,20 +110,6 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
   const isBranchAdmin = currentUser.role === UserRole.ADMIN && currentUser.branchId !== 'main';
   const isPrivilegedUser = isMaster || currentUser.role === UserRole.ADMIN;
   const isTutorRole = currentUser.role === UserRole.TUTOR || currentUser.role === UserRole.TRAINEE;
-
-  // Master Navigation Tab: 'masterAll' (全部 Claim 錢申請 Master 總表) | 'pendingReview' (待審核) | 'myClaims' (我的報銷) | 'monthlySettlement' (月結薪資匯總)
-  const [activeTab, setActiveTab] = useState<'masterAll' | 'pendingReview' | 'myClaims' | 'monthlySettlement'>(
-    (isMaster || isHQAdmin) ? 'masterAll' : 'myClaims'
-  );
-
-  // Master View Mode: 'table' (總表表格檢視) | 'cards' (卡片磁貼檢視)
-  const [masterViewMode, setMasterViewMode] = useState<'table' | 'cards'>('table');
-
-  // Master Batch Selection & Sorting States
-  const [selectedClaimIds, setSelectedClaimIds] = useState<Set<string>>(new Set());
-  const [selectedApplicant, setSelectedApplicant] = useState<string>('all');
-  const [sortField, setSortField] = useState<'createdAt' | 'amount' | 'applicantName' | 'status'>('createdAt');
-  const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('desc');
 
   const [claims, setClaims] = useState<ExpenseClaim[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
@@ -838,8 +806,8 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
         ? '🗑️ 確定刪除此已核准之報銷單據？'
         : '🗑️ 確定撤回/刪除此報銷申請？',
       message: isMaster && isApprovedClaim
-        ? `將永久刪除「${claim.applicantName}」的「${claim.title}」（HK$ ${formatMoney(claim.amount)}，狀態：已核准）。此操作將自系統中移除，此動作無法復原。`
-        : `將刪除「${claim.title}」（HK$ ${formatMoney(claim.amount)}）的申請紀錄，此動作無法復原。`,
+        ? `將永久刪除「${claim.applicantName}」的「${claim.title}」（HK$ ${claim.amount.toLocaleString()}，狀態：已核准）。此操作將自系統中移除，此動作無法復原。`
+        : `將刪除「${claim.title}」（HK$ ${claim.amount.toLocaleString()}）的申請紀錄，此動作無法復原。`,
       confirmLabel: '確認刪除',
       cancelLabel: '取消',
       onConfirm: async () => {
@@ -1099,7 +1067,7 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
       getBranchName(c.branchId),
       c.title,
       c.category,
-      formatMoney(c.amount),
+      c.amount,
       c.status === 'approved' || c.status === 'claimed' ? '已核准 (併入月薪)' : c.status === 'pending' ? '待審核' : '已拒絕',
       c.isPhysical ? (c.physicalReceiptReceived ? `已收到 (經手: ${c.physicalReceiptReceivedBy || 'Admin'})` : '待交收實體單') : '無需交收實體單',
       c.reviewedBy || '---',
@@ -1165,282 +1133,9 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
     return Array.from(monthSet).sort().reverse();
   }, [accessibleClaims, currentMonthStr]);
 
-  // Master: Available Applicants list for dropdown filter
-  const availableApplicants = useMemo(() => {
-    const map = new Map<string, { id: string; name: string; role: string; branchId: string; count: number }>();
-    accessibleClaims.forEach(c => {
-      const key = c.applicantId || c.applicantName || 'unknown';
-      const existing = map.get(key) || {
-        id: key,
-        name: c.applicantName || '未知申請人',
-        role: c.applicantRole || '導師',
-        branchId: c.branchId || 'main',
-        count: 0
-      };
-      existing.count += 1;
-      map.set(key, existing);
-    });
-    return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name));
-  }, [accessibleClaims]);
-
-  // Master Institution Overall Statistics (全校所有 Claim 錢統計)
-  const masterOverviewStats = useMemo(() => {
-    const totalCount = accessibleClaims.length;
-    const totalAmount = accessibleClaims.reduce((sum, c) => sum + (c.amount || 0), 0);
-
-    const pendingClaims = accessibleClaims.filter(c => c.status === 'pending');
-    const pendingCount = pendingClaims.length;
-    const pendingAmount = pendingClaims.reduce((sum, c) => sum + (c.amount || 0), 0);
-
-    const approvedClaims = accessibleClaims.filter(c => c.status === 'approved' || c.status === 'claimed');
-    const approvedCount = approvedClaims.length;
-    const approvedAmount = approvedClaims.reduce((sum, c) => sum + (c.amount || 0), 0);
-
-    const rejectedClaims = accessibleClaims.filter(c => c.status === 'rejected');
-    const rejectedCount = rejectedClaims.length;
-    const rejectedAmount = rejectedClaims.reduce((sum, c) => sum + (c.amount || 0), 0);
-
-    const physicalPendingReceiptCount = accessibleClaims.filter(c => c.isPhysical && !c.physicalReceiptReceived).length;
-    const uniqueApplicantsCount = new Set(accessibleClaims.map(c => c.applicantId || c.applicantName)).size;
-
-    return {
-      totalCount,
-      totalAmount,
-      pendingCount,
-      pendingAmount,
-      approvedCount,
-      approvedAmount,
-      rejectedCount,
-      rejectedAmount,
-      physicalPendingReceiptCount,
-      uniqueApplicantsCount
-    };
-  }, [accessibleClaims]);
-
-  // Master Batch Selection Handlers
-  const handleToggleSelectClaim = (id: string) => {
-    setSelectedClaimIds(prev => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-  };
-
-  const handleSelectAllVisible = () => {
-    if (selectedClaimIds.size === filteredClaims.length && filteredClaims.length > 0) {
-      setSelectedClaimIds(new Set());
-    } else {
-      setSelectedClaimIds(new Set(filteredClaims.map(c => c.id)));
-    }
-  };
-
-  const handleClearSelection = () => {
-    setSelectedClaimIds(new Set());
-  };
-
-  // Batch Approve selected pending claims
-  const handleBatchApprove = async () => {
-    if (!isMaster) return;
-    const pendingSelected = filteredClaims.filter(c => selectedClaimIds.has(c.id) && c.status === 'pending');
-    if (pendingSelected.length === 0) {
-      addNotification('所選單據中沒有待審核的申請', 'info');
-      return;
-    }
-    const totalAmt = pendingSelected.reduce((sum, c) => sum + c.amount, 0);
-
-    showModal({
-      title: `✅ 確定批量批准 ${pendingSelected.length} 筆報銷申請？`,
-      message: `即將批准 ${pendingSelected.length} 筆待審核單據，涉及總金額 HK$ ${formatMoney(totalAmt)}。\n\n📌 批准後這些項目將自動併入【月度薪資與打卡審計】隨同月薪發放。`,
-      confirmLabel: '確認批量批准',
-      cancelLabel: '取消',
-      onConfirm: async () => {
-        const now = getNowTimestamp();
-        const reviewer = currentUser.fullName || currentUser.username;
-        let successCount = 0;
-        const updatedList = [...claims];
-
-        for (const claim of pendingSelected) {
-          try {
-            await safeSupabaseUpdate('expense_claims', {
-              status: 'approved',
-              reviewed_by: reviewer,
-              reviewed_at: now,
-              updated_at: now
-            }, 'id', claim.id);
-
-            const idx = updatedList.findIndex(c => c.id === claim.id);
-            if (idx !== -1) {
-              updatedList[idx] = {
-                ...updatedList[idx],
-                status: 'approved',
-                reviewedBy: reviewer,
-                reviewedAt: now,
-                updatedAt: now
-              };
-            }
-            successCount++;
-          } catch (e) {
-            console.error('Batch approve error for', claim.id, e);
-          }
-        }
-
-        setClaims(updatedList);
-        saveLocalClaims(updatedList);
-        setSelectedClaimIds(new Set());
-        addNotification(`成功批量批准 ${successCount} 筆報銷申請（共 HK$ ${formatMoney(totalAmt)}）！`, 'success');
-        return true;
-      }
-    });
-  };
-
-  // Batch Reject selected pending claims
-  const handleBatchReject = async () => {
-    if (!isMaster) return;
-    const pendingSelected = filteredClaims.filter(c => selectedClaimIds.has(c.id) && c.status === 'pending');
-    if (pendingSelected.length === 0) {
-      addNotification('所選單據中沒有待審核的申請', 'info');
-      return;
-    }
-
-    showModal({
-      title: `❌ 批量拒絕 ${pendingSelected.length} 筆報銷申請`,
-      message: `請輸入拒絕原因（將套用至所選的 ${pendingSelected.length} 筆申請）：`,
-      fields: [
-        { id: 'reason', label: '拒絕原因 / 備註說明', type: 'text', placeholder: '例如：單據不符報銷規範 / 請補交有效憑證' }
-      ],
-      confirmLabel: '確認批量拒絕',
-      cancelLabel: '取消',
-      onConfirm: async (vals: any) => {
-        const reason = vals.reason?.trim() || '未提供詳細原因';
-        const now = getNowTimestamp();
-        const reviewer = currentUser.fullName || currentUser.username;
-        let successCount = 0;
-        const updatedList = [...claims];
-
-        for (const claim of pendingSelected) {
-          try {
-            await safeSupabaseUpdate('expense_claims', {
-              status: 'rejected',
-              reject_reason: reason,
-              reviewed_by: reviewer,
-              reviewed_at: now,
-              updated_at: now
-            }, 'id', claim.id);
-
-            const idx = updatedList.findIndex(c => c.id === claim.id);
-            if (idx !== -1) {
-              updatedList[idx] = {
-                ...updatedList[idx],
-                status: 'rejected',
-                rejectReason: reason,
-                reviewedBy: reviewer,
-                reviewedAt: now,
-                updatedAt: now
-              };
-            }
-            successCount++;
-          } catch (e) {
-            console.error('Batch reject error for', claim.id, e);
-          }
-        }
-
-        setClaims(updatedList);
-        saveLocalClaims(updatedList);
-        setSelectedClaimIds(new Set());
-        addNotification(`已批量拒絕 ${successCount} 筆報銷申請。`, 'info');
-        return true;
-      }
-    });
-  };
-
-  // Batch Mark Physical Receipts Received
-  const handleBatchMarkPhysicalReceived = async () => {
-    if (!isPrivilegedUser) return;
-    const physicalUnreceived = filteredClaims.filter(c => selectedClaimIds.has(c.id) && c.isPhysical && !c.physicalReceiptReceived);
-    if (physicalUnreceived.length === 0) {
-      addNotification('所選單據中沒有未簽收的實體單據', 'info');
-      return;
-    }
-
-    const now = getNowTimestamp();
-    const recipient = currentUser.fullName || currentUser.username;
-    let successCount = 0;
-    const updatedList = [...claims];
-
-    for (const claim of physicalUnreceived) {
-      try {
-        await safeSupabaseUpdate('expense_claims', {
-          physical_receipt_received: true,
-          physical_receipt_received_at: now,
-          physical_receipt_received_by: recipient,
-          updated_at: now
-        }, 'id', claim.id);
-
-        const idx = updatedList.findIndex(c => c.id === claim.id);
-        if (idx !== -1) {
-          updatedList[idx] = {
-            ...updatedList[idx],
-            physicalReceiptReceived: true,
-            physicalReceiptReceivedAt: now,
-            physicalReceiptReceivedBy: recipient,
-            updatedAt: now
-          };
-        }
-        successCount++;
-      } catch (e) {
-        console.error('Batch receipt receive error for', claim.id, e);
-      }
-    }
-
-    setClaims(updatedList);
-    saveLocalClaims(updatedList);
-    addNotification(`已批量標記收妥 ${successCount} 份實體單據紙本正本！`, 'success');
-  };
-
-  // Batch Export Selected to Excel
-  const handleExportSelectedExcel = () => {
-    const targetList = filteredClaims.filter(c => selectedClaimIds.has(c.id));
-    if (targetList.length === 0) {
-      addNotification('請先勾選要匯出的報銷單據', 'info');
-      return;
-    }
-    const headers = ['報銷編號', '單據形式', '申請日期', '審批日期', '申請人', '角色', '所屬分校', '費用項目', '類別', '報銷金額 (HK$)', '狀態', '實體單收件狀態', '審批人', '結算方式', '備註說明'];
-    const rows = targetList.map(c => [
-      c.claimNumber || c.id,
-      c.isPhysical ? '📄 實體單據' : '📱 電子單據',
-      c.createdAt,
-      c.reviewedAt || '---',
-      c.applicantName,
-      c.applicantRole,
-      getBranchName(c.branchId),
-      c.title,
-      c.category,
-      formatMoney(c.amount),
-      c.status === 'approved' || c.status === 'claimed' ? '已核准 (併入月薪)' : c.status === 'pending' ? '待審核' : '已拒絕',
-      c.isPhysical ? (c.physicalReceiptReceived ? `已收到 (經手: ${c.physicalReceiptReceivedBy || 'Admin'})` : '待交收實體單') : '無需交收實體單',
-      c.reviewedBy || '---',
-      '已併入月度薪資審計發放',
-      c.notes || '---'
-    ]);
-    const wb = XLSX.utils.book_new();
-    const ws = XLSX.utils.aoa_to_sheet([headers, ...rows]);
-    XLSX.utils.book_append_sheet(wb, ws, '選取報銷明細');
-    XLSX.writeFile(wb, `ICanCode_費用報銷選取明細_${new Date().toISOString().split('T')[0]}.xlsx`);
-    addNotification(`已成功匯出 ${targetList.length} 筆報銷 Excel 清單！`, 'success');
-  };
-
-  // Filtered Claims (supporting activeTab, filters, and sorting)
+  // Filtered Claims
   const filteredClaims = useMemo(() => {
-    const list = accessibleClaims.filter(item => {
-      // Tab filter
-      if (activeTab === 'pendingReview' && item.status !== 'pending') {
-        return false;
-      }
-      if (activeTab === 'myClaims' && !isOwnClaim(item)) {
-        return false;
-      }
-
+    return accessibleClaims.filter(item => {
       // Month filter
       if (selectedMonth !== 'all') {
         const itemMonth = getNormalizedMonth(item.createdAt);
@@ -1449,21 +1144,13 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
         }
       }
 
-      // Branch filter (applicable for master or when selecting a specific branch)
+      // Branch filter (only applicable for master when selecting a specific branch)
       if (isMaster && selectedBranchId !== 'all' && item.branchId !== selectedBranchId) {
         return false;
       }
 
-      // Applicant filter
-      if (selectedApplicant !== 'all') {
-        const appKey = item.applicantId || item.applicantName;
-        if (appKey !== selectedApplicant && item.applicantName !== selectedApplicant) {
-          return false;
-        }
-      }
-
-      // Status filter (only if not on pendingReview tab where status is forced)
-      if (activeTab !== 'pendingReview' && selectedStatus !== 'all' && item.status !== selectedStatus) {
+      // Status filter
+      if (selectedStatus !== 'all' && item.status !== selectedStatus) {
         return false;
       }
 
@@ -1486,39 +1173,14 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
         const infoMatch = (item.paymentAccountInfo || '').toLowerCase().includes(q);
         const idMatch = (item.id || '').toLowerCase().includes(q);
         const claimNoMatch = (item.claimNumber || '').toLowerCase().includes(q);
-        const notesMatch = (item.notes || '').toLowerCase().includes(q);
-        if (!titleMatch && !nameMatch && !infoMatch && !idMatch && !claimNoMatch && !notesMatch) {
+        if (!titleMatch && !nameMatch && !infoMatch && !idMatch && !claimNoMatch) {
           return false;
         }
       }
 
       return true;
     });
-
-    // Sorting
-    return list.sort((a, b) => {
-      let comparison = 0;
-      if (sortField === 'createdAt') {
-        const timeA = new Date(a.createdAt || 0).getTime();
-        const timeB = new Date(b.createdAt || 0).getTime();
-        comparison = timeA - timeB;
-      } else if (sortField === 'amount') {
-        comparison = (a.amount || 0) - (b.amount || 0);
-      } else if (sortField === 'applicantName') {
-        comparison = (a.applicantName || '').localeCompare(b.applicantName || '');
-      } else if (sortField === 'status') {
-        comparison = (a.status || '').localeCompare(b.status || '');
-      }
-      return sortOrder === 'desc' ? -comparison : comparison;
-    });
-  }, [accessibleClaims, activeTab, isOwnClaim, selectedMonth, isMaster, selectedBranchId, selectedApplicant, selectedStatus, selectedCategory, selectedReceiptType, searchQuery, sortField, sortOrder]);
-
-  // Selected claims total amount
-  const selectedTotalAmount = useMemo(() => {
-    return filteredClaims
-      .filter(c => selectedClaimIds.has(c.id))
-      .reduce((sum, c) => sum + (c.amount || 0), 0);
-  }, [filteredClaims, selectedClaimIds]);
+  }, [accessibleClaims, selectedMonth, isMaster, selectedBranchId, selectedStatus, selectedCategory, selectedReceiptType, searchQuery]);
 
   // Quick Seed Demo Data for testing & demonstration
   const handleSeedDemoClaims = async () => {
@@ -1865,355 +1527,283 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
         </div>
       </div>
 
-      {/* 🧭 Primary Navigation Tabs: Master 全部申請總表 / 待審核 / 我的報銷 / 月結薪資 */}
-      <div className="bg-white dark:bg-dark-card border border-gray-100 dark:border-dark-border rounded-2xl p-1.5 shadow-sm flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5 overflow-x-auto w-full sm:w-auto">
-          {/* Master All Claims Tab */}
-          <button
-            type="button"
-            onClick={() => {
-              setActiveTab('masterAll');
-              setSelectedStatus('all');
-            }}
-            className={`px-4 py-2.5 rounded-xl font-black text-xs transition-all flex items-center gap-2 whitespace-nowrap ${
-              activeTab === 'masterAll'
-                ? 'bg-gradient-to-r from-emerald-600 to-teal-700 text-white shadow-md'
-                : 'text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-dark-bg'
-            }`}
-          >
-            <ShieldCheck className="w-4 h-4 text-emerald-300" />
-            <span>📋 全部 Claim 錢申請 (Master 總表)</span>
-            <span className={`px-2 py-0.5 rounded-full text-[10px] font-black ${
-              activeTab === 'masterAll' ? 'bg-white/20 text-white' : 'bg-gray-100 dark:bg-dark-bg text-gray-700 dark:text-gray-300'
-            }`}>
-              {accessibleClaims.length}
-            </span>
-          </button>
+      {/* 🗓️ Monthly Expense Claims Settlement Board (當月報銷月結看板) */}
+      <div className="bg-white dark:bg-dark-card border border-emerald-500/30 dark:border-emerald-500/20 rounded-3xl p-5 sm:p-6 shadow-md space-y-4 relative overflow-hidden">
+        <div className="absolute top-0 right-0 -mt-8 -mr-8 w-36 h-36 bg-gradient-to-br from-emerald-500/10 to-teal-500/5 rounded-full blur-2xl pointer-events-none" />
 
-          {/* Pending Master Review Tab */}
-          <button
-            type="button"
-            onClick={() => {
-              setActiveTab('pendingReview');
-              setSelectedStatus('pending');
-            }}
-            className={`px-4 py-2.5 rounded-xl font-black text-xs transition-all flex items-center gap-2 whitespace-nowrap ${
-              activeTab === 'pendingReview'
-                ? 'bg-amber-500 text-white shadow-md'
-                : 'text-gray-600 dark:text-gray-300 hover:bg-amber-50 dark:hover:bg-dark-bg'
-            }`}
-          >
-            <Clock className="w-4 h-4" />
-            <span>⏳ 待 Master 審核</span>
-            {masterOverviewStats.pendingCount > 0 && (
-              <span className={`px-2 py-0.5 rounded-full text-[10px] font-black ${
-                activeTab === 'pendingReview' ? 'bg-white/25 text-white' : 'bg-amber-100 text-amber-800 dark:bg-amber-900/60 dark:text-amber-200'
-              }`}>
-                {masterOverviewStats.pendingCount}
-              </span>
-            )}
-          </button>
-
-          {/* My Claims Tab */}
-          <button
-            type="button"
-            onClick={() => {
-              setActiveTab('myClaims');
-              setSelectedStatus('all');
-            }}
-            className={`px-4 py-2.5 rounded-xl font-black text-xs transition-all flex items-center gap-2 whitespace-nowrap ${
-              activeTab === 'myClaims'
-                ? 'bg-brand-blue text-white shadow-md'
-                : 'text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-dark-bg'
-            }`}
-          >
-            <User className="w-4 h-4" />
-            <span>👤 我的報銷申請</span>
-            <span className={`px-2 py-0.5 rounded-full text-[10px] font-black ${
-              activeTab === 'myClaims' ? 'bg-white/20 text-white' : 'bg-gray-100 dark:bg-dark-bg text-gray-700 dark:text-gray-300'
-            }`}>
-              {accessibleClaims.filter(isOwnClaim).length}
-            </span>
-          </button>
-
-          {/* Monthly Payroll Settlement Tab */}
-          <button
-            type="button"
-            onClick={() => setActiveTab('monthlySettlement')}
-            className={`px-4 py-2.5 rounded-xl font-black text-xs transition-all flex items-center gap-2 whitespace-nowrap ${
-              activeTab === 'monthlySettlement'
-                ? 'bg-purple-600 text-white shadow-md'
-                : 'text-gray-600 dark:text-gray-300 hover:bg-purple-50 dark:hover:bg-dark-bg'
-            }`}
-          >
-            <Calendar className="w-4 h-4" />
-            <span>📊 月結薪資匯總</span>
-            <span className={`px-2 py-0.5 rounded-full text-[10px] font-black ${
-              activeTab === 'monthlySettlement' ? 'bg-white/20 text-white' : 'bg-purple-100 text-purple-800 dark:bg-purple-900/60 dark:text-purple-200'
-            }`}>
-              {targetSettlementMonth}
-            </span>
-          </button>
-        </div>
-
-        <div className="flex items-center gap-2 px-2 text-xs font-bold text-gray-500">
-          <span className="hidden md:inline">結算週期：</span>
-          <span className="px-2.5 py-1 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20 rounded-xl font-mono text-[11px] font-black">
-            {targetSettlementMonth}
-          </span>
-        </div>
-      </div>
-
-      {/* 🌟 View 1: Master Institution Overview Board (when in masterAll or pendingReview) */}
-      {(activeTab === 'masterAll' || activeTab === 'pendingReview') && (
-        <div className="bg-white dark:bg-dark-card border border-emerald-500/30 dark:border-emerald-500/20 rounded-3xl p-5 sm:p-6 shadow-md space-y-4 relative overflow-hidden">
-          <div className="absolute top-0 right-0 -mt-8 -mr-8 w-40 h-40 bg-gradient-to-br from-emerald-500/10 to-teal-500/5 rounded-full blur-2xl pointer-events-none" />
-
-          {/* Master Board Header */}
-          <div className="flex flex-wrap items-center justify-between gap-3 relative z-10 border-b border-gray-100 dark:border-dark-border pb-3.5">
-            <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-2xl bg-emerald-500/15 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-400 flex items-center justify-center font-black shrink-0 shadow-inner">
-                <ShieldCheck className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
-              </div>
-              <div>
-                <div className="flex items-center gap-2 flex-wrap">
-                  <h2 className="text-base sm:text-lg font-black text-gray-900 dark:text-white flex items-center gap-1.5">
-                    <span>全校費用報銷 Master 總管監控看板</span>
-                  </h2>
-                  <span className="px-2.5 py-0.5 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20 text-[10px] font-black rounded-full">
-                    {activeTab === 'pendingReview' ? '待審核隊列' : '全體申請總覽'}
-                  </span>
-                </div>
-                <p className="text-xs text-gray-500 dark:text-gray-400 font-medium mt-0.5">
-                  集中審核與管理全校所有導師與分校之電子及實體單據報銷，核准後自動併入【月度薪資與打卡審計】隨月薪結算發放。
-                </p>
-              </div>
+        {/* Board Header */}
+        <div className="flex flex-wrap items-center justify-between gap-3 relative z-10 border-b border-gray-100 dark:border-dark-border pb-3.5">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-2xl bg-emerald-500/10 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-400 flex items-center justify-center font-black shrink-0">
+              <Calendar className="w-5 h-5" />
             </div>
+            <div>
+              <div className="flex items-center gap-2 flex-wrap">
+                <h2 className="text-base sm:text-lg font-black text-gray-900 dark:text-white flex items-center gap-1.5">
+                  <span>{currentUser.fullName || currentUser.username || '用戶'} • {targetSettlementMonth} 月結報銷總額看板</span>
+                </h2>
+                <span className="px-2.5 py-0.5 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20 text-[10px] font-black rounded-full">
+                  {targetSettlementMonth === currentMonthStr ? '當前月結期 (隨本月薪資發放)' : `${targetSettlementMonth} 結算期`}
+                </span>
+              </div>
+              <p className="text-xs text-gray-500 dark:text-gray-400 font-medium mt-0.5">
+                費用報銷採月結制：凡於 {targetSettlementMonth} 獲 Master 批准之報銷單，將自動併入【月度薪資與打卡審計】隨同月薪一同出糧發放。
+              </p>
+            </div>
+          </div>
 
-            <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2">
+            {targetSettlementMonth !== currentMonthStr && (
               <button
                 type="button"
-                onClick={() => setActiveTab('monthlySettlement')}
-                className="px-3.5 py-1.5 bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 font-bold text-xs rounded-xl transition-all flex items-center gap-1.5"
-                title="查看各導師當月月結清單"
+                onClick={() => setSelectedMonth(currentMonthStr)}
+                className="px-3 py-1.5 bg-gray-100 hover:bg-gray-200 dark:bg-dark-bg dark:hover:bg-gray-800 text-gray-700 dark:text-gray-300 font-bold text-xs rounded-xl transition-all flex items-center gap-1.5"
+                title="切換查看當前月份"
+              >
+                <RefreshCw className="w-3.5 h-3.5 text-emerald-600" />
+                <span>查看當前月份 ({currentMonthStr})</span>
+              </button>
+            )}
+
+            {(isMaster || isHQAdmin || isBranchAdmin) && (
+              <button
+                type="button"
+                onClick={() => setShowTutorMonthlyBreakdown(!showTutorMonthlyBreakdown)}
+                className={`px-3 py-1.5 rounded-xl font-black text-xs transition-all flex items-center gap-1.5 ${
+                  showTutorMonthlyBreakdown
+                    ? 'bg-emerald-600 text-white shadow-xs'
+                    : 'bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300'
+                }`}
+                title="查看各導師當月報銷明細"
               >
                 <Users className="w-3.5 h-3.5" />
                 <span>各導師月結清單 ({allStaffMonthlyStats.tutorBreakdown.length}位)</span>
+                {showTutorMonthlyBreakdown ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
               </button>
-            </div>
-          </div>
-
-          {/* 5 Master Panorama Metric Cards */}
-          <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 relative z-10">
-            {/* Total All Claims */}
-            <div className="bg-gray-50/80 dark:bg-dark-bg/60 border border-gray-200/80 dark:border-dark-border p-3.5 rounded-2xl">
-              <div className="text-[10px] font-black text-gray-500 uppercase tracking-wider flex items-center gap-1 mb-1">
-                <Receipt className="w-3 h-3 text-brand-blue" />
-                <span>全體申請總額</span>
-              </div>
-              <div className="text-lg sm:text-xl font-black text-gray-900 dark:text-white font-mono">
-                HK$ {formatMoney(masterOverviewStats.totalAmount)}
-              </div>
-              <div className="text-[10px] text-gray-400 font-bold mt-1">
-                歷史/篩選共 {masterOverviewStats.totalCount} 筆
-              </div>
-            </div>
-
-            {/* Pending Master Review */}
-            <div className="bg-amber-50/80 dark:bg-amber-950/20 border border-amber-300/80 dark:border-amber-900/40 p-3.5 rounded-2xl">
-              <div className="text-[10px] font-black text-amber-700 dark:text-amber-300 uppercase tracking-wider flex items-center gap-1 mb-1">
-                <Clock className="w-3 h-3 text-amber-500" />
-                <span>待 Master 審核</span>
-              </div>
-              <div className="text-lg sm:text-xl font-black text-amber-600 dark:text-amber-400 font-mono">
-                HK$ {formatMoney(masterOverviewStats.pendingAmount)}
-              </div>
-              <div className="text-[10px] text-amber-700/80 dark:text-amber-300/80 font-bold mt-1">
-                共 {masterOverviewStats.pendingCount} 筆待審批
-              </div>
-            </div>
-
-            {/* Approved & Settled */}
-            <div className="bg-emerald-50/80 dark:bg-emerald-950/20 border border-emerald-300/80 dark:border-emerald-900/40 p-3.5 rounded-2xl">
-              <div className="text-[10px] font-black text-emerald-700 dark:text-emerald-300 uppercase tracking-wider flex items-center gap-1 mb-1">
-                <CheckCircle2 className="w-3 h-3 text-emerald-600" />
-                <span>已核准隨薪發放</span>
-              </div>
-              <div className="text-lg sm:text-xl font-black text-emerald-600 dark:text-emerald-400 font-mono">
-                HK$ {formatMoney(masterOverviewStats.approvedAmount)}
-              </div>
-              <div className="text-[10px] text-emerald-700/80 dark:text-emerald-300/80 font-bold mt-1">
-                共 {masterOverviewStats.approvedCount} 筆已併入月薪
-              </div>
-            </div>
-
-            {/* Physical Receipts Pending Handover */}
-            <div className="bg-sky-50/80 dark:bg-sky-950/20 border border-sky-300/80 dark:border-sky-900/40 p-3.5 rounded-2xl">
-              <div className="text-[10px] font-black text-sky-700 dark:text-sky-300 uppercase tracking-wider flex items-center gap-1 mb-1">
-                <FileCheck className="w-3 h-3 text-sky-600" />
-                <span>實體單待交正本</span>
-              </div>
-              <div className="text-lg sm:text-xl font-black text-sky-700 dark:text-sky-300 font-mono">
-                {masterOverviewStats.physicalPendingReceiptCount} <span className="text-xs font-normal">份</span>
-              </div>
-              <div className="text-[10px] text-sky-700/80 dark:text-sky-300/80 font-bold mt-1">
-                待導師遞交紙本發票
-              </div>
-            </div>
-
-            {/* Active Staff Count */}
-            <div className="bg-purple-50/80 dark:bg-purple-950/20 border border-purple-300/80 dark:border-purple-900/40 p-3.5 rounded-2xl">
-              <div className="text-[10px] font-black text-purple-700 dark:text-purple-300 uppercase tracking-wider flex items-center gap-1 mb-1">
-                <Users className="w-3 h-3 text-purple-600" />
-                <span>申報導師/員工</span>
-              </div>
-              <div className="text-lg sm:text-xl font-black text-purple-700 dark:text-purple-300 font-mono">
-                {masterOverviewStats.uniqueApplicantsCount} <span className="text-xs font-normal">位</span>
-              </div>
-              <div className="text-[10px] text-purple-700/80 dark:text-purple-300/80 font-bold mt-1">
-                涵蓋全部分校導師
-              </div>
-            </div>
+            )}
           </div>
         </div>
-      )}
 
-      {/* 👤 View 2: Personal Monthly Settlement Board (when in myClaims) */}
-      {activeTab === 'myClaims' && (
-        <div className="bg-white dark:bg-dark-card border border-emerald-500/30 dark:border-emerald-500/20 rounded-3xl p-5 sm:p-6 shadow-md space-y-4 relative overflow-hidden">
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-gray-100 dark:border-dark-border pb-3.5">
-            <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-2xl bg-emerald-500/10 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-400 flex items-center justify-center font-black shrink-0">
-                <User className="w-5 h-5" />
-              </div>
-              <div>
-                <h2 className="text-base sm:text-lg font-black text-gray-900 dark:text-white flex items-center gap-1.5">
-                  <span>{currentUser.fullName || currentUser.username || '用戶'} • 個人報銷月結看板</span>
-                </h2>
-                <p className="text-xs text-gray-500 dark:text-gray-400 font-medium mt-0.5">
-                  費用報銷採月結制：凡獲批准之報銷單，將自動併入【月度薪資與打卡審計】隨同月薪一同出糧發放。
-                </p>
-              </div>
+        {/* 3 Core Metric Blocks for Current User */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 relative z-10">
+          
+          {/* Approved & Settled with Payroll */}
+          <div className="bg-gradient-to-br from-emerald-500/10 via-emerald-500/5 to-transparent dark:from-emerald-950/40 dark:via-emerald-950/20 border border-emerald-500/30 dark:border-emerald-500/30 p-4 rounded-2xl relative overflow-hidden">
+            <div className="flex items-center justify-between gap-1 mb-1">
+              <span className="text-[11px] font-black text-emerald-700 dark:text-emerald-300 uppercase tracking-wider flex items-center gap-1">
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                <span>當月已核准 (隨月薪出糧)</span>
+              </span>
+              <span className="text-[10px] font-black px-2 py-0.5 bg-emerald-600 text-white rounded-md shadow-2xs">
+                已確認出糧
+              </span>
+            </div>
+            <div className="text-2xl sm:text-3xl font-black text-emerald-700 dark:text-emerald-300 tracking-tight">
+              HK$ {myMonthlyStats.approvedAmount.toLocaleString()}
+            </div>
+            <div className="text-[11px] text-emerald-800/80 dark:text-emerald-300/80 font-bold mt-1.5 flex items-center justify-between">
+              <span>共 {myMonthlyStats.approvedCount} 筆單據經核准</span>
+              <span className="text-[10px] bg-white/60 dark:bg-black/20 px-1.5 py-0.5 rounded">隨 {targetSettlementMonth} 月薪發放</span>
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <div className="bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-300/80 dark:border-emerald-900/40 p-4 rounded-2xl">
-              <span className="text-[11px] font-black text-emerald-700 dark:text-emerald-300 uppercase tracking-wider block mb-1">
-                當月已核准 (隨月薪出糧)
+          {/* Pending Master Review */}
+          <div className="bg-gradient-to-br from-amber-500/10 via-amber-500/5 to-transparent dark:from-amber-950/40 dark:via-amber-950/20 border border-amber-500/30 dark:border-amber-500/30 p-4 rounded-2xl relative overflow-hidden">
+            <div className="flex items-center justify-between gap-1 mb-1">
+              <span className="text-[11px] font-black text-amber-700 dark:text-amber-300 uppercase tracking-wider flex items-center gap-1">
+                <Clock className="w-3.5 h-3.5 text-amber-500" />
+                <span>當月審核中 (待批准出糧)</span>
               </span>
-              <div className="text-2xl font-black text-emerald-700 dark:text-emerald-300 font-mono">
-                HK$ {formatMoney(myMonthlyStats.approvedAmount)}
-              </div>
-              <div className="text-[11px] text-emerald-800/80 font-bold mt-1">
-                共 {myMonthlyStats.approvedCount} 筆經核准
-              </div>
+              <span className="text-[10px] font-black px-2 py-0.5 bg-amber-500 text-white rounded-md shadow-2xs">
+                待審核
+              </span>
             </div>
-
-            <div className="bg-amber-50/70 dark:bg-amber-950/30 border border-amber-300/80 dark:border-amber-900/40 p-4 rounded-2xl">
-              <span className="text-[11px] font-black text-amber-700 dark:text-amber-300 uppercase tracking-wider block mb-1">
-                當月審核中 (待 Master 批准)
-              </span>
-              <div className="text-2xl font-black text-amber-600 dark:text-amber-400 font-mono">
-                HK$ {formatMoney(myMonthlyStats.pendingAmount)}
-              </div>
-              <div className="text-[11px] text-amber-800/80 font-bold mt-1">
-                共 {myMonthlyStats.pendingCount} 筆等待審核
-              </div>
+            <div className="text-2xl sm:text-3xl font-black text-amber-600 dark:text-amber-400 tracking-tight">
+              HK$ {myMonthlyStats.pendingAmount.toLocaleString()}
             </div>
+            <div className="text-[11px] text-amber-800/80 dark:text-amber-300/80 font-bold mt-1.5 flex items-center justify-between">
+              <span>共 {myMonthlyStats.pendingCount} 筆單據等待審核</span>
+              <span className="text-[10px] bg-white/60 dark:bg-black/20 px-1.5 py-0.5 rounded">Master 批准後自動發放</span>
+            </div>
+          </div>
 
-            <div className="bg-blue-50/70 dark:bg-blue-950/30 border border-blue-300/80 dark:border-blue-900/40 p-4 rounded-2xl">
-              <span className="text-[11px] font-black text-blue-700 dark:text-blue-300 uppercase tracking-wider block mb-1">
-                當月申報總額 (月度合計)
+          {/* Monthly Total Submitted */}
+          <div className="bg-gradient-to-br from-blue-500/10 via-blue-500/5 to-transparent dark:from-blue-950/40 dark:via-blue-950/20 border border-blue-500/30 dark:border-blue-500/30 p-4 rounded-2xl relative overflow-hidden">
+            <div className="flex items-center justify-between gap-1 mb-1">
+              <span className="text-[11px] font-black text-blue-700 dark:text-blue-300 uppercase tracking-wider flex items-center gap-1">
+                <Receipt className="w-3.5 h-3.5 text-brand-blue" />
+                <span>當月申報總額 (月結總計)</span>
               </span>
-              <div className="text-2xl font-black text-gray-900 dark:text-white font-mono">
-                HK$ {formatMoney(myMonthlyStats.totalSubmittedAmount)}
-              </div>
-              <div className="text-[11px] text-gray-500 font-bold mt-1">
+              <span className="text-[10px] font-black px-2 py-0.5 bg-brand-blue text-white rounded-md shadow-2xs">
+                月度合計
+              </span>
+            </div>
+            <div className="text-2xl sm:text-3xl font-black text-gray-900 dark:text-white tracking-tight">
+              HK$ {myMonthlyStats.totalSubmittedAmount.toLocaleString()}
+            </div>
+            <div className="text-[11px] text-gray-600 dark:text-gray-400 font-bold mt-1.5 flex items-center justify-between">
+              <span>共 {myMonthlyStats.totalCount} 筆申請</span>
+              <span className="text-[10px] bg-white/60 dark:bg-black/20 px-1.5 py-0.5 rounded">
                 實體: {myMonthlyStats.physicalCount} 筆 | 電子: {myMonthlyStats.electronicCount} 筆
-              </div>
+              </span>
             </div>
           </div>
+
         </div>
-      )}
 
-      {/* 📊 View 3: Monthly Breakdown Table (when in monthlySettlement) */}
-      {activeTab === 'monthlySettlement' && (
-        <div className="bg-white dark:bg-dark-card border border-purple-500/30 dark:border-purple-500/20 rounded-3xl p-5 sm:p-6 shadow-md space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-gray-100 dark:border-dark-border pb-3.5">
-            <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-2xl bg-purple-500/10 text-purple-600 flex items-center justify-center font-black">
-                <Calendar className="w-5 h-5" />
-              </div>
-              <div>
-                <h3 className="text-base sm:text-lg font-black text-gray-900 dark:text-white">
-                  各導師【{targetSettlementMonth}】月結報銷薪資發放清單 (共 {allStaffMonthlyStats.tutorBreakdown.length} 位)
-                </h3>
-                <p className="text-xs text-gray-500 font-medium">
-                  全校月結總申報 HK$ {formatMoney(allStaffMonthlyStats.totalAmount)}，已核准隨月薪發放 HK$ {formatMoney(allStaffMonthlyStats.approvedAmount)}。
-                </p>
-              </div>
+        {/* Master & Admin School-wide Summary Banner */}
+        {(isMaster || isHQAdmin || isBranchAdmin) && (
+          <div className="bg-gray-50 dark:bg-dark-bg/80 border border-gray-200/80 dark:border-dark-border p-3 rounded-2xl flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div className="flex items-center gap-2 text-gray-700 dark:text-gray-300">
+              <Building2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+              <span>
+                <strong>全體 {targetSettlementMonth} 月結報銷總額：</strong>
+                已核准隨月薪出糧 <span className="font-black text-emerald-600 dark:text-emerald-400">HK$ {allStaffMonthlyStats.approvedAmount.toLocaleString()}</span> ({allStaffMonthlyStats.approvedCount} 筆)
+                ，待審核 <span className="font-black text-amber-500">HK$ {allStaffMonthlyStats.pendingAmount.toLocaleString()}</span> ({allStaffMonthlyStats.pendingCount} 筆)
+                ，申報總計 <span className="font-black text-gray-900 dark:text-white">HK$ {allStaffMonthlyStats.totalAmount.toLocaleString()}</span> ({allStaffMonthlyStats.totalCount} 筆)
+              </span>
             </div>
-
-            <div className="flex items-center gap-2">
-              <select
-                value={selectedMonth}
-                onChange={(e) => setSelectedMonth(e.target.value)}
-                className="px-3 py-1.5 bg-gray-50 dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-xl text-xs font-bold"
-              >
-                <option value="all">所有月份</option>
-                {availableMonths.map((m, idx) => (
-                  <option key={`m-opt-settle-${m}-${idx}`} value={m}>📅 {m}</option>
-                ))}
-              </select>
-            </div>
+            <span className="text-[11px] text-gray-400 font-bold">
+              共 {allStaffMonthlyStats.tutorBreakdown.length} 位導師/員工於本月有報銷申報
+            </span>
           </div>
+        )}
 
-          {allStaffMonthlyStats.tutorBreakdown.length === 0 ? (
-            <p className="text-xs text-gray-400 py-8 text-center">本月尚無任何導師提交報銷申請</p>
-          ) : (
-            <div className="overflow-x-auto rounded-xl border border-gray-200 dark:border-dark-border">
-              <table className="w-full text-left text-xs border-collapse">
-                <thead>
-                  <tr className="bg-gray-100/80 dark:bg-dark-bg text-[11px] font-black text-gray-700 dark:text-gray-300 border-b border-gray-200">
-                    <th className="p-3">申請人 / 導師</th>
-                    <th className="p-3">所屬分校</th>
-                    <th className="p-3 text-right">已核准 (隨月薪發放)</th>
-                    <th className="p-3 text-right">待審核金額</th>
-                    <th className="p-3 text-right">本月申報總額</th>
-                    <th className="p-3 text-center">單據形式</th>
-                    <th className="p-3 text-center">操作</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-gray-100 dark:divide-dark-border">
-                  {allStaffMonthlyStats.tutorBreakdown.map((t, idx) => (
-                    <tr key={`tutor-settle-${t.applicantId}-${idx}`} className="hover:bg-gray-50 dark:hover:bg-dark-bg/60">
-                      <td className="p-3 font-bold text-gray-900 dark:text-white">{t.applicantName}</td>
-                      <td className="p-3 text-gray-500">{getBranchName(t.branchId)}</td>
-                      <td className="p-3 text-right font-black text-emerald-600 font-mono">HK$ {formatMoney(t.approvedAmount)} ({t.approvedCount}筆)</td>
-                      <td className="p-3 text-right font-black text-amber-500 font-mono">HK$ {formatMoney(t.pendingAmount)} ({t.pendingCount}筆)</td>
-                      <td className="p-3 text-right font-black text-gray-900 dark:text-white font-mono">HK$ {formatMoney(t.totalAmount)} ({t.totalCount}筆)</td>
-                      <td className="p-3 text-center text-[10px] text-gray-500">實體 {t.physicalCount} / 電子 {t.electronicCount}</td>
-                      <td className="p-3 text-center">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setSelectedApplicant(t.applicantId);
-                            setActiveTab('masterAll');
-                          }}
-                          className="px-2.5 py-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 rounded-lg text-[10px] font-bold"
-                        >
-                          查看所有單據
-                        </button>
-                      </td>
+        {/* Tutor Breakdown Table (for Master / Admin toggle) */}
+        {(isMaster || isHQAdmin || isBranchAdmin) && showTutorMonthlyBreakdown && (
+          <div className="pt-2 border-t border-gray-100 dark:border-dark-border space-y-2">
+            <div className="flex items-center justify-between">
+              <h4 className="text-xs font-black text-gray-700 dark:text-gray-300 flex items-center gap-1.5">
+                <Users className="w-3.5 h-3.5 text-emerald-600" />
+                <span>各導師【{targetSettlementMonth}】月結報銷一覽表 (共 {allStaffMonthlyStats.tutorBreakdown.length} 位)</span>
+              </h4>
+              <span className="text-[10px] text-gray-400 font-bold">點擊「查看單據」可快速在清單中篩選該導師</span>
+            </div>
+
+            {allStaffMonthlyStats.tutorBreakdown.length === 0 ? (
+              <p className="text-xs text-gray-400 py-3 text-center">本月尚無任何導師提交報銷申請</p>
+            ) : (
+              <div className="overflow-x-auto rounded-xl border border-gray-200 dark:border-dark-border">
+                <table className="w-full text-left text-xs border-collapse">
+                  <thead>
+                    <tr className="bg-gray-100/70 dark:bg-dark-bg text-[11px] font-black text-gray-600 dark:text-gray-400 border-b border-gray-200 dark:border-dark-border">
+                      <th className="p-2.5">申請人 / 導師</th>
+                      <th className="p-2.5">所屬分校</th>
+                      <th className="p-2.5 text-right">已核准 (隨月薪發放)</th>
+                      <th className="p-2.5 text-right">待審核金額</th>
+                      <th className="p-2.5 text-right">本月申報總額</th>
+                      <th className="p-2.5 text-center">單據型式</th>
+                      <th className="p-2.5 text-center">操作</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
+                  </thead>
+                  <tbody className="divide-y divide-gray-100 dark:divide-dark-border">
+                    {allStaffMonthlyStats.tutorBreakdown.map((t, idx) => {
+                      const isMe = t.applicantId === currentUser.id || t.applicantName === currentUser.fullName || t.applicantName === currentUser.username;
+                      return (
+                        <tr
+                          key={`tutor-monthly-${t.applicantId}-${idx}`}
+                          className={`hover:bg-gray-50 dark:hover:bg-dark-bg/60 transition-colors ${
+                            isMe ? 'bg-emerald-50/40 dark:bg-emerald-950/20 font-bold' : ''
+                          }`}
+                        >
+                          <td className="p-2.5 font-bold text-gray-900 dark:text-white flex items-center gap-1.5">
+                            <span>{t.applicantName}</span>
+                            {isMe && (
+                              <span className="px-1.5 py-0.2 bg-emerald-100 text-emerald-800 dark:bg-emerald-900 dark:text-emerald-200 text-[9px] font-black rounded">
+                                本人
+                              </span>
+                            )}
+                          </td>
+                          <td className="p-2.5 text-gray-500 dark:text-gray-400">{getBranchName(t.branchId)}</td>
+                          <td className="p-2.5 text-right font-black text-emerald-600 dark:text-emerald-400 font-mono">
+                            HK$ {t.approvedAmount.toLocaleString()}
+                            <span className="text-[10px] text-gray-400 font-normal ml-1">({t.approvedCount}筆)</span>
+                          </td>
+                          <td className="p-2.5 text-right font-black text-amber-500 font-mono">
+                            HK$ {t.pendingAmount.toLocaleString()}
+                            <span className="text-[10px] text-gray-400 font-normal ml-1">({t.pendingCount}筆)</span>
+                          </td>
+                          <td className="p-2.5 text-right font-black text-gray-900 dark:text-white font-mono">
+                            HK$ {t.totalAmount.toLocaleString()}
+                            <span className="text-[10px] text-gray-400 font-normal ml-1">({t.totalCount}筆)</span>
+                          </td>
+                          <td className="p-2.5 text-center text-[10px] text-gray-500">
+                            實體 {t.physicalCount} / 電子 {t.electronicCount}
+                          </td>
+                          <td className="p-2.5 text-center">
+                            <button
+                              type="button"
+                              onClick={() => setSearchQuery(t.applicantName)}
+                              className="px-2 py-1 bg-gray-100 hover:bg-emerald-50 hover:text-emerald-700 dark:bg-dark-bg dark:hover:bg-dark-border rounded-lg text-[10px] font-bold text-gray-600 dark:text-gray-300 transition-colors"
+                            >
+                              查看單據
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Summary Statistics Cards */}
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-3 sm:gap-4">
+        <div className="bg-white dark:bg-dark-card border border-gray-100 dark:border-dark-border p-4 rounded-2xl shadow-sm space-y-1">
+          <div className="text-[10px] font-black text-gray-400 uppercase tracking-wider flex items-center gap-1">
+            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />
+            <span>{isTutorRole ? '個人當月核准 (隨薪發放)' : '當月月結核准 (隨薪發放)'}</span>
+          </div>
+          <div className="text-xl sm:text-2xl font-black text-emerald-600 dark:text-emerald-400">
+            HK$ {(isTutorRole ? myMonthlyStats.approvedAmount : allStaffMonthlyStats.approvedAmount).toLocaleString()}
+          </div>
+          <div className="text-[10px] text-gray-400 font-bold">
+            {targetSettlementMonth} 月薪結算 ({isTutorRole ? myMonthlyStats.approvedCount : allStaffMonthlyStats.approvedCount} 筆已批准)
+          </div>
         </div>
-      )}
+
+        <div className="bg-white dark:bg-dark-card border border-gray-100 dark:border-dark-border p-4 rounded-2xl shadow-sm space-y-1">
+          <div className="text-[10px] font-black text-amber-500 uppercase tracking-wider flex items-center gap-1">
+            <Clock className="w-3.5 h-3.5" />
+            <span>{isTutorRole ? '個人當月待審核單據' : '當月待 Master 審核'}</span>
+          </div>
+          <div className="text-xl sm:text-2xl font-black text-amber-500">
+            {isTutorRole ? myMonthlyStats.pendingCount : allStaffMonthlyStats.pendingCount} <span className="text-xs font-normal text-gray-400">筆</span>
+          </div>
+          <div className="text-[10px] text-gray-400 font-bold">
+            涉及 HK$ {(isTutorRole ? myMonthlyStats.pendingAmount : allStaffMonthlyStats.pendingAmount).toLocaleString()}
+          </div>
+        </div>
+
+        <div className="bg-white dark:bg-dark-card border border-gray-100 dark:border-dark-border p-4 rounded-2xl shadow-sm space-y-1">
+          <div className="text-[10px] font-black text-brand-blue uppercase tracking-wider flex items-center gap-1">
+            <Receipt className="w-3.5 h-3.5" />
+            <span>{isTutorRole ? '個人當月申報總額' : '當月全體申報總額'}</span>
+          </div>
+          <div className="text-xl sm:text-2xl font-black text-gray-900 dark:text-white">
+            HK$ {(isTutorRole ? myMonthlyStats.totalSubmittedAmount : allStaffMonthlyStats.totalAmount).toLocaleString()}
+          </div>
+          <div className="text-[10px] text-gray-400 font-bold">
+            {targetSettlementMonth} 月度合計 (共 {isTutorRole ? myMonthlyStats.totalCount : allStaffMonthlyStats.totalCount} 筆)
+          </div>
+        </div>
+
+        <div className="bg-white dark:bg-dark-card border border-gray-100 dark:border-dark-border p-4 rounded-2xl shadow-sm space-y-1">
+          <div className="text-[10px] font-black text-gray-400 uppercase tracking-wider flex items-center gap-1">
+            <Award className="w-3.5 h-3.5 text-purple-500" />
+            <span>{isTutorRole ? '個人歷史累積核准' : '歷年累積核准總額'}</span>
+          </div>
+          <div className="text-xl sm:text-2xl font-black text-gray-800 dark:text-gray-200">
+            HK$ {(stats.approvedAmount + stats.totalClaimedAmount).toLocaleString()}
+          </div>
+          <div className="text-[10px] text-gray-400 font-bold">
+            {isTutorRole ? '本人歷史所有已核准款項' : '全校歷年已核准出糧總額'}
+          </div>
+        </div>
+      </div>
 
       {/* Filter and Control Bar */}
       <div className="bg-white dark:bg-dark-card border border-gray-100 dark:border-dark-border rounded-2xl p-4 shadow-sm space-y-3">
@@ -2292,76 +1882,6 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
               </select>
             )}
 
-            {/* Applicant Filter (Master & Admin View) */}
-            {(isMaster || isHQAdmin) && (
-              <select
-                value={selectedApplicant}
-                onChange={(e) => setSelectedApplicant(e.target.value)}
-                className="px-3 py-2 bg-gray-50 dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-xl text-xs font-bold text-gray-700 dark:text-gray-200 outline-none focus:ring-2 focus:ring-emerald-500"
-                title="按導師 / 申請人篩選"
-              >
-                <option value="all">所有申請導師 ({availableApplicants.length}位)</option>
-                {availableApplicants.map((app, idx) => (
-                  <option key={`app-opt-${app.id}-${idx}`} value={app.id}>
-                    👤 {app.name} ({app.count}筆)
-                  </option>
-                ))}
-              </select>
-            )}
-
-            {/* Sort Field & Order */}
-            <div className="flex items-center gap-1 bg-gray-50 dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-xl px-2 py-1">
-              <span className="text-[10px] text-gray-400 font-bold hidden sm:inline">排序:</span>
-              <select
-                value={sortField}
-                onChange={(e) => setSortField(e.target.value as any)}
-                className="bg-transparent text-xs font-bold text-gray-700 dark:text-gray-200 outline-none cursor-pointer"
-              >
-                <option value="createdAt">申請時間</option>
-                <option value="amount">金額</option>
-                <option value="applicantName">申請人</option>
-                <option value="status">狀態</option>
-              </select>
-              <button
-                type="button"
-                onClick={() => setSortOrder(prev => prev === 'asc' ? 'desc' : 'asc')}
-                className="p-1 hover:bg-gray-200 dark:hover:bg-dark-border rounded text-gray-600 dark:text-gray-300 text-xs font-bold"
-                title={sortOrder === 'desc' ? "切換為升序" : "切換為降序"}
-              >
-                {sortOrder === 'desc' ? '↓' : '↑'}
-              </button>
-            </div>
-
-            {/* Master View Mode Toggle: Table vs Cards */}
-            <div className="flex items-center bg-gray-100 dark:bg-dark-bg p-1 rounded-xl border border-gray-200 dark:border-dark-border">
-              <button
-                type="button"
-                onClick={() => setMasterViewMode('table')}
-                className={`px-2.5 py-1 rounded-lg text-xs font-black transition-all flex items-center gap-1 ${
-                  masterViewMode === 'table'
-                    ? 'bg-white dark:bg-dark-card text-emerald-700 dark:text-emerald-300 shadow-2xs'
-                    : 'text-gray-500 hover:text-gray-700'
-                }`}
-                title="Master 總表表格模式"
-              >
-                <LayoutList className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">總表</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setMasterViewMode('cards')}
-                className={`px-2.5 py-1 rounded-lg text-xs font-black transition-all flex items-center gap-1 ${
-                  masterViewMode === 'cards'
-                    ? 'bg-white dark:bg-dark-card text-emerald-700 dark:text-emerald-300 shadow-2xs'
-                    : 'text-gray-500 hover:text-gray-700'
-                }`}
-                title="卡片磁貼模式"
-              >
-                <Grid className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">卡片</span>
-              </button>
-            </div>
-
             {/* Accounting Exports */}
             <div className="flex items-center gap-1.5 border-l border-gray-200 dark:border-dark-border pl-2 shrink-0">
               {/* Master: One-Click Download Merged All Claim PDFs for the Month */}
@@ -2432,19 +1952,19 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
           <div className="flex items-center gap-2 font-bold text-gray-600 dark:text-gray-400 text-xs">
             <span>您的當月報銷總額：</span>
             <span className="text-gray-950 dark:text-white font-black font-mono">
-              HK$ {formatMoney(myMonthlyStats.totalSubmittedAmount)}
+              HK$ {myMonthlyStats.totalSubmittedAmount.toLocaleString()}
             </span>
             <span className="text-gray-300 dark:text-gray-600">|</span>
             <span>已核准隨月薪發放：</span>
             <span className="text-emerald-600 dark:text-emerald-400 font-black font-mono">
-              HK$ {formatMoney(myMonthlyStats.approvedAmount)}
+              HK$ {myMonthlyStats.approvedAmount.toLocaleString()}
             </span>
             {myMonthlyStats.pendingAmount > 0 && (
               <>
                 <span className="text-gray-300 dark:text-gray-600">|</span>
                 <span>審核中：</span>
                 <span className="text-amber-500 font-black font-mono">
-                  HK$ {formatMoney(myMonthlyStats.pendingAmount)}
+                  HK$ {myMonthlyStats.pendingAmount.toLocaleString()}
                 </span>
               </>
             )}
@@ -2501,79 +2021,6 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
           </button>
         </div>
       </div>
-
-      {/* Master Batch Action Toolbar (When claims are selected) */}
-      {selectedClaimIds.size > 0 && (
-        <div className="bg-gradient-to-r from-gray-900 to-gray-800 text-white p-3.5 sm:p-4 rounded-2xl shadow-xl border border-gray-700 flex flex-wrap items-center justify-between gap-3 animate-in fade-in slide-in-from-top-2 sticky top-4 z-30">
-          <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-xl bg-emerald-500/20 text-emerald-400 flex items-center justify-center font-black">
-              <CheckSquare className="w-5 h-5" />
-            </div>
-            <div>
-              <div className="text-xs font-black flex items-center gap-1.5 flex-wrap">
-                <span>已勾選 <span className="text-emerald-400 font-mono text-sm">{selectedClaimIds.size}</span> 筆報銷單據</span>
-                <span className="text-gray-300 text-[11px] font-mono font-bold">（總金額 HK$ {formatMoney(selectedTotalAmount)}）</span>
-              </div>
-              <div className="text-[10px] text-gray-400">
-                可執行一鍵批量批准、簽收實體紙本單據或匯出 Excel
-              </div>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2 flex-wrap">
-            {isMaster && (
-              <button
-                type="button"
-                onClick={handleBatchApprove}
-                className="px-3.5 py-1.5 bg-emerald-500 hover:bg-emerald-400 text-gray-950 font-black text-xs rounded-xl shadow-xs transition-all flex items-center gap-1.5"
-              >
-                <Check className="w-3.5 h-3.5" />
-                <span>一鍵批量批准</span>
-              </button>
-            )}
-
-            {isPrivilegedUser && (
-              <button
-                type="button"
-                onClick={handleBatchMarkPhysicalReceived}
-                className="px-3.5 py-1.5 bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40 font-bold text-xs rounded-xl transition-all flex items-center gap-1.5"
-              >
-                <FileCheck className="w-3.5 h-3.5 text-amber-400" />
-                <span>批量簽收實體單</span>
-              </button>
-            )}
-
-            {isMaster && (
-              <button
-                type="button"
-                onClick={handleBatchReject}
-                className="px-3 py-1.5 bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 border border-rose-500/40 font-bold text-xs rounded-xl transition-all flex items-center gap-1.5"
-              >
-                <XCircle className="w-3.5 h-3.5 text-rose-400" />
-                <span>批量拒絕</span>
-              </button>
-            )}
-
-            <button
-              type="button"
-              onClick={handleExportSelectedExcel}
-              className="px-3 py-1.5 bg-blue-500/20 hover:bg-blue-500/30 text-blue-300 border border-blue-500/40 font-bold text-xs rounded-xl transition-all flex items-center gap-1.5"
-            >
-              <FileSpreadsheet className="w-3.5 h-3.5 text-blue-400" />
-              <span>匯出 Excel</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={handleClearSelection}
-              className="p-1.5 hover:bg-white/10 rounded-lg text-gray-400 hover:text-white transition-colors"
-              title="取消選取"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-        </div>
-      )}
 
       {/* Claims List */}
       {loading ? (
@@ -2660,79 +2107,46 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
             </div>
           )}
         </div>
-      ) : masterViewMode === 'table' ? (
-        <MasterClaimsTable
-          claims={filteredClaims}
-          currentUser={currentUser}
-          isMaster={isMaster}
-          isPrivilegedUser={isPrivilegedUser}
-          branches={branches}
-          selectedClaimIds={selectedClaimIds}
-          onToggleSelectClaim={handleToggleSelectClaim}
-          onSelectAllVisible={handleSelectAllVisible}
-          onApproveClaim={handleApproveClaim}
-          onRejectClaim={handleRejectClaim}
-          onTogglePhysicalReceipt={handleTogglePhysicalReceiptReceived}
-          onToggleReceiptType={handleToggleClaimReceiptType}
-          onViewClaim={(c) => setSelectedClaim(c)}
-          onExportPDF={handleExportClaimPDF}
-          onEditClaim={handleOpenEditModal}
-          onDeleteClaim={handleDeleteClaim}
-          formatMoney={formatMoney}
-          getBranchName={getBranchName}
-          getStatusBadge={getStatusBadge}
-        />
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           {filteredClaims.map((claim, claimIdx) => {
             const isOwner = claim.applicantId === currentUser.id;
-            const isSelected = selectedClaimIds.has(claim.id);
             const claimCode = claim.claimNumber || (claim.id.startsWith('CLM-') ? claim.id : `CLM-${claim.id.slice(-6).toUpperCase()}`);
 
             return (
               <div
                 key={`claim-card-${claim.id || claimIdx}-${claimIdx}`}
                 className={`bg-white dark:bg-dark-card border ${
-                  isSelected ? 'ring-2 ring-emerald-500 border-emerald-500' :
                   claim.isPhysical ? 'border-amber-200 dark:border-amber-900/40' : 'border-gray-100 dark:border-dark-border'
                 } rounded-2xl p-5 shadow-sm hover:shadow-md transition-all space-y-3.5 flex flex-col justify-between relative group`}
               >
                 {/* Header & Status */}
                 <div className="space-y-2">
                   <div className="flex items-start justify-between gap-2">
-                    <div className="flex items-start gap-2.5 min-w-0 flex-1">
-                      <input
-                        type="checkbox"
-                        checked={isSelected}
-                        onChange={() => handleToggleSelectClaim(claim.id)}
-                        className="rounded border-gray-300 text-emerald-600 focus:ring-emerald-500 cursor-pointer mt-1"
-                        title="勾選此報銷單"
-                      />
-                      <div className="space-y-1 min-w-0 flex-1">
-                        <div className="flex items-center gap-1.5 flex-wrap">
-                          {/* Receipt Form Tag */}
-                          {claim.isPhysical ? (
-                            <span className="px-2 py-0.5 bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30 rounded-md text-[10px] font-black flex items-center gap-1">
-                              <span>📄 實體單</span>
-                            </span>
-                          ) : (
-                            <span className="px-2 py-0.5 bg-sky-500/15 text-sky-700 dark:text-sky-300 border border-sky-500/30 rounded-md text-[10px] font-black flex items-center gap-1">
-                              <span>📱 電子單</span>
-                            </span>
-                          )}
-                          <span className="px-2 py-0.5 bg-gray-100 dark:bg-dark-bg text-gray-600 dark:text-gray-300 rounded-md text-[10px] font-black">
-                            {claim.category}
+                    <div className="space-y-1 min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        {/* Receipt Form Tag */}
+                        {claim.isPhysical ? (
+                          <span className="px-2 py-0.5 bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30 rounded-md text-[10px] font-black flex items-center gap-1">
+                            <span>📄 實體單</span>
                           </span>
-                          <span className="px-2 py-0.5 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 rounded-md text-[10px] font-black">
-                            {getBranchName(claim.branchId)}
+                        ) : (
+                          <span className="px-2 py-0.5 bg-sky-500/15 text-sky-700 dark:text-sky-300 border border-sky-500/30 rounded-md text-[10px] font-black flex items-center gap-1">
+                            <span>📱 電子單</span>
                           </span>
-                        </div>
-                        <h3 className="font-black text-sm text-gray-900 dark:text-white line-clamp-1 leading-snug">
-                          {claim.title}
-                        </h3>
-                        <div className="text-[10px] font-mono font-bold text-gray-400">
-                          報銷編號: <span className="text-gray-700 dark:text-gray-300">{claimCode}</span>
-                        </div>
+                        )}
+                        <span className="px-2 py-0.5 bg-gray-100 dark:bg-dark-bg text-gray-600 dark:text-gray-300 rounded-md text-[10px] font-black">
+                          {claim.category}
+                        </span>
+                        <span className="px-2 py-0.5 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 rounded-md text-[10px] font-black">
+                          {getBranchName(claim.branchId)}
+                        </span>
+                      </div>
+                      <h3 className="font-black text-sm text-gray-900 dark:text-white line-clamp-1 leading-snug">
+                        {claim.title}
+                      </h3>
+                      <div className="text-[10px] font-mono font-bold text-gray-400">
+                        報銷編號: <span className="text-gray-700 dark:text-gray-300">{claimCode}</span>
                       </div>
                     </div>
                     {getStatusBadge(claim.status)}
@@ -2741,8 +2155,8 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
                   {/* Amount Display */}
                   <div className="bg-gray-50 dark:bg-dark-bg p-3 rounded-xl border border-gray-100 dark:border-dark-border flex items-center justify-between">
                     <span className="text-[10px] font-bold text-gray-500 uppercase">報銷金額</span>
-                    <span className="text-lg font-black text-emerald-600 dark:text-emerald-400 font-mono">
-                      HK$ {formatMoney(claim.amount)}
+                    <span className="text-lg font-black text-emerald-600 dark:text-emerald-400">
+                      HK$ {claim.amount.toLocaleString()}
                     </span>
                   </div>
                 </div>
@@ -2796,11 +2210,11 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
                 </div>
 
                 {/* Card Action Footer */}
-                <div className="pt-2 border-t border-gray-100 dark:border-dark-border flex items-center justify-between gap-2">
+                <div className="pt-2 border-t border-gray-100 dark:border-dark-border flex items-center justify-between gap-1.5 flex-wrap">
                   <button
                     type="button"
                     onClick={() => setSelectedClaim(claim)}
-                    className="flex-1 py-1.5 px-3 bg-gray-50 hover:bg-gray-100 dark:bg-dark-bg dark:hover:bg-gray-800 text-gray-700 dark:text-gray-200 rounded-xl text-xs font-bold transition-colors flex items-center justify-center gap-1"
+                    className="flex-1 h-8 px-3 bg-gray-50 hover:bg-gray-100 dark:bg-dark-bg dark:hover:bg-gray-800 text-gray-700 dark:text-gray-200 rounded-xl text-[11px] font-bold transition-colors flex items-center justify-center gap-1"
                   >
                     <Eye className="w-3.5 h-3.5 text-gray-500" />
                     <span>查看詳情</span>
@@ -2811,7 +2225,7 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
                     <button
                       type="button"
                       onClick={() => handleOpenEditModal(claim)}
-                      className="py-1.5 px-2.5 bg-sky-50 hover:bg-sky-100 dark:bg-sky-950/40 dark:hover:bg-sky-900/50 text-sky-700 dark:text-sky-300 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-1 shrink-0 shadow-xs"
+                      className="h-8 px-2.5 bg-sky-50 hover:bg-sky-100 dark:bg-sky-950/40 dark:hover:bg-sky-900/50 text-sky-700 dark:text-sky-300 rounded-xl text-[11px] font-bold transition-all flex items-center justify-center gap-1 shrink-0 shadow-2xs"
                       title={claim.status === 'rejected' ? '此申請已被拒絕，點擊修改資料並重新提交審核' : '修改此報銷申請內容'}
                     >
                       <Pencil className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
@@ -2825,14 +2239,14 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
                       type="button"
                       onClick={() => handleExportClaimPDF(claim)}
                       disabled={isExportingPDF}
-                      className={`py-1.5 px-2.5 ${
+                      className={`h-8 px-2.5 ${
                         claim.isPhysical && claim.status === 'pending'
-                          ? 'bg-amber-100 hover:bg-amber-200 dark:bg-amber-950/50 text-amber-900 dark:text-amber-200'
+                          ? 'bg-amber-50 hover:bg-amber-100 text-amber-800 dark:bg-amber-950/40 dark:text-amber-200 border border-amber-200 dark:border-amber-800/40'
                           : 'bg-blue-50 hover:bg-blue-100 dark:bg-blue-950/40 text-brand-blue dark:text-blue-300'
-                      } rounded-xl text-[10px] font-black transition-all flex items-center gap-1 shrink-0`}
+                      } rounded-xl text-[11px] font-bold transition-all flex items-center justify-center gap-1 shrink-0`}
                       title={claim.isPhysical ? "列印實體單交收憑證 (連同紙本單據交 Admin)" : "下載此報銷之會計憑證 (PDF)"}
                     >
-                      <Printer className="w-3 h-3" />
+                      <Printer className="w-3.5 h-3.5" />
                       <span>{claim.isPhysical ? '列印交收單' : '會計 PDF'}</span>
                     </button>
                   )}
@@ -2842,10 +2256,10 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
                     <button
                       type="button"
                       onClick={() => handleTogglePhysicalReceiptReceived(claim)}
-                      className={`p-1.5 rounded-xl border text-[10px] font-black transition-all flex items-center gap-1 ${
+                      className={`h-8 px-2.5 rounded-xl border text-[11px] font-bold transition-all flex items-center justify-center gap-1 ${
                         claim.physicalReceiptReceived
                           ? 'bg-emerald-50 text-emerald-700 border-emerald-300 dark:bg-emerald-950/40 dark:text-emerald-300'
-                          : 'bg-gray-50 text-gray-600 border-gray-300 hover:bg-emerald-50 hover:text-emerald-700 hover:border-emerald-300'
+                          : 'bg-gray-50 text-gray-600 border-gray-200 hover:bg-emerald-50 hover:text-emerald-700 hover:border-emerald-300 dark:bg-dark-bg dark:border-dark-border dark:hover:bg-emerald-950/20'
                       }`}
                       title={claim.physicalReceiptReceived ? "已簽收實體單（點擊可取消）" : "Admin 點擊標記已收到實體紙本發票"}
                     >
@@ -2864,16 +2278,16 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
                       <button
                         type="button"
                         onClick={() => handleApproveClaim(claim)}
-                        className="py-1.5 px-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-[10px] font-black shadow-xs transition-all flex items-center gap-1"
+                        className="h-8 px-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-[11px] font-bold shadow-2xs transition-all flex items-center justify-center gap-1 shrink-0"
                         title="批准此報銷並併入月薪"
                       >
-                        <Check className="w-3 h-3" />
+                        <Check className="w-3.5 h-3.5" />
                         <span>批准</span>
                       </button>
                       <button
                         type="button"
                         onClick={() => handleRejectClaim(claim)}
-                        className="py-1.5 px-2 bg-rose-50 hover:bg-rose-100 text-rose-600 dark:bg-rose-950/40 dark:text-rose-400 rounded-xl text-[10px] font-bold transition-all"
+                        className="h-8 px-2.5 bg-rose-50 hover:bg-rose-100 text-rose-600 dark:bg-rose-950/40 dark:text-rose-400 rounded-xl text-[11px] font-bold transition-all flex items-center justify-center gap-1 shrink-0"
                         title="拒絕報銷"
                       >
                         拒絕
@@ -2886,7 +2300,7 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
                     <button
                       type="button"
                       onClick={() => handleDeleteClaim(claim)}
-                      className="p-1.5 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-gray-400 hover:text-rose-500 rounded-lg transition-colors"
+                      className="h-8 w-8 bg-gray-50 hover:bg-rose-50 dark:bg-dark-bg dark:hover:bg-rose-950/40 text-gray-400 hover:text-rose-500 rounded-xl border dark:border-dark-border transition-colors flex items-center justify-center shrink-0"
                       title={isMaster ? (claim.status === 'approved' || claim.status === 'claimed' ? 'Master 刪除此已核准報銷單據' : '刪除報銷單據') : '撤回/刪除報銷申請'}
                     >
                       <Trash2 className="w-4 h-4" />
