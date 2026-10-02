@@ -32,6 +32,25 @@ import { User, UserRole, Branch, BranchType, ExpenseClaim } from '../types';
 import { supabase, handleSupabaseError, fetchAllSupabaseRows } from '../supabase';
 import { calculateTutorPayment, getAssistantTutors } from './SchoolCourses';
 
+/**
+ * 四捨五入至小數點後兩位 (精確處理浮點運算)
+ */
+export const round2 = (val: number | null | undefined): number => {
+  const num = Number(val) || 0;
+  return Number(Math.round(Number(num + 'e2')) + 'e-2');
+};
+
+/**
+ * 格式化銀碼為千分位並保留小數點後兩位 (例: 1,234.50, 0.00)
+ */
+export const formatMoney = (val: number | null | undefined): string => {
+  const rounded = round2(val);
+  return rounded.toLocaleString('en-US', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2
+  });
+};
+
 interface PayrollAuditProps {
   user: User;
   users: User[];
@@ -518,7 +537,7 @@ export default function PayrollAudit({
               rate = tRate;
             }
 
-            const pay = (durMins / 60) * rate;
+            const pay = round2((durMins / 60) * rate);
             const dateFormatted = `${start.getFullYear()}-${String(start.getMonth() + 1).padStart(2, '0')}-${String(start.getDate()).padStart(2, '0')}`;
 
             detailsList.push({
@@ -533,7 +552,7 @@ export default function PayrollAudit({
               durationMinutes: durMins,
               lunchMinutes: lunch,
               timeBreakdown: lunch > 0 ? `${durMins} 分鐘 (扣除 ${lunch}分鐘午休)` : `${durMins} 分鐘`,
-              calculationNote: `${category} [${branchName}] ($${rate}/h) x ${(durMins / 60).toFixed(2)}h = HK$ ${Math.round(pay)}`,
+              calculationNote: `${category} [${branchName}] ($${rate}/h) x ${(durMins / 60).toFixed(2)}h = HK$ ${formatMoney(pay)}`,
               pay
             });
             i++;
@@ -564,9 +583,9 @@ export default function PayrollAudit({
     const schoolSessionsByUser: Record<string, SchoolSessionDetail[]> = {};
 
     // 3. Process Expense Claims for selected month
-    // Match by created_at or reviewed_at falling within selectedMonth
+    // Match by created_at or reviewed_at falling within selectedMonth (prioritize created_at to align with ExpenseClaims)
     const monthExpenseClaims = dbExpenseClaims.filter(c => {
-      const dateToCheck = c.reviewed_at || c.created_at || (c as any).createdAt || (c as any).reviewedAt || '';
+      const dateToCheck = c.created_at || (c as any).createdAt || c.reviewed_at || (c as any).reviewedAt || '';
       return isDateInSelectedMonth(dateToCheck, selectedMonth);
     });
 
@@ -607,7 +626,7 @@ export default function PayrollAudit({
           claimNumber: claimNo,
           title: claim.title || '費用報銷',
           category: claim.category || '雜費',
-          amount: Number(claim.amount || 0),
+          amount: round2(Number(claim.amount || 0)),
           receiptUrl: claim.receipt_url || claim.receiptUrl || '',
           paymentMethod: claim.payment_method || claim.paymentMethod || 'fps_phone',
           paymentAccountInfo: claim.payment_account_info || claim.paymentAccountInfo || '',
@@ -808,13 +827,13 @@ export default function PayrollAudit({
           }
 
           let subsidyNote = '';
-          const totalSubAmount = calc.hourSubsidyAmount + calc.extraSubsidy;
+          const totalSubAmount = round2(calc.hourSubsidyAmount + calc.extraSubsidy);
           if (calc.isMonthlyCover) {
-            subsidyNote = '月薪同事代課 ($0)';
+            subsidyNote = '月薪同事代課 ($0.00)';
           } else if (totalSubAmount > 0) {
             const parts = [];
-            if (calc.hourSubsidy > 0) parts.push(`+${calc.hourSubsidy}h時數補貼($${calc.hourSubsidyAmount})`);
-            if (calc.extraSubsidy > 0) parts.push(`+$${calc.extraSubsidy}額外補貼`);
+            if (calc.hourSubsidy > 0) parts.push(`+${calc.hourSubsidy}h時數補貼($${formatMoney(calc.hourSubsidyAmount)})`);
+            if (calc.extraSubsidy > 0) parts.push(`+$${formatMoney(calc.extraSubsidy)}額外補貼`);
             subsidyNote = `${parts.join(', ')}${subsidyReason ? ` [原因: ${subsidyReason}]` : ''}`;
           } else if (subsidyReason) {
             subsidyNote = `[原因: ${subsidyReason}]`;
@@ -846,13 +865,13 @@ export default function PayrollAudit({
             baseDuration: duration,
             mealBreakDuration: mealBreak,
             rate: calc.finalRate,
-            subsidies: totalSubAmount,
+            subsidies: round2(totalSubAmount),
             subsidyReason: subsidyReason,
             timeBreakdown: timeBreakdown,
             subsidyNote: subsidyNote,
             isTiered: !!calc.isTiered,
             rateTiers: rateTiers,
-            totalPay: calc.total,
+            totalPay: round2(calc.total),
             isMonthlyCover: !!calc.isMonthlyCover
           });
         }
@@ -898,13 +917,13 @@ export default function PayrollAudit({
       attList.forEach(a => {
         if (a.category === 'ADMIN') {
           attAdminMins += a.durationMinutes;
-          attAdminPay += a.pay;
+          attAdminPay = round2(attAdminPay + a.pay);
         } else if (a.category === '雜務') {
           attSundryMins += a.durationMinutes;
-          attSundryPay += a.pay;
+          attSundryPay = round2(attSundryPay + a.pay);
         } else {
           attTeachMins += a.durationMinutes;
-          attTeachPay += a.pay;
+          attTeachPay = round2(attTeachPay + a.pay);
 
           const bId = a.branchId || 'main';
           const bName = a.branchName || (branches.find(b => b.id === bId)?.name || (bId === 'main' ? '總校' : (bId === 'fortress-hill' ? '炮台山分校' : bId)));
@@ -919,32 +938,33 @@ export default function PayrollAudit({
             };
           }
           teachingByBranchMap[bId].minutes += a.durationMinutes;
-          teachingByBranchMap[bId].pay += a.pay;
+          teachingByBranchMap[bId].pay = round2(teachingByBranchMap[bId].pay + a.pay);
           teachingByBranchMap[bId].count += 1;
         }
       });
 
       const teachingBranchesBreakdown = Object.values(teachingByBranchMap).map(tb => ({
         ...tb,
-        hours: Number((tb.minutes / 60).toFixed(1))
+        hours: Number((tb.minutes / 60).toFixed(1)),
+        pay: round2(tb.pay)
       }));
 
       const attTotalMins = attTeachMins + attAdminMins + attSundryMins;
-      const attTotalPay = attTeachPay + attAdminPay + attSundryPay;
+      const attTotalPay = round2(attTeachPay + attAdminPay + attSundryPay);
 
       let schPay = 0;
       let schMins = 0;
       let schSubsidies = 0;
 
       schList.forEach(s => {
-        schPay += s.totalPay;
+        schPay = round2(schPay + s.totalPay);
         schMins += (s.duration * 60);
-        schSubsidies += s.subsidies;
+        schSubsidies = round2(schSubsidies + s.subsidies);
       });
 
       let expAmount = 0;
       expList.forEach(e => {
-        expAmount += e.amount;
+        expAmount = round2(expAmount + e.amount);
       });
 
       // Build summary text for segmented calculations and subsidy reasons
@@ -952,14 +972,14 @@ export default function PayrollAudit({
 
       schList.forEach(s => {
         if (s.isMonthlyCover) {
-          summaryParts.push(`${s.date} [${s.courseName}] 月薪同事代課 ($0 • 不計入時薪工時)`);
+          summaryParts.push(`${s.date} [${s.courseName}] 月薪同事代課 ($0.00 • 不計入時薪工時)`);
         } else if (s.isTiered) {
           summaryParts.push(`${s.date} [${s.courseName}] ${s.timeBreakdown}`);
         } else if (s.mealBreakDuration > 0) {
           summaryParts.push(`${s.date} [${s.courseName}] 扣除 ${s.mealBreakDuration}h 膳食`);
         }
         if (!s.isMonthlyCover && (s.subsidies > 0 || s.subsidyReason)) {
-          summaryParts.push(`${s.date} [${s.courseName}] 補貼 $${s.subsidies}${s.subsidyReason ? ` (原因: ${s.subsidyReason})` : ''}`);
+          summaryParts.push(`${s.date} [${s.courseName}] 補貼 $${formatMoney(s.subsidies)}${s.subsidyReason ? ` (原因: ${s.subsidyReason})` : ''}`);
         }
       });
 
@@ -971,7 +991,7 @@ export default function PayrollAudit({
 
       if (includeExpenses) {
         expList.forEach(e => {
-          summaryParts.push(`[費用報銷] ${e.title} ($${e.amount})`);
+          summaryParts.push(`[費用報銷] ${e.title} ($${formatMoney(e.amount)})`);
         });
       }
 
@@ -982,8 +1002,8 @@ export default function PayrollAudit({
       // For branch role, showSchoolCourseSalary is false.
       // If it's a branch independent report, school course salary is not included.
       const combinedPay = (showSchoolCourseSalary && !isBranchReport) 
-        ? (attTotalPay + schPay + (includeExpenses ? expAmount : 0)) 
-        : (includeExpenses ? (attTotalPay + expAmount) : attTotalPay);
+        ? round2(attTotalPay + schPay + (includeExpenses ? expAmount : 0)) 
+        : round2(includeExpenses ? (attTotalPay + expAmount) : attTotalPay);
 
       return {
         user: tutor,
@@ -1063,8 +1083,8 @@ export default function PayrollAudit({
           asstCount,
           totalSessions: t.schoolCourseCount,
           totalHours,
-          totalSubsidies: t.schoolCourseSubsidies,
-          totalPay: Math.round(t.schoolCoursePay)
+          totalSubsidies: round2(t.schoolCourseSubsidies),
+          totalPay: round2(t.schoolCoursePay)
         };
       })
       .sort((a, b) => b.totalPay - a.totalPay);
@@ -1072,9 +1092,9 @@ export default function PayrollAudit({
 
   const totalSchoolSessionsCount = useMemo(() => allSchoolSessions.length, [allSchoolSessions]);
   const totalSchoolHours = useMemo(() => Number(allSchoolSessions.reduce((acc, s) => acc + (s.duration || 0), 0).toFixed(1)), [allSchoolSessions]);
-  const totalSchoolBasePay = useMemo(() => Math.round(allSchoolSessions.reduce((acc, s) => acc + ((s.totalPay || 0) - (s.subsidies || 0)), 0)), [allSchoolSessions]);
-  const totalSchoolSubsidies = useMemo(() => Math.round(allSchoolSessions.reduce((acc, s) => acc + (s.subsidies || 0), 0)), [allSchoolSessions]);
-  const totalSchoolGrandPay = useMemo(() => Math.round(allSchoolSessions.reduce((acc, s) => acc + (s.totalPay || 0), 0)), [allSchoolSessions]);
+  const totalSchoolBasePay = useMemo(() => round2(allSchoolSessions.reduce((acc, s) => acc + ((s.totalPay || 0) - (s.subsidies || 0)), 0)), [allSchoolSessions]);
+  const totalSchoolSubsidies = useMemo(() => round2(allSchoolSessions.reduce((acc, s) => acc + (s.subsidies || 0), 0)), [allSchoolSessions]);
+  const totalSchoolGrandPay = useMemo(() => round2(allSchoolSessions.reduce((acc, s) => acc + (s.totalPay || 0), 0)), [allSchoolSessions]);
 
   // Flattened and sorted expense claims for independent Expense Claims PDF report
   const allExpenseClaims = useMemo(() => {
@@ -1106,7 +1126,7 @@ export default function PayrollAudit({
           tutorId: t.tutorId,
           fullName: t.fullName,
           claimsCount: t.expenseClaims.length,
-          totalAmount: Math.round(t.expenseClaimAmount),
+          totalAmount: round2(t.expenseClaimAmount),
           settlementNote: '已併入當月薪資發放'
         };
       })
@@ -1114,24 +1134,24 @@ export default function PayrollAudit({
   }, [allTutorsAuditList]);
 
   const totalExpenseClaimsCount = useMemo(() => allExpenseClaims.length, [allExpenseClaims]);
-  const totalExpenseAmount = useMemo(() => Math.round(allExpenseClaims.reduce((acc, c) => acc + (c.amount || 0), 0)), [allExpenseClaims]);
+  const totalExpenseAmount = useMemo(() => round2(allExpenseClaims.reduce((acc, c) => acc + (c.amount || 0), 0)), [allExpenseClaims]);
   const totalExpenseTutorsCount = useMemo(() => expenseTutorsSummary.length, [expenseTutorsSummary]);
 
   // Totals for Branch Independent Export
-  const branchExportTotalAuditBudget = useMemo(() => branchExportAuditList.reduce((acc, curr) => acc + curr.combinedPay, 0), [branchExportAuditList]);
-  const branchExportTotalAttendanceBudget = useMemo(() => branchExportAuditList.reduce((acc, curr) => acc + curr.attendanceTotalPay, 0), [branchExportAuditList]);
-  const branchExportTotalTeachPay = useMemo(() => branchExportAuditList.reduce((acc, curr) => acc + curr.attendanceTeachingPay, 0), [branchExportAuditList]);
+  const branchExportTotalAuditBudget = useMemo(() => round2(branchExportAuditList.reduce((acc, curr) => acc + curr.combinedPay, 0)), [branchExportAuditList]);
+  const branchExportTotalAttendanceBudget = useMemo(() => round2(branchExportAuditList.reduce((acc, curr) => acc + curr.attendanceTotalPay, 0)), [branchExportAuditList]);
+  const branchExportTotalTeachPay = useMemo(() => round2(branchExportAuditList.reduce((acc, curr) => acc + curr.attendanceTeachingPay, 0)), [branchExportAuditList]);
   const branchExportTotalTeachHours = useMemo(() => Number((branchExportAuditList.reduce((acc, curr) => acc + curr.attendanceTeachingMins, 0) / 60).toFixed(1)), [branchExportAuditList]);
-  const branchExportTotalAdminPay = useMemo(() => branchExportAuditList.reduce((acc, curr) => acc + curr.attendanceAdminPay, 0), [branchExportAuditList]);
+  const branchExportTotalAdminPay = useMemo(() => round2(branchExportAuditList.reduce((acc, curr) => acc + curr.attendanceAdminPay, 0)), [branchExportAuditList]);
   const branchExportTotalAdminHours = useMemo(() => Number((branchExportAuditList.reduce((acc, curr) => acc + curr.attendanceAdminMins, 0) / 60).toFixed(1)), [branchExportAuditList]);
-  const branchExportTotalSundryPay = useMemo(() => branchExportAuditList.reduce((acc, curr) => acc + curr.attendanceSundryPay, 0), [branchExportAuditList]);
+  const branchExportTotalSundryPay = useMemo(() => round2(branchExportAuditList.reduce((acc, curr) => acc + curr.attendanceSundryPay, 0)), [branchExportAuditList]);
   const branchExportTotalSundryHours = useMemo(() => Number((branchExportAuditList.reduce((acc, curr) => acc + curr.attendanceSundryMins, 0) / 60).toFixed(1)), [branchExportAuditList]);
-  const branchExportTotalPayableTutors = useMemo(() => branchExportAuditList.filter(t => Math.round(t.attendanceTotalPay) > 0 || t.attendanceSessions.length > 0).length, [branchExportAuditList]);
+  const branchExportTotalPayableTutors = useMemo(() => branchExportAuditList.filter(t => round2(t.attendanceTotalPay) > 0 || t.attendanceSessions.length > 0).length, [branchExportAuditList]);
 
   // Filtered List for UI
   const filteredAuditList = useMemo(() => {
     return tutorAuditList.filter(item => {
-      if (onlyPayable && Math.round(item.combinedPay) <= 0) {
+      if (onlyPayable && round2(item.combinedPay) <= 0) {
         return false;
       }
       if (searchQuery.trim()) {
@@ -1145,25 +1165,25 @@ export default function PayrollAudit({
   }, [tutorAuditList, onlyPayable, searchQuery]);
 
   // Totals for header summary
-  const totalAuditBudget = useMemo(() => tutorAuditList.reduce((acc, t) => acc + t.combinedPay, 0), [tutorAuditList]);
-  const totalPayableTutors = useMemo(() => tutorAuditList.filter(t => t.combinedPay > 0).length, [tutorAuditList]);
-  const totalAttendanceBudget = useMemo(() => tutorAuditList.reduce((acc, t) => acc + t.attendanceTotalPay, 0), [tutorAuditList]);
-  const totalSchoolBudget = useMemo(() => tutorAuditList.reduce((acc, t) => acc + t.schoolCoursePay, 0), [tutorAuditList]);
-  const totalExpenseBudget = useMemo(() => tutorAuditList.reduce((acc, t) => acc + t.expenseClaimAmount, 0), [tutorAuditList]);
+  const totalAuditBudget = useMemo(() => round2(tutorAuditList.reduce((acc, t) => acc + t.combinedPay, 0)), [tutorAuditList]);
+  const totalPayableTutors = useMemo(() => tutorAuditList.filter(t => round2(t.combinedPay) > 0).length, [tutorAuditList]);
+  const totalAttendanceBudget = useMemo(() => round2(tutorAuditList.reduce((acc, t) => acc + t.attendanceTotalPay, 0)), [tutorAuditList]);
+  const totalSchoolBudget = useMemo(() => round2(tutorAuditList.reduce((acc, t) => acc + t.schoolCoursePay, 0)), [tutorAuditList]);
+  const totalExpenseBudget = useMemo(() => round2(tutorAuditList.reduce((acc, t) => acc + t.expenseClaimAmount, 0)), [tutorAuditList]);
 
   // Totals for All-Tutors (Full Comprehensive Report Export)
-  const allTutorsTotalAuditBudget = useMemo(() => allTutorsAuditList.reduce((acc, t) => acc + t.combinedPay, 0), [allTutorsAuditList]);
-  const allTutorsTotalPayableTutors = useMemo(() => allTutorsAuditList.filter(t => t.combinedPay > 0).length, [allTutorsAuditList]);
-  const allTutorsTotalAttendanceBudget = useMemo(() => allTutorsAuditList.reduce((acc, t) => acc + t.attendanceTotalPay, 0), [allTutorsAuditList]);
-  const allTutorsTotalSchoolBudget = useMemo(() => allTutorsAuditList.reduce((acc, t) => acc + t.schoolCoursePay, 0), [allTutorsAuditList]);
-  const allTutorsTotalExpenseBudget = useMemo(() => allTutorsAuditList.reduce((acc, t) => acc + t.expenseClaimAmount, 0), [allTutorsAuditList]);
+  const allTutorsTotalAuditBudget = useMemo(() => round2(allTutorsAuditList.reduce((acc, t) => acc + t.combinedPay, 0)), [allTutorsAuditList]);
+  const allTutorsTotalPayableTutors = useMemo(() => allTutorsAuditList.filter(t => round2(t.combinedPay) > 0).length, [allTutorsAuditList]);
+  const allTutorsTotalAttendanceBudget = useMemo(() => round2(allTutorsAuditList.reduce((acc, t) => acc + t.attendanceTotalPay, 0)), [allTutorsAuditList]);
+  const allTutorsTotalSchoolBudget = useMemo(() => round2(allTutorsAuditList.reduce((acc, t) => acc + t.schoolCoursePay, 0)), [allTutorsAuditList]);
+  const allTutorsTotalExpenseBudget = useMemo(() => round2(allTutorsAuditList.reduce((acc, t) => acc + t.expenseClaimAmount, 0)), [allTutorsAuditList]);
 
   // Export Excel
   const handleExportExcel = () => {
     try {
       const wb = XLSX.utils.book_new();
       const baseSourceList = (selectedBranchId === 'all' || isMaster) ? allTutorsAuditList : tutorAuditList;
-      const exportList = onlyPayable ? baseSourceList.filter(t => Math.round(t.combinedPay) > 0) : baseSourceList;
+      const exportList = onlyPayable ? baseSourceList.filter(t => round2(t.combinedPay) > 0) : baseSourceList;
 
       // Sheet 1: Audit Summary
       const summaryHeaders = [
@@ -1179,7 +1199,7 @@ export default function PayrollAudit({
 
       const summaryRows = exportList.map(t => {
         const teachingBreakdownStr = t.teachingBranchesBreakdown.length > 0
-          ? t.teachingBranchesBreakdown.map(b => `${b.branchName}: ${b.hours}h ($${Math.round(b.pay)})`).join('; ')
+          ? t.teachingBranchesBreakdown.map(b => `${b.branchName}: ${b.hours}h ($${formatMoney(b.pay)})`).join('; ')
           : '無';
 
         return [
@@ -1188,48 +1208,48 @@ export default function PayrollAudit({
           t.username,
           teachingBreakdownStr,
           `${(t.attendanceTeachingMins / 60).toFixed(1)} 小時`,
-          `$${Math.round(t.attendanceTeachingPay)}`,
+          `$${formatMoney(t.attendanceTeachingPay)}`,
           `${(t.attendanceAdminMins / 60).toFixed(1)} 小時`,
-          `$${Math.round(t.attendanceAdminPay)}`,
+          `$${formatMoney(t.attendanceAdminPay)}`,
           `${(t.attendanceSundryMins / 60).toFixed(1)} 小時`,
-          `$${Math.round(t.attendanceSundryPay)}`,
+          `$${formatMoney(t.attendanceSundryPay)}`,
           `${(t.attendanceTotalMins / 60).toFixed(1)} 小時`,
-          `$${Math.round(t.attendanceTotalPay)}`,
+          `$${formatMoney(t.attendanceTotalPay)}`,
           `${t.schoolCourseCount} 堂`,
           `${(t.schoolCourseMins / 60).toFixed(1)} 小時`,
-          `$${Math.round(t.schoolCoursePay)}`,
+          `$${formatMoney(t.schoolCoursePay)}`,
           `${t.expenseClaimCount} 項`,
-          `$${Math.round(t.expenseClaimAmount)}`,
-          `HK$ ${Math.round(t.combinedPay).toLocaleString()}`
+          `$${formatMoney(t.expenseClaimAmount)}`,
+          `HK$ ${formatMoney(t.combinedPay)}`
         ];
       });
 
       // Add Grand Total row
-      const expTeachBudget = exportList.reduce((a, b) => a + b.attendanceTeachingPay, 0);
-      const expAdminBudget = exportList.reduce((a, b) => a + b.attendanceAdminPay, 0);
-      const expSundryBudget = exportList.reduce((a, b) => a + b.attendanceSundryPay, 0);
-      const expAttBudget = exportList.reduce((a, b) => a + b.attendanceTotalPay, 0);
-      const expSchBudget = exportList.reduce((a, b) => a + b.schoolCoursePay, 0);
-      const expClaimBudget = exportList.reduce((a, b) => a + b.expenseClaimAmount, 0);
-      const expTotalBudget = exportList.reduce((a, b) => a + b.combinedPay, 0);
+      const expTeachBudget = round2(exportList.reduce((a, b) => a + b.attendanceTeachingPay, 0));
+      const expAdminBudget = round2(exportList.reduce((a, b) => a + b.attendanceAdminPay, 0));
+      const expSundryBudget = round2(exportList.reduce((a, b) => a + b.attendanceSundryPay, 0));
+      const expAttBudget = round2(exportList.reduce((a, b) => a + b.attendanceTotalPay, 0));
+      const expSchBudget = round2(exportList.reduce((a, b) => a + b.schoolCoursePay, 0));
+      const expClaimBudget = round2(exportList.reduce((a, b) => a + b.expenseClaimAmount, 0));
+      const expTotalBudget = round2(exportList.reduce((a, b) => a + b.combinedPay, 0));
 
       summaryRows.push([
         "總計", "全體導師", "---",
         "---",
         `${(exportList.reduce((a, b) => a + b.attendanceTeachingMins, 0) / 60).toFixed(1)} 小時`,
-        `$${Math.round(expTeachBudget)}`,
+        `$${formatMoney(expTeachBudget)}`,
         `${(exportList.reduce((a, b) => a + b.attendanceAdminMins, 0) / 60).toFixed(1)} 小時`,
-        `$${Math.round(expAdminBudget)}`,
+        `$${formatMoney(expAdminBudget)}`,
         `${(exportList.reduce((a, b) => a + b.attendanceSundryMins, 0) / 60).toFixed(1)} 小時`,
-        `$${Math.round(expSundryBudget)}`,
+        `$${formatMoney(expSundryBudget)}`,
         `${(exportList.reduce((a, b) => a + b.attendanceTotalMins, 0) / 60).toFixed(1)} 小時`,
-        `$${Math.round(expAttBudget)}`,
+        `$${formatMoney(expAttBudget)}`,
         `${exportList.reduce((a, b) => a + b.schoolCourseCount, 0)} 堂`,
         `${(exportList.reduce((a, b) => a + b.schoolCourseMins, 0) / 60).toFixed(1)} 小時`,
-        `$${Math.round(expSchBudget)}`,
+        `$${formatMoney(expSchBudget)}`,
         `${exportList.reduce((a, b) => a + b.expenseClaimCount, 0)} 項`,
-        `$${Math.round(expClaimBudget)}`,
-        `HK$ ${Math.round(expTotalBudget).toLocaleString()}`
+        `$${formatMoney(expClaimBudget)}`,
+        `HK$ ${formatMoney(expTotalBudget)}`
       ]);
 
       const wsSummary = XLSX.utils.aoa_to_sheet([summaryHeaders, ...summaryRows]);
@@ -1254,7 +1274,7 @@ export default function PayrollAudit({
             s.lunchMinutes || 0,
             `${s.durationMinutes} 分鐘`,
             s.timeBreakdown,
-            `HK$ ${Math.round(s.pay)}`
+            `HK$ ${formatMoney(s.pay)}`
           ]);
         });
       });
@@ -1278,11 +1298,11 @@ export default function PayrollAudit({
             `${s.baseDuration} 小時`,
             `${s.mealBreakDuration} 小時`,
             `${s.duration} 小時`,
-            s.isMonthlyCover ? '$0 (月薪代課)' : (s.isTiered ? '分段時薪' : `$${s.rate}`),
+            s.isMonthlyCover ? '$0.00 (月薪代課)' : (s.isTiered ? '分段時薪' : `$${formatMoney(s.rate)}`),
             s.timeBreakdown,
-            `$${s.subsidies}`,
+            `$${formatMoney(s.subsidies)}`,
             s.subsidyReason || (s.isMonthlyCover ? '月薪同事代課' : '無'),
-            `HK$ ${Math.round(s.totalPay)}`
+            `HK$ ${formatMoney(s.totalPay)}`
           ]);
         });
       });
@@ -1303,7 +1323,7 @@ export default function PayrollAudit({
             c.createdAt ? c.createdAt.split('T')[0].split(' ')[0] : '-',
             c.title,
             c.category,
-            `HK$ ${Math.round(c.amount)}`,
+            `HK$ ${formatMoney(c.amount)}`,
             c.status === 'claimed' ? '已支薪' : '已核准',
             '已併入當月薪資一同發放'
           ]);
@@ -1337,22 +1357,22 @@ export default function PayrollAudit({
         empRows.push(["導師編號:", t.tutorId, "導師全名:", t.fullName, "帳號:", `@${t.username}`]);
         empRows.push([
           "今月應發總金額:",
-          `HK$ ${Math.round(t.combinedPay).toLocaleString()}`,
+          `HK$ ${formatMoney(t.combinedPay)}`,
           "簽到薪金:",
-          `HK$ ${Math.round(t.attendanceTotalPay)}`,
+          `HK$ ${formatMoney(t.attendanceTotalPay)}`,
           "到校薪金:",
-          `HK$ ${Math.round(t.schoolCoursePay)}`,
+          `HK$ ${formatMoney(t.schoolCoursePay)}`,
           "費用報銷:",
-          `HK$ ${Math.round(t.expenseClaimAmount)}`
+          `HK$ ${formatMoney(t.expenseClaimAmount)}`
         ]);
         empRows.push([]);
 
         // Work Breakdown Summary
         const tbStr = t.teachingBranchesBreakdown.length > 0
-          ? t.teachingBranchesBreakdown.map(b => `${b.branchName}上課: ${b.hours}h ($${Math.round(b.pay)})`).join(', ')
+          ? t.teachingBranchesBreakdown.map(b => `${b.branchName}上課: ${b.hours}h ($${formatMoney(b.pay)})`).join(', ')
           : '無上課打卡';
-        const adminStr = t.attendanceAdminMins > 0 ? `ADMIN: ${(t.attendanceAdminMins / 60).toFixed(1)}h ($${Math.round(t.attendanceAdminPay)})` : '無ADMIN';
-        const sundryStr = t.attendanceSundryMins > 0 ? `雜務: ${(t.attendanceSundryMins / 60).toFixed(1)}h ($${Math.round(t.attendanceSundryPay)})` : '無雜務';
+        const adminStr = t.attendanceAdminMins > 0 ? `ADMIN: ${(t.attendanceAdminMins / 60).toFixed(1)}h ($${formatMoney(t.attendanceAdminPay)})` : '無ADMIN';
+        const sundryStr = t.attendanceSundryMins > 0 ? `雜務: ${(t.attendanceSundryMins / 60).toFixed(1)}h ($${formatMoney(t.attendanceSundryPay)})` : '無雜務';
         
         empRows.push(["工作與分校拆解:", tbStr, "", adminStr, "", sundryStr]);
         empRows.push([]);
@@ -1364,7 +1384,7 @@ export default function PayrollAudit({
           "",
           `總工時: ${(t.attendanceTotalMins / 60).toFixed(1)} 小時`,
           "",
-          `簽到薪金: HK$ ${Math.round(t.attendanceTotalPay)}`
+          `簽到薪金: HK$ ${formatMoney(t.attendanceTotalPay)}`
         ]);
         empRows.push(["日期", "打卡分校", "工作目的 / 說明", "類別", "時薪 ($/h)", "簽到時間", "簽退時間", "工時與分段計算", "小計薪金 (HK$)"]);
 
@@ -1379,7 +1399,7 @@ export default function PayrollAudit({
               s.inTime,
               s.outTime,
               s.timeBreakdown,
-              `HK$ ${Math.round(s.pay)}`
+              `HK$ ${formatMoney(s.pay)}`
             ]);
           });
         } else {
@@ -1395,7 +1415,7 @@ export default function PayrollAudit({
           "",
           `到校時數: ${(t.schoolCourseMins / 60).toFixed(1)} 小時`,
           "",
-          `到校薪金: HK$ ${Math.round(t.schoolCoursePay)}`
+          `到校薪金: HK$ ${formatMoney(t.schoolCoursePay)}`
         ]);
         empRows.push(["日期", "到校課程名稱", "角色", "上課時間 (時數)", "課堂時數與分段計算", "時薪 ($/h)", "補貼額與原因", "堂數薪金 (HK$)"]);
 
@@ -1407,9 +1427,9 @@ export default function PayrollAudit({
               s.role,
               s.timeWithHours || `${s.duration}h`,
               s.timeBreakdown,
-              s.isTiered ? '分段時薪' : `$${s.rate}`,
+              s.isTiered ? '分段時薪' : `$${formatMoney(s.rate)}`,
               s.subsidyNote,
-              `HK$ ${Math.round(s.totalPay)}`
+              `HK$ ${formatMoney(s.totalPay)}`
             ]);
           });
         } else {
@@ -1423,7 +1443,7 @@ export default function PayrollAudit({
           "3. 費用報銷項目記錄",
           `共 ${t.expenseClaimCount} 項`,
           "",
-          `報銷總額: HK$ ${Math.round(t.expenseClaimAmount)}`
+          `報銷總額: HK$ ${formatMoney(t.expenseClaimAmount)}`
         ]);
         empRows.push(["報銷編號", "申請日期", "費用名稱 / 項目", "類別", "報銷金額 (HK$)", "發放方式備註"]);
 
@@ -1434,7 +1454,7 @@ export default function PayrollAudit({
               c.createdAt ? c.createdAt.split('T')[0].split(' ')[0] : '-',
               c.title,
               c.category,
-              `HK$ ${Math.round(c.amount)}`,
+              `HK$ ${formatMoney(c.amount)}`,
               '已併入月度薪資發放'
             ]);
           });
@@ -2170,7 +2190,7 @@ export default function PayrollAudit({
             {isBranchRole ? '本月分校應發總額' : '本月預算應發總金額'}
           </span>
           <div className="text-3xl font-black tabular-nums">
-            HK$ {Math.round(totalAuditBudget).toLocaleString()}
+            HK$ {formatMoney(totalAuditBudget)}
           </div>
           <p className="text-[10px] text-blue-200 font-bold">
             {showSchoolCourseSalary ? '涵蓋到校課程 + 員工簽到 + 報銷' : '包含員工簽到打卡 + 費用報銷'}
@@ -2188,7 +2208,7 @@ export default function PayrollAudit({
         <div className="p-5 bg-white dark:bg-dark-card border border-gray-150 dark:border-dark-border rounded-2xl shadow-sm space-y-1">
           <span className="text-[10px] font-black uppercase tracking-wider text-gray-400">員工簽到薪資小計</span>
           <div className="text-2xl font-black text-brand-blue tabular-nums">
-            HK$ {Math.round(totalAttendanceBudget).toLocaleString()}
+            HK$ {formatMoney(totalAttendanceBudget)}
           </div>
           <p className="text-[10px] text-gray-400 font-bold">上課、ADMIN、雜務打卡總額</p>
         </div>
@@ -2198,7 +2218,7 @@ export default function PayrollAudit({
           {showSchoolCourseSalary ? (
             <>
               <div className="text-2xl font-black text-brand-pink tabular-nums">
-                HK$ {Math.round(totalSchoolBudget).toLocaleString()}
+                HK$ {formatMoney(totalSchoolBudget)}
               </div>
               <p className="text-[10px] text-gray-400 font-bold">含堂數基本薪金與津貼總額</p>
             </>
@@ -2215,7 +2235,7 @@ export default function PayrollAudit({
         <div className="p-5 bg-white dark:bg-dark-card border border-gray-150 dark:border-dark-border rounded-2xl shadow-sm space-y-1">
           <span className="text-[10px] font-black uppercase tracking-wider text-gray-400">費用報銷小計</span>
           <div className="text-2xl font-black text-amber-600 dark:text-amber-400 tabular-nums">
-            HK$ {Math.round(totalExpenseBudget).toLocaleString()}
+            HK$ {formatMoney(totalExpenseBudget)}
           </div>
           <p className="text-[10px] text-gray-400 font-bold">已核准之報銷與代墊款項</p>
         </div>
@@ -2310,7 +2330,7 @@ export default function PayrollAudit({
                       <div className="flex flex-col gap-1.5">
                         <div className="flex items-center gap-2">
                           <span className="text-sm font-black text-brand-blue tabular-nums">
-                            HK$ {Math.round(item.attendanceTotalPay).toLocaleString()}
+                            HK$ {formatMoney(item.attendanceTotalPay)}
                           </span>
                           <span className="text-[10px] text-gray-400 font-bold">
                             (共 {(item.attendanceTotalMins / 60).toFixed(1)} h / {item.attendanceSessions.length}次)
@@ -2324,7 +2344,7 @@ export default function PayrollAudit({
                                 className="inline-flex items-center gap-1 text-[10px] font-extrabold text-blue-700 dark:text-blue-300 bg-blue-50 dark:bg-blue-950/50 px-2 py-0.5 rounded-lg border border-blue-200 dark:border-blue-800"
                               >
                                 <span className="w-1.5 h-1.5 rounded-full bg-brand-blue"></span>
-                                上課 ({b.branchName}): {b.hours}h (${Math.round(b.pay)})
+                                上課 ({b.branchName}): {b.hours}h (${formatMoney(b.pay)})
                               </span>
                             ))
                           ) : null}
@@ -2332,14 +2352,14 @@ export default function PayrollAudit({
                           {item.attendanceAdminMins > 0 && (
                             <span className="inline-flex items-center gap-1 text-[10px] font-extrabold text-pink-700 dark:text-pink-300 bg-pink-50 dark:bg-pink-950/50 px-2 py-0.5 rounded-lg border border-pink-200 dark:border-pink-800">
                               <span className="w-1.5 h-1.5 rounded-full bg-brand-pink"></span>
-                              ADMIN: {(item.attendanceAdminMins / 60).toFixed(1)}h (${Math.round(item.attendanceAdminPay)})
+                              ADMIN: {(item.attendanceAdminMins / 60).toFixed(1)}h (${formatMoney(item.attendanceAdminPay)})
                             </span>
                           )}
 
                           {item.attendanceSundryMins > 0 && (
                             <span className="inline-flex items-center gap-1 text-[10px] font-extrabold text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/50 px-2 py-0.5 rounded-lg border border-amber-200 dark:border-amber-800">
                               <span className="w-1.5 h-1.5 rounded-full bg-amber-500"></span>
-                              雜務: {(item.attendanceSundryMins / 60).toFixed(1)}h (${Math.round(item.attendanceSundryPay)})
+                              雜務: {(item.attendanceSundryMins / 60).toFixed(1)}h (${formatMoney(item.attendanceSundryPay)})
                             </span>
                           )}
 
@@ -2354,10 +2374,10 @@ export default function PayrollAudit({
                       {showSchoolCourseSalary ? (
                         <div className="flex flex-col items-center">
                           <span className="text-sm font-black text-brand-pink tabular-nums">
-                            HK$ {Math.round(item.schoolCoursePay).toLocaleString()}
+                            HK$ {formatMoney(item.schoolCoursePay)}
                           </span>
                           <span className="text-[10px] text-gray-400 font-bold">
-                            {item.schoolCourseCount} 堂課堂 (含補貼 ${Math.round(item.schoolCourseSubsidies)})
+                            {item.schoolCourseCount} 堂課堂 (含補貼 ${formatMoney(item.schoolCourseSubsidies)})
                           </span>
                         </div>
                       ) : (
@@ -2370,7 +2390,7 @@ export default function PayrollAudit({
                     <td className="px-6 py-4 text-center">
                       <div className="flex flex-col items-center">
                         <span className={`text-sm font-black tabular-nums ${item.expenseClaimAmount > 0 ? 'text-amber-600 dark:text-amber-400' : 'text-gray-400'}`}>
-                          HK$ {Math.round(item.expenseClaimAmount).toLocaleString()}
+                          HK$ {formatMoney(item.expenseClaimAmount)}
                         </span>
                         <span className="text-[10px] text-gray-400 font-bold">
                           {item.expenseClaimCount > 0 ? `${item.expenseClaimCount} 項報銷` : '無'}
@@ -2380,7 +2400,7 @@ export default function PayrollAudit({
 
                     <td className="px-6 py-4 text-center">
                       <span className="text-base font-black text-emerald-600 dark:text-emerald-400 tabular-nums bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 px-3.5 py-1.5 rounded-xl inline-block">
-                        HK$ {Math.round(item.combinedPay).toLocaleString()}
+                        HK$ {formatMoney(item.combinedPay)}
                       </span>
                     </td>
 
@@ -2453,23 +2473,23 @@ export default function PayrollAudit({
               <div className="grid grid-cols-1 sm:grid-cols-4 gap-4 p-4 bg-gray-50 dark:bg-dark-bg rounded-2xl border border-gray-200 dark:border-dark-border">
                 <div>
                   <span className="text-[10px] font-black uppercase text-gray-400">員工簽到薪資</span>
-                  <p className="text-lg font-black text-brand-blue">HK$ {Math.round(selectedTutorDetail.attendanceTotalPay).toLocaleString()}</p>
+                  <p className="text-lg font-black text-brand-blue">HK$ {formatMoney(selectedTutorDetail.attendanceTotalPay)}</p>
                 </div>
                 <div>
                   <span className="text-[10px] font-black uppercase text-gray-400">到校課程薪資</span>
                   {showSchoolCourseSalary ? (
-                    <p className="text-lg font-black text-brand-pink">HK$ {Math.round(selectedTutorDetail.schoolCoursePay).toLocaleString()}</p>
+                    <p className="text-lg font-black text-brand-pink">HK$ {formatMoney(selectedTutorDetail.schoolCoursePay)}</p>
                   ) : (
                     <p className="text-xs font-black text-amber-600 dark:text-amber-400 mt-1">— (由總校核發)</p>
                   )}
                 </div>
                 <div>
                   <span className="text-[10px] font-black uppercase text-gray-400">費用報銷金額</span>
-                  <p className="text-lg font-black text-amber-600 dark:text-amber-400">HK$ {Math.round(selectedTutorDetail.expenseClaimAmount).toLocaleString()}</p>
+                  <p className="text-lg font-black text-amber-600 dark:text-amber-400">HK$ {formatMoney(selectedTutorDetail.expenseClaimAmount)}</p>
                 </div>
                 <div>
                   <span className="text-[10px] font-black uppercase text-gray-400">{isBranchRole ? '分校應發金額' : '本月應發總金額'}</span>
-                  <p className="text-xl font-black text-emerald-600 dark:text-emerald-400">HK$ {Math.round(selectedTutorDetail.combinedPay).toLocaleString()}</p>
+                  <p className="text-xl font-black text-emerald-600 dark:text-emerald-400">HK$ {formatMoney(selectedTutorDetail.combinedPay)}</p>
                 </div>
               </div>
 
@@ -2493,7 +2513,7 @@ export default function PayrollAudit({
                         {selectedTutorDetail.teachingBranchesBreakdown.map(b => (
                           <div key={`modal-tb-${b.branchId}`} className="flex items-center justify-between text-[11px] font-bold">
                             <span className="text-gray-700 dark:text-gray-300">• {b.branchName}</span>
-                            <span className="text-brand-blue font-mono">{b.hours}h (HK$ {Math.round(b.pay)})</span>
+                            <span className="text-brand-blue font-mono">{b.hours}h (HK$ {formatMoney(b.pay)})</span>
                           </div>
                         ))}
                       </div>
@@ -2508,7 +2528,7 @@ export default function PayrollAudit({
                     {selectedTutorDetail.attendanceAdminMins > 0 ? (
                       <div className="flex items-center justify-between text-[11px] font-bold">
                         <span className="text-gray-700 dark:text-gray-300">• 行政工時</span>
-                        <span className="text-brand-pink font-mono">{(selectedTutorDetail.attendanceAdminMins / 60).toFixed(1)}h (HK$ {Math.round(selectedTutorDetail.attendanceAdminPay)})</span>
+                        <span className="text-brand-pink font-mono">{(selectedTutorDetail.attendanceAdminMins / 60).toFixed(1)}h (HK$ {formatMoney(selectedTutorDetail.attendanceAdminPay)})</span>
                       </div>
                     ) : (
                       <span className="text-[10px] text-gray-400 italic">無 ADMIN 打卡</span>
@@ -2521,7 +2541,7 @@ export default function PayrollAudit({
                     {selectedTutorDetail.attendanceSundryMins > 0 ? (
                       <div className="flex items-center justify-between text-[11px] font-bold">
                         <span className="text-gray-700 dark:text-gray-300">• 雜務工時</span>
-                        <span className="text-amber-600 dark:text-amber-400 font-mono">{(selectedTutorDetail.attendanceSundryMins / 60).toFixed(1)}h (HK$ {Math.round(selectedTutorDetail.attendanceSundryPay)})</span>
+                        <span className="text-amber-600 dark:text-amber-400 font-mono">{(selectedTutorDetail.attendanceSundryMins / 60).toFixed(1)}h (HK$ {formatMoney(selectedTutorDetail.attendanceSundryPay)})</span>
                       </div>
                     ) : (
                       <span className="text-[10px] text-gray-400 italic">無雜務打卡</span>
@@ -2563,7 +2583,7 @@ export default function PayrollAudit({
                           </td>
                           <td className="p-3 text-center font-mono text-[11px]">{s.inTime} - {s.outTime}</td>
                           <td className="p-3 text-center font-bold text-gray-700 dark:text-gray-300">{s.timeBreakdown}</td>
-                          <td className="p-3 text-right font-black text-brand-blue">HK$ {Math.round(s.pay)}</td>
+                          <td className="p-3 text-right font-black text-brand-blue">HK$ {formatMoney(s.pay)}</td>
                         </tr>
                       ))}
                       {selectedTutorDetail.attendanceSessions.length === 0 && (
@@ -2614,9 +2634,9 @@ export default function PayrollAudit({
                             </td>
                             <td className="p-3 text-center font-mono font-bold text-xs text-gray-700 dark:text-gray-300 whitespace-nowrap">{s.timeWithHours || `${s.duration}h`}</td>
                             <td className="p-3 text-center font-bold text-gray-700 dark:text-gray-300">{s.timeBreakdown}</td>
-                            <td className="p-3 text-center font-mono text-[11px]">{s.isMonthlyCover ? <span className="text-amber-600 dark:text-amber-400 font-bold">$0 (月薪代課)</span> : (s.isTiered ? '分段時薪' : `$${s.rate}/h`)}</td>
+                            <td className="p-3 text-center font-mono text-[11px]">{s.isMonthlyCover ? <span className="text-amber-600 dark:text-amber-400 font-bold">$0.00 (月薪代課)</span> : (s.isTiered ? '分段時薪' : `$${formatMoney(s.rate)}/h`)}</td>
                             <td className="p-3 text-center font-mono text-[11px] text-amber-700 dark:text-amber-400">{s.subsidyNote}</td>
-                            <td className="p-3 text-right font-black text-brand-pink">HK$ {Math.round(s.totalPay)}</td>
+                            <td className="p-3 text-right font-black text-brand-pink">HK$ {formatMoney(s.totalPay)}</td>
                           </tr>
                         ))}
                         {selectedTutorDetail.schoolCourseSessions.length === 0 && (
@@ -2634,7 +2654,7 @@ export default function PayrollAudit({
               <div className="space-y-3">
                 <h4 className="font-black text-sm text-gray-900 dark:text-gray-100 flex items-center gap-2">
                   <CreditCard className="w-4 h-4 text-amber-600 dark:text-amber-400" />
-                  3. 費用報銷項目明細 ({selectedTutorDetail.expenseClaimCount} 項，總計 HK$ {Math.round(selectedTutorDetail.expenseClaimAmount).toLocaleString()})
+                  3. 費用報銷項目明細 ({selectedTutorDetail.expenseClaimCount} 項，總計 HK$ {formatMoney(selectedTutorDetail.expenseClaimAmount)})
                 </h4>
 
                 <div className="border border-gray-200 dark:border-dark-border rounded-2xl overflow-hidden">
@@ -2669,7 +2689,7 @@ export default function PayrollAudit({
                           <td className="p-3 text-center text-gray-500 font-medium text-[11px]">
                             併入當月薪資發放
                           </td>
-                          <td className="p-3 text-right font-black text-amber-600 dark:text-amber-400">HK$ {Math.round(c.amount)}</td>
+                          <td className="p-3 text-right font-black text-amber-600 dark:text-amber-400">HK$ {formatMoney(c.amount)}</td>
                         </tr>
                       ))}
                       {selectedTutorDetail.expenseClaims.length === 0 && (
@@ -2775,7 +2795,7 @@ export default function PayrollAudit({
                     完整匯出全校審計總表以及每位導師個人簽到出勤、到校課程派遣及費用報銷對帳單
                   </p>
                   <p className="text-[11px] font-mono text-brand-blue">
-                    受薪導師 {allTutorsTotalPayableTutors} 人 • 總額 HK$ {Math.round(allTutorsTotalAuditBudget).toLocaleString()}
+                    受薪導師 {allTutorsTotalPayableTutors} 人 • 總額 HK$ {formatMoney(allTutorsTotalAuditBudget)}
                   </p>
                 </div>
                 <button
@@ -2948,19 +2968,19 @@ export default function PayrollAudit({
                       <div className="grid grid-cols-4 gap-2.5 bg-gray-50 p-2.5 rounded-xl border border-gray-200 text-center mt-2.5">
                         <div>
                           <span className="text-[10px] font-black uppercase text-gray-400">員工簽到薪資</span>
-                          <p className="text-sm font-black text-brand-blue">HK$ {Math.round(selectedTutorDetail.attendanceTotalPay).toLocaleString()}</p>
+                          <p className="text-sm font-black text-brand-blue">HK$ {formatMoney(selectedTutorDetail.attendanceTotalPay)}</p>
                         </div>
                         <div>
                           <span className="text-[10px] font-black uppercase text-gray-400">到校課程薪資</span>
-                          <p className="text-sm font-black text-brand-pink">HK$ {Math.round(selectedTutorDetail.schoolCoursePay).toLocaleString()}</p>
+                          <p className="text-sm font-black text-brand-pink">HK$ {formatMoney(selectedTutorDetail.schoolCoursePay)}</p>
                         </div>
                         <div>
                           <span className="text-[10px] font-black uppercase text-gray-400">費用報銷金額</span>
-                          <p className="text-sm font-black text-amber-600">HK$ {Math.round(selectedTutorDetail.expenseClaimAmount).toLocaleString()}</p>
+                          <p className="text-sm font-black text-amber-600">HK$ {formatMoney(selectedTutorDetail.expenseClaimAmount)}</p>
                         </div>
                         <div>
                           <span className="text-[10px] font-black uppercase text-gray-400">本月應發總金額</span>
-                          <p className="text-base font-black text-emerald-700">HK$ {Math.round(selectedTutorDetail.combinedPay).toLocaleString()}</p>
+                          <p className="text-base font-black text-emerald-700">HK$ {formatMoney(selectedTutorDetail.combinedPay)}</p>
                         </div>
                       </div>
                     </div>
@@ -3008,7 +3028,7 @@ export default function PayrollAudit({
                                   <td className="p-1.5 border-r border-gray-200">{s.category} (${s.rate}/h)</td>
                                   <td className="p-1.5 border-r border-gray-200 text-center font-mono whitespace-nowrap">{s.inTime} - {s.outTime}</td>
                                   <td className="p-1.5 border-r border-gray-200 text-center font-bold text-gray-700">{s.timeBreakdown}</td>
-                                  <td className="p-1.5 text-right font-mono font-bold text-brand-blue whitespace-nowrap">HK$ {Math.round(s.pay)}</td>
+                                  <td className="p-1.5 text-right font-mono font-bold text-brand-blue whitespace-nowrap">HK$ {formatMoney(s.pay)}</td>
                                 </tr>
                               ))}
                             </tbody>
@@ -3049,9 +3069,9 @@ export default function PayrollAudit({
                                   <td className="p-1.5 border-r border-gray-200 text-center font-bold whitespace-nowrap">{s.role}</td>
                                   <td className="p-1.5 border-r border-gray-200 text-center font-mono whitespace-nowrap">{s.timeWithHours || `${s.duration}h`}</td>
                                   <td className="p-1.5 border-r border-gray-200 text-center font-bold text-gray-700">{s.timeBreakdown}</td>
-                                  <td className="p-1.5 border-r border-gray-200 text-center font-mono whitespace-nowrap">{s.isMonthlyCover ? '$0 (月薪代課)' : (s.isTiered ? '分段時薪' : `$${s.rate}/h`)}</td>
+                                  <td className="p-1.5 border-r border-gray-200 text-center font-mono whitespace-nowrap">{s.isMonthlyCover ? '$0.00 (月薪代課)' : (s.isTiered ? '分段時薪' : `$${formatMoney(s.rate)}/h`)}</td>
                                   <td className="p-1.5 border-r border-gray-200 text-center font-mono text-gray-700">{s.subsidyNote}</td>
-                                  <td className="p-1.5 text-right font-mono font-bold text-brand-pink whitespace-nowrap">HK$ {Math.round(s.totalPay)}</td>
+                                  <td className="p-1.5 text-right font-mono font-bold text-brand-pink whitespace-nowrap">HK$ {formatMoney(s.totalPay)}</td>
                                 </tr>
                               ))}
                             </tbody>
@@ -3090,7 +3110,7 @@ export default function PayrollAudit({
                                   <td className="p-1.5 border-r border-gray-200">{c.title}</td>
                                   <td className="p-1.5 border-r border-gray-200 whitespace-nowrap">{c.category}</td>
                                   <td className="p-1.5 border-r border-gray-200 font-medium text-gray-600 whitespace-nowrap">已併入當月薪資發放</td>
-                                  <td className="p-1.5 text-right font-mono font-bold text-amber-600 whitespace-nowrap">HK$ {Math.round(c.amount)}</td>
+                                  <td className="p-1.5 text-right font-mono font-bold text-amber-600 whitespace-nowrap">HK$ {formatMoney(c.amount)}</td>
                                 </tr>
                               ))}
                             </tbody>
@@ -3158,8 +3178,8 @@ export default function PayrollAudit({
           {paginateSummaryList(
             tutorAuditList.filter(t =>
               onlyPayable
-                ? Math.round(t.combinedPay) > 0
-                : (Math.round(t.combinedPay) > 0 || t.attendanceSessions.length > 0 || t.schoolCourseCount > 0 || t.expenseClaimCount > 0)
+                ? round2(t.combinedPay) > 0
+                : (round2(t.combinedPay) > 0 || t.attendanceSessions.length > 0 || t.schoolCourseCount > 0 || t.expenseClaimCount > 0)
             )
           ).map((summaryPage) => (
             <div
@@ -3188,7 +3208,7 @@ export default function PayrollAudit({
                     <div className="grid grid-cols-5 gap-2.5 bg-gray-50 p-2.5 rounded-xl border border-gray-200 text-center mt-2.5">
                       <div>
                         <span className="text-[10px] font-black uppercase text-gray-400">總應發薪資</span>
-                        <p className="text-base font-black text-brand-blue">HK$ {Math.round(totalAuditBudget).toLocaleString()}</p>
+                        <p className="text-base font-black text-brand-blue">HK$ {formatMoney(totalAuditBudget)}</p>
                       </div>
                       <div>
                         <span className="text-[10px] font-black uppercase text-gray-400">受薪導師人數</span>
@@ -3196,15 +3216,15 @@ export default function PayrollAudit({
                       </div>
                       <div>
                         <span className="text-[10px] font-black uppercase text-gray-400">員工簽到薪資</span>
-                        <p className="text-base font-black text-gray-700">HK$ {Math.round(totalAttendanceBudget).toLocaleString()}</p>
+                        <p className="text-base font-black text-gray-700">HK$ {formatMoney(totalAttendanceBudget)}</p>
                       </div>
                       <div>
                         <span className="text-[10px] font-black uppercase text-gray-400">到校課程薪資</span>
-                        <p className="text-base font-black text-brand-pink">HK$ {Math.round(totalSchoolBudget).toLocaleString()}</p>
+                        <p className="text-base font-black text-brand-pink">HK$ {formatMoney(totalSchoolBudget)}</p>
                       </div>
                       <div>
                         <span className="text-[10px] font-black uppercase text-gray-400">費用報銷總額</span>
-                        <p className="text-base font-black text-amber-600">HK$ {Math.round(totalExpenseBudget).toLocaleString()}</p>
+                        <p className="text-base font-black text-amber-600">HK$ {formatMoney(totalExpenseBudget)}</p>
                       </div>
                     </div>
                   </div>
@@ -3249,18 +3269,18 @@ export default function PayrollAudit({
                                 {t.teachingBranchesBreakdown.length > 0 ? (
                                   t.teachingBranchesBreakdown.map((b) => (
                                     <span key={`pdf-sum-tb-${t.user.id}-${b.branchId}`} className="text-brand-blue font-bold">
-                                      • 上課 ({b.branchName}): {b.hours}h (HK${Math.round(b.pay)})
+                                      • 上課 ({b.branchName}): {b.hours}h (HK$ {formatMoney(b.pay)})
                                     </span>
                                   ))
                                 ) : null}
                                 {t.attendanceAdminMins > 0 && (
                                   <span className="text-brand-pink font-bold">
-                                    • ADMIN: {(t.attendanceAdminMins / 60).toFixed(1)}h (HK${Math.round(t.attendanceAdminPay)})
+                                    • ADMIN: {(t.attendanceAdminMins / 60).toFixed(1)}h (HK$ {formatMoney(t.attendanceAdminPay)})
                                   </span>
                                 )}
                                 {t.attendanceSundryMins > 0 && (
                                   <span className="text-amber-700 font-bold">
-                                    • 雜務: {(t.attendanceSundryMins / 60).toFixed(1)}h (HK${Math.round(t.attendanceSundryPay)})
+                                    • 雜務: {(t.attendanceSundryMins / 60).toFixed(1)}h (HK$ {formatMoney(t.attendanceSundryPay)})
                                   </span>
                                 )}
                                 {t.attendanceSessions.length === 0 && (
@@ -3268,11 +3288,11 @@ export default function PayrollAudit({
                                 )}
                               </div>
                             </td>
-                            <td className="p-1.5 text-center border-r border-gray-200 font-mono whitespace-nowrap">HK$ {Math.round(t.attendanceTotalPay)}</td>
+                            <td className="p-1.5 text-center border-r border-gray-200 font-mono whitespace-nowrap">HK$ {formatMoney(t.attendanceTotalPay)}</td>
                             <td className="p-1.5 text-center border-r border-gray-200 whitespace-nowrap">{t.schoolCourseCount} 堂</td>
-                            <td className="p-1.5 text-center border-r border-gray-200 font-mono whitespace-nowrap">HK$ {Math.round(t.schoolCoursePay)}</td>
-                            <td className="p-1.5 text-center border-r border-gray-200 font-mono text-amber-600 whitespace-nowrap">HK$ {Math.round(t.expenseClaimAmount)}</td>
-                            <td className="p-1.5 text-right font-black font-mono text-emerald-700 whitespace-nowrap">HK$ {Math.round(t.combinedPay).toLocaleString()}</td>
+                            <td className="p-1.5 text-center border-r border-gray-200 font-mono whitespace-nowrap">HK$ {formatMoney(t.schoolCoursePay)}</td>
+                            <td className="p-1.5 text-center border-r border-gray-200 font-mono text-amber-600 whitespace-nowrap">HK$ {formatMoney(t.expenseClaimAmount)}</td>
+                            <td className="p-1.5 text-right font-black font-mono text-emerald-700 whitespace-nowrap">HK$ {formatMoney(t.combinedPay)}</td>
                           </tr>
                         ))}
                       </tbody>
@@ -3280,11 +3300,11 @@ export default function PayrollAudit({
                         <tfoot className="bg-gray-100 font-black border-t-2 border-gray-300">
                           <tr>
                             <td colSpan={3} className="p-1.5 text-right border-r border-gray-200">總計 (Grand Total):</td>
-                            <td className="p-1.5 text-center border-r border-gray-200 font-mono whitespace-nowrap">HK$ {Math.round(totalAttendanceBudget).toLocaleString()}</td>
+                            <td className="p-1.5 text-center border-r border-gray-200 font-mono whitespace-nowrap">HK$ {formatMoney(totalAttendanceBudget)}</td>
                             <td className="p-1.5 text-center border-r border-gray-200 whitespace-nowrap">{tutorAuditList.reduce((a, b) => a + b.schoolCourseCount, 0)} 堂</td>
-                            <td className="p-1.5 text-center border-r border-gray-200 font-mono whitespace-nowrap">HK$ {Math.round(totalSchoolBudget).toLocaleString()}</td>
-                            <td className="p-1.5 text-center border-r border-gray-200 font-mono text-amber-600 whitespace-nowrap">HK$ {Math.round(totalExpenseBudget).toLocaleString()}</td>
-                            <td className="p-1.5 text-right font-mono text-brand-blue text-xs whitespace-nowrap">HK$ {Math.round(totalAuditBudget).toLocaleString()}</td>
+                            <td className="p-1.5 text-center border-r border-gray-200 font-mono whitespace-nowrap">HK$ {formatMoney(totalSchoolBudget)}</td>
+                            <td className="p-1.5 text-center border-r border-gray-200 font-mono text-amber-600 whitespace-nowrap">HK$ {formatMoney(totalExpenseBudget)}</td>
+                            <td className="p-1.5 text-right font-mono text-brand-blue text-xs whitespace-nowrap">HK$ {formatMoney(totalAuditBudget)}</td>
                           </tr>
                         </tfoot>
                       )}
@@ -3324,8 +3344,8 @@ export default function PayrollAudit({
           {tutorAuditList
             .filter(t =>
               onlyPayable
-                ? Math.round(t.combinedPay) > 0
-                : (Math.round(t.combinedPay) > 0 || t.attendanceSessions.length > 0 || t.schoolCourseCount > 0 || t.expenseClaimCount > 0)
+                ? round2(t.combinedPay) > 0
+                : (round2(t.combinedPay) > 0 || t.attendanceSessions.length > 0 || t.schoolCourseCount > 0 || t.expenseClaimCount > 0)
             )
             .flatMap((tutor) =>
               paginateTutorData(tutor).map((page) => (
@@ -3365,9 +3385,9 @@ export default function PayrollAudit({
                           </div>
                           <div className="text-right">
                             <span className="text-[10px] text-gray-400 font-bold block uppercase">本月應發總金額</span>
-                            <span className="text-lg font-black text-emerald-700 font-mono">HK$ {Math.round(tutor.combinedPay).toLocaleString()}</span>
+                            <span className="text-lg font-black text-emerald-700 font-mono">HK$ {formatMoney(tutor.combinedPay)}</span>
                             <span className="text-[10px] text-gray-500 font-normal block">
-                              (簽到: ${Math.round(tutor.attendanceTotalPay)} | 到校: ${Math.round(tutor.schoolCoursePay)} | 報銷: ${Math.round(tutor.expenseClaimAmount)})
+                              (簽到: ${formatMoney(tutor.attendanceTotalPay)} | 到校: ${formatMoney(tutor.schoolCoursePay)} | 報銷: ${formatMoney(tutor.expenseClaimAmount)})
                             </span>
                           </div>
                         </div>
@@ -3395,7 +3415,7 @@ export default function PayrollAudit({
                           </span>
                           {!page.attendanceSlice.isContinued && (
                             <span className="text-gray-500 font-normal text-[10px]">
-                              總工時: {(tutor.attendanceTotalMins / 60).toFixed(1)} 小時 | 簽到薪金: HK$ {Math.round(tutor.attendanceTotalPay)}
+                              總工時: {(tutor.attendanceTotalMins / 60).toFixed(1)} 小時 | 簽到薪金: HK$ {formatMoney(tutor.attendanceTotalPay)}
                             </span>
                           )}
                         </div>
@@ -3423,7 +3443,7 @@ export default function PayrollAudit({
                                   <td className="p-1.5 border-r border-gray-200">{s.category} (${s.rate}/h)</td>
                                   <td className="p-1.5 border-r border-gray-200 text-center font-mono whitespace-nowrap">{s.inTime} - {s.outTime}</td>
                                   <td className="p-1.5 border-r border-gray-200 text-center font-bold text-gray-700">{s.timeBreakdown}</td>
-                                  <td className="p-1.5 text-right font-mono font-bold text-brand-blue whitespace-nowrap">HK$ {Math.round(s.pay)}</td>
+                                  <td className="p-1.5 text-right font-mono font-bold text-brand-blue whitespace-nowrap">HK$ {formatMoney(s.pay)}</td>
                                 </tr>
                               ))}
                             </tbody>
@@ -3442,7 +3462,7 @@ export default function PayrollAudit({
                           </span>
                           {!page.schoolSlice.isContinued && (
                             <span className="text-gray-500 font-normal text-[10px]">
-                              到校時數: {(tutor.schoolCourseMins / 60).toFixed(1)} 小時 | 到校薪金: HK$ {Math.round(tutor.schoolCoursePay)}
+                              到校時數: {(tutor.schoolCourseMins / 60).toFixed(1)} 小時 | 到校薪金: HK$ {formatMoney(tutor.schoolCoursePay)}
                             </span>
                           )}
                         </div>
@@ -3470,9 +3490,9 @@ export default function PayrollAudit({
                                   <td className="p-1.5 border-r border-gray-200 text-center font-bold whitespace-nowrap">{s.role}</td>
                                   <td className="p-1.5 border-r border-gray-200 text-center font-mono whitespace-nowrap">{s.timeWithHours || `${s.duration}h`}</td>
                                   <td className="p-1.5 border-r border-gray-200 text-center font-bold text-gray-700">{s.timeBreakdown}</td>
-                                  <td className="p-1.5 border-r border-gray-200 text-center font-mono whitespace-nowrap">{s.isMonthlyCover ? '$0 (月薪代課)' : (s.isTiered ? '分段時薪' : `$${s.rate}/h`)}</td>
+                                  <td className="p-1.5 border-r border-gray-200 text-center font-mono whitespace-nowrap">{s.isMonthlyCover ? '$0.00 (月薪代課)' : (s.isTiered ? '分段時薪' : `$${formatMoney(s.rate)}/h`)}</td>
                                   <td className="p-1.5 border-r border-gray-200 text-center font-mono text-gray-700">{s.subsidyNote}</td>
-                                  <td className="p-1.5 text-right font-mono font-bold text-brand-pink whitespace-nowrap">HK$ {Math.round(s.totalPay)}</td>
+                                  <td className="p-1.5 text-right font-mono font-bold text-brand-pink whitespace-nowrap">HK$ {formatMoney(s.totalPay)}</td>
                                 </tr>
                               ))}
                             </tbody>
@@ -3491,7 +3511,7 @@ export default function PayrollAudit({
                           </span>
                           {!page.expenseSlice.isContinued && (
                             <span className="text-gray-500 font-normal text-[10px]">
-                              報銷總額: HK$ {Math.round(tutor.expenseClaimAmount)}
+                              報銷總額: HK$ {formatMoney(tutor.expenseClaimAmount)}
                             </span>
                           )}
                         </div>
@@ -3517,7 +3537,7 @@ export default function PayrollAudit({
                                   <td className="p-1.5 border-r border-gray-200">{c.title}</td>
                                   <td className="p-1.5 border-r border-gray-200 whitespace-nowrap">{c.category}</td>
                                   <td className="p-1.5 border-r border-gray-200 font-medium text-gray-600 whitespace-nowrap">已併入當月薪資發放</td>
-                                  <td className="p-1.5 text-right font-mono font-bold text-amber-600 whitespace-nowrap">HK$ {Math.round(c.amount)}</td>
+                                  <td className="p-1.5 text-right font-mono font-bold text-amber-600 whitespace-nowrap">HK$ {formatMoney(c.amount)}</td>
                                 </tr>
                               ))}
                             </tbody>
@@ -3581,10 +3601,10 @@ export default function PayrollAudit({
           {paginateSummaryList(
             branchExportAuditList.filter(t =>
               onlyPayable
-                ? (exportBranchIncludeExpenses ? Math.round(t.combinedPay) > 0 : Math.round(t.attendanceTotalPay) > 0)
+                ? (exportBranchIncludeExpenses ? round2(t.combinedPay) > 0 : round2(t.attendanceTotalPay) > 0)
                 : (exportBranchIncludeExpenses
-                    ? (Math.round(t.combinedPay) > 0 || t.attendanceSessions.length > 0 || t.expenseClaimCount > 0)
-                    : (Math.round(t.attendanceTotalPay) > 0 || t.attendanceSessions.length > 0))
+                    ? (round2(t.combinedPay) > 0 || t.attendanceSessions.length > 0 || t.expenseClaimCount > 0)
+                    : (round2(t.attendanceTotalPay) > 0 || t.attendanceSessions.length > 0))
             )
           ).map((summaryPage) => (
             <div
@@ -3615,7 +3635,7 @@ export default function PayrollAudit({
                         <span className="text-[10px] font-black uppercase text-gray-400">
                           {exportBranchIncludeExpenses ? '分校應發薪資總額' : '分校簽到薪資總額'}
                         </span>
-                        <p className="text-base font-black text-brand-teal">HK$ {Math.round(exportBranchIncludeExpenses ? branchExportTotalAuditBudget : branchExportTotalAttendanceBudget).toLocaleString()}</p>
+                        <p className="text-base font-black text-brand-teal">HK$ {formatMoney(exportBranchIncludeExpenses ? branchExportTotalAuditBudget : branchExportTotalAttendanceBudget)}</p>
                       </div>
                       <div>
                         <span className="text-[10px] font-black uppercase text-gray-400">受薪導師人數</span>
@@ -3623,7 +3643,7 @@ export default function PayrollAudit({
                       </div>
                       <div>
                         <span className="text-[10px] font-black uppercase text-gray-400">上課時數與薪資</span>
-                        <p className="text-base font-black text-blue-700">{branchExportTotalTeachHours}h (HK$ {Math.round(branchExportTotalTeachPay).toLocaleString()})</p>
+                        <p className="text-base font-black text-blue-700">{branchExportTotalTeachHours}h (HK$ {formatMoney(branchExportTotalTeachPay)})</p>
                       </div>
                       <div>
                         <span className="text-[10px] font-black uppercase text-gray-400">行政與雜務工時</span>
@@ -3671,18 +3691,18 @@ export default function PayrollAudit({
                             <td className="p-1.5 border-r border-gray-200 font-mono font-bold text-brand-teal whitespace-nowrap">{t.tutorId}</td>
                             <td className="p-1.5 border-r border-gray-200 font-black text-gray-900 whitespace-nowrap">{t.fullName}</td>
                             <td className="p-1.5 border-r border-gray-200 text-gray-600 text-[9px] leading-tight">
-                              {t.teachingBranchesBreakdown.map(b => `${b.branchName}: ${b.hours}h ($${Math.round(b.pay)})`).join(', ') || '無分校授課'}
+                              {t.teachingBranchesBreakdown.map(b => `${b.branchName}: ${b.hours}h ($${formatMoney(b.pay)})`).join(', ') || '無分校授課'}
                               {t.attendanceAdminMins > 0 ? ` | 行政: ${(t.attendanceAdminMins / 60).toFixed(1)}h` : ''}
                               {t.attendanceSundryMins > 0 ? ` | 雜務: ${(t.attendanceSundryMins / 60).toFixed(1)}h` : ''}
                             </td>
                             <td className="p-1.5 text-center font-mono font-bold text-gray-700 border-r border-gray-200 whitespace-nowrap">
                               {(t.attendanceTotalMins / 60).toFixed(1)}h
                             </td>
-                            <td className="p-1.5 text-center font-mono font-bold text-brand-blue border-r border-gray-200 whitespace-nowrap">HK$ {Math.round(t.attendanceTotalPay).toLocaleString()}</td>
+                            <td className="p-1.5 text-center font-mono font-bold text-brand-blue border-r border-gray-200 whitespace-nowrap">HK$ {formatMoney(t.attendanceTotalPay)}</td>
                             {exportBranchIncludeExpenses && (
-                              <td className="p-1.5 text-center font-mono font-bold text-amber-600 border-r border-gray-200 whitespace-nowrap">HK$ {Math.round(t.expenseClaimAmount).toLocaleString()}</td>
+                              <td className="p-1.5 text-center font-mono font-bold text-amber-600 border-r border-gray-200 whitespace-nowrap">HK$ {formatMoney(t.expenseClaimAmount)}</td>
                             )}
-                            <td className="p-1.5 text-right font-mono font-black text-gray-900 whitespace-nowrap">HK$ {Math.round(exportBranchIncludeExpenses ? t.combinedPay : t.attendanceTotalPay).toLocaleString()}</td>
+                            <td className="p-1.5 text-right font-mono font-black text-gray-900 whitespace-nowrap">HK$ {formatMoney(exportBranchIncludeExpenses ? t.combinedPay : t.attendanceTotalPay)}</td>
                           </tr>
                         ))}
                       </tbody>
@@ -3722,10 +3742,10 @@ export default function PayrollAudit({
           {branchExportAuditList
             .filter(t =>
               onlyPayable
-                ? (exportBranchIncludeExpenses ? Math.round(t.combinedPay) > 0 : Math.round(t.attendanceTotalPay) > 0)
+                ? (exportBranchIncludeExpenses ? round2(t.combinedPay) > 0 : round2(t.attendanceTotalPay) > 0)
                 : (exportBranchIncludeExpenses
-                    ? (Math.round(t.combinedPay) > 0 || t.attendanceSessions.length > 0 || t.expenseClaimCount > 0)
-                    : (Math.round(t.attendanceTotalPay) > 0 || t.attendanceSessions.length > 0))
+                    ? (round2(t.combinedPay) > 0 || t.attendanceSessions.length > 0 || t.expenseClaimCount > 0)
+                    : (round2(t.attendanceTotalPay) > 0 || t.attendanceSessions.length > 0))
             )
             .map(tutor =>
               paginateTutorData(tutor, { includeSchool: false, includeExpenses: exportBranchIncludeExpenses }).map(page => (
@@ -3752,15 +3772,15 @@ export default function PayrollAudit({
                           <div className="grid grid-cols-3 gap-2.5 bg-gray-50 p-2.5 rounded-xl border border-gray-200 text-center mt-2.5">
                             <div>
                               <span className="text-[10px] font-black uppercase text-gray-400">員工簽到薪資</span>
-                              <p className="text-sm font-black text-brand-blue">HK$ {Math.round(tutor.attendanceTotalPay).toLocaleString()}</p>
+                              <p className="text-sm font-black text-brand-blue">HK$ {formatMoney(tutor.attendanceTotalPay)}</p>
                             </div>
                             <div>
                               <span className="text-[10px] font-black uppercase text-gray-400">費用報銷金額</span>
-                              <p className="text-sm font-black text-amber-600">HK$ {Math.round(tutor.expenseClaimAmount).toLocaleString()}</p>
+                              <p className="text-sm font-black text-amber-600">HK$ {formatMoney(tutor.expenseClaimAmount)}</p>
                             </div>
                             <div>
                               <span className="text-[10px] font-black uppercase text-gray-400">分校應發總金額</span>
-                              <p className="text-base font-black text-emerald-700">HK$ {Math.round(tutor.combinedPay).toLocaleString()}</p>
+                              <p className="text-base font-black text-emerald-700">HK$ {formatMoney(tutor.combinedPay)}</p>
                             </div>
                           </div>
                         ) : (
@@ -3775,7 +3795,7 @@ export default function PayrollAudit({
                             </div>
                             <div>
                               <span className="text-[10px] font-black uppercase text-gray-400">分校簽到薪金總額</span>
-                              <p className="text-base font-black text-brand-teal">HK$ {Math.round(tutor.attendanceTotalPay).toLocaleString()}</p>
+                              <p className="text-base font-black text-brand-teal">HK$ {formatMoney(tutor.attendanceTotalPay)}</p>
                             </div>
                           </div>
                         )}
@@ -3819,7 +3839,7 @@ export default function PayrollAudit({
                                   <td className="p-1.5 border-r border-gray-200">{s.category} (${s.rate}/h)</td>
                                   <td className="p-1.5 border-r border-gray-200 text-center font-mono whitespace-nowrap">{s.inTime} - {s.outTime}</td>
                                   <td className="p-1.5 border-r border-gray-200 text-center font-bold text-gray-700">{s.timeBreakdown}</td>
-                                  <td className="p-1.5 text-right font-mono font-bold text-brand-blue whitespace-nowrap">HK$ {Math.round(s.pay)}</td>
+                                  <td className="p-1.5 text-right font-mono font-bold text-brand-blue whitespace-nowrap">HK$ {formatMoney(s.pay)}</td>
                                 </tr>
                               ))}
                             </tbody>
@@ -3858,7 +3878,7 @@ export default function PayrollAudit({
                                   <td className="p-1.5 border-r border-gray-200">{c.title}</td>
                                   <td className="p-1.5 border-r border-gray-200 whitespace-nowrap">{c.category}</td>
                                   <td className="p-1.5 border-r border-gray-200 font-medium text-gray-600 whitespace-nowrap">已併入當月薪資發放</td>
-                                  <td className="p-1.5 text-right font-mono font-bold text-amber-600 whitespace-nowrap">HK$ {Math.round(c.amount)}</td>
+                                  <td className="p-1.5 text-right font-mono font-bold text-amber-600 whitespace-nowrap">HK$ {formatMoney(c.amount)}</td>
                                 </tr>
                               ))}
                             </tbody>
@@ -3919,15 +3939,15 @@ export default function PayrollAudit({
                   </div>
                   <div>
                     <span className="text-[10px] font-black uppercase text-gray-400">基本授課薪金</span>
-                    <p className="text-base font-black text-gray-800">HK$ {totalSchoolBasePay.toLocaleString()}</p>
+                    <p className="text-base font-black text-gray-800">HK$ {formatMoney(totalSchoolBasePay)}</p>
                   </div>
                   <div>
                     <span className="text-[10px] font-black uppercase text-gray-400">額外補貼總計</span>
-                    <p className="text-base font-black text-blue-600">HK$ {totalSchoolSubsidies.toLocaleString()}</p>
+                    <p className="text-base font-black text-blue-600">HK$ {formatMoney(totalSchoolSubsidies)}</p>
                   </div>
                   <div>
                     <span className="text-[10px] font-black uppercase text-gray-400">到校應發總額</span>
-                    <p className="text-base font-black text-brand-pink">HK$ {totalSchoolGrandPay.toLocaleString()}</p>
+                    <p className="text-base font-black text-brand-pink">HK$ {formatMoney(totalSchoolGrandPay)}</p>
                   </div>
                 </div>
 
@@ -3960,8 +3980,8 @@ export default function PayrollAudit({
                               <td className="p-1 text-center border-r border-gray-200">{st.asstCount} 堂</td>
                               <td className="p-1 text-center font-bold border-r border-gray-200">{st.totalSessions} 堂</td>
                               <td className="p-1 text-center font-mono border-r border-gray-200">{st.totalHours} h</td>
-                              <td className="p-1 text-right font-mono text-blue-600 border-r border-gray-200">HK$ {st.totalSubsidies.toLocaleString()}</td>
-                              <td className="p-1 text-right font-mono font-black text-brand-pink">HK$ {Math.round(st.totalPay).toLocaleString()}</td>
+                              <td className="p-1 text-right font-mono text-blue-600 border-r border-gray-200">HK$ {formatMoney(st.totalSubsidies)}</td>
+                              <td className="p-1 text-right font-mono font-black text-brand-pink">HK$ {formatMoney(st.totalPay)}</td>
                             </tr>
                           ))}
                         </tbody>
@@ -4034,11 +4054,11 @@ export default function PayrollAudit({
                           </div>
                           <div>
                             <span className="text-[10px] font-black uppercase text-gray-400">額外補貼總額</span>
-                            <p className="text-base font-black text-blue-600">HK$ {tutor.schoolCourseSubsidies.toLocaleString()}</p>
+                            <p className="text-base font-black text-blue-600">HK$ {formatMoney(tutor.schoolCourseSubsidies)}</p>
                           </div>
                           <div>
                             <span className="text-[10px] font-black uppercase text-gray-400">到校薪金合計</span>
-                            <p className="text-base font-black text-emerald-700">HK$ {Math.round(tutor.schoolCoursePay).toLocaleString()}</p>
+                            <p className="text-base font-black text-emerald-700">HK$ {formatMoney(tutor.schoolCoursePay)}</p>
                           </div>
                         </div>
                       </div>
@@ -4086,9 +4106,9 @@ export default function PayrollAudit({
                                   </span>
                                 </td>
                                 <td className="p-1.5 border-r border-gray-200 text-center font-mono whitespace-nowrap">{s.timeWithHours || `${s.duration}h`}</td>
-                                <td className="p-1.5 border-r border-gray-200 text-center text-[9px] text-gray-700 font-bold">{s.timeBreakdown || (s.isTiered ? '分段時薪' : `$${s.rate}/h`)}</td>
+                                <td className="p-1.5 border-r border-gray-200 text-center text-[9px] text-gray-700 font-bold">{s.timeBreakdown || (s.isTiered ? '分段時薪' : `$${formatMoney(s.rate)}/h`)}</td>
                                 <td className="p-1.5 border-r border-gray-200 text-center text-[9px] font-mono text-gray-700">{s.subsidyNote}</td>
-                                <td className="p-1.5 text-right font-mono font-bold text-brand-pink whitespace-nowrap">HK$ {Math.round(s.totalPay)}</td>
+                                <td className="p-1.5 text-right font-mono font-bold text-brand-pink whitespace-nowrap">HK$ {formatMoney(s.totalPay)}</td>
                               </tr>
                             ))}
                           </tbody>
@@ -4248,7 +4268,7 @@ export default function PayrollAudit({
                           </div>
                           <div>
                             <span className="text-[10px] font-black uppercase text-gray-400">報銷核准總額</span>
-                            <p className="text-base font-black text-amber-700">HK$ {Math.round(tutor.expenseClaimAmount).toLocaleString()}</p>
+                            <p className="text-base font-black text-amber-700">HK$ {formatMoney(tutor.expenseClaimAmount)}</p>
                           </div>
                           <div>
                             <span className="text-[10px] font-black uppercase text-gray-400">結算發放形式</span>
@@ -4296,7 +4316,7 @@ export default function PayrollAudit({
                                 <td className="p-1.5 border-r border-gray-200 font-medium">{c.title}</td>
                                 <td className="p-1.5 border-r border-gray-200 whitespace-nowrap">{c.category}</td>
                                 <td className="p-1.5 border-r border-gray-200 font-medium text-gray-600 whitespace-nowrap">已併入當月薪資發放</td>
-                                <td className="p-1.5 text-right font-mono font-bold text-amber-600 whitespace-nowrap">HK$ {Math.round(c.amount)}</td>
+                                <td className="p-1.5 text-right font-mono font-bold text-amber-600 whitespace-nowrap">HK$ {formatMoney(c.amount)}</td>
                               </tr>
                             ))}
                           </tbody>
