@@ -98,6 +98,17 @@ export const generateClaimNumber = (): string => {
   return `CLM-${yy}${mm}-${rand}`;
 };
 
+// 格式化報銷金額為包含小數點後2位的字串 (例如：150.50, 1,234.00)
+export const formatClaimAmount = (val: number | string | null | undefined): string => {
+  if (val === null || val === undefined || val === '') return '0.00';
+  const num = typeof val === 'number' ? val : parseFloat(String(val));
+  if (isNaN(num)) return '0.00';
+  return num.toLocaleString('en-US', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2
+  });
+};
+
 export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
   currentUser,
   users = [],
@@ -698,7 +709,7 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
 
     showModal({
       title: '✅ 批准此項費用報銷？',
-      message: `確定批准 ${claim.applicantName} 提交的「${claim.title}」（HK$ ${claim.amount}）？\n\n📌 批准後此報銷項目將自動併入【月度薪資與打卡審計】中，隨同該月份導師薪資一同發放與結算。`,
+      message: `確定批准 ${claim.applicantName} 提交的「${claim.title}」（HK$ ${formatClaimAmount(claim.amount)}）？\n\n📌 批准後此報銷項目將自動併入【月度薪資與打卡審計】中，隨同該月份導師薪資一同發放與結算。`,
       confirmLabel: '確認批准並併入月薪',
       cancelLabel: '取消',
       onConfirm: async () => {
@@ -726,7 +737,7 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
           saveLocalClaims(updatedList);
           if (selectedClaim?.id === claim.id) setSelectedClaim(updatedClaim);
 
-          addNotification(`已成功批准！金額 HK$ ${claim.amount} 已加入【月度薪資與打卡審計】報銷項目。`, 'success');
+          addNotification(`已成功批准！金額 HK$ ${formatClaimAmount(claim.amount)} 已加入【月度薪資與打卡審計】報銷項目。`, 'success');
           return true;
         } catch (err: any) {
           addNotification('操作失敗：' + (err.message || '請重試'), 'error');
@@ -806,8 +817,8 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
         ? '🗑️ 確定刪除此已核准之報銷單據？'
         : '🗑️ 確定撤回/刪除此報銷申請？',
       message: isMaster && isApprovedClaim
-        ? `將永久刪除「${claim.applicantName}」的「${claim.title}」（HK$ ${claim.amount.toLocaleString()}，狀態：已核准）。此操作將自系統中移除，此動作無法復原。`
-        : `將刪除「${claim.title}」（HK$ ${claim.amount.toLocaleString()}）的申請紀錄，此動作無法復原。`,
+        ? `將永久刪除「${claim.applicantName}」的「${claim.title}」（HK$ ${formatClaimAmount(claim.amount)}，狀態：已核准）。此操作將自系統中移除，此動作無法復原。`
+        : `將刪除「${claim.title}」（HK$ ${formatClaimAmount(claim.amount)}）的申請紀錄，此動作無法復原。`,
       confirmLabel: '確認刪除',
       cancelLabel: '取消',
       onConfirm: async () => {
@@ -826,7 +837,7 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
 
           addNotification(
             isApprovedClaim 
-              ? `已成功刪除已核准之報銷單據（${claim.title}，HK$ ${claim.amount}）。`
+              ? `已成功刪除已核准之報銷單據（${claim.title}，HK$ ${formatClaimAmount(claim.amount)}）。`
               : '已成功撤回/刪除該報銷紀錄。', 
             'success'
           );
@@ -2155,8 +2166,8 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
                   {/* Amount Display */}
                   <div className="bg-gray-50 dark:bg-dark-bg p-3 rounded-xl border border-gray-100 dark:border-dark-border flex items-center justify-between">
                     <span className="text-[10px] font-bold text-gray-500 uppercase">報銷金額</span>
-                    <span className="text-lg font-black text-emerald-600 dark:text-emerald-400">
-                      HK$ {claim.amount.toLocaleString()}
+                    <span className="text-lg font-black text-emerald-600 dark:text-emerald-400 font-mono">
+                      HK$ {formatClaimAmount(claim.amount)}
                     </span>
                   </div>
                 </div>
@@ -2464,16 +2475,16 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
 
                 <div className="space-y-1">
                   <label className="font-black text-gray-700 dark:text-gray-300">
-                    報銷金額 (HKD) <span className="text-rose-500">*</span>
+                    報銷金額 (HKD) <span className="text-rose-500">* (支援小數點後2位)</span>
                   </label>
                   <input
                     type="number"
-                    step="0.1"
-                    min="1"
+                    step="0.01"
+                    min="0.01"
                     required
                     value={formAmount}
                     onChange={(e) => setFormAmount(e.target.value)}
-                    placeholder="例如：150.5"
+                    placeholder="例如：150.50 或 28.80"
                     className="w-full p-2.5 bg-gray-50 dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-xl font-black text-emerald-600 focus:ring-2 focus:ring-emerald-500 outline-none"
                   />
                 </div>
@@ -2666,7 +2677,7 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
                 {submittedSuccessClaim.claimNumber || submittedSuccessClaim.id}
               </div>
               <div className="text-xs font-bold text-gray-600 dark:text-gray-300">
-                {submittedSuccessClaim.title} • HK$ {submittedSuccessClaim.amount.toLocaleString()}
+                {submittedSuccessClaim.title} • HK$ {formatClaimAmount(submittedSuccessClaim.amount)}
               </div>
             </div>
 
@@ -2780,8 +2791,8 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
                 </div>
                 <div className="text-right">
                   <span className="text-[10px] text-gray-400 font-bold block">報銷總額</span>
-                  <span className="text-xl font-black text-emerald-600 dark:text-emerald-400">
-                    HK$ {selectedClaim.amount.toLocaleString()}
+                  <span className="text-xl font-black text-emerald-600 dark:text-emerald-400 font-mono">
+                    HK$ {formatClaimAmount(selectedClaim.amount)}
                   </span>
                 </div>
               </div>
