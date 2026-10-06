@@ -86,8 +86,8 @@ const Dashboard: React.FC<DashboardProps> = ({
   const currentBranchStocks = useMemo(() => {
     return stocks.filter(s => {
       const item = items.find(i => i.id === s.itemId);
-      // 排除非核心實體物資：帳號、教材、非監管項目、零件、考試報名、證書
-      return s.branchId === branch.id && item && !['Account', 'Certificate', 'Textbook', 'Non-Stock', 'Part', 'Exam'].includes(item.category);
+      // 排除非實體物資：帳號、非監管項目、零件、考試報名、證書（保留教材課本 Textbook 等物資）
+      return s.branchId === branch.id && item && !['Account', 'Certificate', 'Non-Stock', 'Part', 'Exam'].includes(item.category);
     });
   }, [stocks, branch.id, items]);
 
@@ -260,7 +260,7 @@ const Dashboard: React.FC<DashboardProps> = ({
               <BarChartBig className="w-7 h-7 mr-3 text-brand-blue" />
               核心物資分佈圖
             </h3>
-            <p className="text-xs text-gray-400 font-bold mt-1 uppercase tracking-widest">排除零件、考試報名、帳號、Textbook 及非監管項目</p>
+            <p className="text-xs text-gray-400 font-bold mt-1 uppercase tracking-widest">排除零件、考試報名、帳號及非監管項目（含 Textbook）</p>
           </div>
           <div className="flex items-center space-x-2 bg-gray-50 dark:bg-dark-bg px-4 py-2 rounded-2xl border dark:border-dark-border">
             <div className="w-2.5 h-2.5 rounded-full bg-brand-blue animate-pulse" />

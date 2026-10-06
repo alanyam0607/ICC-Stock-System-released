@@ -217,11 +217,18 @@ const Stocktake: React.FC<StocktakeProps> = ({ stocks, setStocks, branch, user, 
     return items.find(i => i.id === itemId)?.sortOrder ?? 999;
   };
 
+  const isExcludedStocktakeCategory = (category?: string) => {
+    if (!category) return false;
+    const clean = category.trim().toLowerCase();
+    // 排除虛擬帳號、證書、考試科目、非庫存類、零件（保留 Textbook / 教材課本 等實體物資）
+    return ['account', 'certificate', 'exam', 'non-stock', 'part'].includes(clean);
+  };
+
   const currentBranchStocks = useMemo(() => {
     return stocks
       .filter(s => {
         const item = items.find(i => i.id === s.itemId);
-        return s.branchId === branch.id && item && !['Account', 'Certificate', 'Exam', 'Textbook', 'Non-Stock', 'Part'].includes(item.category);
+        return s.branchId === branch.id && item && !isExcludedStocktakeCategory(item.category);
       })
       .sort((a, b) => getItemSortOrder(a.itemId) - getItemSortOrder(b.itemId));
   }, [stocks, branch.id, items]);
@@ -341,9 +348,9 @@ const Stocktake: React.FC<StocktakeProps> = ({ stocks, setStocks, branch, user, 
       return { inflow, outflow };
     };
 
-    // 篩選有效實體庫存物資品項（排除虛擬帳號、證書、非庫存類）
+    // 篩選有效實體庫存物資品項（包含 Textbook 教材課本，排除虛擬帳號、證書、考試科目、非庫存類、零件）
     const branchItems = items
-      .filter(i => !['Account', 'Certificate', 'Exam', 'Textbook', 'Non-Stock', 'Part'].includes(i.category))
+      .filter(i => !isExcludedStocktakeCategory(i.category))
       .sort((a, b) => (a.sortOrder ?? 999) - (b.sortOrder ?? 999));
 
     if (isHQReport) {
@@ -628,7 +635,7 @@ const Stocktake: React.FC<StocktakeProps> = ({ stocks, setStocks, branch, user, 
   const allCategories = useMemo(() => {
     const set = new Set<string>();
     items.forEach(i => {
-      if (i.category && !['Account', 'Certificate', 'Exam', 'Textbook', 'Non-Stock', 'Part'].includes(i.category)) {
+      if (i.category && !isExcludedStocktakeCategory(i.category)) {
         set.add(i.category);
       }
     });
@@ -1158,7 +1165,7 @@ INSERT INTO public.stocks (branch_id, item_id, quantity, min_threshold, is_thres
 SELECT b.id, i.id, 0, 10, true
 FROM public.branches b
 CROSS JOIN public.inventory_items i
-WHERE i.category NOT IN ('Account', 'Certificate', 'Exam', 'Textbook', 'Part', 'Non-Stock')
+WHERE i.category NOT IN ('Account', 'Certificate', 'Exam', 'Part', 'Non-Stock')
 ON CONFLICT (branch_id, item_id) DO NOTHING;
 
 -- 4. 基礎表結構建立 (確保盤點紀錄表正確)
