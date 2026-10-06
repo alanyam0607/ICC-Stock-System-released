@@ -208,9 +208,9 @@ export default function PayrollAudit({
 
   const currentBranch = branches.find(b => b.id === user.branchId);
 
-  // Branch filter state (System Admin defaults to 'all', Branch Admin/Tutors locked to user branch)
+  // Branch filter state (System Admin & Tutors default to 'all', Branch Admin locked to user branch)
   const [selectedBranchId, setSelectedBranchId] = useState<string>(() => {
-    if (isSystemAdmin) return 'all';
+    if (isSystemAdmin || isTutorRole) return 'all';
     return user.branchId || 'main';
   });
 
@@ -890,18 +890,18 @@ export default function PayrollAudit({
     // 4. Aggregate Audit Data per Tutor
     return tutorUsers.map(tutor => {
       const rawAttList = attendanceSessionsByUser[tutor.id] || [];
-      const attList = filterBranchId === 'all'
+      const attList = (filterBranchId === 'all' || isTutorRole)
         ? rawAttList
         : rawAttList.filter(a => isBranchMatch(a.branchId, filterBranchId));
 
       const rawSchList = schoolSessionsByUser[tutor.id] || [];
-      const isBranchReport = filterBranchId !== 'all' && filterBranchId !== 'main_combined';
+      const isBranchReport = !isTutorRole && filterBranchId !== 'all' && filterBranchId !== 'main_combined';
       const schList = isBranchReport ? [] : rawSchList;
 
       const rawExpList = expenseClaimsByUser[tutor.id] || [];
       const expList = !includeExpenses
         ? []
-        : (filterBranchId === 'all'
+        : ((filterBranchId === 'all' || isTutorRole)
             ? rawExpList
             : rawExpList.filter(c => isBranchMatch((c as any).branch_id || (c as any).branchId || tutor.branchId, filterBranchId)));
 
