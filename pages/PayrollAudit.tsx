@@ -453,12 +453,67 @@ export default function PayrollAudit({
     const tuser = (tutor.username || '').trim().toLowerCase();
     const tStaffId = (tutor.tutorId || '').trim().toLowerCase();
     const tName = (tutor.fullName || '').trim().toLowerCase();
-    return (
+
+    // 1. Direct match on tutor object fields
+    if (
       (tid.length > 0 && tid === sid) ||
       (tuser.length > 0 && tuser === sid) ||
       (tStaffId.length > 0 && tStaffId === sid) ||
       (tName.length > 0 && tName === sid)
-    );
+    ) {
+      return true;
+    }
+
+    // 2. Match against user in users roster
+    const matchedUser = users.find(u => {
+      const uId = (u.id || '').trim().toLowerCase();
+      const uUser = (u.username || '').trim().toLowerCase();
+      const uStaff = (u.tutorId || '').trim().toLowerCase();
+      const uFull = (u.fullName || '').trim().toLowerCase();
+      return (
+        (tid.length > 0 && (uId === tid || uUser === tid || uStaff === tid || uFull === tid)) ||
+        (tuser.length > 0 && (uId === tuser || uUser === tuser || uStaff === tuser || uFull === tuser)) ||
+        (tStaffId.length > 0 && (uId === tStaffId || uUser === tStaffId || uStaff === tStaffId || uFull === tStaffId)) ||
+        (tName.length > 0 && (uId === tName || uUser === tName || uStaff === tName || uFull === tName))
+      );
+    });
+
+    if (matchedUser) {
+      const mId = (matchedUser.id || '').trim().toLowerCase();
+      const mUser = (matchedUser.username || '').trim().toLowerCase();
+      const mStaff = (matchedUser.tutorId || '').trim().toLowerCase();
+      const mFull = (matchedUser.fullName || '').trim().toLowerCase();
+      if (
+        (mId.length > 0 && mId === sid) ||
+        (mUser.length > 0 && mUser === sid) ||
+        (mStaff.length > 0 && mStaff === sid) ||
+        (mFull.length > 0 && mFull === sid)
+      ) {
+        return true;
+      }
+    }
+
+    // 3. Match against current logged-in user profile if tutor represents self
+    if (user) {
+      const curId = (user.id || '').trim().toLowerCase();
+      const curUser = (user.username || '').trim().toLowerCase();
+      const curStaff = (user.tutorId || '').trim().toLowerCase();
+      const curFull = (user.fullName || '').trim().toLowerCase();
+      const isCurrentSelf = (tid.length > 0 && (tid === curId || tid === curUser || tid === curStaff)) ||
+                            (tuser.length > 0 && (tuser === curId || tuser === curUser || tuser === curStaff));
+      if (isCurrentSelf) {
+        if (
+          (curId.length > 0 && curId === sid) ||
+          (curUser.length > 0 && curUser === sid) ||
+          (curStaff.length > 0 && curStaff === sid) ||
+          (curFull.length > 0 && curFull === sid)
+        ) {
+          return true;
+        }
+      }
+    }
+
+    return false;
   };
 
   // Compute Audit Data per Tutor for any given branch filter
@@ -765,9 +820,11 @@ export default function PayrollAudit({
         const isAsst = !isMain && !!targetAsst;
 
         if (isMain || isAsst) {
-          const course = dbSchoolCourses.find(c => c.id === s.course_id);
-          const duration = s.base_duration || course?.base_duration || 1.0;
-          const mealBreak = s.meal_break_duration !== undefined && s.meal_break_duration !== null ? s.meal_break_duration : (course?.meal_break_duration || 0);
+          const course = dbSchoolCourses.find(c => String(c.id).trim() === String(s.course_id).trim());
+          const duration = Number(s.base_duration) || Number(course?.base_duration) || 1.0;
+          const mealBreak = (s.meal_break_duration !== undefined && s.meal_break_duration !== null)
+            ? Number(s.meal_break_duration)
+            : (course?.meal_break_duration !== undefined && course?.meal_break_duration !== null ? Number(course.meal_break_duration) : 0);
 
           const subsidyReason = isMain
             ? (s.main_tutor_subsidy_reason || course?.main_tutor_subsidy_reason || '')
@@ -777,37 +834,57 @@ export default function PayrollAudit({
           // STRICT RULE: ONLY when subsidyReason explicitly contains '月薪' (e.g. '月薪同事代課')
           const isMonthlyCover = Boolean(subsidyReason && subsidyReason.includes('月薪'));
 
+          const tutorDefaultTeachingRate = Number(tutor.teachingRate) || Number((tutor as any).teaching_rate) || 0;
+
           let rate = 0;
           if (isMonthlyCover) {
             rate = 0;
           } else if (isMain) {
-            if (s.main_tutor_rate !== undefined && s.main_tutor_rate !== null) {
+            if (s.main_tutor_rate !== undefined && s.main_tutor_rate !== null && Number(s.main_tutor_rate) > 0) {
               rate = Number(s.main_tutor_rate);
+            } else if (course?.main_tutor_rate !== undefined && course?.main_tutor_rate !== null && Number(course.main_tutor_rate) > 0) {
+              rate = Number(course.main_tutor_rate);
+            } else if (tutorDefaultTeachingRate > 0) {
+              rate = tutorDefaultTeachingRate;
             } else {
-              rate = Number(course?.main_tutor_rate || 0);
+              rate = Number(s.main_tutor_rate || course?.main_tutor_rate || 0);
             }
           } else {
-            if (targetAsst?.rate !== undefined && targetAsst?.rate !== null) {
+            if (targetAsst?.rate !== undefined && targetAsst?.rate !== null && Number(targetAsst.rate) > 0) {
               rate = Number(targetAsst.rate);
-            } else if (s.assistant_tutor_rate !== undefined && s.assistant_tutor_rate !== null) {
+            } else if (s.assistant_tutor_rate !== undefined && s.assistant_tutor_rate !== null && Number(s.assistant_tutor_rate) > 0) {
               rate = Number(s.assistant_tutor_rate);
+            } else if (course?.assistant_tutor_rate !== undefined && course?.assistant_tutor_rate !== null && Number(course.assistant_tutor_rate) > 0) {
+              rate = Number(course.assistant_tutor_rate);
+            } else if (tutorDefaultTeachingRate > 0) {
+              rate = tutorDefaultTeachingRate;
             } else {
-              rate = Number(course?.assistant_tutor_rate || 0);
+              rate = Number(targetAsst?.rate || s.assistant_tutor_rate || course?.assistant_tutor_rate || 0);
             }
           }
 
           const hrSub = isMonthlyCover ? 0 : (isMain 
-            ? ((s.main_tutor_hour_subsidy !== undefined && s.main_tutor_hour_subsidy !== null) ? Number(s.main_tutor_hour_subsidy) : Number(course?.main_tutor_hour_subsidy || 0))
+            ? ((s.main_tutor_hour_subsidy !== undefined && s.main_tutor_hour_subsidy !== null && s.main_tutor_hour_subsidy !== '') ? Number(s.main_tutor_hour_subsidy) : Number(course?.main_tutor_hour_subsidy || 0))
             : Number(targetAsst?.hour_subsidy ?? s.assistant_tutor_hour_subsidy ?? course?.assistant_tutor_hour_subsidy ?? 0));
           const rateSub = isMonthlyCover ? 0 : (isMain 
-            ? ((s.main_tutor_rate_subsidy !== undefined && s.main_tutor_rate_subsidy !== null) ? Number(s.main_tutor_rate_subsidy) : Number(course?.main_tutor_rate_subsidy || 0))
+            ? ((s.main_tutor_rate_subsidy !== undefined && s.main_tutor_rate_subsidy !== null && s.main_tutor_rate_subsidy !== '') ? Number(s.main_tutor_rate_subsidy) : Number(course?.main_tutor_rate_subsidy || 0))
             : Number(targetAsst?.rate_subsidy ?? s.assistant_tutor_rate_subsidy ?? course?.assistant_tutor_rate_subsidy ?? 0));
           const extraSub = isMonthlyCover ? 0 : (isMain 
-            ? ((s.main_tutor_extra_subsidy !== undefined && s.main_tutor_extra_subsidy !== null) ? Number(s.main_tutor_extra_subsidy) : Number(course?.main_tutor_extra_subsidy || 0))
+            ? ((s.main_tutor_extra_subsidy !== undefined && s.main_tutor_extra_subsidy !== null && s.main_tutor_extra_subsidy !== '') ? Number(s.main_tutor_extra_subsidy) : Number(course?.main_tutor_extra_subsidy || 0))
             : Number(targetAsst?.extra_subsidy ?? s.assistant_tutor_extra_subsidy ?? course?.assistant_tutor_extra_subsidy ?? 0));
-          const rateTiers = isMonthlyCover ? undefined : (isMain 
+          
+          let rawTiers = isMonthlyCover ? undefined : (isMain 
             ? (s.main_tutor_rate_tiers || course?.main_tutor_rate_tiers)
             : (targetAsst?.rate_tiers || s.assistant_tutor_rate_tiers || course?.assistant_tutor_rate_tiers));
+          
+          if (typeof rawTiers === 'string') {
+            try {
+              rawTiers = JSON.parse(rawTiers);
+            } catch (e) {
+              rawTiers = undefined;
+            }
+          }
+          const rateTiers = Array.isArray(rawTiers) && rawTiers.length > 0 ? rawTiers : undefined;
 
           const calc = calculateTutorPayment(duration, rate, hrSub, rateSub, extraSub, mealBreak, rateTiers, subsidyReason);
 

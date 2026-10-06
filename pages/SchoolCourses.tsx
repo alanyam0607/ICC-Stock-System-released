@@ -70,7 +70,7 @@ export interface AssistantTutorConfig {
 }
 
 export function getAssistantTutors(item: {
-  assistant_tutors?: AssistantTutorConfig[];
+  assistant_tutors?: AssistantTutorConfig[] | string;
   assistant_tutor_id?: string;
   assistant_tutor_rate?: number;
   assistant_tutor_hour_subsidy?: number;
@@ -78,26 +78,43 @@ export function getAssistantTutors(item: {
   assistant_tutor_extra_subsidy?: number;
   assistant_tutor_subsidy_reason?: string;
   assistant_tutor_status?: 'assigned' | 'leave_requested' | 'vacant' | 'not_needed';
-  assistant_tutor_rate_tiers?: RateTier[];
-}): AssistantTutorConfig[] {
-  if (item.assistant_tutors && item.assistant_tutors.length > 0) {
-    return item.assistant_tutors;
+  assistant_tutor_rate_tiers?: RateTier[] | string;
+} | null | undefined): AssistantTutorConfig[] {
+  if (!item) return [];
+  let assts = item.assistant_tutors;
+  if (typeof assts === 'string') {
+    try {
+      assts = JSON.parse(assts);
+    } catch (e) {
+      assts = [];
+    }
+  }
+  if (Array.isArray(assts) && assts.length > 0) {
+    return assts;
   }
   if (item.assistant_tutor_status === 'not_needed') {
     return [];
   }
   if (item.assistant_tutor_id || item.assistant_tutor_rate !== undefined || item.assistant_tutor_status) {
+    let tiers = item.assistant_tutor_rate_tiers;
+    if (typeof tiers === 'string') {
+      try {
+        tiers = JSON.parse(tiers);
+      } catch (e) {
+        tiers = undefined;
+      }
+    }
     return [{
       id: 'asst_1',
       tutor_id: item.assistant_tutor_id,
-      rate: item.assistant_tutor_rate || 0,
-      hour_subsidy: item.assistant_tutor_hour_subsidy || 0,
-      rate_subsidy: item.assistant_tutor_rate_subsidy || 0,
-      extra_subsidy: item.assistant_tutor_extra_subsidy || 0,
+      rate: Number(item.assistant_tutor_rate) || 0,
+      hour_subsidy: Number(item.assistant_tutor_hour_subsidy) || 0,
+      rate_subsidy: Number(item.assistant_tutor_rate_subsidy) || 0,
+      extra_subsidy: Number(item.assistant_tutor_extra_subsidy) || 0,
       subsidy_reason: item.assistant_tutor_subsidy_reason || '',
       status: item.assistant_tutor_status || (item.assistant_tutor_id ? 'assigned' : 'vacant'),
-      rate_tiers: item.assistant_tutor_rate_tiers,
-      use_tiered_rate: !!(item.assistant_tutor_rate_tiers && item.assistant_tutor_rate_tiers.length > 0)
+      rate_tiers: Array.isArray(tiers) ? tiers : undefined,
+      use_tiered_rate: !!(Array.isArray(tiers) && tiers.length > 0)
     }];
   }
   return [];
@@ -2608,26 +2625,26 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
         return session.main_tutor_id === selectedTutorFilter || getAssistantTutors(session).some(a => a.tutor_id === selectedTutorFilter);
       }
 
-      // If tutor: 預設與總校共用查看所有到校課程 ('all')，亦可切換「僅我的課堂」或「待代課池」
-      if (tutorViewScope === 'all') {
-        return true;
-      }
-      if (tutorViewScope === 'pool') {
-        const assts = getAssistantTutors(session);
-        const mainVacant = session.main_tutor_status === 'vacant' || !session.main_tutor_id;
-        const asstVacant = assts.some(a => (a.status === 'vacant' || !a.tutor_id) && a.status !== 'not_needed');
-        return session.is_public_pool === true || mainVacant || asstVacant;
-      }
-
-      // tutorViewScope === 'mine': 僅看個人派遣課堂與待代課池
-      const isMyMainClass = session.main_tutor_id === user.id && session.main_tutor_status !== 'leave_requested';
+      // Tutor Role: 導師自己只能看到自己的課堂和公開招募中的課堂
       const assts = getAssistantTutors(session);
-      const isMyAsstClass = assts.some(a => a.tutor_id === user.id && a.status !== 'leave_requested');
+      const isMyMainClass = session.main_tutor_id === user.id;
+      const isMyAsstClass = assts.some(a => a.tutor_id === user.id) || session.assistant_tutor_id === user.id;
+      const isMyClass = isMyMainClass || isMyAsstClass;
+
       const mainVacant = session.main_tutor_status === 'vacant' || !session.main_tutor_id;
       const asstVacant = assts.some(a => (a.status === 'vacant' || !a.tutor_id) && a.status !== 'not_needed');
-      const isPublicPoolClass = session.is_public_pool === true || mainVacant || asstVacant;
+      const isLeaveRequested = session.main_tutor_status === 'leave_requested' || assts.some(a => a.status === 'leave_requested');
+      const isPublicPoolClass = session.is_public_pool === true || mainVacant || asstVacant || isLeaveRequested;
 
-      return isMyMainClass || isMyAsstClass || isPublicPoolClass;
+      if (tutorViewScope === 'mine') {
+        return isMyClass;
+      }
+      if (tutorViewScope === 'pool') {
+        return isPublicPoolClass;
+      }
+
+      // Default 'all' for tutor: 僅能看到個人課堂與公開招募課堂
+      return isMyClass || isPublicPoolClass;
     }).sort((a, b) => {
       const dateCompare = (a.session_date || '').localeCompare(b.session_date || '');
       if (dateCompare !== 0) return dateCompare;
@@ -3213,7 +3230,7 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
               <div className="space-y-1.5 pt-1">
                 <div className="flex items-center justify-between">
                   <label className="text-[11px] font-bold text-gray-400">課堂顯示範圍</label>
-                  <span className="text-[9px] font-bold text-gray-400">與總校共用數據</span>
+                  <span className="text-[9px] font-bold text-gray-400">僅限個人與招募池</span>
                 </div>
                 <div className="grid grid-cols-3 gap-1 bg-gray-50 dark:bg-dark-bg p-1 rounded-xl border border-gray-100 dark:border-dark-border">
                   <button
@@ -3225,7 +3242,7 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
                         : 'text-gray-500 hover:text-gray-700'
                     }`}
                   >
-                    全部課堂
+                    全部可見
                   </button>
                   <button
                     type="button"
@@ -3782,16 +3799,35 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
                           return (a.start_time || '').localeCompare(b.start_time || '');
                         }).map(session => {
                           const mainTutor = tutorUsers.find(u => u.id === session.main_tutor_id);
-                          const asstTutor = tutorUsers.find(u => u.id === session.assistant_tutor_id);
+                          const assts = getAssistantTutors(session);
+                          const primaryAsst = assts[0];
+                          const asstTutor = primaryAsst ? tutorUsers.find(u => u.id === primaryAsst.tutor_id) : (session.assistant_tutor_id ? tutorUsers.find(u => u.id === session.assistant_tutor_id) : null);
                           
                           // Salary calculations for current tutor
                           const isMain = session.main_tutor_id === user.id;
-                          const rate = isMain ? (session.main_tutor_rate || 0) : (session.assistant_tutor_rate || 0);
-                          const hrSub = isMain ? (session.main_tutor_hour_subsidy || 0) : (session.assistant_tutor_hour_subsidy || 0);
-                          const rateSub = isMain ? (session.main_tutor_rate_subsidy || 0) : (session.assistant_tutor_rate_subsidy || 0);
-                          const extraSub = isMain ? (session.main_tutor_extra_subsidy || 0) : (session.assistant_tutor_extra_subsidy || 0);
-                          const rateTiers = isMain ? session.main_tutor_rate_tiers : session.assistant_tutor_rate_tiers;
-                          const calc = calculateTutorPayment(session.base_duration, rate, hrSub, rateSub, extraSub, session.meal_break_duration || 0, rateTiers);
+                          const targetAsst = !isMain ? assts.find(a => a.tutor_id === user.id) : null;
+                          const isAsst = !isMain && (!!targetAsst || session.assistant_tutor_id === user.id);
+
+                          const mainVacant = session.main_tutor_status === 'vacant' || !session.main_tutor_id;
+                          const asstVacant = assts.some(a => (a.status === 'vacant' || !a.tutor_id) && a.status !== 'not_needed');
+
+                          let myCalcTotal = 0;
+                          if (isMain) {
+                            const hrSub = Number(session.main_tutor_hour_subsidy) || 0;
+                            const rateSub = Number(session.main_tutor_rate_subsidy) || 0;
+                            const extraSub = Number(session.main_tutor_extra_subsidy) || 0;
+                            const calc = calculateTutorPayment(session.base_duration, session.main_tutor_rate || 0, hrSub, rateSub, extraSub, session.meal_break_duration || 0, session.main_tutor_rate_tiers, session.main_tutor_subsidy_reason);
+                            myCalcTotal = calc.total;
+                          } else if (isAsst) {
+                            const asstRate = targetAsst?.rate || session.assistant_tutor_rate || 0;
+                            const hrSub = targetAsst?.hour_subsidy || session.assistant_tutor_hour_subsidy || 0;
+                            const rateSub = targetAsst?.rate_subsidy || session.assistant_tutor_rate_subsidy || 0;
+                            const extraSub = targetAsst?.extra_subsidy || session.assistant_tutor_extra_subsidy || 0;
+                            const asstTiers = targetAsst?.rate_tiers || session.assistant_tutor_rate_tiers;
+                            const asstReason = targetAsst?.subsidy_reason || session.assistant_tutor_subsidy_reason || '';
+                            const calc = calculateTutorPayment(session.base_duration, asstRate, hrSub, rateSub, extraSub, session.meal_break_duration || 0, asstTiers, asstReason);
+                            myCalcTotal = calc.total;
+                          }
 
                           return (
                             <tr 
@@ -3805,20 +3841,30 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
                               </td>
                               <td className="px-6 py-3 font-bold text-gray-900 dark:text-white">{session.course_name}</td>
                               <td className="px-6 py-3">
-                                {mainTutor?.fullName || session.main_tutor_id || <span className="text-gray-400">未指派</span>}
+                                {mainTutor?.fullName || session.main_tutor_id || <span className="text-amber-500 font-bold">待招募/懸空</span>}
                               </td>
                               <td className="px-6 py-3">
                                 {session.assistant_tutor_status === 'not_needed' ? (
                                   <span className="text-gray-400 font-normal">不需要助教</span>
                                 ) : (
-                                  asstTutor?.fullName || session.assistant_tutor_id || <span className="text-gray-400">未指派</span>
+                                  asstTutor?.fullName || session.assistant_tutor_id || <span className="text-amber-500 font-bold">待招募/懸空</span>
                                 )}
                               </td>
                               <td className="px-6 py-3 text-right">
                                 {isMaster ? (
                                   <span className="text-gray-500 font-bold">點擊查看詳情</span>
+                                ) : isMain ? (
+                                  <span className="font-black text-brand-blue">${myCalcTotal} HKD (我任教)</span>
+                                ) : isAsst ? (
+                                  <span className="font-black text-teal-600">${myCalcTotal} HKD (我助教)</span>
+                                ) : mainVacant && asstVacant ? (
+                                  <span className="font-bold text-emerald-600">公開招募中 (主/助教)</span>
+                                ) : mainVacant ? (
+                                  <span className="font-bold text-brand-blue">招募主教</span>
+                                ) : asstVacant ? (
+                                  <span className="font-bold text-teal-600">招募助教</span>
                                 ) : (
-                                  <span className="font-black text-brand-blue">${calc.total} HKD</span>
+                                  <span className="text-gray-400 font-bold">已額滿</span>
                                 )}
                               </td>
                             </tr>
@@ -4919,7 +4965,7 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
                       <div>派遣導師: <b className="text-gray-900 dark:text-white">{tutorUsers.find(u => u.id === selectedSession.main_tutor_id)?.fullName || selectedSession.main_tutor_id}</b></div>
                       
                       {/* Financial details ONLY visible to assigned tutor or master */}
-                      {(isMaster || selectedSession.main_tutor_id === user.id) && (() => {
+                      {(isMaster || selectedSession.main_tutor_id === user.id) ? (() => {
                         const calc = calculateTutorPayment(
                           selectedSession.base_duration,
                           selectedSession.main_tutor_rate || 0,
@@ -5011,7 +5057,12 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
                             </div>
                           </div>
                         );
-                      })()}
+                      })() : (
+                        <div className="col-span-1 sm:col-span-2 text-[11px] text-gray-400 dark:text-gray-500 italic bg-gray-50/60 dark:bg-dark-bg/40 p-2.5 rounded-lg border border-dashed border-gray-200 dark:border-dark-border flex items-center justify-between">
+                          <span>主教薪資細節</span>
+                          <span className="font-bold">依個別導師合約保密</span>
+                        </div>
+                      )}
                     </div>
                   ) : (
                     <div className="text-gray-400 font-bold italic py-1">此崗位目前懸空 (尚未指派)。</div>
@@ -5406,7 +5457,7 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
                                 <div>派遣導師: <b className="text-gray-900 dark:text-white">{tutorUsers.find(u => u.id === asst.tutor_id)?.fullName || asst.tutor_id}</b></div>
 
                                 {/* Financial details ONLY visible to assigned tutor or master */}
-                                {(isMaster || asst.tutor_id === user.id) && (
+                                {(isMaster || asst.tutor_id === user.id) ? (
                                   <div className="bg-teal-500/5 dark:bg-teal-500/10 p-2.5 rounded-lg border border-teal-500/15 text-[11px] space-y-1.5 mt-1">
                                     <div className="flex justify-between text-gray-400 font-bold uppercase text-[9px]">
                                       <span>薪資補貼計算細節</span>
@@ -5474,6 +5525,11 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
                                         ${calc.total} HKD
                                       </span>
                                     </div>
+                                  </div>
+                                ) : (
+                                  <div className="text-[11px] text-gray-400 dark:text-gray-500 italic bg-gray-50/60 dark:bg-dark-bg/40 p-2 rounded-lg border border-dashed border-gray-200 dark:border-dark-border flex items-center justify-between mt-1">
+                                    <span>助教薪資細節</span>
+                                    <span className="font-bold">依個別導師合約保密</span>
                                   </div>
                                 )}
                               </div>
