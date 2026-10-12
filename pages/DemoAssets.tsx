@@ -488,7 +488,19 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
       )
       .subscribe();
 
+    // 同時監聽 Central Sync 廣播事件，雙重保險確保即時重載
+    const handleAssetsWindowUpdate = () => {
+      loadAssets(false);
+    };
+    const handleLogsWindowUpdate = () => {
+      loadLogs();
+    };
+    window.addEventListener('demo-assets-updated', handleAssetsWindowUpdate);
+    window.addEventListener('demo-asset-logs-updated', handleLogsWindowUpdate);
+
     return () => {
+      window.removeEventListener('demo-assets-updated', handleAssetsWindowUpdate);
+      window.removeEventListener('demo-asset-logs-updated', handleLogsWindowUpdate);
       supabase.removeChannel(assetsChannel);
       supabase.removeChannel(logsChannel);
     };

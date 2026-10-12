@@ -47,6 +47,7 @@ import {
 import { Stock, Branch, User, InventoryItem, UserRole, StockMovement, BranchType, ApplicationRequest } from '../types';
 import { supabase, handleSupabaseError } from '../supabase';
 import { StockReconciliationModal } from '../components/StockReconciliationModal';
+import { verifyPassword } from '../authSecurity';
 import { Type, GoogleGenAI } from "@google/genai";
 
 // 輔助函數：格式化顯示 SKU (隱藏唯一性後綴)
@@ -412,7 +413,7 @@ const Inventory: React.FC<InventoryProps> = ({
       inputType: 'password',
       confirmLabel: '執行同步',
       onConfirm: async (password: string) => {
-        if (password === user.password) {
+        if (verifyPassword(password, user.password)) {
           setIsSaving(true);
           try {
             const stockUpdates: any[] = [];

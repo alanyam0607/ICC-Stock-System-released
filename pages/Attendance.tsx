@@ -180,14 +180,31 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
   };
 
   useEffect(() => {
-    if (activeTab === 'history') {
-      if (viewMode === 'monthly') {
-        fetchLogsByMonth(selectedMonth);
-      } else {
-        const monthOfSelectedDate = selectedDate.slice(0, 7);
-        fetchLogsByMonth(monthOfSelectedDate);
+    const refreshLogs = () => {
+      if (activeTab === 'history') {
+        if (viewMode === 'monthly') {
+          fetchLogsByMonth(selectedMonth);
+        } else {
+          const monthOfSelectedDate = selectedDate.slice(0, 7);
+          fetchLogsByMonth(monthOfSelectedDate);
+        }
       }
-    }
+    };
+
+    refreshLogs();
+
+    // 實時自動同步：當其他裝置或行動端打卡時，即時無感重整歷史打卡記錄
+    const handleUpdate = () => {
+      refreshLogs();
+    };
+
+    window.addEventListener('attendance-logs-updated', handleUpdate);
+    window.addEventListener('users-updated', handleUpdate);
+
+    return () => {
+      window.removeEventListener('attendance-logs-updated', handleUpdate);
+      window.removeEventListener('users-updated', handleUpdate);
+    };
   }, [selectedMonth, selectedDate, viewMode, activeTab]);
 
   useEffect(() => {

@@ -468,6 +468,54 @@ DROP POLICY IF EXISTS "Enable public access for tutor_invites" ON tutor_invites;
 CREATE POLICY "Enable public access for tutor_invites" 
 ON tutor_invites FOR ALL USING (true) WITH CHECK (true);
 
+-- --------------------------------------------------------------------
+-- 12. SUPABASE REALTIME CONFIGURATION (啟用全系統免 F5 實時廣播)
+-- --------------------------------------------------------------------
+-- 將所有業務表格納入 supabase_realtime 廣播通道
+-- 注意：此指令不改動任何資料庫結構或欄位，亦不影響現有資料
+DO $$
+DECLARE
+    tbl text;
+    tables text[] := ARRAY[
+      'stocks',
+      'applications',
+      'users',
+      'branches',
+      'distribution_records',
+      'stock_movements',
+      'attendance_logs',
+      'competitions',
+      'competition_registrations',
+      'inventory_items',
+      'school_courses',
+      'school_course_sessions',
+      'tutor_shifts',
+      'expense_claims',
+      'teaching_resources',
+      'demo_assets',
+      'demo_asset_logs',
+      'tquk_exam_dates',
+      'stocktake_records',
+      'tutor_training_modules',
+      'tutor_training_questions',
+      'tutor_training_submissions',
+      'announcements',
+      'tutor_invites'
+    ];
+BEGIN
+    FOREACH tbl IN ARRAY tables LOOP
+        IF EXISTS (SELECT FROM pg_tables WHERE schemaname = 'public' AND tablename = tbl) THEN
+            EXECUTE format('ALTER TABLE public.%I REPLICA IDENTITY FULL;', tbl);
+            BEGIN
+                EXECUTE format('ALTER PUBLICATION supabase_realtime ADD TABLE public.%I;', tbl);
+            EXCEPTION WHEN duplicate_object THEN
+                NULL;
+            END;
+        END IF;
+    END LOOP;
+END $$;
+
+
 
 
 

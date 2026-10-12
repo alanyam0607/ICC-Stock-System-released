@@ -8,6 +8,7 @@ import { StockMovement, InventoryItem, User, UserRole, Branch, Stock } from '../
 import { CustomSelect, CustomDatePicker } from '../components/UI';
 import { supabase, handleSupabaseError } from '../supabase';
 import { StockReconciliationModal } from '../components/StockReconciliationModal';
+import { verifyPassword } from '../authSecurity';
 
 interface MovementsProps {
   movements: StockMovement[];
@@ -206,7 +207,7 @@ const Movements: React.FC<MovementsProps> = ({
       inputType: 'password',
       confirmLabel: "徹底清空",
       onConfirm: async (password: string) => {
-        if (password !== user.password) {
+        if (!verifyPassword(password, user.password)) {
           notify("驗證失敗，操作已取消", "error");
           return;
         }

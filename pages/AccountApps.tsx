@@ -312,11 +312,15 @@ const AccountApps: React.FC<AccountAppsProps> = ({
           items: requestBasket,
           createdAt
         };
-        const { success, error } = await submitApplicationWithServerRetry(newApp);
+        const { success, queued, error } = await submitApplicationWithServerRetry(newApp);
         if (success) {
           setApplications(prev => [newApp, ...prev]);
           setRequestBasket([]);
-          notify(`${typeLabel}申請已成功提交至總校伺服器！`, "success");
+          if (queued) {
+            notify(`⚠️ 伺服器暫時未連線：${typeLabel}申請已安全暫存，系統正自動重新連線並提交！`, "info");
+          } else {
+            notify(`${typeLabel}申請已成功提交至總校伺服器！`, "success");
+          }
 
           // TQUK 聯動邏輯 (申請時觸發)
           if (activeSubTab === 'Certificate' && onTqukPreFill) {

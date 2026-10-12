@@ -53,6 +53,7 @@ import {
 import { User, UserRole, Branch, BranchType, Stock, ApplicationRequest, InventoryItem, StockMovement, DistributionRecord, Competition, CompetitionRegistration } from './types';
 import { APP_LOGO } from './constants';
 import { supabase, handleSupabaseError, getNowTimestamp, toDBRecord, fetchAllSupabaseRows, parseDateTimeToTimestamp } from './supabase';
+import { verifyPassword, hashPassword, isDefaultPassword } from './authSecurity';
 import Dashboard from './pages/Dashboard';
 import Inventory from './pages/Inventory';
 import Transfer from './pages/Transfer';
@@ -81,6 +82,7 @@ import DemoAssets from './pages/DemoAssets';
 import { ResourceLibrary } from './pages/ResourceLibrary';
 import { TutorTraining } from './pages/TutorTraining';
 import { Notification, NotificationToast, CustomModal, ModalConfig } from './components/UI';
+import { SyncStatusBanner } from './components/SyncStatusBanner';
 
 interface NavigationItem {
   name: string;
@@ -299,6 +301,7 @@ const App: React.FC = () => {
   const [isLoading, setIsLoading] = useState(true);
   const [isSyncing, setIsSyncing] = useState(false); 
   const [isRealtimeActive, setIsRealtimeActive] = useState(false);
+  const [isReconnectingRealtime, setIsReconnectingRealtime] = useState(false);
   const [isSystemUpdating, setIsSystemUpdating] = useState(false); 
   const [branches, setBranches] = useState<Branch[]>([]);
   const [users, setUsers] = useState<User[]>([]);
@@ -970,7 +973,8 @@ const App: React.FC = () => {
       return next;
     };
 
-    const channel = supabase.channel('icc-core-sync')
+    const channelName = `icc-core-sync-${Date.now()}`;
+    const channel = supabase.channel(channelName)
       .on('broadcast', { event: 'FORCE_RELOAD' }, () => {
         setIsSystemUpdating(true);
         setTimeout(() => window.location.reload(), 1500);
@@ -1262,12 +1266,20 @@ const App: React.FC = () => {
       .on('postgres_changes', { event: '*', schema: 'public', table: 'tutor_training_submissions' }, () => {
         window.dispatchEvent(new CustomEvent('tutor-training-updated'));
       })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'tutor_invites' }, () => {
+        window.dispatchEvent(new CustomEvent('tutor-invites-updated'));
+      })
       .subscribe((status) => {
         console.log('Realtime status update:', status);
         const isSubscribed = status === 'SUBSCRIBED';
         setIsRealtimeActive(isSubscribed);
 
-        if (status === 'CLOSED' || status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+        if (isSubscribed) {
+          setIsReconnectingRealtime(false);
+          // 成功連線/重連後，自動拉取一次最新資料，確保離線期間的資料無縫同步 (免 F5)
+          loadData(false);
+        } else if (status === 'CLOSED' || status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+          setIsReconnectingRealtime(true);
           realtimeChannelRef.current = null;
           // 自動延遲重連
           if (reconnectTimeoutRef.current) clearTimeout(reconnectTimeoutRef.current);
@@ -1430,7 +1442,7 @@ const App: React.FC = () => {
       confirmLabel: "儲存新密碼",
       onConfirm: async (vals: any) => {
         const { oldPassword, newPassword, confirmPassword } = vals;
-        if (oldPassword !== currentUser.password) {
+        if (!verifyPassword(oldPassword, currentUser.password)) {
           addNotification("目前密碼驗證失敗", "error");
           return false;
         }
@@ -1447,13 +1459,15 @@ const App: React.FC = () => {
           return false;
         }
 
+        const hashedNewPassword = hashPassword(newPassword.trim());
+
         const { error } = await supabase
           .from('users')
-          .update({ password: newPassword.trim() })
+          .update({ password: hashedNewPassword })
           .eq('id', currentUser.id);
 
         if (!handleSupabaseError(error, addNotification)) {
-          const updatedUser = { ...currentUser, password: newPassword.trim() };
+          const updatedUser = { ...currentUser, password: hashedNewPassword };
           setCurrentUser(updatedUser);
           localStorage.setItem('user_session', JSON.stringify(updatedUser));
           addNotification("密碼已成功修改", "success");
@@ -1465,7 +1479,7 @@ const App: React.FC = () => {
   };
 
   const handleLogin = (user: User) => {
-    if (user.role !== UserRole.TERMINAL && user.password === 'icancode') {
+    if (user.role !== UserRole.TERMINAL && isDefaultPassword(user.password)) {
       showModal({
         title: "🔐 安全性提醒：修改預設密碼",
         message: "偵測到您正在使用預設密碼「icancode」。為了保護帳號安全，請立即設定新的個人密碼：",
@@ -1490,13 +1504,15 @@ const App: React.FC = () => {
             return false;
           }
 
+          const hashedNewPassword = hashPassword(newPassword.trim());
+
           const { error } = await supabase
             .from('users')
-            .update({ password: newPassword.trim() })
+            .update({ password: hashedNewPassword })
             .eq('id', user.id);
 
           if (!handleSupabaseError(error, addNotification)) {
-            const updatedUser = { ...user, password: newPassword.trim() };
+            const updatedUser = { ...user, password: hashedNewPassword };
             setCurrentUser(updatedUser);
             setViewingBranchId(updatedUser.branchId);
             localStorage.setItem('user_session', JSON.stringify(updatedUser));
@@ -1898,9 +1914,14 @@ const App: React.FC = () => {
                       <span className="text-[10px] font-black tracking-tight">同步雲端中...</span>
                     </div>
                   ) : isRealtimeActive ? (
-                    <div className="flex items-center space-x-1.5 text-emerald-600 dark:text-emerald-400" title="已成功連接 Supabase 雲端資料庫，數據即時雙向同步">
+                    <div className="flex items-center space-x-1.5 text-emerald-600 dark:text-emerald-400" title="已成功連接 Supabase 雲端資料庫，數據免 F5 即時雙向同步">
                       <Wifi className="w-3.5 h-3.5 animate-pulse" />
-                      <span className="text-[10px] font-black tracking-tight">雲端已連線</span>
+                      <span className="text-[10px] font-black tracking-tight">雲端即時連線</span>
+                    </div>
+                  ) : isReconnectingRealtime ? (
+                    <div className="flex items-center space-x-1.5 text-amber-500 animate-pulse" title="正在自動重新連接 Supabase 雲端頻道...">
+                      <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                      <span className="text-[10px] font-black tracking-tight">重連雲端中...</span>
                     </div>
                   ) : (
                     <button
@@ -2115,6 +2136,9 @@ const App: React.FC = () => {
           </div>
         </div>
       )}
+
+      {/* 斷線自動重連與離線重發佇列全系統狀態列 */}
+      <SyncStatusBanner />
     </div>
   );
 };

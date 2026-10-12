@@ -386,6 +386,30 @@ export default function PayrollAudit({
 
   useEffect(() => {
     loadMonthData();
+
+    // 實時自動補償監聽：當有排班、到校課程、打卡或津貼更新時，無感自動重新載入當月審計數據，無需 F5
+    let debounceTimer: any = null;
+    const handleRealtimeUpdate = () => {
+      if (debounceTimer) clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(() => {
+        loadMonthData();
+      }, 600);
+    };
+
+    window.addEventListener('school-courses-updated', handleRealtimeUpdate);
+    window.addEventListener('attendance-logs-updated', handleRealtimeUpdate);
+    window.addEventListener('tutor-shifts-updated', handleRealtimeUpdate);
+    window.addEventListener('expense-claims-updated', handleRealtimeUpdate);
+    window.addEventListener('users-updated', handleRealtimeUpdate);
+
+    return () => {
+      if (debounceTimer) clearTimeout(debounceTimer);
+      window.removeEventListener('school-courses-updated', handleRealtimeUpdate);
+      window.removeEventListener('attendance-logs-updated', handleRealtimeUpdate);
+      window.removeEventListener('tutor-shifts-updated', handleRealtimeUpdate);
+      window.removeEventListener('expense-claims-updated', handleRealtimeUpdate);
+      window.removeEventListener('users-updated', handleRealtimeUpdate);
+    };
   }, [selectedMonth, canAccess]);
 
   // Helper to match a log to a user profile by id, username, or tutorId
@@ -493,6 +517,35 @@ export default function PayrollAudit({
       }
     }
 
+    // 2.5 Reverse match: Find user corresponding to sessionTutorId in users roster
+    const sessionUser = users.find(u => {
+      const uId = (u.id || '').trim().toLowerCase();
+      const uUser = (u.username || '').trim().toLowerCase();
+      const uStaff = (u.tutorId || '').trim().toLowerCase();
+      const uFull = (u.fullName || '').trim().toLowerCase();
+      return (
+        (uId.length > 0 && uId === sid) ||
+        (uUser.length > 0 && uUser === sid) ||
+        (uStaff.length > 0 && uStaff === sid) ||
+        (uFull.length > 0 && uFull === sid)
+      );
+    });
+
+    if (sessionUser) {
+      const sId = (sessionUser.id || '').trim().toLowerCase();
+      const sUser = (sessionUser.username || '').trim().toLowerCase();
+      const sStaff = (sessionUser.tutorId || '').trim().toLowerCase();
+      const sFull = (sessionUser.fullName || '').trim().toLowerCase();
+      if (
+        (tid.length > 0 && (tid === sId || tid === sUser || tid === sStaff || tid === sFull)) ||
+        (tuser.length > 0 && (tuser === sId || tuser === sUser || tuser === sStaff || tuser === sFull)) ||
+        (tStaffId.length > 0 && (tStaffId === sId || tStaffId === sUser || tStaffId === sStaff || tStaffId === sFull)) ||
+        (tName.length > 0 && (tName === sId || tName === sUser || tName === sStaff || tName === sFull))
+      ) {
+        return true;
+      }
+    }
+
     // 3. Match against current logged-in user profile if tutor represents self
     if (user) {
       const curId = (user.id || '').trim().toLowerCase();
@@ -500,7 +553,9 @@ export default function PayrollAudit({
       const curStaff = (user.tutorId || '').trim().toLowerCase();
       const curFull = (user.fullName || '').trim().toLowerCase();
       const isCurrentSelf = (tid.length > 0 && (tid === curId || tid === curUser || tid === curStaff)) ||
-                            (tuser.length > 0 && (tuser === curId || tuser === curUser || tuser === curStaff));
+                            (tuser.length > 0 && (tuser === curId || tuser === curUser || tuser === curStaff)) ||
+                            (tName.length > 0 && tName === curFull) ||
+                            isTutorRole;
       if (isCurrentSelf) {
         if (
           (curId.length > 0 && curId === sid) ||
@@ -509,6 +564,21 @@ export default function PayrollAudit({
           (curFull.length > 0 && curFull === sid)
         ) {
           return true;
+        }
+
+        if (sessionUser) {
+          const sId = (sessionUser.id || '').trim().toLowerCase();
+          const sUser = (sessionUser.username || '').trim().toLowerCase();
+          const sStaff = (sessionUser.tutorId || '').trim().toLowerCase();
+          const sFull = (sessionUser.fullName || '').trim().toLowerCase();
+          if (
+            (curId.length > 0 && (curId === sId || curId === sUser || curId === sStaff || curId === sFull)) ||
+            (curUser.length > 0 && (curUser === sId || curUser === sUser || curUser === sStaff || curUser === sFull)) ||
+            (curStaff.length > 0 && (curStaff === sId || curStaff === sUser || curStaff === sStaff || curStaff === sFull)) ||
+            (curFull.length > 0 && (curFull === sId || curFull === sUser || curFull === sStaff || curFull === sFull))
+          ) {
+            return true;
+          }
         }
       }
     }
@@ -708,8 +778,9 @@ export default function PayrollAudit({
 
     if (isTutorRole) {
       // Tutors can only view their OWN data ("導師都可以查自己當月資料")
-      const selfUser = users.find(u => u.id === user.id || u.username === user.username || (u.tutorId && u.tutorId === user.tutorId)) || user;
-      if (selfUser) {
+      const matchedProfile = users.find(u => u.id === user.id || u.username === user.username || (u.tutorId && u.tutorId === user.tutorId)) || {};
+      const selfUser: User = { ...user, ...matchedProfile };
+      if (selfUser.id) {
         candidateUserMap.set(selfUser.id, selfUser);
       }
     } else {
@@ -754,7 +825,7 @@ export default function PayrollAudit({
       // Also include tutors who have school course sessions in this month
       if (filterBranchId === 'all' || filterBranchId === 'main_combined') {
         monthSchoolSessions.forEach(s => {
-          if (isValidId(s.main_tutor_id) && s.main_tutor_status !== 'vacant' && s.main_tutor_status !== 'not_needed') {
+          if (isValidId(s.main_tutor_id) && s.main_tutor_status !== 'not_needed') {
             const matched = users.find(u => isTutorMatch(s.main_tutor_id, u));
             if (matched && !candidateUserMap.has(matched.id)) {
               candidateUserMap.set(matched.id, matched);
@@ -762,7 +833,7 @@ export default function PayrollAudit({
           }
           const asstList = getAssistantTutors(s);
           asstList.forEach(a => {
-            if (isValidId(a.tutor_id) && a.status !== 'vacant' && a.status !== 'not_needed') {
+            if (isValidId(a.tutor_id) && a.status !== 'not_needed') {
               const matched = users.find(u => isTutorMatch(a.tutor_id, u));
               if (matched && !candidateUserMap.has(matched.id)) {
                 candidateUserMap.set(matched.id, matched);
@@ -806,21 +877,23 @@ export default function PayrollAudit({
       const userSessions: SchoolSessionDetail[] = [];
 
       monthSchoolSessions.forEach(s => {
-        const isMain = isTutorMatch(s.main_tutor_id, tutor) && 
-                       s.main_tutor_status !== 'vacant' && 
+        const isMain = (isTutorMatch(s.main_tutor_id, tutor) || 
+                       (s.check_in_tutor_id && isTutorMatch(s.check_in_tutor_id, tutor))) && 
                        s.main_tutor_status !== 'not_needed';
 
         const asstList = getAssistantTutors(s);
         const targetAsst = !isMain ? asstList.find(a => 
           isTutorMatch(a.tutor_id, tutor) && 
-          a.status !== 'vacant' && 
           a.status !== 'not_needed'
         ) : null;
 
         const isAsst = !isMain && !!targetAsst;
 
         if (isMain || isAsst) {
-          const course = dbSchoolCourses.find(c => String(c.id).trim() === String(s.course_id).trim());
+          const course = dbSchoolCourses.find(c => 
+            String(c.id).trim() === String(s.course_id).trim() ||
+            (s.course_name && String(c.course_name).trim() === String(s.course_name).trim())
+          );
           const duration = Number(s.base_duration) || Number(course?.base_duration) || 1.0;
           const mealBreak = (s.meal_break_duration !== undefined && s.meal_break_duration !== null)
             ? Number(s.meal_break_duration)
@@ -834,7 +907,10 @@ export default function PayrollAudit({
           // STRICT RULE: ONLY when subsidyReason explicitly contains '月薪' (e.g. '月薪同事代課')
           const isMonthlyCover = Boolean(subsidyReason && subsidyReason.includes('月薪'));
 
-          const tutorDefaultTeachingRate = Number(tutor.teachingRate) || Number((tutor as any).teaching_rate) || 0;
+          const tutorDefaultTeachingRate = Number(tutor.teachingRate) || 
+                                           Number((tutor as any).teaching_rate) || 
+                                           Number(user.teachingRate) || 
+                                           Number((user as any).teaching_rate) || 0;
 
           let rate = 0;
           if (isMonthlyCover) {

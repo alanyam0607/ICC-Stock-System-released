@@ -200,6 +200,22 @@ export interface SchoolCourseSession {
 const LOCAL_STORAGE_COURSES_KEY = 'ic_school_courses_v1';
 const LOCAL_STORAGE_SESSIONS_KEY = 'ic_school_course_sessions_v1';
 
+// User matching helper across ID, username, tutorId, and fullName
+export const isUserMatch = (targetId: any, u: User | null | undefined): boolean => {
+  if (!targetId || !u) return false;
+  const tid = String(targetId).trim().toLowerCase();
+  const uid = String(u.id || '').trim().toLowerCase();
+  const uname = String(u.username || '').trim().toLowerCase();
+  const uTutor = String(u.tutorId || '').trim().toLowerCase();
+  const uFull = String(u.fullName || '').trim().toLowerCase();
+  return (
+    (uid.length > 0 && uid === tid) ||
+    (uname.length > 0 && uname === tid) ||
+    (uTutor.length > 0 && uTutor === tid) ||
+    (uFull.length > 0 && uFull === tid)
+  );
+};
+
 // Salary Calculation Helper with Meal Break & Special Tiered Rates Support
 export const calculateTutorPayment = (
   duration: number,
@@ -2627,8 +2643,9 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
 
       // Tutor Role: 導師自己只能看到自己的課堂和公開招募中的課堂
       const assts = getAssistantTutors(session);
-      const isMyMainClass = session.main_tutor_id === user.id;
-      const isMyAsstClass = assts.some(a => a.tutor_id === user.id) || session.assistant_tutor_id === user.id;
+      const isMyMainClass = isUserMatch(session.main_tutor_id, user) || 
+                            (session.check_in_tutor_id && isUserMatch(session.check_in_tutor_id, user));
+      const isMyAsstClass = assts.some(a => isUserMatch(a.tutor_id, user)) || isUserMatch(session.assistant_tutor_id, user);
       const isMyClass = isMyMainClass || isMyAsstClass;
 
       const mainVacant = session.main_tutor_status === 'vacant' || !session.main_tutor_id;
@@ -2650,7 +2667,7 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
       if (dateCompare !== 0) return dateCompare;
       return (a.start_time || '').localeCompare(b.start_time || '');
     });
-  }, [sessions, isMaster, selectedTutorFilter, tutorViewScope, user.id]);
+  }, [sessions, isMaster, selectedTutorFilter, tutorViewScope, user]);
 
   // Master: Leave Request Sessions for Waiting List (Sorted by Date & Start Time)
   const leaveRequestsSessions = useMemo(() => {
@@ -3650,9 +3667,10 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
                         {/* Cell sessions List */}
                         <div className="flex-1 space-y-1.5 overflow-y-auto max-h-[100px] sm:max-h-[120px] md:max-h-[140px] xl:max-h-[165px] scrollbar-thin">
                           {cellSessions.map(session => {
-                            const isMyMain = session.main_tutor_id === user.id;
+                            const isMyMain = isUserMatch(session.main_tutor_id, user) || 
+                                             (session.check_in_tutor_id && isUserMatch(session.check_in_tutor_id, user));
                             const assts = getAssistantTutors(session);
-                            const isMyAsst = assts.some(a => a.tutor_id === user.id) || session.assistant_tutor_id === user.id;
+                            const isMyAsst = assts.some(a => isUserMatch(a.tutor_id, user)) || isUserMatch(session.assistant_tutor_id, user);
                             const isVacant = session.main_tutor_status === 'vacant' || !session.main_tutor_id || assts.some(a => a.status === 'vacant' || (!a.tutor_id && a.status !== 'not_needed'));
                             const isPublicPool = session.is_public_pool || isVacant;
                             
@@ -3717,9 +3735,10 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
                             <div className="text-center py-8 text-[10px] text-gray-400 font-medium">無課堂</div>
                           ) : (
                             daySessions.map(session => {
-                              const isMyMain = session.main_tutor_id === user.id;
+                              const isMyMain = isUserMatch(session.main_tutor_id, user) || 
+                                               (session.check_in_tutor_id && isUserMatch(session.check_in_tutor_id, user));
                               const assts = getAssistantTutors(session);
-                              const isMyAsst = assts.some(a => a.tutor_id === user.id) || session.assistant_tutor_id === user.id;
+                              const isMyAsst = assts.some(a => isUserMatch(a.tutor_id, user)) || isUserMatch(session.assistant_tutor_id, user);
                               const isVacant = session.main_tutor_status === 'vacant' || !session.main_tutor_id || assts.some(a => a.status === 'vacant' || (!a.tutor_id && a.status !== 'not_needed'));
                               const isPublicPool = session.is_public_pool || isVacant;
 
@@ -3804,9 +3823,10 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
                           const asstTutor = primaryAsst ? tutorUsers.find(u => u.id === primaryAsst.tutor_id) : (session.assistant_tutor_id ? tutorUsers.find(u => u.id === session.assistant_tutor_id) : null);
                           
                           // Salary calculations for current tutor
-                          const isMain = session.main_tutor_id === user.id;
-                          const targetAsst = !isMain ? assts.find(a => a.tutor_id === user.id) : null;
-                          const isAsst = !isMain && (!!targetAsst || session.assistant_tutor_id === user.id);
+                          const isMain = isUserMatch(session.main_tutor_id, user) || 
+                                         (session.check_in_tutor_id && isUserMatch(session.check_in_tutor_id, user));
+                          const targetAsst = !isMain ? assts.find(a => isUserMatch(a.tutor_id, user)) : null;
+                          const isAsst = !isMain && (!!targetAsst || isUserMatch(session.assistant_tutor_id, user));
 
                           const mainVacant = session.main_tutor_status === 'vacant' || !session.main_tutor_id;
                           const asstVacant = assts.some(a => (a.status === 'vacant' || !a.tutor_id) && a.status !== 'not_needed');
@@ -4965,7 +4985,7 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
                       <div>派遣導師: <b className="text-gray-900 dark:text-white">{tutorUsers.find(u => u.id === selectedSession.main_tutor_id)?.fullName || selectedSession.main_tutor_id}</b></div>
                       
                       {/* Financial details ONLY visible to assigned tutor or master */}
-                      {(isMaster || selectedSession.main_tutor_id === user.id) ? (() => {
+                      {(isMaster || isUserMatch(selectedSession.main_tutor_id, user)) ? (() => {
                         const calc = calculateTutorPayment(
                           selectedSession.base_duration,
                           selectedSession.main_tutor_rate || 0,
@@ -5089,7 +5109,7 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
                     )}
 
                     {/* Tutor Self Leave request */}
-                    {!isMaster && selectedSession.main_tutor_id === user.id && selectedSession.main_tutor_status === 'assigned' && (
+                    {!isMaster && isUserMatch(selectedSession.main_tutor_id, user) && selectedSession.main_tutor_status === 'assigned' && (
                       <button
                         onClick={() => handleRequestLeave(selectedSession, true)}
                         className="py-1.5 px-3 bg-amber-500 hover:bg-amber-600 text-white rounded-lg font-black tracking-wide text-[10px]"
@@ -5457,7 +5477,7 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
                                 <div>派遣導師: <b className="text-gray-900 dark:text-white">{tutorUsers.find(u => u.id === asst.tutor_id)?.fullName || asst.tutor_id}</b></div>
 
                                 {/* Financial details ONLY visible to assigned tutor or master */}
-                                {(isMaster || asst.tutor_id === user.id) ? (
+                                {(isMaster || isUserMatch(asst.tutor_id, user)) ? (
                                   <div className="bg-teal-500/5 dark:bg-teal-500/10 p-2.5 rounded-lg border border-teal-500/15 text-[11px] space-y-1.5 mt-1">
                                     <div className="flex justify-between text-gray-400 font-bold uppercase text-[9px]">
                                       <span>薪資補貼計算細節</span>
@@ -5550,7 +5570,7 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
                               )}
 
                               {/* Tutor Self Leave request */}
-                              {!isMaster && asst.tutor_id === user.id && asst.status === 'assigned' && (
+                              {!isMaster && isUserMatch(asst.tutor_id, user) && asst.status === 'assigned' && (
                                 <button
                                   onClick={() => handleRequestLeave(selectedSession, false, asstIdx)}
                                   className="py-1 px-2.5 bg-amber-500 hover:bg-amber-600 text-white rounded-lg font-black tracking-wide text-[10px]"
@@ -5965,7 +5985,7 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
                 </button>
               )}
 
-              {(isMaster ? activeTutorsInPayrollMonth : tutorUsers.filter(u => u.id === user.id)).map(tutor => {
+              {(isMaster ? activeTutorsInPayrollMonth : tutorUsers.filter(u => isUserMatch(u.id, user))).map(tutor => {
                 // Compute month sessions for tab label
                 const tutorMonthSessions = sessions.filter(s => 
                   s.session_date?.startsWith(payrollMonth) && 

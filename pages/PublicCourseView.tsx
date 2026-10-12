@@ -171,6 +171,23 @@ export const PublicCourseView: React.FC<PublicCourseViewProps> = ({ courseId, on
   useEffect(() => {
     if (courseId) {
       loadPublicCourseData();
+
+      const channel = supabase.channel(`public-course-${courseId}`)
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'school_courses', filter: `id=eq.${courseId}` }, () => {
+          loadPublicCourseData();
+        })
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'school_course_sessions', filter: `course_id=eq.${courseId}` }, () => {
+          loadPublicCourseData();
+        })
+        .subscribe();
+
+      return () => {
+        try {
+          supabase.removeChannel(channel);
+        } catch (e) {
+          // ignore
+        }
+      };
     }
   }, [courseId]);
 

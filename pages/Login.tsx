@@ -4,6 +4,7 @@ import { Lock, User as UserIcon, ArrowRight, ShieldCheck, Sun, Moon, AlertCircle
 import { User, UserRole } from '../types';
 import { APP_LOGO } from '../constants';
 import { supabase } from '../supabase';
+import { verifyPassword, hashPassword, isBcryptHash } from '../authSecurity';
 
 interface LoginProps {
   users: User[];
@@ -83,11 +84,7 @@ const Login: React.FC<LoginProps> = ({ users, onLogin, isDarkMode, setIsDarkMode
 
       const isPasswordMatch = (u: any): boolean => {
         if (!u.password) return false;
-        return (
-          u.password === rawPass ||
-          u.password === rawPass.trim() ||
-          String(u.password).trim() === rawPass.trim()
-        );
+        return verifyPassword(rawPass, u.password);
       };
 
       // 優先從 props 傳入的 users 查找
@@ -124,6 +121,25 @@ const Login: React.FC<LoginProps> = ({ users, onLogin, isDarkMode, setIsDarkMode
           setIsLoading(false);
           return;
         }
+
+        // 雙軌無感自動升級 (Lazy Migration)：
+        // 若該使用者的密碼尚為舊版明文，驗證通過後立即在後台自動轉換為 Bcrypt Hash 存回 Supabase
+        if (!isBcryptHash(foundUser.password)) {
+          const hashedPass = hashPassword(rawPass);
+          foundUser.password = hashedPass;
+          supabase
+            .from('users')
+            .update({ password: hashedPass })
+            .eq('id', foundUser.id)
+            .then(({ error: migErr }) => {
+              if (migErr) {
+                console.warn('[AuthSecurity] Lazy migration sync error:', migErr);
+              } else {
+                console.info(`[AuthSecurity] Seamlessly upgraded password to bcrypt hash for user: ${foundUser.username}`);
+              }
+            });
+        }
+
         onLogin(foundUser);
       } else if (matchedUsers.length > 0) {
         // 帳號確實存在，但密碼不正確

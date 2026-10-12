@@ -27,6 +27,7 @@ import {
 import { User, UserRole, Branch } from '../types';
 import { APP_LOGO, BRANCHES, getBranchUsernameSuffix, formatFullUsername } from '../constants';
 import { supabase, handleSupabaseError } from '../supabase';
+import { hashPassword } from '../authSecurity';
 
 interface TutorRegisterProps {
   inviteParams: {
@@ -298,7 +299,7 @@ const TutorRegister: React.FC<TutorRegisterProps> = ({
       const dbUser: any = {
         id: newUserId,
         username: cleanUsername,
-        password: password,
+        password: hashPassword(password),
         role: targetRole,
         branchId: targetBranch.id,
         full_name: cleanFullName,

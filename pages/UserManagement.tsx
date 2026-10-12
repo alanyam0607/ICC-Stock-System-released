@@ -1,5 +1,5 @@
 
-import React, { useState, useMemo } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { 
   UserPlus, 
   Building2, 
@@ -38,6 +38,7 @@ import {
 import { User, UserRole, Branch, BranchType, InventoryItem } from '../types';
 import { supabase, handleSupabaseError } from '../supabase';
 import { getBranchUsernameSuffix, formatFullUsername } from '../constants';
+import { hashPassword } from '../authSecurity';
 
 interface UserManagementProps {
   user: User;
@@ -87,6 +88,39 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
   });
 
   const isMaster = user.role === UserRole.MASTER;
+
+  // 實時加載與監聽導師邀請記錄 (免 F5 即時同步)
+  useEffect(() => {
+    const loadInvitesFromSupabase = async () => {
+      try {
+        const { data, error } = await supabase
+          .from('tutor_invites')
+          .select('*')
+          .order('created_at', { ascending: false });
+        if (!error && data && data.length > 0) {
+          const mapped = data.map((d: any) => ({
+            id: d.id,
+            branchId: d.branch_id,
+            role: d.role,
+            token: d.token,
+            url: `${window.location.origin}${window.location.pathname}?action=tutor_register&branch=${d.branch_id}&role=${d.role}&token=${d.token}${d.expires_at ? `&exp=${new Date(d.expires_at).getTime()}` : ''}`,
+            expiresAt: d.expires_at ? new Date(d.expires_at).getTime() : null,
+            createdAt: d.created_at,
+            note: d.note
+          }));
+          setInviteHistory(mapped);
+        }
+      } catch (e) {
+        console.warn('Error loading tutor invites from Supabase:', e);
+      }
+    };
+
+    loadInvitesFromSupabase();
+    window.addEventListener('tutor-invites-updated', loadInvitesFromSupabase);
+    return () => {
+      window.removeEventListener('tutor-invites-updated', loadInvitesFromSupabase);
+    };
+  }, []);
 
   // 生成導師邀請連結函式
   const handleGenerateInvite = (
@@ -414,7 +448,7 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
         const newUser: any = { 
           id: `u-${Date.now()}`, 
           username: finalUsername, 
-          password: 'icancode', 
+          password: hashPassword('icancode'), 
           role: role as UserRole, 
           branchId: finalBranchId,
           tutor_id: (role === UserRole.TUTOR || role === UserRole.TRAINEE) ? tutorId : undefined,
@@ -477,9 +511,10 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
         const { newPassword, confirmPassword } = vals;
         if (!newPassword || newPassword.trim().length < 4) { notify("新密碼太短", "error"); return; }
         if (newPassword !== confirmPassword) { notify("兩次輸入的新密碼不一致", "error"); return; }
-        const { error } = await supabase.from('users').update({ password: newPassword }).eq('id', targetUser.id);
+        const hashedPassword = hashPassword(newPassword.trim());
+        const { error } = await supabase.from('users').update({ password: hashedPassword }).eq('id', targetUser.id);
         if (!handleSupabaseError(error, notify)) {
-          setUsers(prev => prev.map(u => u.id === targetUser.id ? { ...u, password: newPassword } : u));
+          setUsers(prev => prev.map(u => u.id === targetUser.id ? { ...u, password: hashedPassword } : u));
           notify(`成員「${targetUser.username}」的密碼已更新`, "success");
         }
       }

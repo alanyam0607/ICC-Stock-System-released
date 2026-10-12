@@ -1,5 +1,6 @@
 import { createClient } from '@supabase/supabase-js';
 import { Competition } from './types';
+import { addToSyncQueue, isNetworkOrOfflineError } from './syncQueue';
 
 const supabaseUrl = import.meta.env.VITE_SUPABASE_URL || 'https://pocgwmobffznphahkdzi.supabase.co';
 const supabaseKey = import.meta.env.VITE_SUPABASE_ANON_KEY || 'sb_publishable_e-SU_cuaA3lpBZdSKBOrjQ_zc-i1gWX';
@@ -75,13 +76,13 @@ export async function checkServerConnection(): Promise<boolean> {
 }
 
 /**
- * 核心保證：向伺服器提交申請單 (含斷線自動重連與指數退避重試機制)
- * 絕不允許只儲存在 Local 偽造成功，必須 100% 確保寫入 Supabase 雲端資料庫！
+ * 核心保證：向伺服器提交申請單 (含斷線自動重連、重試與離線重提機制)
+ * 當網路未連線或伺服器斷開時，自動進入重送佇列並顯示重連狀態，絕不讓使用者每次猜測！
  */
 export async function submitApplicationWithServerRetry(
   app: any,
-  maxRetries = 3
-): Promise<{ success: boolean; data?: any; error?: any }> {
+  maxRetries = 2
+): Promise<{ success: boolean; data?: any; error?: any; queued?: boolean }> {
   const dbPayload = toDBApplication(app);
   let lastError: any = null;
 
@@ -102,24 +103,35 @@ export async function submitApplicationWithServerRetry(
       console.error(`[Server Submission Exception] Attempt ${attempt} exception:`, err);
     }
 
-    // 若未達最大重試次數，等待後重試 (500ms, 1200ms, 2500ms)
     if (attempt < maxRetries) {
       const delayMs = attempt * 700 + Math.floor(Math.random() * 300);
       await new Promise(resolve => setTimeout(resolve, delayMs));
     }
   }
 
+  // 若因網路斷線或通訊失敗，自動納入離線重連佇列並回傳 queued: true
+  if (isNetworkOrOfflineError(lastError)) {
+    console.warn(`[Server Submission] Connection dropped. Enqueuing #${app.id} for auto-resubmit...`);
+    addToSyncQueue({
+      title: `${app.type || '物資'}申請單 #${String(app.id).substring(0, 10)}`,
+      type: 'application_submit',
+      table: 'applications',
+      payload: app
+    });
+    return { success: true, queued: true, error: lastError };
+  }
+
   return { success: false, error: lastError };
 }
 
 /**
- * 核心保證：更新伺服器申請單狀態 (含重試)
+ * 核心保證：更新伺服器申請單狀態 (含重試與斷線自動重提)
  */
 export async function updateApplicationWithServerRetry(
   appId: string,
   updatePayload: any,
-  maxRetries = 3
-): Promise<{ success: boolean; error?: any }> {
+  maxRetries = 2
+): Promise<{ success: boolean; error?: any; queued?: boolean }> {
   const dbPayload = toDBApplication(updatePayload);
   let lastError: any = null;
 
@@ -139,7 +151,84 @@ export async function updateApplicationWithServerRetry(
     }
   }
 
+  if (isNetworkOrOfflineError(lastError)) {
+    console.warn(`[Server Update] Connection dropped. Enqueuing update for #${appId} for auto-resubmit...`);
+    addToSyncQueue({
+      title: `更新申請單 #${String(appId).substring(0, 10)} 狀態`,
+      type: 'application_update',
+      table: 'applications',
+      payload: updatePayload,
+      matchField: 'id',
+      matchValue: appId
+    });
+    return { success: true, queued: true, error: lastError };
+  }
+
   return { success: false, error: lastError };
+}
+
+/**
+ * 通用資料庫操作包裝：若因未連線發送失敗，自動排入佇列並提示使用者
+ */
+export async function executeWithServerResubmit(options: {
+  title: string;
+  table: string;
+  type: 'insert' | 'update' | 'upsert' | 'delete';
+  payload?: any;
+  matchField?: string;
+  matchValue?: any;
+}): Promise<{ success: boolean; queued?: boolean; error?: any }> {
+  const { title, table, type, payload, matchField, matchValue } = options;
+  
+  try {
+    if (type === 'insert') {
+      const { error } = await safeSupabaseInsert(table, Array.isArray(payload) ? payload : [payload]);
+      if (!error) return { success: true };
+      if (isNetworkOrOfflineError(error)) {
+        addToSyncQueue({ title, table, type, payload });
+        return { success: true, queued: true };
+      }
+      return { success: false, error };
+    }
+
+    if (type === 'upsert') {
+      const { error } = await safeSupabaseUpsert(table, payload);
+      if (!error) return { success: true };
+      if (isNetworkOrOfflineError(error)) {
+        addToSyncQueue({ title, table, type, payload });
+        return { success: true, queued: true };
+      }
+      return { success: false, error };
+    }
+
+    if (type === 'update') {
+      const { error } = await safeSupabaseUpdate(table, payload, matchField || 'id', matchValue);
+      if (!error) return { success: true };
+      if (isNetworkOrOfflineError(error)) {
+        addToSyncQueue({ title, table, type, payload, matchField, matchValue });
+        return { success: true, queued: true };
+      }
+      return { success: false, error };
+    }
+
+    if (type === 'delete') {
+      const { error } = await supabase.from(table).delete().eq(matchField || 'id', matchValue);
+      if (!error) return { success: true };
+      if (isNetworkOrOfflineError(error)) {
+        addToSyncQueue({ title, table, type, payload: null, matchField, matchValue });
+        return { success: true, queued: true };
+      }
+      return { success: false, error };
+    }
+
+    return { success: false, error: 'Unknown operation type' };
+  } catch (err) {
+    if (isNetworkOrOfflineError(err)) {
+      addToSyncQueue({ title, table, type, payload, matchField, matchValue });
+      return { success: true, queued: true };
+    }
+    return { success: false, error: err };
+  }
 }
 
 /**

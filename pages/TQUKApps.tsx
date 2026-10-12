@@ -830,11 +830,15 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
           createdAt
         };
 
-        const { success, error } = await submitApplicationWithServerRetry(newApp);
+        const { success, queued, error } = await submitApplicationWithServerRetry(newApp);
         if (success) {
           setApplications(prev => [newApp, ...prev]);
           setRequestBasket([]);
-          notify("TQUK 課程登記已成功提交至總校伺服器！", "success");
+          if (queued) {
+            notify("⚠️ 伺服器暫時未連線：TQUK 登記已安全暫存，系統正自動重新連線並提交！", "info");
+          } else {
+            notify("TQUK 課程登記已成功提交至總校伺服器！", "success");
+          }
         } else {
           handleSupabaseError(error, notify);
           showModal({
