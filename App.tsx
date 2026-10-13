@@ -83,6 +83,7 @@ import { ResourceLibrary } from './pages/ResourceLibrary';
 import { TutorTraining } from './pages/TutorTraining';
 import { Notification, NotificationToast, CustomModal, ModalConfig } from './components/UI';
 import { SyncStatusBanner } from './components/SyncStatusBanner';
+import { getSyncQueue, startSyncWorker } from './syncQueue';
 
 interface NavigationItem {
   name: string;
@@ -302,6 +303,9 @@ const App: React.FC = () => {
   const [isSyncing, setIsSyncing] = useState(false); 
   const [isRealtimeActive, setIsRealtimeActive] = useState(false);
   const [isReconnectingRealtime, setIsReconnectingRealtime] = useState(false);
+  const [pendingSyncCount, setPendingSyncCount] = useState<number>(() => {
+    return getSyncQueue().filter(q => q.status === 'pending' || q.status === 'submitting').length;
+  });
   const [isSystemUpdating, setIsSystemUpdating] = useState(false); 
   const [branches, setBranches] = useState<Branch[]>([]);
   const [users, setUsers] = useState<User[]>([]);
@@ -354,6 +358,30 @@ const App: React.FC = () => {
 
     return () => {
       window.removeEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
+    };
+  }, []);
+
+  // 監聽離線未發送佇列更新 (未連綠自動重提)
+  useEffect(() => {
+    const handleQueueChange = (e: any) => {
+      if (typeof e.detail?.pendingCount === 'number') {
+        setPendingSyncCount(e.detail.pendingCount);
+      } else {
+        const q = getSyncQueue();
+        setPendingSyncCount(q.filter(item => item.status === 'pending' || item.status === 'submitting').length);
+      }
+    };
+
+    const handleAllSyncDone = () => {
+      setPendingSyncCount(0);
+    };
+
+    window.addEventListener('icc-sync-queue-updated', handleQueueChange);
+    window.addEventListener('icc-sync-all-complete', handleAllSyncDone);
+    
+    return () => {
+      window.removeEventListener('icc-sync-queue-updated', handleQueueChange);
+      window.removeEventListener('icc-sync-all-complete', handleAllSyncDone);
     };
   }, []);
 
@@ -1278,6 +1306,8 @@ const App: React.FC = () => {
           setIsReconnectingRealtime(false);
           // 成功連線/重連後，自動拉取一次最新資料，確保離線期間的資料無縫同步 (免 F5)
           loadData(false);
+          // 伺服器已成功連線 (綠燈亮起)，自動啟動重提工作器發送待同步資料
+          startSyncWorker();
         } else if (status === 'CLOSED' || status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
           setIsReconnectingRealtime(true);
           realtimeChannelRef.current = null;
@@ -1908,7 +1938,20 @@ const App: React.FC = () => {
               </div>
               <div className="flex items-center space-x-3 bg-white/50 dark:bg-dark-card/50 backdrop-blur-md p-1.5 rounded-2xl border dark:border-dark-border shadow-sm">
                 <div className="flex items-center px-3 py-1.5 border-r dark:border-dark-border">
-                  {isSyncing ? (
+                  {pendingSyncCount > 0 ? (
+                    <button
+                      onClick={() => {
+                        addNotification("正在立即重連伺服器並重新提交待處理資料...", "info");
+                        startSyncWorker();
+                        setupRealtime();
+                      }}
+                      className="flex items-center space-x-1.5 px-2.5 py-1 bg-amber-500/20 hover:bg-amber-500/30 text-amber-700 dark:text-amber-300 rounded-lg text-[10px] font-black border border-amber-500/40 animate-pulse transition-all shadow-sm"
+                      title="有資料因未連線暫存於本地，點擊立即重新連線並提交"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                      <span>正在重連server 並重新提交資料 ({pendingSyncCount})</span>
+                    </button>
+                  ) : isSyncing ? (
                     <div className="flex items-center space-x-1.5 text-amber-500">
                       <RefreshCw className="w-3.5 h-3.5 animate-spin" />
                       <span className="text-[10px] font-black tracking-tight">同步雲端中...</span>
@@ -1955,6 +1998,38 @@ const App: React.FC = () => {
                 <button onClick={() => setIsSidebarOpen(true)} className="md:hidden p-2.5 bg-white dark:bg-dark-card rounded-xl border dark:border-dark-border shadow-sm"><Menu className="w-6 h-6 text-gray-400" /></button>
               </div>
             </header>
+
+            {/* 未連綠自動重提提示條 */}
+            {pendingSyncCount > 0 && (
+              <div className="mb-6 p-4 bg-gradient-to-r from-amber-500/15 via-orange-500/15 to-amber-500/15 border-2 border-amber-500/40 rounded-3xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-lg animate-in slide-in-from-top-2">
+                <div className="flex items-center space-x-3.5">
+                  <div className="p-2.5 bg-amber-500 text-white rounded-2xl shadow-sm flex-shrink-0">
+                    <RefreshCw className="w-4 h-4 animate-spin" />
+                  </div>
+                  <div>
+                    <div className="text-xs font-black text-amber-900 dark:text-amber-200 flex items-center space-x-2">
+                      <span>⚠️ 檢測到有 {pendingSyncCount} 筆資料因未連線（未連綠）未能送達伺服器</span>
+                      <span className="px-2 py-0.5 bg-amber-500/20 text-amber-800 dark:text-amber-200 rounded text-[10px] font-mono">已安全暫存本地</span>
+                    </div>
+                    <p className="text-[11px] text-amber-800/90 dark:text-amber-300/90 font-bold mt-0.5">
+                      系統正在重連 Server 並重新提交資料，無需手動重新整理 (F5)，連線成功後將自動寫入資料庫！
+                    </p>
+                  </div>
+                </div>
+                <button
+                  onClick={() => {
+                    startSyncWorker();
+                    setupRealtime();
+                    addNotification("正在立即重連伺服器並重新提交資料...", "info");
+                  }}
+                  className="px-4 py-2 bg-amber-600 hover:bg-amber-700 active:scale-95 text-white font-black text-xs rounded-xl shadow-md transition-all flex items-center space-x-1.5 flex-shrink-0 self-end sm:self-auto"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>立即重新發送</span>
+                </button>
+              </div>
+            )}
+
             {isLoading ? <div className="flex items-center justify-center h-64"><div className="w-12 h-12 border-4 border-brand-blue/20 border-t-brand-blue rounded-full animate-spin" /></div> : renderTabContent()}
           </main>
         </>

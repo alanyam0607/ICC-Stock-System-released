@@ -53,7 +53,7 @@ import { Html5QrcodeScanner } from 'html5-qrcode';
 import { QRCodeSVG } from 'qrcode.react';
 import { User, UserRole, Branch } from '../types';
 import { APP_LOGO } from '../constants';
-import { supabase, handleSupabaseError } from '../supabase';
+import { supabase, handleSupabaseError, executeWithServerResubmit } from '../supabase';
 
 interface AttendanceLog {
   id: string;
@@ -463,12 +463,23 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
           }
         ];
 
-        const { error, data } = await supabase.from('attendance_logs').insert(logsToInsert).select();
-        if (error) handleSupabaseError(error, notify);
-        else {
-          if (data) setLogs(prev => [...data, ...prev]);
-          notify(`${scannedUser.username} 拆分簽退成功`, "success");
+        const res = await executeWithServerResubmit({
+          title: `${scannedUser.username} 拆分簽退打卡`,
+          table: 'attendance_logs',
+          type: 'insert',
+          payload: logsToInsert
+        });
+
+        if (res.success) {
+          setLogs(prev => [...logsToInsert, ...prev]);
+          if (res.queued) {
+            notify(`⚠️ 因伺服器未連線，${scannedUser.username} 拆分簽退已暫存本地，正在重連server 並重新提交資料...`, "info");
+          } else {
+            notify(`${scannedUser.username} 拆分簽退成功`, "success");
+          }
           resetUI();
+        } else {
+          handleSupabaseError(res.error, notify);
         }
       } else {
         // Standard logic
@@ -487,14 +498,23 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
           newLog.purpose = `簽退 (${scannedUser.lastPurpose || '未知'})`;
         }
         
-        const { error, data } = await supabase.from('attendance_logs').insert([newLog]).select();
-        if (error) handleSupabaseError(error, notify);
-        else {
-          if (data && data[0]) {
-            setLogs(prev => [data[0], ...prev]);
+        const res = await executeWithServerResubmit({
+          title: `${scannedUser.username} ${nextType === 'IN' ? '簽到' : '簽退'}打卡`,
+          table: 'attendance_logs',
+          type: 'insert',
+          payload: newLog
+        });
+
+        if (res.success) {
+          setLogs(prev => [newLog, ...prev]);
+          if (res.queued) {
+            notify(`⚠️ 因伺服器未連綠，${scannedUser.username} ${nextType === 'IN' ? '簽到' : '簽退'}已暫存本地，正在重連server 並重新提交資料...`, "info");
+          } else {
+            notify(`${scannedUser.username} ${nextType === 'IN' ? '簽到' : '簽退'}成功`, "success");
           }
-          notify(`${scannedUser.username} ${nextType === 'IN' ? '簽到' : '簽退'}成功`, "success");
           resetUI();
+        } else {
+          handleSupabaseError(res.error, notify);
         }
       }
     } catch (err) { 

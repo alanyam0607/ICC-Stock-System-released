@@ -218,7 +218,11 @@ const Applications: React.FC<ApplicationsProps> = ({
     const branchStocks = stocks.filter(s => s.branchId === branch.id);
     
     const coreItems = appItems
-      .filter(i => i.category !== 'Textbook')
+      .filter(i => {
+        if (i.category === 'Textbook' || i.category === 'Workbook') return false;
+        if (i.name && /workbook/i.test(i.name)) return false;
+        return true;
+      })
       .map(item => {
         const stock = branchStocks.find(s => s.itemId === item.id);
         const fullName = item.name;

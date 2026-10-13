@@ -36,7 +36,7 @@ import {
   RefreshCw
 } from 'lucide-react';
 import { User as UserType, UserRole, Branch, TutorShift } from '../types';
-import { supabase, handleSupabaseError, getNowTimestamp, safeSupabaseUpsert } from '../supabase';
+import { supabase, handleSupabaseError, getNowTimestamp, safeSupabaseUpsert, executeWithServerResubmit } from '../supabase';
 
 interface TutorShiftsProps {
   user: UserType;
@@ -795,11 +795,19 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
         updated_by: user.username || 'System'
       };
 
-      const { error } = await safeSupabaseUpsert('tutor_shifts', payload);
-      if (error) {
-        console.error('Supabase tutor_shifts upsert error:', error);
-        handleSupabaseError(error, notify);
-        return { success: false, error };
+      const res = await executeWithServerResubmit({
+        title: `導師排班: ${shiftItem.tutorName} (${shiftItem.shiftDate})`,
+        table: 'tutor_shifts',
+        type: 'upsert',
+        payload
+      });
+
+      if (res.queued) {
+        notify("⚠️ 伺服器未連綠，排班資料已暫存本地，正在重連server 並重新提交資料...", "info");
+      } else if (!res.success) {
+        console.error('Supabase tutor_shifts upsert error:', res.error);
+        handleSupabaseError(res.error, notify);
+        return { success: false, error: res.error };
       }
       return { success: true };
     } catch (e) {
@@ -811,11 +819,20 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
   // Delete shift from Supabase
   const deleteShiftFromSupabase = async (shiftId: string): Promise<{ success: boolean; error?: any }> => {
     try {
-      const { error } = await supabase.from('tutor_shifts').delete().eq('id', shiftId);
-      if (error) {
-        console.error('Failed to delete shift from Supabase:', error);
-        handleSupabaseError(error, notify);
-        return { success: false, error };
+      const res = await executeWithServerResubmit({
+        title: `刪除導師排班 #${shiftId}`,
+        table: 'tutor_shifts',
+        type: 'delete',
+        matchField: 'id',
+        matchValue: shiftId
+      });
+
+      if (res.queued) {
+        notify("⚠️ 伺服器未連綠，刪除請求已加入佇列，正在重連server 並重新提交資料...", "info");
+      } else if (!res.success) {
+        console.error('Failed to delete shift from Supabase:', res.error);
+        handleSupabaseError(res.error, notify);
+        return { success: false, error: res.error };
       }
       return { success: true };
     } catch (e) {

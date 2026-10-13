@@ -43,7 +43,8 @@ import {
   CheckSquare,
   Square,
   RefreshCw,
-  Loader2
+  Loader2,
+  Wrench
 } from 'lucide-react';
 import { Branch, User, Competition, CompetitionRegistration, UserRole, CompetitionField, CompetitionFieldType } from '../types';
 import { CustomSelect, CustomDatePicker, CustomDateTimePicker } from '../components/UI';
@@ -198,18 +199,166 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
   const [isExecutingReorder, setIsExecutingReorder] = useState(false);
   const [reorderProgress, setReorderProgress] = useState<{ current: number; total: number } | null>(null);
 
-  // 輔助函式：提取該報名原有的前綴，若無則使用比賽的前綴（若皆無則為空字串，僅純數字編號）
+  // 輔助函式：提取該報名原有的前綴，優先使用比賽設定的官方前綴，確保與賽事一致
   const getRegistrationPrefix = (reg: CompetitionRegistration, comp?: Competition): string => {
+    if (comp?.prefix && comp.prefix.trim()) {
+      return comp.prefix.trim();
+    }
     if (reg.competitionNumber && reg.competitionNumber.includes('-')) {
       const lastDashIdx = reg.competitionNumber.lastIndexOf('-');
       const p = reg.competitionNumber.substring(0, lastDashIdx).trim();
       if (p) return p;
     }
-    if (comp?.prefix && comp.prefix.trim()) {
-      return comp.prefix.trim();
-    }
     return '';
   };
+
+  // --- 前綴檢測與修復狀態 ---
+  const [isPrefixCheckModalOpen, setIsPrefixCheckModalOpen] = useState(false);
+  const [prefixModalSearch, setPrefixModalSearch] = useState('');
+  const [prefixModalCompFilter, setPrefixModalCompFilter] = useState<string>('All');
+  const [selectedAnomalyIds, setSelectedAnomalyIds] = useState<string[]>([]);
+  const [customEditedNumbers, setCustomEditedNumbers] = useState<Record<string, string>>({});
+  const [isExecutingPrefixRepair, setIsExecutingPrefixRepair] = useState(false);
+  const [prefixRepairProgress, setPrefixRepairProgress] = useState<{ current: number; total: number } | null>(null);
+
+  // 檢測所有報名紀錄的前綴異常清單
+  const prefixAnomalies = useMemo(() => {
+    // 預先對各個賽事建立已合法使用的編號集合，以防修復時產生號碼重複衝突
+    const compLegitNumbersMap = new Map<string, Set<string>>();
+    registrations.forEach(r => {
+      const comp = competitions.find(c => c.id === r.competitionId);
+      const expPrefix = (comp?.prefix || '').trim();
+      const num = (r.competitionNumber || '').trim();
+      if (expPrefix && num.toUpperCase().startsWith(`${expPrefix}-`.toUpperCase())) {
+        if (!compLegitNumbersMap.has(r.competitionId)) {
+          compLegitNumbersMap.set(r.competitionId, new Set());
+        }
+        compLegitNumbersMap.get(r.competitionId)!.add(num.toUpperCase());
+      }
+    });
+
+    const list: {
+      regId: string;
+      studentName: string;
+      competitionId: string;
+      competitionTitle: string;
+      branchName: string;
+      expectedPrefix: string;
+      currentNumber: string;
+      currentPrefix: string;
+      suggestedNumber: string;
+      status: string;
+      reason: 'wrong_prefix' | 'missing_prefix' | 'empty_number';
+    }[] = [];
+
+    // 用於追蹤在本次修復建議中已分配的編號，避免同次建議出現重複
+    const plannedAssigned = new Map<string, Set<string>>();
+
+    registrations.forEach(reg => {
+      const comp = competitions.find(c => c.id === reg.competitionId);
+      if (!comp) return;
+
+      const expectedPrefix = (comp.prefix || '').trim();
+      if (!expectedPrefix) return; // 賽事未設定前綴則跳過
+
+      const rawNum = (reg.competitionNumber || '').trim();
+      const branchObj = branches.find(b => b.id === reg.branchId);
+      const branchName = branchObj?.name || '未知校區';
+
+      const legitSet = compLegitNumbersMap.get(comp.id) || new Set();
+      if (!plannedAssigned.has(comp.id)) {
+        plannedAssigned.set(comp.id, new Set(legitSet));
+      }
+      const assignedSet = plannedAssigned.get(comp.id)!;
+
+      if (!rawNum) {
+        // 尚未編排編號
+        let nextSeq = 1;
+        let candidate = `${expectedPrefix}-${String(nextSeq).padStart(4, '0')}`;
+        while (assignedSet.has(candidate.toUpperCase())) {
+          nextSeq++;
+          candidate = `${expectedPrefix}-${String(nextSeq).padStart(4, '0')}`;
+        }
+        assignedSet.add(candidate.toUpperCase());
+
+        list.push({
+          regId: reg.id,
+          studentName: reg.studentName,
+          competitionId: comp.id,
+          competitionTitle: comp.title,
+          branchName,
+          expectedPrefix,
+          currentNumber: '無編號',
+          currentPrefix: '無',
+          suggestedNumber: candidate,
+          status: reg.status,
+          reason: 'empty_number'
+        });
+        return;
+      }
+
+      // 檢查是否精確匹配官方前綴加上連字符 (例如 VEX-0001)
+      const prefixWithDash = `${expectedPrefix}-`.toUpperCase();
+      const isExactPrefix = rawNum.toUpperCase().startsWith(prefixWithDash);
+
+      if (!isExactPrefix) {
+        let extractedSuffix = '';
+        let extractedPrefix = '';
+        let reason: 'wrong_prefix' | 'missing_prefix' = 'wrong_prefix';
+
+        if (rawNum.includes('-')) {
+          const lastDash = rawNum.lastIndexOf('-');
+          extractedPrefix = rawNum.substring(0, lastDash).trim();
+          extractedSuffix = rawNum.substring(lastDash + 1).trim();
+        } else if (/^\d+$/.test(rawNum)) {
+          extractedPrefix = '純數字無前綴';
+          extractedSuffix = rawNum.padStart(4, '0');
+          reason = 'missing_prefix';
+        } else {
+          // 嘗試提取非數字前綴與尾端數字
+          const match = rawNum.match(/^(.*?)(\d+)$/);
+          if (match) {
+            extractedPrefix = match[1] || '無連字符';
+            extractedSuffix = match[2].padStart(4, '0');
+          } else {
+            extractedPrefix = rawNum;
+            extractedSuffix = '0001';
+          }
+        }
+
+        let candidate = `${expectedPrefix}-${extractedSuffix}`;
+        if (assignedSet.has(candidate.toUpperCase())) {
+          // 若直接替換前綴會導致重號，自動遞增尋找空位
+          let seq = parseInt(extractedSuffix, 10) || 1;
+          do {
+            seq++;
+            candidate = `${expectedPrefix}-${String(seq).padStart(4, '0')}`;
+          } while (assignedSet.has(candidate.toUpperCase()));
+        }
+        assignedSet.add(candidate.toUpperCase());
+
+        list.push({
+          regId: reg.id,
+          studentName: reg.studentName,
+          competitionId: comp.id,
+          competitionTitle: comp.title,
+          branchName,
+          expectedPrefix,
+          currentNumber: rawNum,
+          currentPrefix: extractedPrefix,
+          suggestedNumber: candidate,
+          status: reg.status,
+          reason
+        });
+      }
+    });
+
+    return list;
+  }, [registrations, competitions, branches]);
+
+  const prefixAnomalyMap = useMemo(() => {
+    return new Map(prefixAnomalies.map(a => [a.regId, a]));
+  }, [prefixAnomalies]);
 
   const formatNewCompetitionNumber = (prefix: string, seq: number, padLength = 4): string => {
     const formattedSeq = String(seq).padStart(padLength, '0');
@@ -399,6 +548,80 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
         }
       }
     });
+  };
+
+  // --- 前綴修復功能：單筆修復 ---
+  const handleRepairSinglePrefix = async (anomaly: typeof prefixAnomalies[0], customNum?: string) => {
+    const targetNumber = (customNum || customEditedNumbers[anomaly.regId] || anomaly.suggestedNumber).trim();
+    if (!targetNumber) return notify("修復編號不能為空", "error");
+
+    const originalReg = registrations.find(r => r.id === anomaly.regId);
+    const currentValues = originalReg?.fieldData || {};
+
+    const { error } = await supabase.from('competition_registrations').update({
+      field_data: {
+        values: currentValues,
+        competition_number: targetNumber
+      }
+    }).eq('id', anomaly.regId);
+
+    if (!handleSupabaseError(error, notify)) {
+      setRegistrations(prev => prev.map(r => r.id === anomaly.regId ? {
+        ...r,
+        competitionNumber: targetNumber
+      } : r));
+      notify(`已修復學員「${anomaly.studentName}」編號為: ${targetNumber}`, "success");
+    }
+  };
+
+  // --- 前綴修復功能：批量一鍵修復 ---
+  const handleBatchRepairPrefixes = async (targets: typeof prefixAnomalies) => {
+    if (targets.length === 0) return notify("未選取任何需修復的項目", "error");
+    setIsExecutingPrefixRepair(true);
+    setPrefixRepairProgress({ current: 0, total: targets.length });
+
+    try {
+      const chunkSize = 15;
+      let completed = 0;
+      const fixMap = new Map<string, string>();
+
+      for (let i = 0; i < targets.length; i += chunkSize) {
+        const chunk = targets.slice(i, i + chunkSize);
+        await Promise.all(
+          chunk.map(async (item) => {
+            const finalNum = (customEditedNumbers[item.regId] || item.suggestedNumber).trim();
+            fixMap.set(item.regId, finalNum);
+            const originalReg = registrations.find(r => r.id === item.regId);
+            const currentValues = originalReg?.fieldData || {};
+
+            await supabase.from('competition_registrations').update({
+              field_data: {
+                values: currentValues,
+                competition_number: finalNum
+              }
+            }).eq('id', item.regId);
+          })
+        );
+        completed += chunk.length;
+        setPrefixRepairProgress({ current: Math.min(completed, targets.length), total: targets.length });
+      }
+
+      setRegistrations(prev => prev.map(r => {
+        if (fixMap.has(r.id)) {
+          return { ...r, competitionNumber: fixMap.get(r.id) };
+        }
+        return r;
+      }));
+
+      notify(`🎉 成功修復 ${targets.length} 筆學員比賽編號前綴！所有編號已符合該比賽項目。`, "success");
+      setSelectedAnomalyIds([]);
+    } catch (err) {
+      console.error("Batch prefix repair error:", err);
+      notify("修復過程中發生錯誤，請檢查網路連線", "error");
+    } finally {
+      setIsExecutingPrefixRepair(false);
+      setPrefixRepairProgress(null);
+    }
   };
 
   // --- 欄位構建器功能 ---
@@ -906,6 +1129,25 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
 
     const modalFields = [
       { id: 'studentName', label: '學員姓名', type: 'text' as const, placeholder: '輸入姓名', required: true, defaultValue: reg.studentName },
+      ...(isMaster ? [
+        {
+          id: 'competitionNumber',
+          label: '比賽編號 (Master 專屬自訂)',
+          type: 'text' as const,
+          placeholder: comp?.prefix ? `例如: ${comp.prefix}-0001 (留空可清除編號)` : '例如: VEX-0001 (留空可清除編號)',
+          required: false,
+          defaultValue: reg.competitionNumber || ''
+        },
+        {
+          id: 'branchId',
+          label: '來源校區 (Master 可調動)',
+          type: 'select' as const,
+          placeholder: '選擇分校',
+          options: branches.map(b => ({ value: b.id, label: b.name })),
+          required: true,
+          defaultValue: reg.branchId
+        }
+      ] : []),
       ...comp.customFields.map(f => ({
         id: f.id,
         label: f.label,
@@ -918,26 +1160,83 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
     ];
 
     showModal({
-      title: isMaster ? "編輯報名資料 (MASTER)" : "編輯報名資料",
-      message: `正在修改學員「${reg.studentName}」的參賽資訊。注意：修改後將實時同步至雲端。`,
+      title: isMaster ? "編輯報名資料 (MASTER 全權管理)" : "編輯報名資料",
+      message: `正在修改學員「${reg.studentName}」的參賽資訊。${isMaster ? 'Master 可自由修改學員姓名、比賽編號、來源校區及各項自訂欄位。' : ''}注意：修改後將實時同步至雲端。`,
       fields: modalFields,
       confirmLabel: "儲存變更",
       onConfirm: async (vals: any) => {
-        const { studentName, ...fieldData } = vals;
+        const { studentName, competitionNumber, branchId, ...fieldData } = vals;
         if (!studentName?.trim()) return notify("學員姓名不能為空", "error");
+
+        const targetCompNumber = isMaster
+          ? (typeof competitionNumber === 'string' ? competitionNumber.trim() : (reg.competitionNumber || ''))
+          : (reg.competitionNumber || '');
+        const targetBranchId = isMaster && branchId ? branchId : reg.branchId;
 
         const { error } = await supabase.from('competition_registrations')
           .update({ 
             student_name: studentName.trim(), 
+            branch_id: targetBranchId,
             field_data: {
               values: fieldData,
-              competition_number: reg.competitionNumber
+              competition_number: targetCompNumber || null
             }
           })
           .eq('id', reg.id);
 
         if (!handleSupabaseError(error, notify)) {
-          notify("資料更新成功", "success");
+          // 本地即時更新，免重新整理即可直接反映最新資料與比賽編號
+          setRegistrations(prev => prev.map(r => r.id === reg.id ? {
+            ...r,
+            studentName: studentName.trim(),
+            branchId: targetBranchId,
+            competitionNumber: targetCompNumber || undefined,
+            fieldData
+          } : r));
+          notify("報名資料與比賽編號已成功更新", "success");
+        }
+      }
+    });
+  };
+
+  // --- Master 專屬：獨立快速修改比賽編號 ---
+  const handleQuickEditCompNumber = (reg: CompetitionRegistration) => {
+    if (!isMaster) return;
+    const comp = competitions.find(c => c.id === reg.competitionId);
+
+    showModal({
+      title: "自訂比賽編號 (Master 專用)",
+      message: `正在為學員「${reg.studentName}」(${comp?.title || '此項目'}) 設定或修改比賽編號。\n可填寫任意自訂格式（例如：${comp?.prefix || 'IC'}-0001），若留空則清除比賽編號。`,
+      fields: [
+        {
+          id: 'competitionNumber',
+          label: '比賽編號',
+          type: 'text' as const,
+          placeholder: comp?.prefix ? `例如: ${comp.prefix}-0001 (留空可清除編號)` : '例如: VEX-0001 (留空可清除編號)',
+          required: false,
+          defaultValue: reg.competitionNumber || ''
+        }
+      ],
+      confirmLabel: "儲存編號",
+      onConfirm: async (vals: any) => {
+        const newNum = (vals?.competitionNumber || '').trim();
+        const currentValues = reg.fieldData || {};
+
+        const { error } = await supabase.from('competition_registrations')
+          .update({
+            field_data: {
+              values: currentValues,
+              competition_number: newNum || null
+            }
+          })
+          .eq('id', reg.id);
+
+        if (!handleSupabaseError(error, notify)) {
+          setRegistrations(prev => prev.map(r => r.id === reg.id ? {
+            ...r,
+            competitionNumber: newNum || undefined
+          } : r));
+          notify(`學員「${reg.studentName}」的比賽編號已更新為: ${newNum || '（已清除編號）'}`, "success");
         }
       }
     });
@@ -1847,6 +2146,32 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
                     )}
                   </button>
                 )}
+                {isMaster && (
+                  <button 
+                    onClick={() => {
+                      setSelectedAnomalyIds(prefixAnomalies.map(a => a.regId));
+                      setIsPrefixCheckModalOpen(true);
+                    }}
+                    className={`px-5 py-2.5 rounded-xl text-[10px] font-black uppercase tracking-widest flex items-center gap-2 shadow-lg transition-all active:scale-95 whitespace-nowrap cursor-pointer ${
+                      prefixAnomalies.length > 0 
+                        ? 'bg-rose-600 hover:bg-rose-700 text-white animate-pulse' 
+                        : 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                    }`}
+                    title="檢測所有學員之比賽編號是否符合所屬項目之官方前綴，並支援一鍵批量修復"
+                  >
+                    <Wrench className="w-3.5 h-3.5" />
+                    <span>前綴檢測與修復</span>
+                    {prefixAnomalies.length > 0 ? (
+                      <span className="px-1.5 py-0.5 bg-white/25 rounded-md text-[9px] font-bold">
+                        {prefixAnomalies.length} 異常
+                      </span>
+                    ) : (
+                      <span className="px-1.5 py-0.5 bg-white/20 rounded-md text-[9px] font-bold">
+                        正常
+                      </span>
+                    )}
+                  </button>
+                )}
                 <button 
                   onClick={handleExportCSV} 
                   className="px-6 py-2.5 bg-gray-900 dark:bg-gray-100 text-white dark:text-gray-900 rounded-xl text-[10px] font-black uppercase tracking-widest flex items-center gap-2 shadow-lg hover:bg-brand-blue hover:text-white transition-all active:scale-95"
@@ -1856,6 +2181,36 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
                 </button>
              </div>
           </div>
+
+          {/* 前綴不符警報提示條 */}
+          {isMaster && prefixAnomalies.length > 0 && (
+            <div className="p-4 bg-gradient-to-r from-rose-500/15 via-red-500/15 to-rose-500/15 border-2 border-rose-500/30 rounded-3xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-lg animate-in slide-in-from-top-2">
+              <div className="flex items-center space-x-3.5">
+                <div className="p-2.5 bg-rose-600 text-white rounded-2xl shadow-sm flex-shrink-0">
+                  <AlertTriangle className="w-5 h-5" />
+                </div>
+                <div>
+                  <div className="text-xs font-black text-rose-900 dark:text-rose-200 flex items-center space-x-2">
+                    <span>⚠️ 系統檢測到 {prefixAnomalies.length} 筆學生報名的比賽編號前綴與所屬比賽不符！</span>
+                  </div>
+                  <p className="text-[11px] text-rose-800/90 dark:text-rose-300/90 font-bold mt-0.5">
+                    部分學員編號使用了其他賽事的前綴或無前綴，建議立即進行前綴修復以確保賽事計分與秩序統一。
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedAnomalyIds(prefixAnomalies.map(a => a.regId));
+                  setIsPrefixCheckModalOpen(true);
+                }}
+                className="px-5 py-2.5 bg-rose-600 hover:bg-rose-700 active:scale-95 text-white font-black text-xs rounded-xl shadow-md transition-all flex items-center space-x-1.5 flex-shrink-0 self-end sm:self-auto cursor-pointer"
+              >
+                <Wrench className="w-4 h-4" />
+                <span>查看並一鍵修復 ({prefixAnomalies.length})</span>
+              </button>
+            </div>
+          )}
 
           <div className="bg-white dark:bg-dark-card rounded-[3rem] border-2 dark:border-dark-border shadow-2xl overflow-hidden">
              <div className="overflow-x-auto">
@@ -1873,6 +2228,7 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
                    <tbody className="divide-y-2 divide-gray-100 dark:divide-dark-border">
                       {displayRegs.map(reg => {
                         const comp = competitions.find(c => c.id === reg.competitionId);
+                        const anomalyInfo = isMaster ? prefixAnomalyMap.get(reg.id) : undefined;
                         const baseFee = comp?.fee || 0;
                         const extraFees = Object.entries(reg.fieldData).reduce((acc, [fid, val]) => {
                           const field = comp?.customFields.find(f => f.id === fid);
@@ -1887,10 +2243,50 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
                           <tr key={reg.id} className="hover:bg-gray-50/30 dark:hover:bg-dark-bg/30 transition-colors group">
                             <td className="px-10 py-5">
                                <p className="font-black text-gray-900 dark:text-gray-100 text-sm">{reg.studentName}</p>
-                               <div className="flex items-center gap-2 mt-1">
+                               <div className="flex flex-wrap items-center gap-2 mt-1">
                                  <p className="text-[10px] text-gray-400 font-bold uppercase tracking-tighter">單號: #{reg.id}</p>
-                                 {reg.competitionNumber && (
-                                   <span className="px-2 py-0.5 bg-brand-pink/10 text-brand-pink rounded text-[8px] font-black uppercase tracking-widest">編號: {reg.competitionNumber}</span>
+                                 {anomalyInfo ? (
+                                   <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/30 rounded-lg text-[8px] font-black uppercase tracking-wider">
+                                     <span>編號: {reg.competitionNumber || '無'}</span>
+                                     <span className="text-[8px] bg-rose-500/20 text-rose-700 dark:text-rose-300 px-1 py-0.2 rounded font-bold">⚠️ 前綴應為 {anomalyInfo.expectedPrefix}</span>
+                                     {isMaster && (
+                                       <button
+                                         type="button"
+                                         onClick={(e) => { e.stopPropagation(); handleRepairSinglePrefix(anomalyInfo); }}
+                                         className="ml-1 px-1.5 py-0.5 bg-rose-600 hover:bg-rose-700 text-white rounded text-[8px] font-black transition-colors flex items-center gap-1 cursor-pointer active:scale-95 shadow-sm"
+                                         title={`立即修復前綴為 ${anomalyInfo.suggestedNumber}`}
+                                       >
+                                         <Wrench className="w-2.5 h-2.5" />
+                                         <span>修復為 {anomalyInfo.suggestedNumber}</span>
+                                       </button>
+                                     )}
+                                   </span>
+                                 ) : reg.competitionNumber ? (
+                                   <span className="inline-flex items-center gap-1.5 px-2 py-0.5 bg-brand-pink/10 text-brand-pink rounded text-[8px] font-black uppercase tracking-widest">
+                                     <span>編號: {reg.competitionNumber}</span>
+                                     {isMaster && (
+                                       <button
+                                         type="button"
+                                         onClick={(e) => { e.stopPropagation(); handleQuickEditCompNumber(reg); }}
+                                         className="p-0.5 hover:bg-brand-pink/20 rounded transition-colors text-brand-pink hover:scale-110 cursor-pointer"
+                                         title="Master 點擊修改比賽編號"
+                                       >
+                                         <Edit3 className="w-2.5 h-2.5 inline" />
+                                       </button>
+                                     )}
+                                   </span>
+                                 ) : (
+                                   isMaster && (
+                                     <button
+                                       type="button"
+                                       onClick={(e) => { e.stopPropagation(); handleQuickEditCompNumber(reg); }}
+                                       className="px-2 py-0.5 bg-gray-100 hover:bg-brand-pink/10 text-gray-400 hover:text-brand-pink rounded text-[8px] font-black uppercase tracking-widest border border-dashed border-gray-300 dark:border-dark-border transition-colors flex items-center gap-1 cursor-pointer"
+                                       title="Master 設定比賽編號"
+                                     >
+                                       <PlusCircle className="w-2.5 h-2.5" />
+                                       <span>自訂比賽編號</span>
+                                     </button>
+                                   )
                                  )}
                                </div>
                                {!selectedCompId && <p className="text-[9px] font-black text-brand-blue uppercase mt-1">項目: {comp?.title}</p>}
@@ -1923,8 +2319,26 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
                             <td className="px-10 py-5 text-center">{reg.referenceId ? (<span className="px-3 py-1 bg-brand-blue/5 border border-brand-blue/20 rounded-xl text-[10px] font-black text-brand-blue font-mono"><Hash className="w-2.5 h-2.5 inline mr-1" />{reg.referenceId}</span>) : <span className="text-[10px] font-black text-gray-300 dark:text-gray-600 italic opacity-50">尚未核准</span>}</td>
                             <td className="px-10 py-5 text-right">
                                <div className="flex items-center justify-end space-x-2">
+                                  {anomalyInfo && isMaster && (
+                                    <button 
+                                      onClick={() => handleRepairSinglePrefix(anomalyInfo)} 
+                                      className="p-2 text-rose-600 hover:text-white hover:bg-rose-600 rounded-xl transition-all" 
+                                      title={`前綴不符！點擊修復為 ${anomalyInfo.suggestedNumber}`}
+                                    >
+                                      <Wrench className="w-4 h-4" />
+                                    </button>
+                                  )}
+                                  {isMaster && (
+                                    <button 
+                                      onClick={() => handleQuickEditCompNumber(reg)} 
+                                      className="p-2 text-gray-400 hover:text-brand-pink hover:bg-brand-pink/10 rounded-xl transition-all" 
+                                      title="Master 修改比賽編號"
+                                    >
+                                      <Hash className="w-4 h-4" />
+                                    </button>
+                                  )}
                                   {(isMaster || reg.status === 'Pending') && (
-                                    <button onClick={() => handleEditRegistration(reg)} className="p-2 text-gray-300 hover:text-brand-blue transition-all" title="編輯報名資料"><Edit3 className="w-4 h-4" /></button>
+                                    <button onClick={() => handleEditRegistration(reg)} className="p-2 text-gray-300 hover:text-brand-blue hover:bg-brand-blue/10 rounded-xl transition-all" title={isMaster ? "編輯報名資料與比賽編號" : "編輯報名資料"}><Edit3 className="w-4 h-4" /></button>
                                   )}
                                   {isMaster && reg.status === 'Pending' && (
                                     <button onClick={() => handleApproveRegistration(reg)} className="px-4 py-2 bg-brand-blue text-white rounded-xl text-[10px] font-black shadow-md active:scale-95 transition-all">核准並給單號</button>
@@ -2396,6 +2810,296 @@ const CompetitionApps: React.FC<CompetitionAppsProps> = ({
           </div>
         </div>
       )}
+
+      {/* --- Master 專用：比賽編號前綴檢測與修復中心 Modal --- */}
+      {isPrefixCheckModalOpen && (() => {
+        const filteredAnomalies = prefixAnomalies.filter(item => {
+          if (prefixModalCompFilter !== 'All' && item.competitionId !== prefixModalCompFilter) return false;
+          if (prefixModalSearch.trim()) {
+            const q = prefixModalSearch.toLowerCase();
+            const matchName = item.studentName.toLowerCase().includes(q);
+            const matchComp = item.competitionTitle.toLowerCase().includes(q);
+            const matchNum = item.currentNumber.toLowerCase().includes(q);
+            const matchBranch = item.branchName.toLowerCase().includes(q);
+            if (!matchName && !matchComp && !matchNum && !matchBranch) return false;
+          }
+          return true;
+        });
+
+        return (
+          <div className="fixed inset-0 z-[120] flex items-center justify-center p-3 sm:p-6 bg-black/60 backdrop-blur-md animate-in fade-in duration-200">
+            <div className="bg-white dark:bg-dark-card border-2 border-gray-100 dark:border-dark-border rounded-[2.5rem] shadow-2xl w-full max-w-5xl max-h-[92vh] flex flex-col overflow-hidden animate-in zoom-in-95 duration-200">
+              {/* Header */}
+              <div className="p-6 md:p-8 border-b-2 dark:border-dark-border bg-gradient-to-r from-rose-50/80 via-red-50/50 to-transparent dark:from-rose-950/20 dark:via-red-950/10 flex items-center justify-between shrink-0">
+                <div className="flex items-center space-x-4">
+                  <div className="p-3 bg-gradient-to-tr from-rose-600 to-red-500 text-white rounded-2xl shadow-lg shadow-rose-500/20">
+                    <Wrench className="w-6 h-6" />
+                  </div>
+                  <div>
+                    <div className="flex items-center gap-2 mb-1 flex-wrap">
+                      <h3 className="text-xl font-black text-gray-900 dark:text-gray-100 tracking-tight">
+                        比賽編號前綴檢測與修復中心
+                      </h3>
+                      <span className="px-2.5 py-0.5 bg-rose-600 text-white rounded-lg text-[10px] font-black uppercase tracking-wider">
+                        Master 專屬工具
+                      </span>
+                    </div>
+                    <p className="text-xs text-gray-500 dark:text-gray-400 font-bold">
+                      自動檢查每名學員之比賽編號是否遵循該賽事設定的官方前綴（例如 VEX-、ROBO-），避免跨項目重覆或遺留舊前綴。
+                    </p>
+                  </div>
+                </div>
+                <button 
+                  onClick={() => setIsPrefixCheckModalOpen(false)}
+                  className="p-2.5 rounded-2xl hover:bg-gray-200/50 dark:hover:bg-dark-bg text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 transition-colors"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              {/* Filter and stats row */}
+              <div className="p-4 md:p-6 border-b dark:border-dark-border bg-gray-50/50 dark:bg-dark-bg/40 flex flex-wrap items-center justify-between gap-4 shrink-0">
+                <div className="flex flex-wrap items-center gap-3 flex-1 min-w-[280px]">
+                  <div className="relative flex-1 min-w-[200px]">
+                    <Search className="w-4 h-4 text-gray-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      placeholder="搜尋學員姓名、校區或編號..."
+                      className="w-full pl-9 pr-4 py-2.5 bg-white dark:bg-dark-card border-2 border-gray-100 dark:border-dark-border rounded-xl text-xs font-bold outline-none focus:border-rose-500 transition-colors"
+                      value={prefixModalSearch}
+                      onChange={(e) => setPrefixModalSearch(e.target.value)}
+                    />
+                  </div>
+                  <select
+                    value={prefixModalCompFilter}
+                    onChange={(e) => setPrefixModalCompFilter(e.target.value)}
+                    className="px-4 py-2.5 bg-white dark:bg-dark-card border-2 border-gray-100 dark:border-dark-border rounded-xl text-xs font-bold outline-none focus:border-rose-500"
+                  >
+                    <option value="All">所有比賽項目 ({competitions.length})</option>
+                    {competitions.map(c => (
+                      <option key={c.id} value={c.id}>{c.title} (前綴: {c.prefix || '未設定'})</option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (selectedAnomalyIds.length === filteredAnomalies.length) {
+                        setSelectedAnomalyIds([]);
+                      } else {
+                        setSelectedAnomalyIds(filteredAnomalies.map(a => a.regId));
+                      }
+                    }}
+                    className="px-3 py-2 bg-white dark:bg-dark-card hover:bg-gray-100 dark:hover:bg-dark-bg text-gray-700 dark:text-gray-200 border border-gray-200 dark:border-dark-border rounded-xl text-xs font-black transition-colors cursor-pointer"
+                  >
+                    {selectedAnomalyIds.length === filteredAnomalies.length && filteredAnomalies.length > 0 ? '取消全選' : '全選篩選項目'}
+                  </button>
+                  <div className="px-3 py-2 bg-rose-500/10 text-rose-600 dark:text-rose-400 rounded-xl text-xs font-black border border-rose-500/20">
+                    檢測到 {prefixAnomalies.length} 筆異常 (已選 {selectedAnomalyIds.length} 筆)
+                  </div>
+                </div>
+              </div>
+
+              {/* Execution progress */}
+              {isExecutingPrefixRepair && prefixRepairProgress && (
+                <div className="px-6 py-3 bg-rose-50 dark:bg-rose-950/30 border-b border-rose-200 dark:border-rose-900 shrink-0">
+                  <div className="flex items-center justify-between text-xs font-black text-rose-700 dark:text-rose-300 mb-1.5">
+                    <span className="flex items-center gap-2">
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      正在更新雲端資料庫編號...
+                    </span>
+                    <span>{prefixRepairProgress.current} / {prefixRepairProgress.total}</span>
+                  </div>
+                  <div className="w-full bg-rose-200 dark:bg-rose-900/50 rounded-full h-2 overflow-hidden">
+                    <div 
+                      className="bg-rose-600 h-full rounded-full transition-all duration-200"
+                      style={{ width: `${(prefixRepairProgress.current / prefixRepairProgress.total) * 100}%` }}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {/* Table of anomalies */}
+              <div className="flex-1 overflow-y-auto custom-scrollbar p-6">
+                {filteredAnomalies.length === 0 ? (
+                  <div className="py-24 text-center space-y-3">
+                    <div className="w-16 h-16 bg-emerald-100 dark:bg-emerald-950/50 text-emerald-600 rounded-3xl mx-auto flex items-center justify-center">
+                      <CheckCircle2 className="w-8 h-8" />
+                    </div>
+                    <h4 className="text-lg font-black text-gray-800 dark:text-gray-200">
+                      {prefixAnomalies.length === 0 ? '太棒了！所有比賽項目的學員編號前綴均完全正確' : '目前篩選條件下無符合的異常項目'}
+                    </h4>
+                    <p className="text-xs text-gray-400 font-bold max-w-md mx-auto">
+                      {prefixAnomalies.length === 0 
+                        ? '所有學員的比賽編號皆嚴格對應各比賽設定之官方前綴，無需進行任何修復。' 
+                        : '您可以切換比賽項目或清除搜尋關鍵字以檢視其他項目的檢測結果。'}
+                    </p>
+                  </div>
+                ) : (
+                  <div className="border-2 dark:border-dark-border rounded-2xl overflow-hidden bg-white dark:bg-dark-card shadow-sm">
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-gray-50/80 dark:bg-dark-bg/60 text-[10px] font-black text-gray-400 uppercase tracking-wider border-b dark:border-dark-border">
+                        <tr>
+                          <th className="p-3 w-10 text-center">
+                            <input
+                              type="checkbox"
+                              checked={filteredAnomalies.length > 0 && selectedAnomalyIds.length === filteredAnomalies.length}
+                              onChange={(e) => {
+                                if (e.target.checked) {
+                                  setSelectedAnomalyIds(filteredAnomalies.map(a => a.regId));
+                                } else {
+                                  setSelectedAnomalyIds([]);
+                                }
+                              }}
+                              className="rounded text-rose-600 focus:ring-rose-500 cursor-pointer"
+                            />
+                          </th>
+                          <th className="p-3">學員姓名 & 校區</th>
+                          <th className="p-3">所屬比賽項目</th>
+                          <th className="p-3">官方預期前綴</th>
+                          <th className="p-3">當前異常編號</th>
+                          <th className="p-3">修復目標編號 (可微調)</th>
+                          <th className="p-3 text-right">操作</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y dark:divide-dark-border font-bold">
+                        {filteredAnomalies.map(item => {
+                          const isChecked = selectedAnomalyIds.includes(item.regId);
+                          const currentVal = customEditedNumbers[item.regId] ?? item.suggestedNumber;
+
+                          return (
+                            <tr key={item.regId} className={`hover:bg-rose-50/30 dark:hover:bg-rose-950/10 transition-colors ${isChecked ? 'bg-rose-50/20 dark:bg-rose-950/5' : ''}`}>
+                              <td className="p-3 text-center">
+                                <input
+                                  type="checkbox"
+                                  checked={isChecked}
+                                  onChange={(e) => {
+                                    if (e.target.checked) {
+                                      setSelectedAnomalyIds(prev => [...prev, item.regId]);
+                                    } else {
+                                      setSelectedAnomalyIds(prev => prev.filter(id => id !== item.regId));
+                                    }
+                                  }}
+                                  className="rounded text-rose-600 focus:ring-rose-500 cursor-pointer"
+                                />
+                              </td>
+                              <td className="p-3">
+                                <div className="font-black text-gray-900 dark:text-gray-100">{item.studentName}</div>
+                                <div className="text-[10px] text-gray-400">{item.branchName} · #{item.regId}</div>
+                              </td>
+                              <td className="p-3">
+                                <span className="text-gray-800 dark:text-gray-200 font-bold">{item.competitionTitle}</span>
+                              </td>
+                              <td className="p-3">
+                                <span className="px-2 py-0.5 bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 rounded font-mono font-black text-[11px] border border-emerald-300 dark:border-emerald-800">
+                                  {item.expectedPrefix}
+                                </span>
+                              </td>
+                              <td className="p-3">
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <span className="px-2 py-0.5 bg-rose-100 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 rounded font-mono font-black text-[11px] border border-rose-300 dark:border-rose-800">
+                                    {item.currentNumber}
+                                  </span>
+                                  <span className="text-[9px] text-rose-500 font-bold">
+                                    {item.reason === 'wrong_prefix' ? '(前綴不符)' : item.reason === 'missing_prefix' ? '(無前綴)' : '(未排號)'}
+                                  </span>
+                                </div>
+                              </td>
+                              <td className="p-3">
+                                <div className="flex items-center gap-2">
+                                  <input
+                                    type="text"
+                                    value={currentVal}
+                                    onChange={(e) => {
+                                      const val = e.target.value;
+                                      setCustomEditedNumbers(prev => ({ ...prev, [item.regId]: val }));
+                                    }}
+                                    className="w-36 px-2.5 py-1.5 bg-gray-50 dark:bg-dark-bg border-2 border-rose-200 dark:border-rose-900/60 focus:border-rose-500 rounded-lg font-mono font-black text-xs text-gray-900 dark:text-gray-100 outline-none"
+                                  />
+                                  {currentVal !== item.suggestedNumber && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setCustomEditedNumbers(prev => {
+                                          const next = { ...prev };
+                                          delete next[item.regId];
+                                          return next;
+                                        });
+                                      }}
+                                      className="text-[9px] text-gray-400 hover:text-gray-600 underline"
+                                    >
+                                      重置
+                                    </button>
+                                  )}
+                                </div>
+                              </td>
+                              <td className="p-3 text-right">
+                                <button
+                                  type="button"
+                                  disabled={isExecutingPrefixRepair}
+                                  onClick={() => handleRepairSinglePrefix(item, currentVal)}
+                                  className="px-3 py-1.5 bg-rose-600 hover:bg-rose-700 active:scale-95 text-white rounded-lg text-xs font-black transition-all shadow-sm flex items-center gap-1 ml-auto disabled:opacity-40 cursor-pointer"
+                                >
+                                  <Wrench className="w-3 h-3" />
+                                  <span>修復</span>
+                                </button>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+
+              {/* Footer */}
+              <div className="p-6 border-t-2 dark:border-dark-border bg-gray-50/50 dark:bg-dark-bg/50 flex flex-col sm:flex-row items-center justify-between gap-4 shrink-0">
+                <p className="text-xs font-bold text-gray-500 dark:text-gray-400">
+                  {selectedAnomalyIds.length > 0 ? (
+                    <>已選取 <span className="text-rose-600 font-black">{selectedAnomalyIds.length}</span> 筆異常，點擊右側按鈕將自動批次寫入雲端。</>
+                  ) : (
+                    <>請勾選欲修復的學員項目（或點擊「全選篩選項目」一鍵修復）。</>
+                  )}
+                </p>
+                <div className="flex items-center space-x-3 w-full sm:w-auto justify-end">
+                  <button
+                    type="button"
+                    onClick={() => setIsPrefixCheckModalOpen(false)}
+                    disabled={isExecutingPrefixRepair}
+                    className="px-5 py-2.5 rounded-xl text-xs font-black text-gray-500 hover:bg-gray-200/50 dark:hover:bg-dark-bg transition-colors disabled:opacity-40 cursor-pointer"
+                  >
+                    關閉
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isExecutingPrefixRepair || selectedAnomalyIds.length === 0}
+                    onClick={() => {
+                      const targets = prefixAnomalies.filter(a => selectedAnomalyIds.includes(a.regId));
+                      handleBatchRepairPrefixes(targets);
+                    }}
+                    className="px-6 py-2.5 bg-rose-600 hover:bg-rose-700 active:scale-95 text-white rounded-xl text-xs font-black shadow-lg shadow-rose-600/30 transition-all disabled:opacity-40 flex items-center gap-2 cursor-pointer"
+                  >
+                    {isExecutingPrefixRepair ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                        <span>正在批量修復中...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Wrench className="w-4 h-4" />
+                        <span>一鍵修復選定編號 ({selectedAnomalyIds.length})</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 };

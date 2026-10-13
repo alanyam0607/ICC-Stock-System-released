@@ -127,7 +127,15 @@ const Dashboard: React.FC<DashboardProps> = ({
   }, [movements, isMaster, branch.id]);
 
   const itemChartData = useMemo(() => {
-    const processed = currentBranchStocks.map(s => {
+    const processed = currentBranchStocks
+      .filter(s => {
+        const item = items.find(i => i.id === s.itemId);
+        if (!item) return false;
+        if (item.category === 'Workbook' || item.category === 'Textbook') return false;
+        if (item.name && /workbook/i.test(item.name)) return false;
+        return true;
+      })
+      .map(s => {
       const item = items.find(i => i.id === s.itemId);
       const category = item?.category || 'General';
       const fullName = item?.name || '未知';
@@ -260,7 +268,7 @@ const Dashboard: React.FC<DashboardProps> = ({
               <BarChartBig className="w-7 h-7 mr-3 text-brand-blue" />
               核心物資分佈圖
             </h3>
-            <p className="text-xs text-gray-400 font-bold mt-1 uppercase tracking-widest">排除零件、考試報名、帳號及非監管項目（含 Textbook）</p>
+            <p className="text-xs text-gray-400 font-bold mt-1 uppercase tracking-widest">排除零件、考試報名、帳號及非監管項目（不包含 Workbook 與 Textbook）</p>
           </div>
           <div className="flex items-center space-x-2 bg-gray-50 dark:bg-dark-bg px-4 py-2 rounded-2xl border dark:border-dark-border">
             <div className="w-2.5 h-2.5 rounded-full bg-brand-blue animate-pulse" />
