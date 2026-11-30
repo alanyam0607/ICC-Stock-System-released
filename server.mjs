@@ -165,6 +165,35 @@ async function handleLegacyApiRequest(request, options = {}) {
   }
 }
 
+// lib/railwayPublicConfig.ts
+import { Buffer as Buffer2 } from "node:buffer";
+var RAILWAY_CONFIG_ERROR = "Railway public configuration is invalid. Check the public Supabase URL/key pair and ImgBB configuration.";
+function readRailwayPublicConfig(env) {
+  try {
+    const url = env.VITE_SUPABASE_URL?.trim() || "";
+    const key = env.VITE_SUPABASE_ANON_KEY?.trim() || "";
+    const imageKey = env.VITE_IMGBB_API_KEY?.trim() || "";
+    if (Boolean(url) !== Boolean(key)) throw new Error();
+    if (url) {
+      const parsed = new URL(url);
+      if (parsed.protocol !== "https:" || parsed.username || parsed.password || parsed.search || parsed.hash || parsed.pathname !== "/") throw new Error();
+    }
+    if (key && !/^sb_publishable_[A-Za-z0-9_-]+$/.test(key)) {
+      const parts = key.split(".");
+      if (parts.length !== 3 || parts.some((part) => !/^[A-Za-z0-9_-]+$/.test(part)) || JSON.parse(Buffer2.from(parts[1], "base64url").toString()).role !== "anon") throw new Error();
+    }
+    if (imageKey.length > 512 || /[\u0000-\u001f\u007f]/.test(imageKey)) throw new Error();
+    return Object.freeze({ version: 1, VITE_SUPABASE_URL: url, VITE_SUPABASE_ANON_KEY: key, VITE_IMGBB_API_KEY: imageKey });
+  } catch {
+    throw new Error(RAILWAY_CONFIG_ERROR);
+  }
+}
+function railwayPublicConfigScript(config) {
+  const data = JSON.stringify(config).replace(/</g, "\\u003c").replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029");
+  return `Object.defineProperty(globalThis,"__ICC_PUBLIC_CONFIG__",{value:Object.freeze(${data}),writable:false,configurable:false});
+`;
+}
+
 // scripts/railway-preview-server.mjs
 var MAX_BODY_BYTES = 5 * 1024 * 1024;
 var MIME = /* @__PURE__ */ new Map([
@@ -259,8 +288,10 @@ function createRailwayPreviewServer({
   staticDir = fileURLToPath(new URL("./public/", import.meta.url)),
   apiHandler = handleLegacyApiRequest,
   bodyLimit = MAX_BODY_BYTES,
-  bodyTimeoutMs = 1e4
+  bodyTimeoutMs = 1e4,
+  env = process.env
 } = {}) {
+  const runtimeScript = railwayPublicConfigScript(readRailwayPublicConfig(env));
   const root = realpath(staticDir).then(async (directory) => (await stat(path.join(directory, "index.html"))).isFile() ? directory : null).catch(() => null);
   const server = http.createServer({ maxHeaderSize: 16 * 1024 }, async (request, response) => {
     response.setHeader("X-Content-Type-Options", "nosniff");
@@ -270,6 +301,20 @@ function createRailwayPreviewServer({
     const pathname = safePath(rawUrl);
     if (!pathname) {
       json2(response, 404, "NOT_FOUND", "\u627E\u4E0D\u5230\u9019\u500B\u8CC7\u6E90\u3002", true);
+      return;
+    }
+    if (pathname === "/runtime-config.js") {
+      if (rawUrl !== "/runtime-config.js") {
+        json2(response, 404, "NOT_FOUND", "\u627E\u4E0D\u5230\u9019\u500B\u8CC7\u6E90\u3002");
+        return;
+      }
+      if (!["GET", "HEAD"].includes(request.method || "")) {
+        response.setHeader("Allow", "GET, HEAD");
+        json2(response, 405, "METHOD_NOT_ALLOWED", "\u6B64\u8CC7\u6E90\u53EA\u63A5\u53D7\u8B80\u53D6\u3002", true);
+        return;
+      }
+      response.writeHead(200, { "Content-Type": "text/javascript; charset=utf-8", "Cache-Control": "no-store", "Content-Length": Buffer.byteLength(runtimeScript) });
+      response.end(request.method === "HEAD" ? void 0 : runtimeScript);
       return;
     }
     if (pathname === "/healthz" && ["GET", "HEAD"].includes(request.method || "")) {
