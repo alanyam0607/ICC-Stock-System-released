@@ -1,0 +1,17 @@
+{
+  "short_name": "ICC Portal",
+  "name": "ICanCode Inventory Portal",
+  "icons": [
+    {
+      "src": "/brand/app-icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ],
+  "start_url": "/",
+  "display": "standalone",
+  "theme_color": "#01abd5",
+  "background_color": "#f8fafc",
+  "scope": "/"
+}
