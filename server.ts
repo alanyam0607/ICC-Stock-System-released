@@ -7,6 +7,11 @@ import { createClient } from "@supabase/supabase-js";
 import dotenv from "dotenv";
 import { createApiRateLimiter, readApiRateLimitConfig } from "./lib/apiRateLimit";
 import { decodeAdminNoteAndWorkType, decodeShiftTutorNote } from "./lib/tutorShiftNotes";
+import { createAgentRouter } from "./lib/agentApi";
+import { createAgentUserAccess } from "./lib/agentUserAccess";
+import { createAgentKeyStore } from "./lib/agentKeyStore";
+import { createAgentAccessRouter } from "./lib/agentAccessApi";
+import { assertAgentIdentityProtected } from "./lib/agentIdentityGuard";
 
 dotenv.config();
 
@@ -636,6 +641,20 @@ async function startServer() {
     console.warn('[API rate limit] Railway edge trust is not enabled; limits use the socket peer and may be shared. See docs/REQUEST-LIMITS.md.');
   }
   app.use('/api', createApiRateLimiter(apiRateLimitConfig));
+  // Dedicated server credential only; never fall back to an anonymous client for identity/key management.
+  const agentDatabase = process.env.SUPABASE_SERVICE_ROLE_KEY
+    ? createClient(SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY, {
+      auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+    }) : null;
+  const disabledAgentDatabase = { from() { throw new Error('Agent database is not configured.'); } };
+  const agentUsers = createAgentUserAccess({ database: agentDatabase ?? disabledAgentDatabase,
+    signingSecret: process.env.ICC_AGENT_SESSION_SECRET });
+  const agentKeys = createAgentKeyStore({ database: agentDatabase ?? disabledAgentDatabase, userAccess: agentUsers });
+  const assertAgentReady = () => assertAgentIdentityProtected(agentDatabase);
+  app.use('/api/agent-access/v1', createAgentAccessRouter({ userAccess: agentUsers, keys: agentKeys,
+    assertProtected: assertAgentReady, rateLimitConfig: apiRateLimitConfig }));
+  app.use('/api/agent/v1', createAgentRouter({ database: agentDatabase ?? disabledAgentDatabase,
+    authenticate: async header => { await assertAgentReady(); return agentKeys.authenticate(header); } }));
   app.use(express.json({ limit: "10mb" }));
 
   // API Route: Get Auto Reminder Settings

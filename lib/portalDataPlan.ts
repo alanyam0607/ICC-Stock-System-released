@@ -45,7 +45,7 @@ const PAGE_DATA: Record<string, readonly PortalDataTable[]> = {
   userManagement: ['inventory_items'],
   // These pages load their own business tables after mounting.
   resourceLibrary: [], tutorTraining: [], tutorShifts: [], schoolCourses: [],
-  payrollAudit: [], expenseClaims: [], certSplitter: [],
+  payrollAudit: [], expenseClaims: [], certSplitter: [], agentConnections: [],
 };
 
 export function getPortalBadgeDataPlan(request: PortalDataPlanRequest): PortalDataTable[] {

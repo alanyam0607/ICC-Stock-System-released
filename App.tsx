@@ -79,6 +79,7 @@ import PublicCourseView from './pages/PublicCourseView';
 import TutorShifts from './pages/TutorShifts';
 import PayrollAudit from './pages/PayrollAudit';
 import ExpenseClaims from './pages/ExpenseClaims';
+import AgentConnections from './pages/AgentConnections';
 import Login from './pages/Login';
 import TutorRegister from './pages/TutorRegister';
 
@@ -1185,6 +1186,7 @@ const App: React.FC = () => {
         { name: '權限與分校', id: 'userManagement', icon: Users, roles: [UserRole.MASTER, UserRole.ADMIN] },
         { name: '月度薪資與打卡審計', id: 'payrollAudit', icon: FileCheck, roles: [UserRole.MASTER, UserRole.ADMIN, UserRole.TUTOR, UserRole.TRAINEE] },
         { name: '電子證書拆分打包', id: 'certSplitter', icon: FolderArchive, roles: [UserRole.MASTER], allowedBranchIds: ['main'] },
+        { name: '我的 AI Agent', id: 'agentConnections', icon: KeyRound, roles: [UserRole.MASTER, UserRole.ADMIN, UserRole.TUTOR, UserRole.TRAINEE] },
       ]
     }
   ];
@@ -1264,6 +1266,7 @@ const App: React.FC = () => {
       case 'userManagement': return <UserManagement {...props} />;
       case 'payrollAudit': return <PayrollAudit user={currentUser} users={users} branches={branches} notify={addNotification} showModal={showModal} />;
       case 'expenseClaims': return <ExpenseClaims currentUser={currentUser} users={users} branches={branches} addNotification={addNotification} showModal={showModal} />;
+      case 'agentConnections': return <AgentConnections key={currentUser.id} user={currentUser} notify={addNotification} />;
       case 'certSplitter': return <CertSplitter user={currentUser} notify={addNotification} />;
       default: return <Dashboard {...props} records={[]} applications={[]} announcement={announcement} setAnnouncement={setAnnouncement} notify={addNotification} showModal={showModal} />;
     }
