@@ -1,3 +1,4 @@
+import { decodeClaimNotes } from '../lib/expenseClaimMetadata';
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   FileCheck,
@@ -243,6 +244,13 @@ export default function PayrollAudit({
   });
 
   const [loading, setLoading] = useState(false);
+  const [auditReadError, setAuditReadError] = useState<string | null>(null);
+  const [confirmedAuditScope, setConfirmedAuditScope] = useState<string | null>(null);
+  const auditReadVersion = useRef(0);
+  const auditScope = JSON.stringify([user.id, selectedMonth, canAccess]);
+  const auditScopeRef = useRef(auditScope);
+  auditScopeRef.current = auditScope;
+  const canExportAudit = !loading && !auditReadError && confirmedAuditScope === auditScope;
   const [searchQuery, setSearchQuery] = useState('');
   const [onlyPayable, setOnlyPayable] = useState(true);
   const [selectedTutorDetail, setSelectedTutorDetail] = useState<TutorAuditData | null>(null);
@@ -265,152 +273,70 @@ export default function PayrollAudit({
   const pdfExpenseContainerRef = useRef<HTMLDivElement>(null);
   const singleTutorPdfRef = useRef<HTMLDivElement>(null);
 
-  // Load raw data for selected month
+  // Publish one complete server snapshot; legacy local entries are never payroll evidence.
   const loadMonthData = async () => {
     if (!canAccess) return;
+    const version = ++auditReadVersion.current;
+    const current = () => version === auditReadVersion.current && auditScopeRef.current === auditScope;
     setLoading(true);
     try {
-      // 1. Fetch School Courses (using fetchAllSupabaseRows to ensure no rows are truncated)
-      const { data: coursesData, error: courseErr } = await fetchAllSupabaseRows('school_courses');
-
-      // 2. Fetch School Course Sessions for month
-      const { data: sessionsData, error: sessErr } = await fetchAllSupabaseRows('school_course_sessions');
-
-      // 3. Fetch Attendance Logs for selected month (with buffered date range to avoid timezone cutoff)
+      const requireRows = (result: { data: any; error: any }) => {
+        if (result.error) throw result.error;
+        if (!Array.isArray(result.data)) throw new Error('審計資料回應不完整');
+        return result.data;
+      };
+      const coursesData = requireRows(await fetchAllSupabaseRows('school_courses'));
+      if (!current()) return;
+      const sessionsData = requireRows(await fetchAllSupabaseRows('school_course_sessions'));
+      if (!current()) return;
       const [yearStr, monthStr] = selectedMonth.split('-');
-      const year = parseInt(yearStr, 10);
-      const month = parseInt(monthStr, 10);
+      const year = parseInt(yearStr, 10), month = parseInt(monthStr, 10);
       const prevMonthDate = new Date(year, month - 1, 1);
       prevMonthDate.setDate(prevMonthDate.getDate() - 3);
       const nextMonthDate = new Date(year, month, 1);
       nextMonthDate.setDate(nextMonthDate.getDate() + 3);
       const rangeStart = prevMonthDate.toISOString().split('T')[0];
       const rangeEnd = nextMonthDate.toISOString().split('T')[0];
-
-      let { data: logsData, error: logErr } = await fetchAllSupabaseRows(
-        'attendance_logs',
-        q => q.gte('timestamp', rangeStart).lte('timestamp', `${rangeEnd}T23:59:59.999Z`).order('timestamp', { ascending: true })
-      );
-
-      // Fallback if range query returns empty or errors
-      if (logErr || !logsData || logsData.length === 0) {
-        const { data: fallbackLogs, error: fallbackErr } = await fetchAllSupabaseRows(
-          'attendance_logs',
-          q => q.order('timestamp', { ascending: false })
-        );
-        if (!fallbackErr && fallbackLogs) {
-          logsData = fallbackLogs;
-        }
+      let logsData = requireRows(await fetchAllSupabaseRows('attendance_logs',
+        q => q.gte('timestamp', rangeStart).lte('timestamp', `${rangeEnd}T23:59:59.999Z`).order('timestamp', { ascending: true })));
+      if (!current()) return;
+      // Retain the existing empty-range history fallback, but never hide a failed read.
+      if (logsData.length === 0) {
+        logsData = requireRows(await fetchAllSupabaseRows('attendance_logs', q => q.order('timestamp', { ascending: false })));
+        if (!current()) return;
       }
-
-      // 4. Fetch Approved/Claimed Expense Claims
-      let fetchedClaims: any[] = [];
-      try {
-        const { data: claimsData, error: claimsErr } = await fetchAllSupabaseRows(
-          'expense_claims',
-          q => q.in('status', ['approved', 'claimed'])
-        );
-
-        if (!claimsErr && claimsData && claimsData.length > 0) {
-          fetchedClaims = claimsData;
-        } else {
-          // Fallback to localStorage backup if Supabase table is absent or error
-          const localStr = localStorage.getItem('icc_expense_claims_v1');
-          if (localStr) {
-            const parsed = JSON.parse(localStr);
-            fetchedClaims = parsed.filter((c: any) => c.status === 'approved' || c.status === 'claimed');
-          }
-        }
-      } catch (cErr) {
-        const localStr = localStorage.getItem('icc_expense_claims_v1');
-        if (localStr) {
-          const parsed = JSON.parse(localStr);
-          fetchedClaims = parsed.filter((c: any) => c.status === 'approved' || c.status === 'claimed');
-        }
+      const claimsData = requireRows(await fetchAllSupabaseRows('expense_claims', q => q.in('status', ['approved', 'claimed'])));
+      if (!current()) return;
+      const claims = claimsData.map(row => {
+        const decoded = decodeClaimNotes(row.notes);
+        return { ...row, ...decoded.metadata, notes: decoded.notes };
+      });
+      setDbSchoolCourses(coursesData);
+      setDbSchoolSessions(sessionsData);
+      setDbAttendanceLogs(logsData);
+      setDbExpenseClaims(claims);
+      setConfirmedAuditScope(auditScope);
+      setAuditReadError(null);
+    } catch (err) {
+      if (current()) {
+        console.error('Error loading audit data:', err);
+        setAuditReadError('未能完整讀取本月伺服器紀錄，畫面保留上次資料；未確認前不可匯出薪資或報銷報表。');
+        notify('載入月度審計數據失敗，未更新報表', 'error');
       }
-
-      if (courseErr) console.warn('Course fetch error:', courseErr.message);
-      if (sessErr) console.warn('Session fetch error:', sessErr.message);
-      if (logErr) console.warn('Logs fetch error:', logErr.message);
-
-      // Merge Supabase school courses and sessions with local storage from SchoolCourses to ensure all inputs are directly included
-      let mergedCourses = coursesData || [];
-      try {
-        const localCoursesStr = localStorage.getItem('ic_school_courses_v1');
-        if (localCoursesStr) {
-          const localCourses = JSON.parse(localCoursesStr);
-          if (Array.isArray(localCourses) && localCourses.length > 0) {
-            const courseMap = new Map<string, any>();
-            mergedCourses.forEach(c => courseMap.set(c.id, c));
-            localCourses.forEach(c => {
-              const existing = courseMap.get(c.id);
-              courseMap.set(c.id, existing ? { ...existing, ...c } : c);
-            });
-            mergedCourses = Array.from(courseMap.values());
-          }
-        }
-      } catch (e) {
-        console.warn('Error merging local courses:', e);
-      }
-
-      let mergedSessions = sessionsData || [];
-      try {
-        const localSessionsStr = localStorage.getItem('ic_school_course_sessions_v1');
-        if (localSessionsStr) {
-          const localSessions = JSON.parse(localSessionsStr);
-          if (Array.isArray(localSessions) && localSessions.length > 0) {
-            const sessionMap = new Map<string, any>();
-            mergedSessions.forEach(s => sessionMap.set(s.id, s));
-            localSessions.forEach(s => {
-              const existing = sessionMap.get(s.id);
-              sessionMap.set(s.id, existing ? { ...existing, ...s } : s);
-            });
-            mergedSessions = Array.from(sessionMap.values());
-          }
-        }
-      } catch (e) {
-        console.warn('Error merging local sessions:', e);
-      }
-
-      setDbSchoolCourses(mergedCourses);
-      setDbSchoolSessions(mergedSessions);
-      setDbAttendanceLogs(logsData || []);
-      setDbExpenseClaims(fetchedClaims || []);
-    } catch (err: any) {
-      console.error('Error loading audit data:', err);
-      notify('載入月度審計數據失敗', 'error');
     } finally {
-      setLoading(false);
+      if (current()) setLoading(false);
     }
   };
 
   useEffect(() => {
-    loadMonthData();
-
-    // 實時自動補償監聽：當有排班、到校課程、打卡或津貼更新時，無感自動重新載入當月審計數據，無需 F5
-    let debounceTimer: any = null;
-    const handleRealtimeUpdate = () => {
-      if (debounceTimer) clearTimeout(debounceTimer);
-      debounceTimer = setTimeout(() => {
-        loadMonthData();
-      }, 600);
-    };
-
-    window.addEventListener('school-courses-updated', handleRealtimeUpdate);
-    window.addEventListener('attendance-logs-updated', handleRealtimeUpdate);
-    window.addEventListener('tutor-shifts-updated', handleRealtimeUpdate);
-    window.addEventListener('expense-claims-updated', handleRealtimeUpdate);
-    window.addEventListener('users-updated', handleRealtimeUpdate);
-
+    void loadMonthData();
+    const refresh = () => { void loadMonthData(); };
+    window.addEventListener('icc-page-refresh', refresh);
     return () => {
-      if (debounceTimer) clearTimeout(debounceTimer);
-      window.removeEventListener('school-courses-updated', handleRealtimeUpdate);
-      window.removeEventListener('attendance-logs-updated', handleRealtimeUpdate);
-      window.removeEventListener('tutor-shifts-updated', handleRealtimeUpdate);
-      window.removeEventListener('expense-claims-updated', handleRealtimeUpdate);
-      window.removeEventListener('users-updated', handleRealtimeUpdate);
+      auditReadVersion.current += 1;
+      window.removeEventListener('icc-page-refresh', refresh);
     };
-  }, [selectedMonth, canAccess]);
+  }, [selectedMonth, canAccess, user.id]);
 
   // Helper to match a log to a user profile by id, username, or tutorId
   const findUserForLog = (log: any, usersList: User[]): User | null => {
@@ -1333,6 +1259,7 @@ export default function PayrollAudit({
 
   // Export Excel
   const handleExportExcel = () => {
+    if (!canExportAudit) { notify('請先成功重新讀取本月全部資料，再匯出報表。', 'error'); return; }
     try {
       const wb = XLSX.utils.book_new();
       const baseSourceList = (selectedBranchId === 'all' || isMaster) ? allTutorsAuditList : tutorAuditList;
@@ -2056,6 +1983,7 @@ export default function PayrollAudit({
 
   // 1. Export Full Month Audit PDF (Multi-page clean A4 layout, each tutor on independent page)
   const handleExportFullPDF = async () => {
+    if (!canExportAudit) { notify('請先成功重新讀取本月全部資料，再匯出報表。', 'error'); return; }
     setIsExportingPDF(true);
     setExportProgressText('準備繪製完整月度審計報告...');
     notify('正在繪製並生成標準 A4 多頁 PDF 審計報告（每位導師獨立成頁），請稍候...', 'info');
@@ -2090,6 +2018,7 @@ export default function PayrollAudit({
 
   // 2. Export Independent Branch Audit PDF (e.g. 總校獨立, 炮台山獨立, etc., each tutor on independent page)
   const handleExportBranchPDF = async () => {
+    if (!canExportAudit) { notify('請先成功重新讀取本月全部資料，再匯出報表。', 'error'); return; }
     setIsExportingPDF(true);
     const branchName = getBranchDisplayName(exportBranchId);
     const reportTypeDesc = exportBranchIncludeExpenses ? '薪資審計' : '簽到出勤審計';
@@ -2124,6 +2053,7 @@ export default function PayrollAudit({
 
   // 3. Export Independent School Courses Audit PDF (each tutor on independent page)
   const handleExportSchoolCoursesPDF = async () => {
+    if (!canExportAudit) { notify('請先成功重新讀取本月全部資料，再匯出報表。', 'error'); return; }
     setIsExportingPDF(true);
     setExportProgressText('準備繪製到校課程獨立審計報告...');
     notify('正在生成【到校課程】獨立 PDF 審計報告（每位導師獨立成頁），請稍候...', 'info');
@@ -2156,6 +2086,7 @@ export default function PayrollAudit({
 
   // 4. Export Independent Expense Claims Audit PDF (each tutor on independent page)
   const handleExportExpenseClaimsPDF = async () => {
+    if (!canExportAudit) { notify('請先成功重新讀取本月全部資料，再匯出報表。', 'error'); return; }
     setIsExportingPDF(true);
     setExportProgressText('準備繪製費用報銷獨立審計報告...');
     notify('正在生成【費用報銷】獨立 PDF 審計報告（每位導師獨立成頁），請稍候...', 'info');
@@ -2188,6 +2119,7 @@ export default function PayrollAudit({
 
   // Export Single Tutor Itemized Detail PDF
   const handleExportSingleTutorPDF = async (tutorData: TutorAuditData) => {
+    if (!canExportAudit) { notify('請先成功重新讀取本月全部資料，再匯出報表。', 'error'); return; }
     try {
       notify(`正在繪製 ${tutorData.fullName} 個人打卡與薪資細項 PDF...`, 'info');
       await new Promise(r => setTimeout(r, 200));
@@ -2471,6 +2403,7 @@ export default function PayrollAudit({
                   <tr key={item.user.id} className="hover:bg-gray-50/50 dark:hover:bg-dark-bg/40 transition-colors">
                     <td className="px-6 py-4">
                       <div className="flex flex-col">
+      {auditReadError && <div role="alert" className="p-4 rounded-xl bg-amber-50 text-amber-900 border border-amber-200">{auditReadError}<button type="button" onClick={() => void loadMonthData()} className="ml-3 underline">重新讀取</button></div>}
                         <span className="font-black text-sm text-gray-900 dark:text-gray-100">{item.fullName}</span>
                         <div className="flex items-center gap-2 text-[10px] text-gray-400 font-bold">
                           <span className="font-mono text-brand-blue">{item.tutorId}</span>

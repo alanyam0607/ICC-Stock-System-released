@@ -578,20 +578,11 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
     };
 
     window.addEventListener('tquk-exam-dates-updated', handleUpdate);
-
-    const channel = supabase.channel('tquk_exam_dates_sync')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'tquk_exam_dates' }, () => {
-        fetchExamDates(false);
-      })
-      .subscribe();
+    window.addEventListener('icc-page-refresh', handleUpdate);
 
     return () => {
       window.removeEventListener('tquk-exam-dates-updated', handleUpdate);
-      try {
-        supabase.removeChannel(channel);
-      } catch (e) {
-        console.warn('Error removing tquk exam dates channel', e);
-      }
+      window.removeEventListener('icc-page-refresh', handleUpdate);
     };
   }, []);
 
@@ -830,22 +821,15 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
           createdAt
         };
 
-        const { success, queued, error } = await submitApplicationWithServerRetry(newApp);
+        const { success, error } = await submitApplicationWithServerRetry(newApp);
         if (success) {
           setApplications(prev => [newApp, ...prev]);
           setRequestBasket([]);
-          if (queued) {
-            notify("⚠️ 伺服器暫時未連線：TQUK 登記已安全暫存，系統正自動重新連線並提交！", "info");
-          } else {
             notify("TQUK 課程登記已成功提交至總校伺服器！", "success");
-          }
         } else {
           handleSupabaseError(error, notify);
-          showModal({
-            title: "⚠️ 雲端遞交失敗",
-            message: "系統無法將資料送達總校雲端資料庫（可能伺服器暫時閒置或網路中斷）。\n\n系統已完整保留您輸入的所有學員清單，絕不會只存於本機偽造成功。\n\n請檢查連線後，直接再次點擊「確認遞交」重試！",
-            confirmLabel: "明白並保留清單"
-          });
+          notify('伺服器未確認儲存，已保留輸入。請先重新讀取紀錄，核對是否已提交，再決定重試。', 'error');
+          return false;
         }
       }
     });
@@ -882,6 +866,7 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
           });
         } else {
           handleSupabaseError(error, notify);
+          return false;
         }
       }
     });

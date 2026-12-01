@@ -1,4 +1,5 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import { encodeShiftTutorNote, decodeShiftTutorNote, encodeAdminNoteWithWorkType, decodeAdminNoteAndWorkType } from '../lib/tutorShiftNotes';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import * as XLSX from 'xlsx';
 import { 
   Calendar, 
@@ -145,35 +146,6 @@ const renderRequestedWorkTypesBadge = (types?: ('teaching' | 'misc')[]) => {
   );
 };
 
-// Helper to encode approvedWorkType into adminNote string
-const encodeAdminNoteWithWorkType = (note?: string | null, workType?: 'teaching' | 'misc' | 'both'): string => {
-  const baseNote = (note || '').replace(/\[APPROVED_WORK_TYPE:(teaching|misc|both)\]/g, '').trim();
-  if (!workType) return baseNote;
-  return baseNote ? `[APPROVED_WORK_TYPE:${workType}] ${baseNote}` : `[APPROVED_WORK_TYPE:${workType}]`;
-};
-
-// Helper to decode approvedWorkType and clean adminNote from raw DB or stored data
-const decodeAdminNoteAndWorkType = (rawNote?: string | null, rawApprovedWorkType?: string | null) => {
-  let approvedWorkType: 'teaching' | 'misc' | 'both' | undefined = undefined;
-  
-  if (rawApprovedWorkType === 'teaching' || rawApprovedWorkType === 'misc' || rawApprovedWorkType === 'both') {
-    approvedWorkType = rawApprovedWorkType;
-  }
-
-  let adminNote = rawNote || '';
-  if (adminNote) {
-    const match = adminNote.match(/\[APPROVED_WORK_TYPE:(teaching|misc|both)\]/);
-    if (match) {
-      if (!approvedWorkType) {
-        approvedWorkType = match[1] as 'teaching' | 'misc' | 'both';
-      }
-      adminNote = adminNote.replace(/\[APPROVED_WORK_TYPE:(teaching|misc|both)\]/g, '').trim();
-    }
-  }
-
-  return { approvedWorkType, adminNote };
-};
-
 // Get effective approved work type with fallback
 const getEffectiveApprovedWorkType = (shift?: TutorShift | null): 'teaching' | 'misc' | 'both' => {
   if (!shift) return 'teaching';
@@ -226,6 +198,7 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
 
   // States
   const [shifts, setShifts] = useState<TutorShift[]>([]);
+  const [shiftReadError, setShiftReadError] = useState<string | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [activeTab, setActiveTab] = useState<'calendar' | 'requests' | 'myRoster'>(
     isMasterOrAdmin ? 'calendar' : 'myRoster'
@@ -415,7 +388,7 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
     localStorage.setItem('auto_shift_reminder_time', autoReminderTime);
     
     try {
-      await fetch('/api/auto-reminder-settings', {
+      const response = await fetch('/api/auto-reminder-settings', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -427,8 +400,17 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
           }
         })
       });
-    } catch (err) {
-      console.error('Failed to sync auto reminder setting to server:', err);
+      if (!response.ok) {
+        const wait = Number(response.headers.get('Retry-After'));
+        const seconds = Number.isFinite(wait) && wait > 0 ? Math.min(300, Math.ceil(wait)) : 60;
+        notify(response.status === 429
+          ? `請求過於頻密，設定尚未儲存；請於 ${seconds} 秒後再試。`
+          : `伺服器未確認設定（HTTP ${response.status}），請稍後重試。`, 'error');
+        return;
+      }
+    } catch {
+      notify('連線中斷，未能確認設定是否已同步；請重新讀取伺服器設定後再操作。', 'error');
+      return;
     }
 
     if (autoReminderEnabled) {
@@ -666,30 +648,12 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
     }
   }, []);
 
+  const shiftReadVersion = useRef(0);
   // Load shifts
   const loadShifts = useCallback(async () => {
+    const version = ++shiftReadVersion.current;
     setLoading(true);
     let loaded: TutorShift[] = [];
-
-    // 1. Try local storage first as initial fast fallback
-    try {
-      const stored = localStorage.getItem(STORAGE_KEY);
-      if (stored) {
-        const parsedStored = JSON.parse(stored);
-        if (Array.isArray(parsedStored)) {
-          loaded = parsedStored.map((item: any) => {
-            const { approvedWorkType, adminNote } = decodeAdminNoteAndWorkType(item.adminNote, item.approvedWorkType);
-            return {
-              ...item,
-              approvedWorkType: item.status === 'approved' ? (approvedWorkType || item.approvedWorkType) : item.approvedWorkType,
-              adminNote
-            };
-          });
-        }
-      }
-    } catch (e) {
-      console.error('Error reading localStorage shifts:', e);
-    }
 
     // 2. Fetch from Supabase as authoritative source of truth
     try {
@@ -697,10 +661,12 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
         .from('tutor_shifts')
         .select('*')
         .order('shift_date', { ascending: true });
+      if (version !== shiftReadVersion.current) return;
 
       if (!error && data && Array.isArray(data)) {
         const mapped: TutorShift[] = data.map((d: any) => {
-          const { approvedWorkType, adminNote } = decodeAdminNoteAndWorkType(
+          const tutorNote = decodeShiftTutorNote(d.tutor_note ?? d.tutorNote);
+          const { approvedWorkType, adminNote, reviewedBy, reviewedAt } = decodeAdminNoteAndWorkType(
             d.admin_note || d.adminNote,
             d.approved_work_type || d.approvedWorkType
           );
@@ -715,31 +681,34 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
             availableEndTime: d.available_end_time || d.availableEndTime,
             approvedStartTime: d.approved_start_time || d.approvedStartTime,
             approvedEndTime: d.approved_end_time || d.approvedEndTime,
-            requestedWorkTypes: parseRequestedWorkTypes(d.requested_work_types || d.requestedWorkTypes),
+            requestedWorkTypes: parseRequestedWorkTypes(d.requested_work_types ?? d.requestedWorkTypes ?? tutorNote.workTypes ?? []),
             approvedWorkType,
             status: d.status,
-            tutorNote: d.tutor_note || d.tutorNote,
+            tutorNote: tutorNote.note,
             adminNote,
             createdAt: d.created_at || d.createdAt,
             updatedAt: d.updated_at || d.updatedAt,
             updatedBy: d.updated_by || d.updatedBy,
-            reviewedBy: d.reviewed_by || d.reviewedBy || (d.status !== 'pending' ? (d.updated_by || d.updatedBy) : undefined),
-            reviewedAt: d.reviewed_at || d.reviewedAt || (d.status !== 'pending' ? (d.updated_at || d.updatedAt) : undefined)
+            reviewedBy: d.reviewed_by || d.reviewedBy || reviewedBy || (d.status !== 'pending' ? (d.updated_by || d.updatedBy) : undefined),
+            reviewedAt: d.reviewed_at || d.reviewedAt || reviewedAt || (d.status !== 'pending' ? (d.updated_at || d.updatedAt) : undefined)
           };
         });
 
         // Supabase is authoritative; directly update state and localStorage
         loaded = mapped;
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(mapped));
-      } else if (error) {
-        console.warn('Supabase fetch tutor_shifts warning:', error.message);
+        try { localStorage.setItem(STORAGE_KEY, JSON.stringify(mapped)); } catch { /* Cache failure does not undo a confirmed server read. */ }
+      } else {
+        throw error || new Error('報更資料回應不完整');
       }
+      setShifts(loaded);
+      setShiftReadError(null);
     } catch (err) {
+      if (version !== shiftReadVersion.current) return;
       console.log('Supabase tutor_shifts fetch notice:', err);
+      setShiftReadError('未能讀取伺服器報更紀錄；現有畫面未更新，本機舊暫存不作已提交紀錄。');
+    } finally {
+      if (version === shiftReadVersion.current) setLoading(false);
     }
-
-    setShifts(loaded);
-    setLoading(false);
   }, []);
 
   useEffect(() => {
@@ -748,20 +717,20 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
     const handleUpdateEvent = () => {
       loadShifts();
     };
+    const handleConfirmedWrite = (event: Event) => {
+      if ((event as CustomEvent<{ table?: string }>).detail?.table !== 'tutor_shifts') return;
+      shiftReadVersion.current += 1;
+      setLoading(false);
+    };
     window.addEventListener('tutor-shifts-updated', handleUpdateEvent);
-    window.addEventListener('storage', handleUpdateEvent);
-
-    const channel = supabase
-      .channel('public:tutor_shifts')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'tutor_shifts' }, () => {
-        loadShifts();
-      })
-      .subscribe();
+    window.addEventListener('icc-page-refresh', handleUpdateEvent);
+    window.addEventListener('icc-cloud-write-complete', handleConfirmedWrite);
 
     return () => {
+      shiftReadVersion.current += 1;
       window.removeEventListener('tutor-shifts-updated', handleUpdateEvent);
-      window.removeEventListener('storage', handleUpdateEvent);
-      supabase.removeChannel(channel);
+      window.removeEventListener('icc-page-refresh', handleUpdateEvent);
+      window.removeEventListener('icc-cloud-write-complete', handleConfirmedWrite);
     };
   }, [loadShifts]);
 
@@ -769,7 +738,7 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
   const syncShiftToSupabase = async (shiftItem: TutorShift): Promise<{ success: boolean; error?: any }> => {
     try {
       const finalApprovedWorkType = shiftItem.status === 'approved' ? (shiftItem.approvedWorkType || 'teaching') : shiftItem.approvedWorkType;
-      const encodedAdminNote = encodeAdminNoteWithWorkType(shiftItem.adminNote, finalApprovedWorkType);
+      const encodedAdminNote = encodeAdminNoteWithWorkType(shiftItem.adminNote, finalApprovedWorkType, { reviewedBy: shiftItem.reviewedBy, reviewedAt: shiftItem.reviewedAt });
 
       const payload = {
         id: shiftItem.id,
@@ -781,15 +750,9 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
         available_end_time: shiftItem.availableEndTime,
         approved_start_time: shiftItem.approvedStartTime || null,
         approved_end_time: shiftItem.approvedEndTime || null,
-        requested_work_types: typeof shiftItem.requestedWorkTypes === 'string'
-          ? shiftItem.requestedWorkTypes
-          : JSON.stringify(shiftItem.requestedWorkTypes || ['teaching', 'misc']),
-        approved_work_type: finalApprovedWorkType || null,
         status: shiftItem.status,
-        tutor_note: shiftItem.tutorNote || null,
+        tutor_note: encodeShiftTutorNote(shiftItem.tutorNote, parseRequestedWorkTypes(shiftItem.requestedWorkTypes)) || null,
         admin_note: encodedAdminNote || null,
-        reviewed_by: shiftItem.reviewedBy || null,
-        reviewed_at: shiftItem.reviewedAt || null,
         created_at: shiftItem.createdAt || getNowTimestamp(),
         updated_at: getNowTimestamp(),
         updated_by: user.username || 'System'
@@ -802,9 +765,7 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
         payload
       });
 
-      if (res.queued) {
-        notify("⚠️ 伺服器未連綠，排班資料已暫存本地，正在重連server 並重新提交資料...", "info");
-      } else if (!res.success) {
+      if (!res.success) {
         console.error('Supabase tutor_shifts upsert error:', res.error);
         handleSupabaseError(res.error, notify);
         return { success: false, error: res.error };
@@ -827,9 +788,7 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
         matchValue: shiftId
       });
 
-      if (res.queued) {
-        notify("⚠️ 伺服器未連綠，刪除請求已加入佇列，正在重連server 並重新提交資料...", "info");
-      } else if (!res.success) {
+      if (!res.success) {
         console.error('Failed to delete shift from Supabase:', res.error);
         handleSupabaseError(res.error, notify);
         return { success: false, error: res.error };
@@ -1184,15 +1143,9 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
         available_end_time: shiftItem.availableEndTime,
         approved_start_time: shiftItem.approvedStartTime || null,
         approved_end_time: shiftItem.approvedEndTime || null,
-        requested_work_types: typeof shiftItem.requestedWorkTypes === 'string'
-          ? shiftItem.requestedWorkTypes
-          : JSON.stringify(shiftItem.requestedWorkTypes || ['teaching', 'misc']),
-        approved_work_type: shiftItem.approvedWorkType || null,
         status: shiftItem.status,
-        tutor_note: shiftItem.tutorNote || null,
-        admin_note: shiftItem.adminNote || null,
-        reviewed_by: shiftItem.reviewedBy || null,
-        reviewed_at: shiftItem.reviewedAt || null,
+        tutor_note: encodeShiftTutorNote(shiftItem.tutorNote, parseRequestedWorkTypes(shiftItem.requestedWorkTypes)) || null,
+        admin_note: encodeAdminNoteWithWorkType(shiftItem.adminNote, shiftItem.approvedWorkType, { reviewedBy: shiftItem.reviewedBy, reviewedAt: shiftItem.reviewedAt }),
         created_at: shiftItem.createdAt || getNowTimestamp(),
         updated_at: getNowTimestamp(),
         updated_by: user.username
@@ -1202,7 +1155,7 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
       if (error) {
         console.error('Supabase batch tutor_shifts upsert error:', error);
         handleSupabaseError(error, notify);
-        notify('報更失敗：無法寫入資料庫，已取消儲存！', 'error');
+        notify('伺服器未確認報更，已保留輸入；請先重新讀取紀錄並核對，勿重複提交。', 'error');
         return; // Do NOT update local state if DB write fails
       }
 
@@ -1425,6 +1378,7 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
 
   return (
     <div className="space-y-6 pb-12 animate-in fade-in duration-300">
+      {shiftReadError && <div role="alert" className="p-4 rounded-xl bg-amber-50 text-amber-900 border border-amber-200">{shiftReadError}<button type="button" onClick={() => void loadShifts()} className="ml-3 underline">重新讀取</button></div>}
       
       {/* Disclaimer / Info Header Banner */}
       <div className="bg-gradient-to-r from-blue-900/90 via-indigo-900/90 to-purple-900/90 text-white p-4 sm:p-5 rounded-2xl shadow-lg border border-blue-700/40 relative overflow-hidden flex flex-col md:flex-row items-start md:items-center justify-between gap-4">

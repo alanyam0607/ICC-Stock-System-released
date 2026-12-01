@@ -1,0 +1,8 @@
+node_modules/
+dist/
+.env
+.env.*
+!.env.example
+auto_reminder_config.json
+*.log
+.DS_Store

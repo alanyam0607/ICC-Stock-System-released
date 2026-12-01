@@ -471,12 +471,8 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
         });
 
         if (res.success) {
-          setLogs(prev => [...logsToInsert, ...prev]);
-          if (res.queued) {
-            notify(`⚠️ 因伺服器未連線，${scannedUser.username} 拆分簽退已暫存本地，正在重連server 並重新提交資料...`, "info");
-          } else {
+          setLogs(prev => [...res.data, ...prev]);
             notify(`${scannedUser.username} 拆分簽退成功`, "success");
-          }
           resetUI();
         } else {
           handleSupabaseError(res.error, notify);
@@ -506,12 +502,8 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
         });
 
         if (res.success) {
-          setLogs(prev => [newLog, ...prev]);
-          if (res.queued) {
-            notify(`⚠️ 因伺服器未連綠，${scannedUser.username} ${nextType === 'IN' ? '簽到' : '簽退'}已暫存本地，正在重連server 並重新提交資料...`, "info");
-          } else {
+          setLogs(prev => [...res.data, ...prev]);
             notify(`${scannedUser.username} ${nextType === 'IN' ? '簽到' : '簽退'}成功`, "success");
-          }
           resetUI();
         } else {
           handleSupabaseError(res.error, notify);

@@ -1,3 +1,4 @@
+import { decodeClaimNotes, toDatabaseClaimPayload, isPhysicalClaim } from '../lib/expenseClaimMetadata';
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { 
   Receipt, 
@@ -48,7 +49,7 @@ import * as XLSX from 'xlsx';
 import jsPDF from 'jspdf';
 import html2canvas from 'html2canvas';
 import { User as UserType, UserRole, Branch, ExpenseClaim, ExpenseClaimStatus, ExpenseClaimPaymentMethod, ExpenseClaimReceiptType } from '../types';
-import { supabase, handleSupabaseError, getNowTimestamp, fetchAllSupabaseRows, safeSupabaseInsert, safeSupabaseUpdate } from '../supabase';
+import { supabase, handleSupabaseError, getNowTimestamp, fetchAllSupabaseRows, safeSupabaseInsert, safeSupabaseUpdate, executeWithServerResubmit } from '../supabase';
 
 interface ExpenseClaimsProps {
   currentUser: UserType;
@@ -257,18 +258,6 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
   };
 
   // Local storage backup functions
-  const loadLocalClaims = (): ExpenseClaim[] => {
-    try {
-      const stored = localStorage.getItem('icc_expense_claims_v1');
-      if (stored) {
-        return JSON.parse(stored);
-      }
-    } catch (e) {
-      console.error('Failed to parse local expense claims:', e);
-    }
-    return [];
-  };
-
   const saveLocalClaims = (claimsList: ExpenseClaim[]) => {
     try {
       localStorage.setItem('icc_expense_claims_v1', JSON.stringify(claimsList));
@@ -277,37 +266,26 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
     }
   };
 
+  const [claimReadError, setClaimReadError] = useState<string | null>(null);
+  const claimReadVersion = useRef(0);
+
   // Fetch claims from Supabase
   const loadData = useCallback(async (isManual = false, showLoading = true) => {
+    const version = ++claimReadVersion.current;
     if (isManual) setIsSyncing(true);
     else if (showLoading) setLoading(true);
 
     try {
       const { data, error } = await fetchAllSupabaseRows('expense_claims', q => q.order('created_at', { ascending: false }));
+      if (version !== claimReadVersion.current) return;
 
-      const localClaims = loadLocalClaims();
-      const localMap = new Map<string, ExpenseClaim>(localClaims.map(c => [c.id, c]));
-
-      if (error) {
-        console.warn('Supabase expense_claims query failed or table missing, falling back to local storage:', error.message);
-        setClaims(localClaims);
-      } else if (data && data.length > 0) {
-        const mapped: ExpenseClaim[] = data.map((item: any) => {
-          const localItem = localMap.get(item.id);
-          const rawReceiptType = String(item.receipt_type || item.receiptType || localItem?.receiptType || '').toLowerCase().trim();
-          const rawIsPhys = item.is_physical ?? item.isPhysical ?? localItem?.isPhysical;
-          
-          const isPhys = Boolean(
-            rawIsPhys === true ||
-            rawIsPhys === 'true' ||
-            rawIsPhys === 1 ||
-            rawIsPhys === '1' ||
-            rawReceiptType === 'physical' ||
-            (typeof item.notes === 'string' && (item.notes.includes('實體單') || item.notes.includes('實體紙本'))) ||
-            (typeof item.title === 'string' && (item.title.includes('實體單') || item.title.includes('實體紙本'))) ||
-            localItem?.isPhysical === true ||
-            localItem?.receiptType === 'physical'
-          );
+      if (error) throw error;
+      if (!Array.isArray(data)) throw new Error('報銷資料回應不完整');
+      if (data.length > 0) {
+        const mapped: ExpenseClaim[] = data.map((rawItem: any) => {
+          const decoded = decodeClaimNotes(rawItem.notes);
+          const item = { ...rawItem, ...decoded.metadata, notes: decoded.notes };
+          const isPhys = isPhysicalClaim(item);
 
           const receiptType: ExpenseClaimReceiptType = isPhys ? 'physical' : 'electronic';
           const claimNo = item.claim_number || item.claimNumber || (item.id && item.id.startsWith('CLM-') ? item.id : `CLM-${(item.id || '').replace(/[^A-Za-z0-9]/g, '').slice(-6).toUpperCase()}`);
@@ -315,48 +293,48 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
           return {
             id: item.id,
             claimNumber: claimNo,
-            applicantId: item.applicant_id || item.applicantId || localItem?.applicantId,
-            applicantName: item.applicant_name || item.applicantName || localItem?.applicantName || '導師',
-            applicantRole: (item.applicant_role || item.applicantRole || localItem?.applicantRole || UserRole.TUTOR) as UserRole,
-            branchId: item.branch_id || item.branchId || localItem?.branchId || 'main',
-            title: item.title || localItem?.title || '費用報銷',
-            category: item.category || localItem?.category || '教材雜費',
-            amount: Number(item.amount || localItem?.amount || 0),
-            receiptUrl: item.receipt_url || item.receiptUrl || localItem?.receiptUrl,
+            applicantId: item.applicant_id || item.applicantId,
+            applicantName: item.applicant_name || item.applicantName || '導師',
+            applicantRole: (item.applicant_role || item.applicantRole || UserRole.TUTOR) as UserRole,
+            branchId: item.branch_id || item.branchId || 'main',
+            title: item.title || '費用報銷',
+            category: item.category || '教材雜費',
+            amount: Number(item.amount || 0),
+            receiptUrl: item.receipt_url || item.receiptUrl,
             isPhysical: isPhys,
             receiptType: receiptType,
-            physicalReceiptReceived: Boolean(item.physical_receipt_received ?? item.physicalReceiptReceived ?? localItem?.physicalReceiptReceived ?? false),
-            physicalReceiptReceivedAt: item.physical_receipt_received_at || item.physicalReceiptReceivedAt || localItem?.physicalReceiptReceivedAt,
-            physicalReceiptReceivedBy: item.physical_receipt_received_by || item.physicalReceiptReceivedBy || localItem?.physicalReceiptReceivedBy,
-            paymentMethod: (item.payment_method || item.paymentMethod || localItem?.paymentMethod || 'fps_phone') as ExpenseClaimPaymentMethod,
-            paymeQrUrl: item.payme_qr_url || item.paymeQrUrl || localItem?.paymeQrUrl,
-            paymentAccountInfo: item.payment_account_info || item.paymentAccountInfo || localItem?.paymentAccountInfo,
-            notes: item.notes || localItem?.notes,
-            status: ((item.status || localItem?.status || 'pending') as ExpenseClaimStatus),
-            rejectReason: item.reject_reason || item.rejectReason || localItem?.rejectReason,
-            masterPaymentProofUrl: item.master_payment_proof_url || item.masterPaymentProofUrl || localItem?.masterPaymentProofUrl,
-            masterPaidAt: item.master_paid_at || item.masterPaidAt || localItem?.masterPaidAt,
-            reviewedBy: item.reviewed_by || item.reviewedBy || localItem?.reviewedBy,
-            reviewedAt: item.reviewed_at || item.reviewedAt || localItem?.reviewedAt,
-            createdAt: item.created_at || item.createdAt || localItem?.createdAt || getNowTimestamp(),
-            updatedAt: item.updated_at || item.updatedAt || localItem?.updatedAt || getNowTimestamp()
+            physicalReceiptReceived: Boolean(item.physical_receipt_received ?? item.physicalReceiptReceived ?? false),
+            physicalReceiptReceivedAt: item.physical_receipt_received_at || item.physicalReceiptReceivedAt,
+            physicalReceiptReceivedBy: item.physical_receipt_received_by || item.physicalReceiptReceivedBy,
+            paymentMethod: (item.payment_method || item.paymentMethod || 'fps_phone') as ExpenseClaimPaymentMethod,
+            paymeQrUrl: item.payme_qr_url || item.paymeQrUrl,
+            paymentAccountInfo: item.payment_account_info || item.paymentAccountInfo,
+            notes: item.notes,
+            status: ((item.status || 'pending') as ExpenseClaimStatus),
+            rejectReason: item.reject_reason || item.rejectReason,
+            masterPaymentProofUrl: item.master_payment_proof_url || item.masterPaymentProofUrl,
+            masterPaidAt: item.master_paid_at || item.masterPaidAt,
+            reviewedBy: item.reviewed_by || item.reviewedBy,
+            reviewedAt: item.reviewed_at || item.reviewedAt,
+            createdAt: item.created_at || item.createdAt || getNowTimestamp(),
+            updatedAt: item.updated_at || item.updatedAt || getNowTimestamp()
           };
         });
         setClaims(mapped);
         saveLocalClaims(mapped);
       } else {
-        if (localClaims && localClaims.length > 0) {
-          setClaims(localClaims);
-        } else {
-          setClaims([]);
-        }
+        setClaims([]);
       }
+      setClaimReadError(null);
     } catch (err) {
+      if (version !== claimReadVersion.current) return;
       console.error('Error loading expense claims:', err);
-      setClaims(loadLocalClaims());
+      setClaimReadError('未能讀取伺服器報銷紀錄；現有畫面未更新，本機舊暫存不作已提交或已批准紀錄。');
     } finally {
-      if (showLoading) setLoading(false);
-      if (isManual) setIsSyncing(false);
+      if (version === claimReadVersion.current) {
+        setLoading(false);
+        setIsSyncing(false);
+      }
     }
   }, []);
 
@@ -366,22 +344,22 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
     const handleUpdate = () => {
       loadData(false, false);
     };
+    const handleConfirmedWrite = (event: Event) => {
+      if ((event as CustomEvent<{ table?: string }>).detail?.table !== 'expense_claims') return;
+      claimReadVersion.current += 1;
+      setLoading(false);
+      setIsSyncing(false);
+    };
 
     window.addEventListener('expense-claims-updated', handleUpdate);
-
-    const channel = supabase.channel('expense-claims-live-sync')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'expense_claims' }, () => {
-        loadData(false, false);
-      })
-      .subscribe();
+    window.addEventListener('icc-page-refresh', handleUpdate);
+    window.addEventListener('icc-cloud-write-complete', handleConfirmedWrite);
 
     return () => {
+      claimReadVersion.current += 1;
       window.removeEventListener('expense-claims-updated', handleUpdate);
-      try {
-        supabase.removeChannel(channel);
-      } catch (e) {
-        console.warn('Error removing expense claims channel', e);
-      }
+      window.removeEventListener('icc-page-refresh', handleUpdate);
+      window.removeEventListener('icc-cloud-write-complete', handleConfirmedWrite);
     };
   }, [loadData]);
 
@@ -511,10 +489,8 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
           updated_at: now
         };
 
-        const { error } = await safeSupabaseUpdate('expense_claims', updatePayload, 'id', editingClaim.id);
-        if (error) {
-          console.warn('Supabase update warning:', error.message);
-        }
+        const { error } = await safeSupabaseUpdate('expense_claims', toDatabaseClaimPayload(updatePayload, editingClaim), 'id', editingClaim.id);
+        if (error) throw error;
 
         const updatedList = claims.map(c => c.id === editingClaim.id ? updatedClaim : c);
         setClaims(updatedList);
@@ -592,10 +568,8 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
         updated_at: newClaim.updatedAt
       };
 
-      const { error } = await safeSupabaseInsert('expense_claims', [dbRecord]);
-      if (error) {
-        console.warn('Supabase insert warning:', error.message);
-      }
+      const { error } = await safeSupabaseInsert('expense_claims', [toDatabaseClaimPayload(dbRecord)]);
+      if (error) throw error;
 
       const updatedList = [newClaim, ...claims];
       setClaims(updatedList);
@@ -638,12 +612,13 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
     };
 
     try {
-      await safeSupabaseUpdate('expense_claims', {
+      const { error } = await safeSupabaseUpdate('expense_claims', toDatabaseClaimPayload({
         is_physical: newIsPhysical,
         receipt_type: newReceiptType,
         notes: updatedNotes || null,
         updated_at: now
-      }, 'id', claim.id);
+      }, claim), 'id', claim.id);
+      if (error) throw error;
 
       const updatedList = claims.map(c => c.id === claim.id ? updatedClaim : c);
       setClaims(updatedList);
@@ -678,14 +653,14 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
     };
 
     try {
-      const { error } = await safeSupabaseUpdate('expense_claims', {
+      const { error } = await safeSupabaseUpdate('expense_claims', toDatabaseClaimPayload({
         physical_receipt_received: newStatus,
         physical_receipt_received_at: newStatus ? now : null,
         physical_receipt_received_by: newStatus ? recipient : null,
         updated_at: now
-      }, 'id', claim.id);
+      }, claim), 'id', claim.id);
 
-      if (error) console.warn('Supabase physical receipt update warning:', error.message);
+      if (error) throw error;
 
       const updatedList = claims.map(c => c.id === claim.id ? updatedClaim : c);
       setClaims(updatedList);
@@ -723,14 +698,14 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
         };
 
         try {
-          const { error } = await safeSupabaseUpdate('expense_claims', {
+          const { error } = await safeSupabaseUpdate('expense_claims', toDatabaseClaimPayload({
             status: 'approved',
             reviewed_by: updatedClaim.reviewedBy,
             reviewed_at: updatedClaim.reviewedAt,
             updated_at: updatedClaim.updatedAt
-          }, 'id', claim.id);
+          }, claim), 'id', claim.id);
 
-          if (error) console.warn('Supabase update warning:', error.message);
+          if (error) throw error;
 
           const updatedList = claims.map(c => c.id === claim.id ? updatedClaim : c);
           setClaims(updatedList);
@@ -772,15 +747,15 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
         };
 
         try {
-          const { error } = await safeSupabaseUpdate('expense_claims', {
+          const { error } = await safeSupabaseUpdate('expense_claims', toDatabaseClaimPayload({
             status: 'rejected',
             reject_reason: reason,
             reviewed_by: updatedClaim.reviewedBy,
             reviewed_at: updatedClaim.reviewedAt,
             updated_at: updatedClaim.updatedAt
-          }, 'id', claim.id);
+          }, claim), 'id', claim.id);
 
-          if (error) console.warn('Supabase update warning:', error.message);
+          if (error) throw error;
 
           const updatedList = claims.map(c => c.id === claim.id ? updatedClaim : c);
           setClaims(updatedList);
@@ -823,12 +798,11 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
       cancelLabel: '取消',
       onConfirm: async () => {
         try {
-          const { error } = await supabase
-            .from('expense_claims')
-            .delete()
-            .eq('id', claim.id);
-
-          if (error) console.warn('Supabase delete warning:', error.message);
+          const result = await executeWithServerResubmit({
+            title: '刪除報銷申請', table: 'expense_claims', type: 'delete',
+            matchField: 'id', matchValue: claim.id
+          });
+          if (!result.success) throw result.error || new Error('伺服器未確認刪除');
 
           const updatedList = claims.filter(c => c.id !== claim.id);
           setClaims(updatedList);
@@ -1246,8 +1220,7 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
     ];
 
     try {
-      for (const item of demoItems) {
-        const dbRecord = {
+      const dbRecords = demoItems.map(item => ({
           id: item.id,
           claim_number: item.claimNumber,
           applicant_id: item.applicantId,
@@ -1271,9 +1244,9 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
           reviewed_at: item.reviewedAt,
           created_at: item.createdAt,
           updated_at: item.updatedAt
-        };
-        await safeSupabaseInsert('expense_claims', [dbRecord]);
-      }
+      }));
+      const { error } = await safeSupabaseInsert('expense_claims', dbRecords.map(record => toDatabaseClaimPayload(record)));
+      if (error) throw error;
       const combined = [...demoItems, ...claims];
       setClaims(combined);
       saveLocalClaims(combined);
@@ -1483,6 +1456,7 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
 
   return (
     <div className="space-y-6 pb-12 animate-in fade-in">
+      {claimReadError && <div role="alert" className="p-4 rounded-xl bg-amber-50 text-amber-900 border border-amber-200">{claimReadError}<button type="button" onClick={() => void loadData(true)} className="ml-3 underline">重新讀取</button></div>}
       
       {/* Header & Main Banner */}
       <div className="bg-gradient-to-r from-teal-900 via-emerald-800 to-gray-900 text-white rounded-3xl p-6 sm:p-8 shadow-xl relative overflow-hidden">

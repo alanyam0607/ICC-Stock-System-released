@@ -71,6 +71,7 @@ interface PublicCourseViewProps {
 
 export const PublicCourseView: React.FC<PublicCourseViewProps> = ({ courseId, onGoToLogin }) => {
   const [loading, setLoading] = useState<boolean>(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [course, setCourse] = useState<SchoolCourse | null>(null);
   const [sessions, setSessions] = useState<SchoolCourseSession[]>([]);
   const [users, setUsers] = useState<UserSummary[]>([]);
@@ -110,7 +111,7 @@ export const PublicCourseView: React.FC<PublicCourseViewProps> = ({ courseId, on
         .eq('id', courseId)
         .maybeSingle();
 
-      if (cErr) console.warn('Fetch course error:', cErr);
+      if (cErr) throw cErr;
 
       // Fetch sessions
       const { data: dbSessions, error: sErr } = await supabase
@@ -119,38 +120,17 @@ export const PublicCourseView: React.FC<PublicCourseViewProps> = ({ courseId, on
         .eq('course_id', courseId)
         .order('session_date', { ascending: true });
 
-      if (sErr) console.warn('Fetch sessions error:', sErr);
+      if (sErr) throw sErr;
 
       // Fetch users for tutor names and roles
-      const { data: dbUsers } = await supabase
+      const { data: dbUsers, error: usersError } = await supabase
         .from('users')
         .select('id, full_name, username, role, scrc_url');
 
-      if (dbCourse) {
-        setCourse(dbCourse);
-      } else {
-        // Fallback check from localStorage if offline/demo
-        try {
-          const localCourses = JSON.parse(localStorage.getItem('ic_school_courses_v1') || '[]');
-          const foundC = localCourses.find((c: any) => c.id === courseId);
-          if (foundC) setCourse(foundC);
-        } catch (e) {
-          console.error(e);
-        }
-      }
-
-      if (dbSessions && dbSessions.length > 0) {
-        setSessions(dbSessions);
-      } else {
-        // Fallback check from localStorage
-        try {
-          const localSessions = JSON.parse(localStorage.getItem('ic_school_course_sessions_v1') || '[]');
-          const foundS = localSessions.filter((s: any) => s.course_id === courseId);
-          if (foundS.length > 0) setSessions(foundS);
-        } catch (uErr) {
-          console.error(uErr);
-        }
-      }
+      if (usersError) throw usersError;
+      setLoadError(null);
+      setCourse(dbCourse || null);
+      setSessions(dbSessions || []);
 
       if (dbUsers) {
         setUsers(dbUsers.map((u: any) => ({
@@ -163,6 +143,7 @@ export const PublicCourseView: React.FC<PublicCourseViewProps> = ({ courseId, on
       }
     } catch (err) {
       console.error('Error loading public course view:', err);
+      setLoadError('未能完整讀取雲端資料，請稍後重新載入。');
     } finally {
       setLoading(false);
     }
@@ -172,22 +153,6 @@ export const PublicCourseView: React.FC<PublicCourseViewProps> = ({ courseId, on
     if (courseId) {
       loadPublicCourseData();
 
-      const channel = supabase.channel(`public-course-${courseId}`)
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'school_courses', filter: `id=eq.${courseId}` }, () => {
-          loadPublicCourseData();
-        })
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'school_course_sessions', filter: `course_id=eq.${courseId}` }, () => {
-          loadPublicCourseData();
-        })
-        .subscribe();
-
-      return () => {
-        try {
-          supabase.removeChannel(channel);
-        } catch (e) {
-          // ignore
-        }
-      };
     }
   }, [courseId]);
 
@@ -325,6 +290,12 @@ export const PublicCourseView: React.FC<PublicCourseViewProps> = ({ courseId, on
         </div>
       </div>
     );
+  }
+
+  if (loadError) {
+    return <div role="alert" className="min-h-screen flex flex-col items-center justify-center gap-4 p-6 text-center">
+      <p>{loadError}</p><button onClick={loadPublicCourseData} className="rounded-xl bg-indigo-600 px-5 py-3 text-white">重新載入</button>
+    </div>;
   }
 
   if (!course && sessions.length === 0) {

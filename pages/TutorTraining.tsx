@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { 
   BookOpen, 
   Video, 
@@ -20,7 +20,7 @@ import {
   Image as ImageIcon
 } from 'lucide-react';
 import { User as UserType, UserRole, TutorTrainingModule, TrainingQuestion, TrainingSubmission } from '../types';
-import { supabase, handleSupabaseError, getNowTimestamp, fetchAllSupabaseRows } from '../supabase';
+import { handleSupabaseError, getNowTimestamp, fetchAllSupabaseRows, safeSupabaseInsert, safeSupabaseUpdate, safeSupabaseDelete } from '../supabase';
 
 const UploadCcImage: React.FC<{
   src: string;
@@ -349,25 +349,10 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
 
     window.addEventListener('tutor-training-updated', handleUpdate);
 
-    const channel = supabase.channel('tutor_training_live_sync')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'tutor_training_modules' }, () => {
-        fetchData(false);
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'tutor_training_questions' }, () => {
-        fetchData(false);
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'tutor_training_submissions' }, () => {
-        fetchData(false);
-      })
-      .subscribe();
-
+    window.addEventListener('icc-page-refresh', handleUpdate);
     return () => {
       window.removeEventListener('tutor-training-updated', handleUpdate);
-      try {
-        supabase.removeChannel(channel);
-      } catch (e) {
-        console.warn('Error removing tutor training channel', e);
-      }
+      window.removeEventListener('icc-page-refresh', handleUpdate);
     };
   }, []);
 
@@ -453,36 +438,31 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
       }
 
     } catch (err: any) {
-      console.warn("Could not sync with Supabase tables, using mockup/fallback store", err);
-      // Fallback localstorage
-      const localMods = localStorage.getItem('icancode_train_modules');
-      const localQs = localStorage.getItem('icancode_train_qs');
-      const localSubs = localStorage.getItem('icancode_train_subs');
-      if (localMods) {
-        const rawLocalMods = JSON.parse(localMods);
-        if (Array.isArray(rawLocalMods)) {
-          setModules(rawLocalMods.map((m: any) => {
-            const parsed = parseDescriptionPayload(m.description);
-            return {
-              ...m,
-              description: parsed.text,
-              allowedRoles: m.allowedRoles || parsed.allowedRoles,
-              allowedBranches: m.allowedBranches || parsed.allowedBranches
-            };
-          }));
-        }
-      }
-      if (localQs) setQuestions(JSON.parse(localQs));
-      if (localSubs) setSubmissions(JSON.parse(localSubs));
+      console.error('Unable to load training data:', err);
+      notify('未能讀取培訓資料，已保留畫面；請稍後重新整理。', 'error');
     } finally {
       if (showLoading) setLoading(false);
     }
   };
 
-  const syncToLocalStorage = (newMods: TutorTrainingModule[], newQs: TrainingQuestion[], newSubs: TrainingSubmission[]) => {
-    localStorage.setItem('icancode_train_modules', JSON.stringify(newMods));
-    localStorage.setItem('icancode_train_qs', JSON.stringify(newQs));
-    localStorage.setItem('icancode_train_subs', JSON.stringify(newSubs));
+  // Retry identities exist only while this page is open; they are never queued or persisted.
+  const pendingWriteIds = useRef<Record<string, { id: string; createdAt: string }>>({});
+  const getWriteIdentity = (key: string, prefix: string) => pendingWriteIds.current[key] ||= {
+    id: `${prefix}-${crypto.randomUUID()}`, createdAt: getNowTimestamp()
+  };
+
+  const deleteTrainingChildren = async (table: 'tutor_training_questions' | 'tutor_training_submissions', moduleId: string) => {
+    const before = await fetchAllSupabaseRows(table, query => query.select('id').eq('module_id', moduleId).order('id'));
+    if (before.error) throw before.error;
+    if (!before.data.length) return 0; // A module with no children is a valid deletion.
+    const result = await safeSupabaseDelete(table, 'module_id', moduleId);
+    if (result.error) throw result.error;
+    // Empty here means safeDelete confirmed absence through its scoped GET after a lost response.
+    const deletedIds = new Set(result.data.map((row: any) => row.id));
+    if (deletedIds.size && before.data.some(row => !deletedIds.has(row.id))) {
+      throw new Error('部分子項目的刪除尚未確認，請重新讀取核對；未有繼續刪除模組。');
+    }
+    return before.data.length;
   };
 
   // Helper parser for matching pairs
@@ -518,7 +498,7 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
       video_url: moduleForm.videoUrl.trim(),
       description: serializedDesc,
       created_by: user.fullName || user.username,
-      created_at: editingModule ? editingModule.createdAt : getNowTimestamp(),
+      created_at: editingModule ? editingModule.createdAt : getWriteIdentity('module', 'mod').createdAt,
     };
 
     if (!moduleData.title) {
@@ -530,10 +510,7 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
       let nextModulesOutput = [...modules];
       if (editingModule) {
         // Update
-        const { error } = await supabase
-          .from('tutor_training_modules')
-          .update(moduleData)
-          .eq('id', editingModule.id);
+        const { error } = await safeSupabaseUpdate('tutor_training_modules', moduleData, 'id', editingModule.id);
         if (error) throw error;
 
         nextModulesOutput = modules.map(m => m.id === editingModule.id ? { 
@@ -547,10 +524,8 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
         notify(`已更新培訓模組 "${moduleData.title}"!`, 'success');
       } else {
         // Create new
-        const newId = `mod-${Date.now()}`;
-        const { error } = await supabase
-          .from('tutor_training_modules')
-          .insert([{ id: newId, ...moduleData }]);
+        const newId = getWriteIdentity('module', 'mod').id;
+        const { error } = await safeSupabaseInsert('tutor_training_modules', [{ id: newId, ...moduleData }]);
         if (error) throw error;
 
         nextModulesOutput.push({
@@ -566,8 +541,8 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
         notify(`已成功新增培訓模組 "${moduleData.title}"!`, 'success');
       }
 
+      if (!editingModule) delete pendingWriteIds.current.module;
       setModules(nextModulesOutput);
-      syncToLocalStorage(nextModulesOutput, questions, submissions);
       setIsModuleModalOpen(false);
       setEditingModule(null);
       setModuleForm({ title: '', videoUrl: '', description: '', allowedRoles: [], allowedBranches: [] });
@@ -597,13 +572,14 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
       confirmLabel: '確認刪除',
       confirmColor: 'red',
       onConfirm: async () => {
+        let deletedChildren = 0;
         try {
           // Delete questions
-          await supabase.from('tutor_training_questions').delete().eq('module_id', mId);
+          deletedChildren += await deleteTrainingChildren('tutor_training_questions', mId);
           // Delete submissions
-          await supabase.from('tutor_training_submissions').delete().eq('module_id', mId);
+          deletedChildren += await deleteTrainingChildren('tutor_training_submissions', mId);
           // Delete module
-          const { error } = await supabase.from('tutor_training_modules').delete().eq('id', mId);
+          const { error } = await safeSupabaseDelete('tutor_training_modules', 'id', mId);
           if (error) throw error;
 
           const updatedMods = modules.filter(m => m.id !== mId);
@@ -613,11 +589,11 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
           setModules(updatedMods);
           setQuestions(updatedQs);
           setSubmissions(updatedSubs);
-          syncToLocalStorage(updatedMods, updatedQs, updatedSubs);
 
           notify(`成功刪除培訓模組 "${title}"`, 'success');
         } catch (err: any) {
           handleSupabaseError(err, notify);
+          if (deletedChildren) notify('部分題目或測驗紀錄已刪除，模組刪除未完成；請重新讀取核對。', 'error');
         }
       }
     });
@@ -677,10 +653,7 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
     try {
       let nextQs = [...questions];
       if (editingQuestion) {
-        const { error } = await supabase
-          .from('tutor_training_questions')
-          .update(qData)
-          .eq('id', editingQuestion.id);
+        const { error } = await safeSupabaseUpdate('tutor_training_questions', qData, 'id', editingQuestion.id);
         if (error) throw error;
 
         nextQs = questions.map(q => q.id === editingQuestion.id ? {
@@ -694,10 +667,8 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
         } : q);
         notify('測驗題目已順利更新', 'success');
       } else {
-        const newId = `q-${Date.now()}`;
-        const { error } = await supabase
-          .from('tutor_training_questions')
-          .insert([{ id: newId, ...qData }]);
+        const newId = getWriteIdentity(`question:${questionModuleId}`, 'q').id;
+        const { error } = await safeSupabaseInsert('tutor_training_questions', [{ id: newId, ...qData }]);
         if (error) throw error;
 
         nextQs.push({
@@ -714,8 +685,8 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
         notify('成功新增測驗題目', 'success');
       }
 
+      if (!editingQuestion) delete pendingWriteIds.current[`question:${questionModuleId}`];
       setQuestions(nextQs);
-      syncToLocalStorage(modules, nextQs, submissions);
       setIsQuestionModalOpen(false);
       setEditingQuestion(null);
     } catch (err: any) {
@@ -790,12 +761,11 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
       confirmColor: 'red',
       onConfirm: async () => {
         try {
-          const { error } = await supabase.from('tutor_training_questions').delete().eq('id', qId);
+          const { error } = await safeSupabaseDelete('tutor_training_questions', 'id', qId);
           if (error) throw error;
 
           const updatedQs = questions.filter(q => q.id !== qId);
           setQuestions(updatedQs);
-          syncToLocalStorage(modules, updatedQs, submissions);
           notify('題目已刪除', 'success');
         } catch (err: any) {
           handleSupabaseError(err, notify);
@@ -842,7 +812,8 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
       examScore = 0;
     }
 
-    const subId = `sub-${Date.now()}`;
+    const quizIdentity = getWriteIdentity(`quiz:${selectedModule.id}`, 'sub');
+    const subId = quizIdentity.id;
     const submissionData = {
       id: subId,
       user_id: user.id,
@@ -850,7 +821,7 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
       status: 'pending_review',
       answers: JSON.stringify(traineeAnswers),
       score: examScore,
-      submitted_at: getNowTimestamp(),
+      submitted_at: quizIdentity.createdAt,
       notes: hasShortAnswer 
         ? '含有簡答題，等待主考校長手動批改！' 
         : `本測驗客觀卷全數完成，已取得系統登分: ${examScore} 分，等待主考官手動審查批核。`
@@ -858,9 +829,7 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
 
     try {
       // Create record
-      const { error } = await supabase
-        .from('tutor_training_submissions')
-        .insert([submissionData]);
+      const { error } = await safeSupabaseInsert('tutor_training_submissions', [submissionData]);
       if (error) throw error;
 
       const userSubmissionRecord: TrainingSubmission = {
@@ -874,9 +843,9 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
         notes: submissionData.notes
       };
 
+      delete pendingWriteIds.current[`quiz:${selectedModule.id}`];
       const updatedSubs = [...submissions, userSubmissionRecord];
       setSubmissions(updatedSubs);
-      syncToLocalStorage(modules, questions, updatedSubs);
 
       notify(hasShortAnswer 
         ? '答案已呈交！包含部分需手動審判之題型。系統已登載您本次分項成績並提示 Master 校長！' 
@@ -940,10 +909,7 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
     };
 
     try {
-      const { error } = await supabase
-        .from('tutor_training_submissions')
-        .update(updData)
-        .eq('id', gradingSubmission.id);
+      const { error } = await safeSupabaseUpdate('tutor_training_submissions', updData, 'id', gradingSubmission.id);
       if (error) throw error;
 
       const updatedSubs = submissions.map(s => s.id === gradingSubmission.id ? {
@@ -954,7 +920,6 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
       } : s);
 
       setSubmissions(updatedSubs);
-      syncToLocalStorage(modules, questions, updatedSubs);
       notify('評分與評語已順利同步發布！', 'success');
       setGradingSubmission(null);
     } catch (err: any) {
@@ -1008,15 +973,11 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
       confirmColor: 'red',
       onConfirm: async () => {
         try {
-          const { error } = await supabase
-            .from('tutor_training_submissions')
-            .delete()
-            .eq('id', subId);
+          const { error } = await safeSupabaseDelete('tutor_training_submissions', 'id', subId);
           if (error) throw error;
 
           const updatedSubs = submissions.filter(s => s.id !== subId);
           setSubmissions(updatedSubs);
-          syncToLocalStorage(modules, questions, updatedSubs);
           notify('測驗紀錄已成功刪除！', 'success');
         } catch (err: any) {
           handleSupabaseError(err, notify);
