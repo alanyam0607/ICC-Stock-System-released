@@ -41,6 +41,21 @@ function formFixture(reply: any = { key, token: 'fixture-agent-one-time-token' }
   return { ctx, state, changes, work: () => work! };
 }
 
+test('default transport calls browser fetch with the global receiver', async t => {
+  let calls = 0;
+  // WebKit's native fetch validates its receiver; arrow-only mocks hide this failure.
+  t.mock.method(globalThis, 'fetch', async function (this: typeof globalThis, input: RequestInfo | URL, init?: RequestInit) {
+    assert.equal(this, globalThis, 'native fetch must not receive the AgentAccessRequests instance');
+    assert.equal(input, '/api/agent-access/v1/keys');
+    assert.equal(init?.method, 'GET');
+    calls++;
+    return new Response(JSON.stringify({ keys: [] }), { headers: { 'Content-Type': 'application/json' } });
+  });
+  const result = await new AgentAccessRequests().call('/keys', 'GET', undefined, 'fixture-management-only');
+  assert.deepEqual(result, { keys: [] });
+  assert.equal(calls, 1);
+});
+
 test('management client puts its bearer only in headers and does not cache credentials', async () => {
   let seen: { url: string; init: RequestInit } | null = null;
   const client = new AgentAccessRequests((async (url, init) => {

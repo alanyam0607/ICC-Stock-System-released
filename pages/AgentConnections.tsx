@@ -26,7 +26,7 @@ export class AgentAccessRequestError extends Error {
 export class AgentAccessRequests {
   private generation = 0;
   private controllers = new Set<AbortController>();
-  constructor(private fetcher: typeof fetch = fetch) {}
+  constructor(private fetcher: typeof fetch = (input, init) => globalThis.fetch(input, init)) {}
   get version() { return this.generation; }
   current(version: number) { return version === this.generation; }
   invalidate() {
