@@ -5,6 +5,8 @@ import { createServer as createViteServer } from "vite";
 import { Resend } from "resend";
 import { createClient } from "@supabase/supabase-js";
 import dotenv from "dotenv";
+import { createApiRateLimiter, readApiRateLimitConfig } from "./lib/apiRateLimit";
+import { decodeAdminNoteAndWorkType, decodeShiftTutorNote } from "./lib/tutorShiftNotes";
 
 dotenv.config();
 
@@ -166,7 +168,10 @@ async function runAutoShiftReminderJob(apiKey: string) {
       tutorShiftMap.set(key, { tutorName, email, shifts: [] });
     }
 
-    const workType = s.approved_work_type || s.requested_work_types || 'teaching';
+    const adminMetadata = decodeAdminNoteAndWorkType(s.admin_note, s.approved_work_type);
+    const tutorMetadata = decodeShiftTutorNote(s.tutor_note);
+    const requestedType = tutorMetadata.workTypes?.length === 1 ? tutorMetadata.workTypes[0] : tutorMetadata.workTypes?.length ? 'both' : undefined;
+    const workType = adminMetadata.approvedWorkType || s.requested_work_types || requestedType || 'teaching';
     const workTypeText = workType === 'teaching' ? '上課' : workType === 'misc' ? '雜務' : '上課及雜務';
 
     tutorShiftMap.get(key)!.shifts.push({
@@ -175,7 +180,7 @@ async function runAutoShiftReminderJob(apiKey: string) {
       endTime: s.approved_end_time || s.available_end_time,
       branchName: s.branch_id || '總校',
       workTypeText,
-      adminNote: s.admin_note || s.tutor_note || '--'
+      adminNote: adminMetadata.adminNote || tutorMetadata.note || '--'
     });
   }
 
@@ -626,6 +631,11 @@ async function startServer() {
   const app = express();
   const PORT = Number(process.env.PORT) || 3000;
 
+  const apiRateLimitConfig = readApiRateLimitConfig();
+  if (process.env.RAILWAY_SERVICE_ID && !apiRateLimitConfig.trustRailwayEdge) {
+    console.warn('[API rate limit] Railway edge trust is not enabled; limits use the socket peer and may be shared. See docs/REQUEST-LIMITS.md.');
+  }
+  app.use('/api', createApiRateLimiter(apiRateLimitConfig));
   app.use(express.json({ limit: "10mb" }));
 
   // API Route: Get Auto Reminder Settings

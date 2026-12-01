@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { 
   Folder, 
   File, 
@@ -25,7 +25,7 @@ import {
   ChevronDown
 } from 'lucide-react';
 import { TeachingResource, User, UserRole, Branch } from '../types';
-import { supabase, handleSupabaseError, getNowTimestamp, fetchAllSupabaseRows } from '../supabase';
+import { handleSupabaseError, getNowTimestamp, fetchAllSupabaseRows, safeSupabaseInsert, safeSupabaseUpdate, safeSupabaseDelete } from '../supabase';
 
 interface ResourceLibraryProps {
   user: User;
@@ -33,9 +33,6 @@ interface ResourceLibraryProps {
   showModal: (config: any) => void;
   branches?: Branch[];
 }
-
-// Default Seed Data if Database is empty or fails (Disabled: set to empty array)
-const TEMPLATE_SEED_RESOURCES: TeachingResource[] = [];
 
 export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ user, notify, showModal, branches = [] }) => {
   const [resources, setResources] = useState<TeachingResource[]>([]);
@@ -48,9 +45,6 @@ export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ user, notify, 
   // Modals for Adding Folder or File
   const [isFolderModalOpen, setIsFolderModalOpen] = useState(false);
   const [isFileModalOpen, setIsFileModalOpen] = useState(false);
-
-  // SQL code to display for 1-click schema sync
-  const [showSqlGuide, setShowSqlGuide] = useState(false);
 
   // Form Fields
   const [newFolderName, setNewFolderName] = useState('');
@@ -75,292 +69,149 @@ export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ user, notify, 
   // Check if current user is Master
   const isMaster = user.role === UserRole.MASTER;
 
-  const loadFromLocalStorage = () => {
-    const cached = localStorage.getItem('icancode_resources_v1');
-    if (cached) {
-      try {
-        const parsed = JSON.parse(cached);
-        const filtered = Array.isArray(parsed) 
-          ? parsed.filter((r: any) => r && r.id && !r.id.startsWith('seed-') && r.createdBy !== 'System Master')
-          : [];
-        setResources(filtered);
-        localStorage.setItem('icancode_resources_v1', JSON.stringify(filtered));
-      } catch (err) {
-        setResources(TEMPLATE_SEED_RESOURCES);
-      }
-    } else {
-      setResources(TEMPLATE_SEED_RESOURCES);
-      localStorage.setItem('icancode_resources_v1', JSON.stringify(TEMPLATE_SEED_RESOURCES));
-    }
-  };
+  const readSequence = useRef(0);
+  const readInFlight = useRef<Promise<void> | null>(null);
+  const mutationLock = useRef(false);
+  const draftIdentity = useRef<Partial<Record<'folder' | 'file', { id: string; createdAt: string }>>>({});
+  const [writing, setWriting] = useState(false);
+  const [hasLoaded, setHasLoaded] = useState(false);
+  const [readError, setReadError] = useState('');
 
-  // Load Resources from Database (or Cache)
-  const fetchResources = useCallback(async (showLoading = true) => {
+  const resourceFromDB = (item: any): TeachingResource => ({
+    id: item.id, name: item.name, type: item.type, parentId: item.parent_id || null,
+    url: item.url, fileType: item.file_type || 'other', notes: item.notes,
+    createdAt: item.created_at, createdBy: item.created_by,
+    allowedBranches: item.allowed_branches ? item.allowed_branches.split(',').filter(Boolean) : [],
+    allowedRoles: item.allowed_roles ? item.allowed_roles.split(',').filter(Boolean) : [],
+    sortOrder: typeof item.sort_order === 'number' ? item.sort_order : 0
+  });
+
+  // Demand-loaded server snapshots only. An error never substitutes an unconfirmed local cache.
+  const fetchResources = useCallback((showLoading = true): Promise<void> => {
+    if (readInFlight.current) return readInFlight.current;
+    const sequence = ++readSequence.current;
     if (showLoading) setLoading(true);
-    try {
-      const { data, error } = await fetchAllSupabaseRows('teaching_resources', q => q.order('name'));
-
-      if (error) {
-        // Table may not exist yet, fallback gracefully to Local Storage
-        console.warn('Database table teaching_resources might not exist yet. Using localStorage fallback.', error.message);
-        setDbConnected(false);
-        loadFromLocalStorage();
-      } else {
+    const task = (async () => {
+      try {
+        const { data, error } = await fetchAllSupabaseRows('teaching_resources', q => q.order('name').order('id'));
+        if (error) throw error;
+        if (sequence !== readSequence.current) return;
+        setResources(data.map(resourceFromDB));
+        setHasLoaded(true);
         setDbConnected(true);
-        if (data && data.length > 0) {
-          // Normalize DB types to snakeCase to match CamelCase state
-          const normalized: TeachingResource[] = data.map((item: any) => ({
-            id: item.id,
-            name: item.name,
-            type: item.type,
-            parentId: item.parent_id || null,
-            url: item.url,
-            fileType: item.file_type || 'other',
-            notes: item.notes,
-            createdAt: item.created_at,
-            createdBy: item.created_by,
-            allowedBranches: item.allowed_branches ? item.allowed_branches.split(',').filter(Boolean) : [],
-            allowedRoles: item.allowed_roles ? item.allowed_roles.split(',').filter(Boolean) : [],
-            sortOrder: typeof item.sort_order === 'number' ? item.sort_order : 0
-          }));
-          setResources(normalized);
-          // Sync to cache
-          localStorage.setItem('icancode_resources_v1', JSON.stringify(normalized));
-        } else {
-          // Empty state: The database exists and is empty.
-          // Therefore, the current state of truth is empty. Clear localStorage of seeds as well!
-          setResources([]);
-          localStorage.setItem('icancode_resources_v1', JSON.stringify([]));
-        }
+        setReadError('');
+      } catch {
+        if (sequence !== readSequence.current) return;
+        setDbConnected(false);
+        setReadError('讀取資源庫失敗，尚未取得新的雲端確認。保留上次已確認的畫面，請重新讀取。');
+      } finally {
+        if (showLoading) setLoading(false);
       }
-    } catch (err) {
-      console.error('Error fetching teaching resources:', err);
-      setDbConnected(false);
-      loadFromLocalStorage();
-    } finally {
-      if (showLoading) setLoading(false);
-    }
+    })();
+    readInFlight.current = task;
+    void task.finally(() => { if (readInFlight.current === task) readInFlight.current = null; });
+    return task;
   }, []);
 
   useEffect(() => {
-    fetchResources(true);
-  }, [fetchResources]);
-
-  // Setup Real-time Changes Channel
-  useEffect(() => {
-    console.log('Connecting to realtime change updates for teaching_resources...');
-
-    const handleUpdate = () => {
-      fetchResources(false);
-    };
-
+    void fetchResources(true);
+    const handleUpdate = () => { void fetchResources(false); };
     window.addEventListener('teaching-resources-updated', handleUpdate);
-
-    const channel = supabase.channel('teaching-resources-realtime')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'teaching_resources' }, (payload) => {
-        console.log('Realtime postgres update received in teaching_resources:', payload);
-        fetchResources(false);
-      })
-      .on('broadcast', { event: 'catalog_changed' }, (payload) => {
-        console.log('Realtime broadcast update received:', payload);
-        fetchResources(false);
-      })
-      .subscribe();
-
+    window.addEventListener('icc-page-refresh', handleUpdate);
     return () => {
+      readSequence.current++;
+      readInFlight.current = null;
       window.removeEventListener('teaching-resources-updated', handleUpdate);
-      supabase.removeChannel(channel);
+      window.removeEventListener('icc-page-refresh', handleUpdate);
     };
   }, [fetchResources]);
 
-  // Helper function to broadcast changes instantly to all other sessions/tabs
-  const triggerRealtimeBroadcast = () => {
-    try {
-      const channel = supabase.channel('teaching-resources-realtime');
-      channel.send({
-        type: 'broadcast',
-        event: 'catalog_changed',
-        payload: { sentAt: Date.now() }
-      });
-    } catch (err) {
-      console.warn('Could not broadcast change notification:', err);
-    }
+  const withResourceMutation = async (operation: () => Promise<boolean>): Promise<boolean> => {
+    if (!isMaster) { notify('只有 Master 可以管理資源庫', 'error'); return false; }
+    if (mutationLock.current) { notify('上一項操作仍在核對，請稍候。', 'info'); return false; }
+    if (dbConnected !== true) { notify('請先成功讀取雲端資源庫，再提交變更。', 'error'); return false; }
+    mutationLock.current = true;
+    setWriting(true);
+    readSequence.current++;
+    try { return await operation(); }
+    catch (error) { handleSupabaseError(error, notify); return false; }
+    finally { readSequence.current++; mutationLock.current = false; setWriting(false); }
   };
 
-  // Sync back to Supabase AND localStorage helper
-  const saveResource = async (newRes: TeachingResource) => {
-    const nextResources = [...resources, newRes];
-    setResources(nextResources);
-    localStorage.setItem('icancode_resources_v1', JSON.stringify(nextResources));
-
-    // Try posting to Supabase if it exists
-    try {
-      const { error } = await supabase
-        .from('teaching_resources')
-        .insert({
-          id: newRes.id,
-          name: newRes.name,
-          type: newRes.type,
-          parent_id: newRes.parentId,
-          url: newRes.url || null,
-          file_type: newRes.fileType || null,
-          notes: newRes.notes || null,
-          created_at: newRes.createdAt,
-          created_by: newRes.createdBy,
-          allowed_branches: newRes.allowedBranches && newRes.allowedBranches.length > 0 ? newRes.allowedBranches.join(',') : null,
-          allowed_roles: newRes.allowedRoles && newRes.allowedRoles.length > 0 ? newRes.allowedRoles.join(',') : null,
-          sort_order: newRes.sortOrder || 0
-        });
-      
-      if (error) {
-        console.warn('Backend tables are unavailable; successfully synced offline instead.');
-        setDbConnected(false);
-      } else {
-        setDbConnected(true);
-      }
-    } catch (err) {
-      console.warn('Offline Sync Mode Active');
-      setDbConnected(false);
-    }
-
-    // Trigger instant reload for other tutors
-    triggerRealtimeBroadcast();
-  };
-
-  // Edit and Update Resource helper
-  const updateResource = async (updatedRes: TeachingResource) => {
-    const nextResources = resources.map(r => r.id === updatedRes.id ? updatedRes : r);
-    setResources(nextResources);
-    localStorage.setItem('icancode_resources_v1', JSON.stringify(nextResources));
-
-    try {
-      const { error } = await supabase
-        .from('teaching_resources')
-        .update({
-          name: updatedRes.name,
-          url: updatedRes.url || null,
-          file_type: updatedRes.fileType || null,
-          notes: updatedRes.notes || null,
-          allowed_branches: updatedRes.allowedBranches && updatedRes.allowedBranches.length > 0 ? updatedRes.allowedBranches.join(',') : null,
-          allowed_roles: updatedRes.allowedRoles && updatedRes.allowedRoles.length > 0 ? updatedRes.allowedRoles.join(',') : null,
-          sort_order: updatedRes.sortOrder || 0
-        })
-        .eq('id', updatedRes.id);
-
-      if (error) {
-        console.warn('Backend tables are unavailable during update; edited offline instead.');
-        setDbConnected(false);
-      } else {
-        setDbConnected(true);
-      }
-    } catch (err) {
-      console.warn('Offline edit active.');
-      setDbConnected(false);
-    }
-
-    // Trigger instant reload for other tutors
-    triggerRealtimeBroadcast();
-  };
-
-  const handleMoveUp = async (item: TeachingResource) => {
-    const idx = itemsInCurrentFolder.findIndex(r => r.id === item.id);
-    if (idx <= 0) return; // Already first
-    const prevItem = itemsInCurrentFolder[idx - 1];
-    
-    const prevOrder = typeof prevItem.sortOrder === 'number' ? prevItem.sortOrder : 0;
-    
-    // Assign clean distinct values
-    const targetOrder = Math.max(0, prevOrder - 1);
-    const otherOrder = prevOrder;
-    
-    const updatedCurrent = { ...item, sortOrder: targetOrder };
-    const updatedPrev = { ...prevItem, sortOrder: otherOrder };
-    
-    const nextResources = resources.map(r => {
-      if (r.id === item.id) return updatedCurrent;
-      if (r.id === prevItem.id) return updatedPrev;
-      return r;
+  const saveResource = async (newRes: TeachingResource): Promise<boolean> => withResourceMutation(async () => {
+    const result = await safeSupabaseInsert('teaching_resources', {
+      id: newRes.id, name: newRes.name, type: newRes.type, parent_id: newRes.parentId,
+      url: newRes.url || null, file_type: newRes.fileType || null, notes: newRes.notes || null,
+      created_at: newRes.createdAt, created_by: newRes.createdBy,
+      allowed_branches: newRes.allowedBranches?.join(',') || null,
+      allowed_roles: newRes.allowedRoles?.join(',') || null, sort_order: newRes.sortOrder || 0
     });
+    if (result.error) { handleSupabaseError(result.error, notify); return false; }
+    const confirmed = resourceFromDB(result.data[0]);
+    setResources(previous => [...previous.filter(item => item.id !== confirmed.id), confirmed]);
+    return true;
+  });
 
-    setResources(nextResources);
-    localStorage.setItem('icancode_resources_v1', JSON.stringify(nextResources));
-    
-    try {
-      await supabase.from('teaching_resources').update({ sort_order: targetOrder }).eq('id', item.id);
-      await supabase.from('teaching_resources').update({ sort_order: otherOrder }).eq('id', prevItem.id);
-      setDbConnected(true);
-    } catch (err) {
-      setDbConnected(false);
+  const updateResource = async (updatedRes: TeachingResource): Promise<boolean> => withResourceMutation(async () => {
+    const result = await safeSupabaseUpdate('teaching_resources', {
+      name: updatedRes.name, url: updatedRes.url || null, file_type: updatedRes.fileType || null,
+      notes: updatedRes.notes || null, allowed_branches: updatedRes.allowedBranches?.join(',') || null,
+      allowed_roles: updatedRes.allowedRoles?.join(',') || null, sort_order: updatedRes.sortOrder || 0
+    }, 'id', updatedRes.id);
+    if (result.error) { handleSupabaseError(result.error, notify); return false; }
+    // Read-back may project only changed columns; preserve confirmed immutable fields from this row.
+    setResources(previous => previous.map(item => item.id === updatedRes.id ? {
+      ...item, ...updatedRes
+    } : item));
+    return true;
+  });
+
+  const moveResource = async (item: TeachingResource, direction: -1 | 1): Promise<boolean> => withResourceMutation(async () => {
+    const index = itemsInCurrentFolder.findIndex(row => row.id === item.id);
+    const other = itemsInCurrentFolder[index + direction];
+    if (index < 0 || !other) return false;
+    const otherOrder = Number.isFinite(other.sortOrder) ? other.sortOrder! : 0;
+    const targetOrder = direction === -1 ? Math.max(0, otherOrder - 1) : otherOrder + 1;
+    let changed = 0;
+    for (const [id, order] of [[item.id, targetOrder], [other.id, otherOrder]] as const) {
+      const result = await safeSupabaseUpdate('teaching_resources', { sort_order: order }, 'id', id);
+      if (result.error) {
+        handleSupabaseError(result.error, notify);
+        if (changed) notify('排序只完成部分變更，請重新讀取核對後再操作。', 'error');
+        return false;
+      }
+      changed++;
+      setResources(previous => previous.map(row => row.id === id ? { ...row, sortOrder: order } : row));
     }
-    
-    notify(`已向上微調 "${item.name}" 顯示排序`, 'success');
-    triggerRealtimeBroadcast();
-  };
+    notify(`已${direction === -1 ? '向上' : '向下'}微調 "${item.name}" 顯示排序`, 'success');
+    return true;
+  });
+  const handleMoveUp = (item: TeachingResource) => moveResource(item, -1);
+  const handleMoveDown = (item: TeachingResource) => moveResource(item, 1);
 
-  const handleMoveDown = async (item: TeachingResource) => {
-    const idx = itemsInCurrentFolder.findIndex(r => r.id === item.id);
-    if (idx < 0 || idx >= itemsInCurrentFolder.length - 1) return; // Already last
-    const nextItem = itemsInCurrentFolder[idx + 1];
-    
-    const nextOrder = typeof nextItem.sortOrder === 'number' ? nextItem.sortOrder : 0;
-    
-    // Swap sorting order
-    const targetOrder = nextOrder + 1;
-    const otherOrder = nextOrder;
-    
-    const updatedCurrent = { ...item, sortOrder: targetOrder };
-    const updatedNext = { ...nextItem, sortOrder: otherOrder };
-    
-    const nextResources = resources.map(r => {
-      if (r.id === item.id) return updatedCurrent;
-      if (r.id === nextItem.id) return updatedNext;
-      return r;
-    });
-
-    setResources(nextResources);
-    localStorage.setItem('icancode_resources_v1', JSON.stringify(nextResources));
-    
-    try {
-      await supabase.from('teaching_resources').update({ sort_order: targetOrder }).eq('id', item.id);
-      await supabase.from('teaching_resources').update({ sort_order: otherOrder }).eq('id', nextItem.id);
-      setDbConnected(true);
-    } catch (err) {
-      setDbConnected(false);
-    }
-    
-    notify(`已向下微調 "${item.name}" 顯示排序`, 'success');
-    triggerRealtimeBroadcast();
-  };
-
-  const deleteResourceRecursive = async (targetId: string) => {
-    // Collect child IDs recursively
-    const getChildIds = (id: string): string[] => {
-      const direct = resources.filter(r => r.parentId === id).map(r => r.id);
-      return [...direct, ...direct.flatMap(d => getChildIds(d))];
+  const deleteResourceRecursive = async (targetId: string): Promise<boolean> => withResourceMutation(async () => {
+    const seen = new Set<string>();
+    const descendantsFirst: string[] = [];
+    const visit = (id: string) => {
+      if (seen.has(id)) return;
+      seen.add(id);
+      for (const child of resources.filter(item => item.parentId === id)) visit(child.id);
+      descendantsFirst.push(id);
     };
-
-    const allIdsToDelete = [targetId, ...getChildIds(targetId)];
-    const nextResources = resources.filter(r => !allIdsToDelete.includes(r.id));
-    setResources(nextResources);
-    localStorage.setItem('icancode_resources_v1', JSON.stringify(nextResources));
-
-    // Try deleting from database as well
-    try {
-      const { error } = await supabase
-        .from('teaching_resources')
-        .delete()
-        .in('id', allIdsToDelete);
-        
-      if (error) {
-        console.warn('Backend database did not delete, successfully removed from offline fallback store.');
+    visit(targetId);
+    let removed = 0;
+    for (const id of descendantsFirst) {
+      const result = await safeSupabaseDelete('teaching_resources', 'id', id);
+      if (result.error) {
+        handleSupabaseError(result.error, notify);
+        if (removed) notify('部分項目已刪除，其餘尚未確認；請重新讀取核對。', 'error');
+        return false;
       }
-    } catch(err) {
-      console.warn('Offline Delete Complete');
+      removed++;
+      setResources(previous => previous.filter(item => item.id !== id));
     }
-
-    // Trigger instant reload for other tutors
-    triggerRealtimeBroadcast();
-  };
+    return true;
+  });
 
   // Breadcrumbs Generator
   const breadcrumbs = useMemo(() => {
@@ -477,7 +328,7 @@ export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ user, notify, 
     setIsFileModalOpen(true);
   };
 
-  const handleCreateFolder = (e: React.FormEvent) => {
+  const handleCreateFolder = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!isMaster) {
       notify('只有 Master 權限人才可以管理教學資源庫', 'error');
@@ -488,26 +339,27 @@ export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ user, notify, 
       return;
     }
 
-    const uniqueId = `folder-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
+    const identity = draftIdentity.current.folder ||= { id: `folder-${crypto.randomUUID()}`, createdAt: getNowTimestamp() };
     const newFolder: TeachingResource = {
-      id: uniqueId,
+      id: identity.id,
       name: newFolderName.trim(),
       type: 'folder',
       parentId: currentFolderId,
-      createdAt: getNowTimestamp(),
+      createdAt: identity.createdAt,
       createdBy: user.fullName || user.username,
       allowedBranches: selectedBranches,
       allowedRoles: selectedRoles,
       sortOrder: sortOrderValue
     };
 
-    saveResource(newFolder);
+    if (!await saveResource(newFolder)) return;
+    delete draftIdentity.current.folder;
     notify(`資料夾 "${newFolder.name}" 創建成功`, 'success');
     setNewFolderName('');
     setIsFolderModalOpen(false);
   };
 
-  const handleCreateFile = (e: React.FormEvent) => {
+  const handleCreateFile = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!isMaster) {
       notify('只有 Master 權限人才可以管理教學資源庫', 'error');
@@ -528,23 +380,24 @@ export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ user, notify, 
       return;
     }
 
-    const uniqueId = `file-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
+    const identity = draftIdentity.current.file ||= { id: `file-${crypto.randomUUID()}`, createdAt: getNowTimestamp() };
     const newFile: TeachingResource = {
-      id: uniqueId,
+      id: identity.id,
       name: newFileName.trim(),
       type: 'file',
       parentId: currentFolderId,
       url: newFileUrl.trim(),
       fileType: newFileType,
       notes: newFileNotes.trim() || undefined,
-      createdAt: getNowTimestamp(),
+      createdAt: identity.createdAt,
       createdBy: user.fullName || user.username,
       allowedBranches: selectedBranches,
       allowedRoles: selectedRoles,
       sortOrder: sortOrderValue
     };
 
-    saveResource(newFile);
+    if (!await saveResource(newFile)) return;
+    delete draftIdentity.current.file;
     notify(`資源檔案 "${newFile.name}" 已成功發佈至目前資料夾`, 'success');
     
     // Clear Form
@@ -570,7 +423,7 @@ export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ user, notify, 
       message: confirmMessage,
       type: 'danger',
       onConfirm: async () => {
-        await deleteResourceRecursive(target.id);
+        if (!await deleteResourceRecursive(target.id)) return false;
         notify(`"${target.name}" 及其內容已完全成功刪除`, 'success');
       }
     });
@@ -594,7 +447,7 @@ export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ user, notify, 
     setIsEditModalOpen(true);
   };
 
-  const handleUpdateResourceSubmit = (e: React.FormEvent) => {
+  const handleUpdateResourceSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!isMaster) {
       notify('只有 Master 權限人才可以編輯資源', 'error');
@@ -629,7 +482,7 @@ export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ user, notify, 
       sortOrder: sortOrderValue
     };
 
-    updateResource(updated);
+    if (!await updateResource(updated)) return;
     notify(`"${updated.name}" 已成功更新`, 'success');
     
     // Reset Edit State
@@ -809,11 +662,11 @@ export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ user, notify, 
             </span>
             {dbConnected === true ? (
               <span className="px-2.5 py-1 rounded-full text-[10px] font-black uppercase tracking-wider bg-brand-blue/15 text-brand-blue font-bold">
-                CLOUD SYNC ACTIVE ⚡
+                已讀取雲端資料
               </span>
             ) : dbConnected === false ? (
               <span className="px-2.5 py-1 rounded-full text-[10px] font-black uppercase tracking-wider bg-amber-500/15 text-amber-500 font-bold animate-pulse">
-                OFFLINE LOCAL ONLY ⚠️
+                雲端讀取未確認
               </span>
             ) : (
               <span className="px-2.5 py-1 rounded-full text-[10px] font-black uppercase tracking-wider bg-gray-100 dark:bg-gray-800 text-gray-500 font-bold">
@@ -847,30 +700,13 @@ export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ user, notify, 
         )}
       </div>
 
-      {/* CLOUD DATABASE CONNECTION ALERT */}
-      {dbConnected === false && (
-        <div className="bg-amber-50 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-900/60 p-5 rounded-3xl flex flex-col md:flex-row items-start justify-between gap-4 shadow-sm animate-fade-in">
-          <div className="space-y-1.5 flex-1">
-            <h4 className="text-xs font-black text-amber-800 dark:text-amber-400 uppercase tracking-widest flex items-center gap-1.5">
-              <span>⚠️ 檢測到雲端資料庫尚未配置表格</span>
-              <span className="px-2 py-0.5 rounded-full text-[9px] bg-amber-500/10 text-amber-500 animate-pulse">LOCAL FALLBACK MODE</span>
-            </h4>
-            <p className="text-xs text-amber-700/95 dark:text-amber-300 font-semibold leading-relaxed">
-              {isMaster 
-                ? '系統偵測到您的 Supabase 還沒有「teaching_resources」資料表。目前更新僅保存在您當前瀏覽器本地 (localStorage)，因此其他使用者或設備無法看見。請以 Master 帳號點選右側按鈕複製 SQL 語報，並在 Supabase 執行以解鎖全體雲端集中同步！'
-                : '系統偵測到雲端資料庫尚未配置資源庫。您目前看到的是本地預載快取。請聯繫 Master 管理員執行 SQL 以開啟跨設備雲端即時同步。'}
-            </p>
-          </div>
-          {isMaster && (
-            <button
-              onClick={() => setShowSqlGuide(true)}
-              className="px-4 py-2.5 bg-amber-500 hover:bg-amber-600 text-white rounded-xl text-xs font-black transition-all shadow-md shadow-amber-500/10 shrink-0 self-center md:self-auto"
-            >
-              獲取 SQL 創建指令碼 ⚡
-            </button>
-          )}
+      {readError && (
+        <div role="alert" className="bg-amber-50 dark:bg-amber-950/20 border border-amber-200 p-4 rounded-2xl flex flex-wrap items-center gap-3">
+          <p className="text-sm flex-1">{readError}</p>
+          <button disabled={loading || writing} onClick={() => void fetchResources(true)} className="px-4 py-2 rounded-xl bg-amber-600 text-white">重新讀取</button>
         </div>
       )}
+      {writing && <p role="status" className="text-sm text-brand-blue">正在等候伺服器確認，請勿重複提交。</p>}
 
       {/* FILTER & BREADCRUMB BAR */}
       <div className="bg-white dark:bg-dark-card p-4 rounded-3xl border dark:border-dark-border shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4">
@@ -970,6 +806,8 @@ export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ user, notify, 
           <div className="w-8 h-8 rounded-full border-2 border-brand-blue border-r-transparent animate-spin"></div>
           <p className="text-xs text-gray-400 font-bold">教育雲端教材加載中...</p>
         </div>
+      ) : !hasLoaded ? (
+        <p role="status" className="text-sm p-6">尚未取得資源庫資料，請使用上方「重新讀取」。</p>
       ) : filteredItems.length === 0 ? (
         <div className="bg-white dark:bg-dark-card rounded-3xl p-12 border dark:border-dark-border shadow-sm flex flex-col items-center justify-center text-center space-y-4">
           <div className="w-16 h-16 rounded-3xl bg-gray-50 dark:bg-dark-bg flex items-center justify-center text-gray-300">
@@ -1278,6 +1116,7 @@ export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ user, notify, 
                 </button>
                 <button
                   type="submit"
+                  disabled={writing || dbConnected !== true}
                   className="px-4 py-2 bg-brand-teal text-white rounded-xl text-xs font-black transition-all shadow-md shadow-brand-teal/15"
                 >
                   確認建立
@@ -1395,128 +1234,13 @@ export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ user, notify, 
                 </button>
                 <button
                   type="submit"
+                  disabled={writing || dbConnected !== true}
                   className="px-4 py-2 bg-brand-blue text-white rounded-xl text-xs font-black transition-all shadow-md shadow-brand-blue/15"
                 >
                   發布資源
                 </button>
               </div>
             </form>
-          </div>
-        </div>
-      )}
-
-      {/* ==================================================================== */}
-      {/* MODAL 3: SQL GUIDE MODAL FOR MASTER */}
-      {/* ==================================================================== */}
-      {showSqlGuide && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-xs">
-          <div className="bg-white dark:bg-dark-card rounded-3xl border dark:border-dark-border p-6 max-w-2xl w-full space-y-4 shadow-2xl max-h-[85vh] overflow-y-auto">
-            <div className="flex items-center justify-between border-b pb-3 dark:border-dark-border">
-              <div className="flex items-center gap-2">
-                <Library className="w-5 h-5 text-brand-blue" />
-                <h3 className="text-sm font-black text-gray-900 dark:text-gray-100">
-                  初始化 Supabase 教學資源庫表格
-                </h3>
-              </div>
-              <button 
-                onClick={() => setShowSqlGuide(false)}
-                className="p-1 text-gray-400 hover:text-gray-600 rounded-lg"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            
-            <div className="space-y-4">
-              <p className="text-xs text-gray-500 font-semibold leading-relaxed">
-                為讓跨帳戶的導師可以即時檢視和同步您新增的資料夾與 Google Drive 連結，請複製下方 SQL 碼，至您的 
-                <a href="https://supabase.com/" target="_blank" rel="noreferrer" className="text-brand-blue font-bold px-1 hover:underline">Supabase SQL Editor (SQL 編輯器)</a>
-                中貼上並執行：
-              </p>
-              
-              <div className="relative">
-                <pre className="bg-gray-900 text-gray-100 text-[10px] p-4 rounded-xl font-mono overflow-x-auto max-h-60 leading-normal border border-gray-800">
-{`-- 1. 建立教學資源庫與目錄表
-CREATE TABLE IF NOT EXISTS teaching_resources (
-    id VARCHAR(100) PRIMARY KEY,
-    name VARCHAR(255) NOT NULL,
-    type VARCHAR(50) NOT NULL,
-    parent_id VARCHAR(100),
-    url TEXT,
-    file_type VARCHAR(50),
-    notes TEXT,
-    created_at VARCHAR(100) NOT NULL,
-    created_by VARCHAR(255) NOT NULL
-);
-
--- 2. 建立遞迴及檢索效能索引
-CREATE INDEX IF NOT EXISTS teaching_resources_parent_idx ON teaching_resources(parent_id);
-
--- 3. 啟用 RLS 與免權限公開讀寫操作
-ALTER TABLE teaching_resources ENABLE ROW LEVEL SECURITY;
-
-DROP POLICY IF EXISTS "Enable public access for teaching_resources" ON teaching_resources;
-CREATE POLICY "Enable public access for teaching_resources" 
-ON teaching_resources FOR ALL 
-USING (true) 
-WITH CHECK (true);`}
-                </pre>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const sqlCode = `-- 1. 建立教學資源庫與目錄表
-CREATE TABLE IF NOT EXISTS teaching_resources (
-    id VARCHAR(100) PRIMARY KEY,
-    name VARCHAR(255) NOT NULL,
-    type VARCHAR(50) NOT NULL,
-    parent_id VARCHAR(100),
-    url TEXT,
-    file_type VARCHAR(50),
-    notes TEXT,
-    created_at VARCHAR(100) NOT NULL,
-    created_by VARCHAR(255) NOT NULL
-);
-
--- 2. 建立遞迴及檢索效能索引
-CREATE INDEX IF NOT EXISTS teaching_resources_parent_idx ON teaching_resources(parent_id);
-
--- 3. 啟用 RLS 與免權限公開讀寫操作
-ALTER TABLE teaching_resources ENABLE ROW LEVEL SECURITY;
-
-DROP POLICY IF EXISTS "Enable public access for teaching_resources" ON teaching_resources;
-CREATE POLICY "Enable public access for teaching_resources" 
-ON teaching_resources FOR ALL 
-USING (true) 
-WITH CHECK (true);`;
-                    navigator.clipboard.writeText(sqlCode);
-                    notify('SQL 指令碼複製成功！請貼上至 Supabase 點選 Run 執行', 'success');
-                  }}
-                  className="absolute top-2 right-2 px-3 py-1 bg-zinc-850 hover:bg-zinc-800 text-gray-300 rounded-lg text-[9px] font-bold transition-all border border-zinc-700 cursor-pointer"
-                >
-                  複製 SQL 語法 📋
-                </button>
-              </div>
-
-              <div className="bg-blue-50 dark:bg-blue-950/20 p-3.5 rounded-xl border border-blue-100 dark:border-blue-950 flex gap-2">
-                <Info className="w-4 h-4 text-brand-blue shrink-0 mt-0.5" />
-                <div className="space-y-0.5 text-[10px] text-brand-blue font-semibold">
-                  <p className="font-bold">執行成功後：</p>
-                  <ol className="list-decimal list-inside ml-1 space-y-0.5 mt-1">
-                    <li>請刷新或重新載入此頁面</li>
-                    <li>綠色標記將呈現 <b>「CLOUD SYNC ACTIVE ⚡」</b> 代表全體雲端同步已啟用，您的更新其他帳戶就能即時看到了！</li>
-                  </ol>
-                </div>
-              </div>
-            </div>
-
-            <div className="flex justify-end pt-2">
-              <button
-                type="button"
-                onClick={() => setShowSqlGuide(false)}
-                className="px-4 py-2 bg-gray-100 hover:bg-gray-200 dark:bg-dark-bg dark:hover:bg-dark-border text-gray-600 dark:text-gray-400 rounded-xl text-xs font-black transition-all"
-              >
-                關閉
-              </button>
-            </div>
           </div>
         </div>
       )}
@@ -1635,6 +1359,7 @@ WITH CHECK (true);`;
                 </button>
                 <button
                   type="submit"
+                  disabled={writing || dbConnected !== true}
                   className="px-4 py-2 bg-brand-blue text-white rounded-xl text-xs font-black transition-all shadow-md shadow-brand-blue/15"
                 >
                   確認更新

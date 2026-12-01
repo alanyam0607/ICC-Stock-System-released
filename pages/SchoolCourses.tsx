@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { 
   Calendar as CalendarIcon, 
   ChevronLeft, 
@@ -40,6 +40,7 @@ import {
 import * as XLSX from 'xlsx';
 import { User, UserRole, Branch, BranchType } from '../types';
 import { supabase, handleSupabaseError, getNowTimestamp, safeSupabaseInsert, safeSupabaseUpsert, safeSupabaseUpdate, fetchAllSupabaseRows } from '../supabase';
+import { deleteSchoolRows } from '../lib/schoolCourseMutation';
 import { SubSessionBlock, parseSubSessions, SubSessionsDisplay } from '../components/SubSessions';
 
 interface SchoolCoursesProps {
@@ -90,7 +91,8 @@ export function getAssistantTutors(item: {
     }
   }
   if (Array.isArray(assts) && assts.length > 0) {
-    return assts;
+    // Mutation drafts must not mutate the confirmed session through references.
+    return assts.map(assistant => ({ ...assistant, rate_tiers: Array.isArray(assistant.rate_tiers) ? assistant.rate_tiers.map(tier => ({ ...tier })) : assistant.rate_tiers }));
   }
   if (item.assistant_tutor_status === 'not_needed') {
     return [];
@@ -426,7 +428,18 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
   const [courses, setCourses] = useState<SchoolCourse[]>([]);
   const [sessions, setSessions] = useState<SchoolCourseSession[]>([]);
   const [loading, setLoading] = useState<boolean>(false);
-  const [isUsingOffline, setIsUsingOffline] = useState<boolean>(false);
+  const [isUsingOffline, setIsUsingOffline] = useState<boolean>(true);
+  const [hasLoadedData, setHasLoadedData] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const courseSaveIdRef = useRef<string | null>(null);
+  const readVersionRef = useRef(0);
+  const allowSchoolWrite = () => {
+    if (isUsingOffline || !hasLoadedData || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+      notify('目前未能確認伺服器資料，只可檢視。請重新載入成功後再儲存；輸入會保留。', 'error');
+      return false;
+    }
+    return true;
+  };
 
   // Filter States
   const [selectedTutorFilter, setSelectedTutorFilter] = useState<string>('all');
@@ -805,7 +818,7 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
     localStorage.setItem('auto_school_payroll_reminder_time', autoSchoolPayrollTime);
 
     try {
-      await fetch('/api/auto-reminder-settings', {
+      const response = await fetch('/api/auto-reminder-settings', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -817,8 +830,17 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
           }
         })
       });
-    } catch (err) {
-      console.error('Failed to sync auto reminder setting to server:', err);
+      if (!response.ok) {
+        const wait = Number(response.headers.get('Retry-After'));
+        const seconds = Number.isFinite(wait) && wait > 0 ? Math.min(300, Math.ceil(wait)) : 60;
+        notify(response.status === 429
+          ? `請求過於頻密，設定尚未儲存；請於 ${seconds} 秒後再試。`
+          : `伺服器未確認設定（HTTP ${response.status}），請稍後重試。`, 'error');
+        return;
+      }
+    } catch {
+      notify('連線中斷，未能確認設定是否已同步；請重新讀取伺服器設定後再操作。', 'error');
+      return;
     }
 
     if (autoSchoolPayrollEnabled) {
@@ -1384,25 +1406,7 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
     }
   }, [isMaster, payrollActiveTab, activeTutorsInPayrollMonth]);
 
-  // Load local storage fallbacks
-  const getLocalCourses = (): SchoolCourse[] => {
-    try {
-      const val = localStorage.getItem(LOCAL_STORAGE_COURSES_KEY);
-      return val ? JSON.parse(val) : [];
-    } catch {
-      return [];
-    }
-  };
-
-  const getLocalSessions = (): SchoolCourseSession[] => {
-    try {
-      const val = localStorage.getItem(LOCAL_STORAGE_SESSIONS_KEY);
-      return val ? JSON.parse(val) : [];
-    } catch {
-      return [];
-    }
-  };
-
+  // Cache confirmed reads only; legacy local-only drafts are never treated as server data.
   const saveLocalCourses = (data: SchoolCourse[]) => {
     try {
       localStorage.setItem(LOCAL_STORAGE_COURSES_KEY, JSON.stringify(data));
@@ -1421,6 +1425,7 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
 
   // Main Fetch Logic
   const loadData = useCallback(async (showLoading = true) => {
+    const version = ++readVersionRef.current;
     if (showLoading) setLoading(true);
     try {
       // Fetch school courses & sessions via fetchAllSupabaseRows to ensure full pagination coverage
@@ -1463,17 +1468,26 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
         };
       });
 
+      if (version !== readVersionRef.current) return false;
       setCourses(dbCourses);
       setSessions(mappedSessions);
+      saveLocalCourses(dbCourses);
       saveLocalSessions(mappedSessions);
       setIsUsingOffline(false);
+      setHasLoadedData(true);
+      setLoadError(null);
+      return true;
     } catch (err: any) {
+      if (version !== readVersionRef.current) return false;
       console.error(err.message || err);
+      setIsUsingOffline(true);
+      setLoadError('未能載入最新課程資料。現有資料只供參考，請重新載入成功後再操作。');
       if (showLoading) {
         notify('載入到校課程數據失敗，請確認資料庫狀態或重新整理頁面。', 'error');
       }
+      return false;
     } finally {
-      if (showLoading) setLoading(false);
+      if (showLoading && version === readVersionRef.current) setLoading(false);
     }
   }, [notify]);
 
@@ -1485,38 +1499,14 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
     };
 
     window.addEventListener('school-courses-updated', handleUpdate);
-
-    const channel = supabase.channel('school-courses-live-sync')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'school_courses' }, () => {
-        loadData(false);
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'school_course_sessions' }, () => {
-        loadData(false);
-      })
-      .subscribe();
+    window.addEventListener('icc-page-refresh', handleUpdate);
 
     return () => {
+      readVersionRef.current += 1;
       window.removeEventListener('school-courses-updated', handleUpdate);
-      try {
-        supabase.removeChannel(channel);
-      } catch (e) {
-        console.warn('Error removing school courses channel', e);
-      }
+      window.removeEventListener('icc-page-refresh', handleUpdate);
     };
   }, [loadData]);
-
-  // Sync to local storage when in offline mode
-  useEffect(() => {
-    if (isUsingOffline) {
-      saveLocalCourses(courses);
-    }
-  }, [courses, isUsingOffline]);
-
-  useEffect(() => {
-    if (isUsingOffline) {
-      saveLocalSessions(sessions);
-    }
-  }, [sessions, isUsingOffline]);
 
   // Recalculate duration when end_time or start_time changes
   useEffect(() => {
@@ -1575,6 +1565,7 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
   // Add / Save Course and Sessions
   const handleSaveCourse = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!allowSchoolWrite()) return false;
     if (!courseName.trim()) {
       notify('請輸入課程名稱', 'error');
       return;
@@ -1610,9 +1601,11 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
       return;
     }
 
+    readVersionRef.current += 1; // Earlier reads cannot undo this write/review state.
     setLoading(true);
 
-    const courseId = editingCourseId || 'course_' + Math.random().toString(36).substr(2, 9);
+    const courseId = editingCourseId || courseSaveIdRef.current || 'course_' + Math.random().toString(36).substr(2, 9);
+    courseSaveIdRef.current = courseId;
 
     const finalAssistantTutors: AssistantTutorConfig[] = assistantTutorsList.map((a, i) => ({
       ...a,
@@ -1634,7 +1627,7 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
       end_time: endTime,
       base_duration: baseDuration,
       meal_break_duration: Number(mealBreakDuration) || 0,
-      main_tutor_id: mainTutorId || undefined,
+      main_tutor_id: mainTutorId || null,
       main_tutor_rate: Number(mainTutorRate) || 0,
       main_tutor_hour_subsidy: Number(mainTutorHourSubsidy) || 0,
       main_tutor_rate_subsidy: Number(mainTutorRateSubsidy) || 0,
@@ -1643,7 +1636,7 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
       main_tutor_rate_tiers: useMainTieredRate ? mainRateTiers : undefined,
       
       assistant_tutors: finalAssistantTutors,
-      assistant_tutor_id: isAsstNotNeeded ? undefined : (primaryAsst?.tutor_id || undefined),
+      assistant_tutor_id: isAsstNotNeeded ? null : (primaryAsst?.tutor_id || null),
       assistant_tutor_status: isAsstNotNeeded ? 'not_needed' : (primaryAsst?.tutor_id ? 'assigned' : 'vacant'),
       assistant_tutor_rate: isAsstNotNeeded ? 0 : (Number(primaryAsst?.rate) || 0),
       assistant_tutor_hour_subsidy: isAsstNotNeeded ? 0 : (Number(primaryAsst?.hour_subsidy) || 0),
@@ -1675,7 +1668,7 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
         end_time: endTime,
         base_duration: baseDuration,
         meal_break_duration: Number(mealBreakDuration) || 0,
-        main_tutor_id: mainTutorId || undefined,
+        main_tutor_id: mainTutorId || null,
         main_tutor_rate: Number(mainTutorRate) || 0,
         main_tutor_hour_subsidy: Number(mainTutorHourSubsidy) || 0,
         main_tutor_rate_subsidy: Number(mainTutorRateSubsidy) || 0,
@@ -1699,13 +1692,15 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
       };
     });
 
-    if (!isUsingOffline) {
+    {
       try {
-        const { assistant_tutor_status, ...dbCoursePayload } = courseObj;
+        // Specific dates are represented by generated session rows; the
+        // deployed school_courses table has no specific_dates column.
+        const { assistant_tutor_status, specific_dates, ...dbCoursePayload } = courseObj;
 
         if (editingCourseId) {
           // Delete old sessions first
-          await supabase.from('school_course_sessions').delete().eq('course_id', editingCourseId);
+          await deleteSchoolRows(supabase, 'school_course_sessions', 'course_id', editingCourseId);
           // Upsert course
           const { error: err1 } = await safeSupabaseUpsert('school_courses', dbCoursePayload);
           if (err1) throw err1;
@@ -1718,40 +1713,28 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
         // Insert sessions
         const { error: err2 } = await safeSupabaseInsert('school_course_sessions', sessionObjs);
         if (err2) throw err2;
+        readVersionRef.current += 1;
 
         notify(editingCourseId ? '到校課程及日程修改成功！' : '成功建立新到校課程及生成每週日程！', 'success');
         loadData();
         closeForm();
       } catch (err: any) {
+        readVersionRef.current += 1;
         console.error(err);
         handleSupabaseError(err, notify);
-        // Fallback to local
-        saveLocalCourses([...courses.filter(c => c.id !== courseId), courseObj]);
-        saveLocalSessions([...sessions.filter(s => s.course_id !== courseId), ...sessionObjs]);
-        setCourses(getLocalCourses());
-        setSessions(getLocalSessions());
+        notify('未能確認課程及日程全部儲存成功，表單已保留。請先重新載入並核對伺服器記錄，避免重複建立。', 'error');
         setIsUsingOffline(true);
-        notify('資料庫儲存異常，已自動切換並儲存至本地快取！', 'warning');
-        closeForm();
+        setLoadError('課程儲存結果待核對，部分步驟可能已完成。請重新載入檢查伺服器課程及日程，再決定如何處理。');
+        return false;
       } finally {
         setLoading(false);
       }
-    } else {
-      // Offline local storage logic
-      const updatedCourses = [...courses.filter(c => c.id !== courseId), courseObj];
-      const updatedSessions = [...sessions.filter(s => s.course_id !== courseId), ...sessionObjs];
-      setCourses(updatedCourses);
-      setSessions(updatedSessions);
-      saveLocalCourses(updatedCourses);
-      saveLocalSessions(updatedSessions);
-      notify(editingCourseId ? '本地課程及日程修改成功！' : '成功在本地建立新課程並生成日程！', 'success');
-      closeForm();
-      setLoading(false);
     }
   };
 
   // Close form resets fields
   const closeForm = () => {
+    courseSaveIdRef.current = null;
     setIsFormOpen(false);
     setEditingCourseId(null);
     setCourseName('');
@@ -1869,28 +1852,22 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
       message: '這將會連帶刪除此課程生成的所有個別課堂日程，此操作無法復原。',
       type: 'danger',
       onConfirm: async () => {
+        if (!allowSchoolWrite()) return false;
+        readVersionRef.current += 1; // Earlier reads cannot undo this write/review state.
         setLoading(true);
-        if (!isUsingOffline) {
+        {
           try {
-            await supabase.from('school_course_sessions').delete().eq('course_id', courseId);
-            const { error } = await supabase.from('school_courses').delete().eq('id', courseId);
-            if (error) throw error;
+            await deleteSchoolRows(supabase, 'school_course_sessions', 'course_id', courseId);
+            await deleteSchoolRows(supabase, 'school_courses', 'id', courseId);
             notify('課程及其所有課堂日程已刪除', 'success');
+            setSelectedSession(null);
             loadData();
           } catch (err) {
             handleSupabaseError(err, notify);
+            return false;
           } finally {
             setLoading(false);
           }
-        } else {
-          const updatedCourses = courses.filter(c => c.id !== courseId);
-          const updatedSessions = sessions.filter(s => s.course_id !== courseId);
-          setCourses(updatedCourses);
-          setSessions(updatedSessions);
-          saveLocalCourses(updatedCourses);
-          saveLocalSessions(updatedSessions);
-          notify('本地課程及所有課堂日程已刪除', 'success');
-          setLoading(false);
         }
       }
     });
@@ -1903,6 +1880,8 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
       message: `您正在為「${session.course_name} (${session.session_date})」的【${isMainTutor ? '主教' : '助教'}】崗位申請請假。核准後，此課堂將從您的日程表中抽出，並移至校長審核清單。`,
       type: 'warning',
       onConfirm: async () => {
+        if (!allowSchoolWrite()) return false;
+        readVersionRef.current += 1; // Earlier reads cannot undo this write/review state.
         setLoading(true);
         const updatedSession = { ...session };
         if (isMainTutor) {
@@ -1918,7 +1897,7 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
           }
         }
 
-        if (!isUsingOffline) {
+        {
           try {
             const { error } = await safeSupabaseUpdate('school_course_sessions', updatedSession, 'id', session.id);
             if (error) throw error;
@@ -1927,16 +1906,10 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
             loadData();
           } catch (err) {
             handleSupabaseError(err, notify);
+            return false;
           } finally {
             setLoading(false);
           }
-        } else {
-          const updated = sessions.map(s => s.id === session.id ? updatedSession : s);
-          setSessions(updated);
-          saveLocalSessions(updated);
-          notify('本地請假狀態更新成功！', 'success');
-          setSelectedSession(null);
-          setLoading(false);
         }
       }
     });
@@ -1949,12 +1922,14 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
     targetTutorId: string,
     asstIndex: number = 0
   ) => {
+    if (!allowSchoolWrite()) return false;
+    readVersionRef.current += 1; // Earlier reads cannot undo this write/review state.
     setLoading(true);
     const updatedSession = { ...session };
     const selectedTutor = tutorUsers.find(u => u.id === targetTutorId);
     
     if (roleType === 'main') {
-      updatedSession.main_tutor_id = targetTutorId || undefined;
+      updatedSession.main_tutor_id = targetTutorId || null;
       updatedSession.main_tutor_status = targetTutorId ? 'assigned' : 'vacant';
       const parentCourse = courses.find(c => c.id === session.course_id);
       if (parentCourse && (updatedSession.main_tutor_rate === undefined || updatedSession.main_tutor_rate === null)) {
@@ -1972,12 +1947,12 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
       }
       if (targetTutorId === 'none') {
         if (asstIndex < assts.length) {
-          assts[asstIndex].tutor_id = undefined;
+          assts[asstIndex].tutor_id = null;
           assts[asstIndex].status = 'not_needed';
         }
       } else {
         if (asstIndex < assts.length) {
-          assts[asstIndex].tutor_id = targetTutorId || undefined;
+          assts[asstIndex].tutor_id = targetTutorId || null;
           assts[asstIndex].status = targetTutorId ? 'assigned' : 'vacant';
           const parentCourse = courses.find(c => c.id === session.course_id);
           if (parentCourse && (assts[asstIndex].rate === undefined || assts[asstIndex].rate === null)) {
@@ -2011,7 +1986,7 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
     const asstVacant = currentAssts.some(a => (a.status === 'vacant' || !a.tutor_id) && a.status !== 'not_needed');
     updatedSession.is_public_pool = mainVacant || asstVacant;
 
-    if (!isUsingOffline) {
+    {
       try {
         const { error } = await safeSupabaseUpdate('school_course_sessions', updatedSession, 'id', session.id);
         if (error) throw error;
@@ -2020,42 +1995,38 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
         loadData();
       } catch (err) {
         handleSupabaseError(err, notify);
+        return false;
       } finally {
         setLoading(false);
       }
-    } else {
-      const updated = sessions.map(s => s.id === session.id ? updatedSession : s);
-      setSessions(updated);
-      saveLocalSessions(updated);
-      notify(`本地已指派新導師: ${selectedTutor?.fullName || targetTutorId}`, 'success');
-      setSelectedSession(null);
-      setLoading(false);
     }
   };
 
   // Master Action: Push to Public Waiting List (放進補堂 Waiting list)
   const handlePushToPublicPool = async (session: SchoolCourseSession, roleType: 'main' | 'assistant', asstIndex: number = 0) => {
+    if (!allowSchoolWrite()) return false;
+    readVersionRef.current += 1; // Earlier reads cannot undo this write/review state.
     setLoading(true);
     const updatedSession = { ...session };
     
     if (roleType === 'main') {
-      updatedSession.main_tutor_id = undefined;
+      updatedSession.main_tutor_id = null;
       updatedSession.main_tutor_status = 'vacant';
     } else {
       let assts = [...getAssistantTutors(session)];
       if (asstIndex < assts.length) {
-        assts[asstIndex].tutor_id = undefined;
+        assts[asstIndex].tutor_id = null;
         assts[asstIndex].status = 'vacant';
       }
       updatedSession.assistant_tutors = assts;
       if (assts[0]) {
-        updatedSession.assistant_tutor_id = undefined;
+        updatedSession.assistant_tutor_id = null;
         updatedSession.assistant_tutor_status = 'vacant';
       }
     }
     updatedSession.is_public_pool = true;
 
-    if (!isUsingOffline) {
+    {
       try {
         const { error } = await safeSupabaseUpdate('school_course_sessions', updatedSession, 'id', session.id);
         if (error) throw error;
@@ -2065,17 +2036,10 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
         loadData();
       } catch (err) {
         handleSupabaseError(err, notify);
+        return false;
       } finally {
         setLoading(false);
       }
-    } else {
-      const updated = sessions.map(s => s.id === session.id ? updatedSession : s);
-      setSessions(updated);
-      saveLocalSessions(updated);
-      notify('本地：課堂已開放至補位 waiting list！', 'success');
-      setSelectedSession(null);
-      openWhatsappModalForSession(updatedSession);
-      setLoading(false);
     }
   };
 
@@ -2096,6 +2060,8 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
       message: `您即將領取「${session.course_name} (${session.session_date})」的【${roleType === 'main' ? '主教' : '助教'}】職務，該堂預計薪酬為 $${calc.total} HKD。領取後此課堂將自動加入您的日程表中。`,
       type: 'info',
       onConfirm: async () => {
+        if (!allowSchoolWrite()) return false;
+        readVersionRef.current += 1; // Earlier reads cannot undo this write/review state.
         setLoading(true);
         const updatedSession = { ...session };
         if (roleType === 'main') {
@@ -2119,7 +2085,7 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
         const asstStillVacant = currentAssts.some(a => (a.status === 'vacant' || !a.tutor_id) && a.status !== 'not_needed');
         updatedSession.is_public_pool = mainStillVacant || asstStillVacant;
 
-        if (!isUsingOffline) {
+        {
           try {
             const { error } = await safeSupabaseUpdate('school_course_sessions', updatedSession, 'id', session.id);
             if (error) throw error;
@@ -2128,16 +2094,10 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
             loadData();
           } catch (err) {
             handleSupabaseError(err, notify);
+            return false;
           } finally {
             setLoading(false);
           }
-        } else {
-          const updated = sessions.map(s => s.id === session.id ? updatedSession : s);
-          setSessions(updated);
-          saveLocalSessions(updated);
-          notify('本地搶單補位成功！', 'success');
-          setSelectedSession(null);
-          setLoading(false);
         }
       }
     });
@@ -2145,12 +2105,14 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
 
   // Master Action: Add Assistant Tutor Slot directly to a single session
   const handleAddSessionAssistantSlot = async (session: SchoolCourseSession) => {
+    if (!allowSchoolWrite()) return false;
+    readVersionRef.current += 1; // Earlier reads cannot undo this write/review state.
     setLoading(true);
     const updatedSession = { ...session };
     const currentAssts = [...getAssistantTutors(session)];
     currentAssts.push({
       id: `asst_${Date.now()}_${Math.random().toString(36).substr(2, 4)}`,
-      tutor_id: undefined,
+      tutor_id: null,
       rate: 80,
       hour_subsidy: 0,
       rate_subsidy: 0,
@@ -2162,7 +2124,7 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
     updatedSession.assistant_tutors = currentAssts;
     updatedSession.is_public_pool = true;
 
-    if (!isUsingOffline) {
+    {
       try {
         const { error } = await safeSupabaseUpdate('school_course_sessions', updatedSession, 'id', session.id);
         if (error) throw error;
@@ -2171,21 +2133,17 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
         loadData();
       } catch (err) {
         handleSupabaseError(err, notify);
+        return false;
       } finally {
         setLoading(false);
       }
-    } else {
-      const updated = sessions.map(s => s.id === session.id ? updatedSession : s);
-      setSessions(updated);
-      saveLocalSessions(updated);
-      notify('本地：已成功為此堂新增助教名額！', 'success');
-      setSelectedSession(updatedSession);
-      setLoading(false);
     }
   };
 
   // Master Action: Remove Assistant Tutor Slot directly from a single session
   const handleRemoveSessionAssistantSlot = async (session: SchoolCourseSession, asstIndex: number) => {
+    if (!allowSchoolWrite()) return false;
+    readVersionRef.current += 1; // Earlier reads cannot undo this write/review state.
     setLoading(true);
     const updatedSession = { ...session };
     const currentAssts = [...getAssistantTutors(session)];
@@ -2197,11 +2155,11 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
       updatedSession.assistant_tutor_id = currentAssts[0].tutor_id;
       updatedSession.assistant_tutor_status = currentAssts[0].status;
     } else {
-      updatedSession.assistant_tutor_id = undefined;
+      updatedSession.assistant_tutor_id = null;
       updatedSession.assistant_tutor_status = 'not_needed';
     }
 
-    if (!isUsingOffline) {
+    {
       try {
         const { error } = await safeSupabaseUpdate('school_course_sessions', updatedSession, 'id', session.id);
         if (error) throw error;
@@ -2210,16 +2168,10 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
         loadData();
       } catch (err) {
         handleSupabaseError(err, notify);
+        return false;
       } finally {
         setLoading(false);
       }
-    } else {
-      const updated = sessions.map(s => s.id === session.id ? updatedSession : s);
-      setSessions(updated);
-      saveLocalSessions(updated);
-      notify('本地：已成功移除該助教名額！', 'success');
-      setSelectedSession(updatedSession);
-      setLoading(false);
     }
   };
 
@@ -2238,6 +2190,8 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
       rate_tiers?: RateTier[];
     }
   ) => {
+    if (!allowSchoolWrite()) return false;
+    readVersionRef.current += 1; // Earlier reads cannot undo this write/review state.
     setLoading(true);
     const updatedSession = { ...session };
     if (roleType === 'main') {
@@ -2278,26 +2232,23 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
       }
     }
 
-    // Synchronously update local state and localStorage
-    const updated = sessions.map(s => s.id === session.id ? updatedSession : s);
-    setSessions(updated);
-    saveLocalSessions(updated);
-    setSelectedSession(updatedSession);
-
-    if (!isUsingOffline) {
+    {
       try {
         const { error } = await safeSupabaseUpdate('school_course_sessions', updatedSession, 'id', session.id);
         if (error) throw error;
+        const updated = sessions.map(s => s.id === session.id ? updatedSession : s);
+        setSessions(updated);
+        saveLocalSessions(updated);
+        setSelectedSession(updatedSession);
         notify('已成功獨立更新此堂課薪酬與貼金設定！', 'success');
         loadData();
+        return true;
       } catch (err) {
         handleSupabaseError(err, notify);
+        return false;
       } finally {
         setLoading(false);
       }
-    } else {
-      notify('本地：已成功獨立更新此堂課薪酬與貼金設定！', 'success');
-      setLoading(false);
     }
   };
 
@@ -2314,6 +2265,8 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
       notify('請填寫完整的新上課日期與時間！', 'warning');
       return;
     }
+    if (!allowSchoolWrite()) return false;
+    readVersionRef.current += 1; // Earlier reads cannot undo this write/review state.
     setLoading(true);
     const updatedSession = {
       ...session,
@@ -2324,7 +2277,7 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
       meal_break_duration: newMealBreak
     };
 
-    if (!isUsingOffline) {
+    {
       try {
         const { error } = await safeSupabaseUpdate('school_course_sessions', updatedSession, 'id', session.id);
         if (error) throw error;
@@ -2334,17 +2287,10 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
         loadData();
       } catch (err) {
         handleSupabaseError(err, notify);
+        return false;
       } finally {
         setLoading(false);
       }
-    } else {
-      const updated = sessions.map(s => s.id === session.id ? updatedSession : s);
-      setSessions(updated);
-      saveLocalSessions(updated);
-      notify(`本地單堂調堂成功！已更新至 ${newDate} (${newStartTime} - ${newEndTime})`, 'success');
-      setSelectedSession(null);
-      setIsRescheduleMode(false);
-      setLoading(false);
     }
   };
 
@@ -2357,28 +2303,22 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
       cancelText: '取消',
       confirmColor: 'red',
       onConfirm: async () => {
+        if (!allowSchoolWrite()) return false;
+        readVersionRef.current += 1; // Earlier reads cannot undo this write/review state.
         setLoading(true);
-        if (!isUsingOffline) {
+        {
           try {
-            const { error } = await supabase.from('school_course_sessions').delete().eq('id', session.id);
-            if (error) throw error;
+            await deleteSchoolRows(supabase, 'school_course_sessions', 'id', session.id);
             notify(`已成功刪除課堂 (${session.session_date})！`, 'success');
             setSelectedSession(null);
             setIsRescheduleMode(false);
             loadData();
           } catch (err) {
             handleSupabaseError(err, notify);
+            return false;
           } finally {
             setLoading(false);
           }
-        } else {
-          const updated = sessions.filter(s => s.id !== session.id);
-          setSessions(updated);
-          saveLocalSessions(updated);
-          notify(`已成功刪除單堂課紀錄！`, 'success');
-          setSelectedSession(null);
-          setIsRescheduleMode(false);
-          setLoading(false);
         }
       }
     });
@@ -2540,9 +2480,11 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
   const handleSaveCheckIn = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!checkInSession || isSubmittingCheckIn) return;
+    if (!allowSchoolWrite()) return false;
 
     setIsSubmittingCheckIn(true);
     setSubmitProgress(20);
+    readVersionRef.current += 1; // Earlier reads cannot undo this write/review state.
     setLoading(true);
 
     const nowStr = new Date().toLocaleString('zh-HK', { hour12: false });
@@ -2569,22 +2511,12 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
       progress_photos: allPhotos
     };
 
-    if (!isUsingOffline) {
+    {
       try {
         setSubmitProgress(50);
-        // Direct update to Supabase
-        const { error } = await supabase
-          .from('school_course_sessions')
-          .update(checkInPayload)
-          .eq('id', checkInSession.id);
-
-        if (error) {
-          console.warn('Direct update failed, trying safe update fallback:', error);
-          const fallback = await safeSupabaseUpdate('school_course_sessions', checkInPayload, 'id', checkInSession.id);
-          if (fallback.error) {
-            throw fallback.error;
-          }
-        }
+        // One confirmed write. A timeout must not trigger another blind update.
+        const { error } = await safeSupabaseUpdate('school_course_sessions', checkInPayload, 'id', checkInSession.id);
+        if (error) throw error;
 
         setSubmitProgress(90);
         const updatedSession: SchoolCourseSession = {
@@ -2610,25 +2542,6 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
         setSubmitProgress(0);
         setLoading(false);
       }
-    } else {
-      setSubmitProgress(90);
-      const updatedSession: SchoolCourseSession = {
-        ...checkInSession,
-        ...checkInPayload
-      };
-      const updated = sessions.map(s => s.id === checkInSession.id ? updatedSession : s);
-      setSessions(updated);
-      saveLocalSessions(updated);
-      if (selectedSession && selectedSession.id === checkInSession.id) {
-        setSelectedSession(updatedSession);
-      }
-      setSubmitProgress(100);
-      await new Promise(r => setTimeout(r, 200));
-      notify('離線模式：課後簽到與教學進度已儲存！', 'success');
-      setIsCheckInModalOpen(false);
-      setIsSubmittingCheckIn(false);
-      setSubmitProgress(0);
-      setLoading(false);
     }
   };
 
@@ -3064,8 +2977,16 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
     );
   }
 
+  if (!hasLoadedData) return (
+    <div role="status" className="rounded-2xl border p-6 space-y-3">
+      <p>{loadError || '正在載入到校課程資料…'}</p>
+      {loadError && <button type="button" onClick={() => loadData(true)} disabled={loading} className="rounded-xl bg-brand-blue px-4 py-2 text-white">重新載入</button>}
+    </div>
+  );
+
   return (
     <div className="space-y-6 animate-in fade-in w-full pb-16" id="school-courses-module">
+      {loadError && <div role="alert" className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900 flex flex-wrap gap-3 items-center justify-between"><span>{loadError}</span><button type="button" onClick={() => loadData(true)} disabled={loading} className="font-bold underline">重新載入</button></div>}
       {/* Upper header */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-gray-100 dark:border-dark-border pb-6">
         <div>
@@ -3149,7 +3070,7 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
           )}
 
           <button
-            onClick={loadData}
+            onClick={() => loadData(true)}
             disabled={loading}
             className="p-2.5 bg-white dark:bg-dark-card border border-gray-100 dark:border-dark-border text-gray-600 dark:text-gray-400 hover:bg-gray-50 rounded-xl transition-all shadow-sm"
             title="重新整理數據"
@@ -5375,9 +5296,8 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
                               </button>
                               <button
                                 type="button"
-                                onClick={() => {
-                                  handleUpdateSessionSalary(selectedSession, 'main', 0, sessionSalaryForm);
-                                  setEditingSessionSalaryRole(null);
+                                onClick={async () => {
+                                  if (await handleUpdateSessionSalary(selectedSession, 'main', 0, sessionSalaryForm)) setEditingSessionSalaryRole(null);
                                 }}
                                 className="px-3 py-1 bg-amber-500 hover:bg-amber-600 text-white rounded-lg text-[10px] font-black shadow-xs"
                               >
@@ -5838,9 +5758,8 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
                                         </button>
                                         <button
                                           type="button"
-                                          onClick={() => {
-                                            handleUpdateSessionSalary(selectedSession, 'assistant', asstIdx, sessionSalaryForm);
-                                            setEditingSessionSalaryRole(null);
+                                          onClick={async () => {
+                                            if (await handleUpdateSessionSalary(selectedSession, 'assistant', asstIdx, sessionSalaryForm)) setEditingSessionSalaryRole(null);
                                           }}
                                           className="px-3 py-1 bg-teal-600 hover:bg-teal-700 text-white rounded-lg text-[10px] font-black shadow-xs"
                                         >
@@ -5879,7 +5798,6 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
                   </button>
                   <button
                     onClick={() => {
-                      setSelectedSession(null);
                       handleDeleteCourse(selectedSession.course_id);
                     }}
                     className="p-2 border border-red-200 hover:bg-red-50 text-red-500 rounded-xl transition-colors"

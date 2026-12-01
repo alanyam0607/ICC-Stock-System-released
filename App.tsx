@@ -1,5 +1,9 @@
 
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import { createPortalLoadCoordinator } from './lib/portalLoadCoordinator';
+import { runRequestBatch } from './lib/requestBatch';
+import { readCompleteTable } from './lib/completeTableRead';
+import { getPortalDataPlan, type PortalDataTable } from './lib/portalDataPlan';
 import { 
   LayoutDashboard, 
   Package, 
@@ -83,7 +87,7 @@ import { ResourceLibrary } from './pages/ResourceLibrary';
 import { TutorTraining } from './pages/TutorTraining';
 import { Notification, NotificationToast, CustomModal, ModalConfig } from './components/UI';
 import { SyncStatusBanner } from './components/SyncStatusBanner';
-import { getSyncQueue, startSyncWorker } from './syncQueue';
+import { getSyncQueue } from './syncQueue';
 
 interface NavigationItem {
   name: string;
@@ -301,12 +305,9 @@ const App: React.FC = () => {
 
   const [isLoading, setIsLoading] = useState(true);
   const [isSyncing, setIsSyncing] = useState(false); 
-  const [isRealtimeActive, setIsRealtimeActive] = useState(false);
-  const [isReconnectingRealtime, setIsReconnectingRealtime] = useState(false);
   const [pendingSyncCount, setPendingSyncCount] = useState<number>(() => {
     return getSyncQueue().filter(q => q.status === 'pending' || q.status === 'submitting').length;
   });
-  const [isSystemUpdating, setIsSystemUpdating] = useState(false); 
   const [branches, setBranches] = useState<Branch[]>([]);
   const [users, setUsers] = useState<User[]>([]);
   const [announcement, setAnnouncement] = useState<string>('系統正在初始化公告內容...');
@@ -361,7 +362,7 @@ const App: React.FC = () => {
     };
   }, []);
 
-  // 監聽離線未發送佇列更新 (未連綠自動重提)
+  // 舊版待核對紀錄數量，不會自動重送
   useEffect(() => {
     const handleQueueChange = (e: any) => {
       if (typeof e.detail?.pendingCount === 'number') {
@@ -689,7 +690,6 @@ const App: React.FC = () => {
     currentUserRef.current = currentUser;
   }, [currentUser]);
 
-  const realtimeChannelRef = useRef<any>(null);
   const wakeLockRef = useRef<any>(null);
 
   const requestWakeLock = useCallback(async () => {
@@ -770,45 +770,50 @@ const App: React.FC = () => {
     });
   }, []);
 
-  const hasLoadedOnceRef = useRef(false);
+  const loadCoordinator = useRef(createPortalLoadCoordinator());
+  const [dataLoadError, setDataLoadError] = useState<string | null>(null);
+  const [readyScopeKey, setReadyScopeKey] = useState<string | null>(null);
+  const readyScopeRef = useRef<string | null>(null);
+  const dataScopeKey = JSON.stringify([currentUser?.id ?? null, currentUser?.role ?? null,
+    viewingBranchId, activeTab, publicCourseId, Boolean(tutorInviteParams)]);
+  const dataScopeRef = useRef<{ key: string; tables: PortalDataTable[] }>({ key: '', tables: [] });
+  dataScopeRef.current = { key: dataScopeKey, tables: getPortalDataPlan({
+    role: currentUser?.role, activeTab, publicCourse: Boolean(publicCourseId),
+    tutorInvite: Boolean(tutorInviteParams), branchType: currentBranch?.type,
+  }) };
 
-  const loadData = useCallback(async (isManual = false) => {
-    if (isManual) {
-      setIsSyncing(true);
-    } else if (!hasLoadedOnceRef.current) {
-      setIsLoading(true);
+  const loadData = useCallback((isManual = false, followUp = false) => {
+    if (isManual && Date.now() < loadCoordinator.current.retryAt()) {
+      addNotification('連線暫時繁忙，請稍後再試。系統已保留上次成功讀取的資料。', 'info');
     }
+    const scope = dataScopeRef.current;
+    return loadCoordinator.current.run(async (isActive, manualRequested, signal) => {
+    const isCurrent = () => isActive() && dataScopeRef.current.key === scope.key;
+    if (!isCurrent()) return;
+    setIsSyncing(true);
+    setIsLoading(readyScopeRef.current !== scope.key);
 
     try {
-      // 1. 讀取基礎資料 (使用高性能 fetchAllSupabaseRows 完整跨分頁抓取，徹底解除 1000 筆上限)
-      const [
-        bRes,
-        uRes,
-        iRes,
-        appsRes,
-        distRes,
-        movRes,
-        compRes,
-        regRes,
-        attRes,
-        annRes,
-        sRes
-      ] = await Promise.all([
-        supabase.from('branches').select('*'),
-        fetchAllSupabaseRows('users'),
-        supabase.from('inventory_items').select('*'),
-        fetchAllSupabaseRows('applications'),
-        fetchAllSupabaseRows('distribution_records'),
-        fetchAllSupabaseRows('stock_movements'),
-        supabase.from('competitions').select('*'),
-        fetchAllSupabaseRows('competition_registrations'),
-        fetchAllSupabaseRows('attendance_logs'),
-        supabase.from('announcements').select('content').eq('id', 'latest').maybeSingle(),
-        fetchAllSupabaseRows('stocks')
-      ]);
+      // Read each table once with complete pages; never publish a failed partial snapshot.
+      const read = async (result: PromiseLike<{ data: any; error: any }>) => {
+        const value = await result;
+        if (value.error) throw value.error;
+        return value;
+      };
+      const results = await runRequestBatch(scope.tables.map(table => (batchSignal: AbortSignal) => read(
+          table === 'announcements'
+            ? supabase.from(table).select('content').eq('id', 'latest').abortSignal(batchSignal).maybeSingle()
+            : readCompleteTable(supabase, table, '*', undefined, batchSignal)
+        )), { signal });
+      const byTable = Object.fromEntries(scope.tables.map((table, index) => [table, results[index]]));
+      const { branches: bRes, users: uRes, inventory_items: iRes, applications: appsRes,
+        distribution_records: distRes, stock_movements: movRes, competitions: compRes,
+        competition_registrations: regRes, attendance_logs: attRes,
+        announcements: annRes, stocks: sRes } = byTable;
+      if (!isCurrent()) return;
 
-      if (bRes.data) setBranches(bRes.data);
-      if (uRes.data) {
+      if (bRes?.data) setBranches(bRes.data);
+      if (uRes?.data) {
         const mappedUsers = uRes.data.map((u: any) => ({
           ...u,
           fullName: u.full_name,
@@ -832,10 +837,10 @@ const App: React.FC = () => {
           return prev;
         });
       }
-      if (annRes.data) setAnnouncement(annRes.data.content);
+      if (annRes) setAnnouncement(annRes.data?.content ?? '');
       
-      const inventoryItems = iRes.data || [];
-      if (iRes.data) {
+      const inventoryItems = iRes?.data || [];
+      if (iRes?.data) {
         setItems(inventoryItems.map((i: any) => ({ 
           ...i, 
           sortOrder: i.sort_order ?? 999, 
@@ -846,10 +851,10 @@ const App: React.FC = () => {
         })).sort((a: any, b: any) => (a.sortOrder ?? 999) - (b.sortOrder ?? 999)));
       }
 
-      if (sRes.data) {
+      if (sRes?.data) {
         const aggregatedMap = new Map<string, Stock>();
         sRes.data.forEach((s: any) => {
-          const key = `${String(s.branch_id || s.branchId).trim()}_${String(s.item_id || s.itemId).trim()}`;
+          const key = JSON.stringify([s.branch_id ?? s.branchId, s.item_id ?? s.itemId]);
           const currentQty = Number(s.quantity);
           const existing = aggregatedMap.get(key);
           if (existing) {
@@ -867,7 +872,7 @@ const App: React.FC = () => {
         setStocks(Array.from(aggregatedMap.values()));
       }
 
-      if (appsRes.data) {
+      if (appsRes?.data) {
         const mappedApps = appsRes.data.map(mapApplication).sort((a, b) => 
           parseDateTimeToTimestamp(b.createdAt) - parseDateTimeToTimestamp(a.createdAt)
         );
@@ -876,543 +881,98 @@ const App: React.FC = () => {
         setTqukApps(mappedApps.filter(a => a.type === 'TQUK'));
         setPartsApps(mappedApps.filter(a => a.type === 'Part'));
       }
-      if (distRes.data) {
+      if (distRes?.data) {
         setDistributionRecords(distRes.data.map(mapDistribution).sort((a, b) => 
           parseDateTimeToTimestamp(b.createdAt) - parseDateTimeToTimestamp(a.createdAt)
         ));
       }
-      if (movRes.data) {
+      if (movRes?.data) {
         setMovements(movRes.data.map(mapMovement).sort((a, b) => 
           parseDateTimeToTimestamp(b.date) - parseDateTimeToTimestamp(a.date)
         ));
       }
-      if (compRes.data) {
+      if (compRes?.data) {
         setCompetitions(compRes.data.map(mapCompetition).sort((a, b) => 
           parseDateTimeToTimestamp(b.createdAt) - parseDateTimeToTimestamp(a.createdAt)
         ));
       }
-      if (regRes.data) {
+      if (regRes?.data) {
         setRegistrations(regRes.data.map(mapRegistration).sort((a, b) => 
           parseDateTimeToTimestamp(b.createdAt) - parseDateTimeToTimestamp(a.createdAt)
         ));
       }
-      if (attRes.data) {
+      if (attRes?.data) {
         setAttendanceLogs([...attRes.data].sort((a, b) => 
           parseDateTimeToTimestamp(b.timestamp) - parseDateTimeToTimestamp(a.timestamp)
         ));
       }
 
-      if (isManual) addNotification("數據已同步至最新狀態", "success");
-
-      // 實施「讀取措施」於所有庫存 (忠實擴展穩定版本的措施)
-      try {
-        const itemIds = inventoryItems.map((i: any) => i.id);
-        if (!itemIds.includes('item-1766604962532')) itemIds.push('item-1766604962532');
-
-        const batchSize = 20;
-        for (let i = 0; i < itemIds.length; i += batchSize) {
-          const chunk = itemIds.slice(i, i + batchSize);
-          
-          // 措施核心：擴展查詢條件，同時查詢「有前綴」與「無前綴」的 ID 格式
-          // 確保不論 stocks 表存的是哪種格式都能抓到數據
-          const expandedChunk: string[] = [];
-          chunk.forEach(id => {
-            const rawId = String(id).trim();
-            expandedChunk.push(rawId);
-            if (rawId.startsWith('item-')) {
-              expandedChunk.push(rawId.replace('item-', ''));
-            } else {
-              expandedChunk.push(`item-${rawId}`);
-            }
-          });
-
-          const { data: reinforcedData } = await supabase
-            .from('stocks')
-            .select('*')
-            .in('item_id', expandedChunk);
-            
-          if (reinforcedData && reinforcedData.length > 0) {
-            setStocks(prev => {
-              const next = [...prev];
-              (reinforcedData as any[]).forEach((s: any) => {
-                const mapped: Stock = {
-                  branchId: s.branch_id,
-                  itemId: s.item_id,
-                  quantity: Number(s.quantity),
-                  minThreshold: Number(s.min_threshold ?? 10),
-                  isThresholdEnabled: s.is_threshold_enabled ?? true
-                };
-                // 完全沿用穩定版本的匹配與覆蓋邏輯
-                const idx = next.findIndex(ps => 
-                  String(ps.branchId).trim() === String(mapped.branchId).trim() && 
-                  String(ps.itemId).trim() === String(mapped.itemId).trim()
-                );
-                if (idx !== -1) next[idx] = mapped;
-                else next.push(mapped);
-              });
-              return next;
-            });
-          }
-        }
-      } catch (e) {
-        console.warn("Failed to force read all inventory stocks", e);
+      readyScopeRef.current = scope.key;
+      setReadyScopeKey(scope.key);
+      setDataLoadError(null);
+      if (manualRequested()) {
+        window.dispatchEvent(new CustomEvent('icc-page-refresh'));
+        addNotification("已讀取本頁基本資料；頁面內容正在更新", "info");
       }
+      // stocks already includes every item ID, with or without the item- prefix.
+      // Re-reading it in 20-item batches duplicated requests and overwrote newer events.
     } catch (err) {
-      console.error('Error loading data:', err);
-      addNotification("雲端數據連接失敗", "error");
+      if (isCurrent()) {
+        console.error('Error loading data:', err);
+        setDataLoadError('未能完整更新資料，已保留上次成功讀取的內容。請稍後重試。');
+        addNotification("雲端數據連接失敗，請稍後重試", "error");
+      }
+      throw err;
     } finally {
-      hasLoadedOnceRef.current = true;
-      setIsLoading(false);
-      setIsSyncing(false);
+      if (isCurrent()) {
+        setIsLoading(false);
+        setIsSyncing(false);
+      }
     }
+    }, { manual: isManual, followUp });
   }, [addNotification]);
 
-  const reconnectTimeoutRef = useRef<any>(null);
-
-  const setupRealtime = useCallback(() => {
-    if (realtimeChannelRef.current) {
-      try {
-        supabase.removeChannel(realtimeChannelRef.current);
-      } catch (e) {
-        console.warn('Error removing old realtime channel:', e);
-      }
-      realtimeChannelRef.current = null;
+  // Only the active page is read. Changing scope cancels late responses from the
+  // previous page without removing a server-failure cooldown.
+  useEffect(() => {
+    loadCoordinator.current.invalidate({ preserveCooldown: true, resetSuccessThrottle: true });
+    setIsLoading(false);
+    setIsSyncing(false);
+    if (Date.now() < loadCoordinator.current.retryAt()) {
+      setDataLoadError('雲端暫時繁忙，請稍後按「重新載入」。未完整讀取前不會顯示本頁資料。');
     }
-    
-    console.log('Initializing Realtime connection to Supabase...');
-    const upsertItem = <T extends { id?: string | number }>(
-      prev: T[],
-      item: T,
-      comparator?: (a: T, b: T) => number,
-      matchFn?: (a: T, b: T) => boolean
-    ): T[] => {
-      const isMatch = matchFn || ((a, b) => a.id !== undefined && a.id === b.id);
-      const idx = prev.findIndex(p => isMatch(p, item));
-      let next: T[];
-      if (idx !== -1) {
-        next = [...prev];
-        next[idx] = item;
-      } else {
-        next = [item, ...prev];
-      }
-      if (comparator) {
-        next.sort(comparator);
-      }
-      return next;
+    void loadData();
+    return () => loadCoordinator.current.invalidate({ preserveCooldown: true, resetSuccessThrottle: true });
+  }, [dataScopeKey, loadData]);
+
+  useEffect(() => {
+    let refreshTimer: ReturnType<typeof setTimeout> | null = null;
+    const handleWrite = (event: Event) => {
+      const table = (event as CustomEvent<{ table: PortalDataTable }>).detail?.table;
+      if (!table || !dataScopeRef.current.tables.includes(table)) return;
+      // A response started before this write must never replace confirmed state.
+      loadCoordinator.current.invalidate({ preserveCooldown: true });
+      setIsSyncing(false);
+      setIsLoading(false);
+      if (refreshTimer !== null) clearTimeout(refreshTimer);
+      refreshTimer = setTimeout(() => { refreshTimer = null; void loadData(false, true); }, 250);
     };
-
-    const channelName = `icc-core-sync-${Date.now()}`;
-    const channel = supabase.channel(channelName)
-      .on('broadcast', { event: 'FORCE_RELOAD' }, () => {
-        setIsSystemUpdating(true);
-        setTimeout(() => window.location.reload(), 1500);
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'announcements' }, (payload) => {
-        if (payload.new && (payload.new as any).id === 'latest') {
-          setAnnouncement((payload.new as any).content);
-        }
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'stocks' }, (payload) => {
-        const newData = (payload.new || payload.old) as any;
-        if (!newData) return;
-        const mapped: Stock = {
-          branchId: String(newData.branch_id || newData.branchId || '').trim(),
-          itemId: String(newData.item_id || newData.itemId || '').trim(),
-          quantity: Number(newData.quantity || 0),
-          minThreshold: Number(newData.min_threshold ?? newData.minThreshold ?? 10),
-          isThresholdEnabled: newData.is_threshold_enabled ?? newData.isThresholdEnabled ?? true
-        };
-        setStocks(prev => {
-          const next = [...prev];
-          const idx = next.findIndex(s => 
-            String(s.branchId).trim() === mapped.branchId && 
-            String(s.itemId).trim() === mapped.itemId
-          );
-          if (idx !== -1) {
-            next[idx] = mapped;
-            return next;
-          }
-          return [...next, mapped];
-        });
-        window.dispatchEvent(new CustomEvent('stocks-updated', { detail: mapped }));
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'applications' }, (payload) => {
-        const raw = payload.new || payload.old;
-        if (!raw) return;
-        const mapped = mapApplication(raw);
-
-        if (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') {
-          const appSort = (a: ApplicationRequest, b: ApplicationRequest) => 
-            parseDateTimeToTimestamp(b.createdAt) - parseDateTimeToTimestamp(a.createdAt);
-          
-          if (mapped.type === 'Material') {
-            setApplications(prev => upsertItem(prev, mapped, appSort));
-            setTqukApps(prev => prev.filter(a => a.id !== mapped.id));
-            setPartsApps(prev => prev.filter(a => a.id !== mapped.id));
-            setCertAccountApps(prev => prev.filter(a => a.id !== mapped.id));
-          } else if (mapped.type === 'TQUK') {
-            setTqukApps(prev => upsertItem(prev, mapped, appSort));
-            setApplications(prev => prev.filter(a => a.id !== mapped.id));
-            setPartsApps(prev => prev.filter(a => a.id !== mapped.id));
-            setCertAccountApps(prev => prev.filter(a => a.id !== mapped.id));
-          } else if (mapped.type === 'Part') {
-            setPartsApps(prev => upsertItem(prev, mapped, appSort));
-            setApplications(prev => prev.filter(a => a.id !== mapped.id));
-            setTqukApps(prev => prev.filter(a => a.id !== mapped.id));
-            setCertAccountApps(prev => prev.filter(a => a.id !== mapped.id));
-          } else {
-            setCertAccountApps(prev => upsertItem(prev, mapped, appSort));
-            setApplications(prev => prev.filter(a => a.id !== mapped.id));
-            setTqukApps(prev => prev.filter(a => a.id !== mapped.id));
-            setPartsApps(prev => prev.filter(a => a.id !== mapped.id));
-          }
-          window.dispatchEvent(new CustomEvent('applications-updated', { detail: mapped }));
-        } else if (payload.eventType === 'DELETE') {
-          const id = (payload.old as any)?.id;
-          if (id) {
-            setApplications(prev => prev.filter(a => a.id !== id));
-            setTqukApps(prev => prev.filter(a => a.id !== id));
-            setPartsApps(prev => prev.filter(a => a.id !== id));
-            setCertAccountApps(prev => prev.filter(a => a.id !== id));
-            window.dispatchEvent(new CustomEvent('applications-updated', { detail: { id, deleted: true } }));
-          }
-        }
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'users' }, (payload) => {
-        if (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') {
-          const mapped: User = {
-            id: payload.new.id,
-            username: payload.new.username,
-            password: payload.new.password,
-            role: payload.new.role,
-            branchId: payload.new.branchId || payload.new.branch_id,
-            fullName: payload.new.full_name || payload.new.fullName,
-            tutorId: payload.new.tutor_id || payload.new.tutorId
-          };
-          
-          setUsers(prev => upsertItem(prev, mapped));
-          window.dispatchEvent(new CustomEvent('users-updated', { detail: mapped }));
-
-          // Check if current user is affected
-          if (currentUserRef.current && currentUserRef.current.id === mapped.id) {
-            if (mapped.role === UserRole.RESIGNED) {
-              localStorage.removeItem('user_session');
-              window.location.reload(); // Force refresh to redirect to login
-            } else {
-              setCurrentUser(mapped);
-              localStorage.setItem('user_session', JSON.stringify(mapped));
-            }
-          }
-        }
-        if (payload.eventType === 'DELETE') {
-          const id = (payload.old as any)?.id;
-          if (id) {
-            setUsers(prev => prev.filter(u => u.id !== id));
-            window.dispatchEvent(new CustomEvent('users-updated', { detail: { id, deleted: true } }));
-            if (currentUserRef.current && currentUserRef.current.id === id) {
-              localStorage.removeItem('user_session');
-              window.location.reload();
-            }
-          }
-        }
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'branches' }, (payload) => {
-        if (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') {
-          const mapped: Branch = {
-            id: payload.new.id,
-            name: payload.new.name,
-            type: payload.new.type,
-            display_order: payload.new.display_order ?? payload.new.displayOrder
-          };
-          setBranches(prev => upsertItem(prev, mapped, (a, b) => (a.display_order ?? 999) - (b.display_order ?? 999)));
-          window.dispatchEvent(new CustomEvent('branches-updated', { detail: mapped }));
-        }
-        if (payload.eventType === 'DELETE') {
-          const id = (payload.old as any)?.id;
-          if (id) {
-            setBranches(prev => prev.filter(b => b.id !== id));
-            window.dispatchEvent(new CustomEvent('branches-updated', { detail: { id, deleted: true } }));
-          }
-        }
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'distribution_records' }, (payload) => {
-        if (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') {
-          const mapped = mapDistribution(payload.new);
-          setDistributionRecords(prev => upsertItem(prev, mapped, (a, b) => 
-            parseDateTimeToTimestamp(b.createdAt) - parseDateTimeToTimestamp(a.createdAt)
-          ));
-          window.dispatchEvent(new CustomEvent('distribution-records-updated', { detail: mapped }));
-        }
-        if (payload.eventType === 'DELETE') {
-          const id = (payload.old as any)?.id;
-          if (id) {
-            setDistributionRecords(prev => prev.filter(r => r.id !== id));
-            window.dispatchEvent(new CustomEvent('distribution-records-updated', { detail: { id, deleted: true } }));
-          }
-        }
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'stock_movements' }, (payload) => {
-        if (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') {
-          const mapped = mapMovement(payload.new);
-          setMovements(prev => upsertItem(prev, mapped, (a, b) => 
-            parseDateTimeToTimestamp(b.date) - parseDateTimeToTimestamp(a.date)
-          ));
-          window.dispatchEvent(new CustomEvent('stock-movements-updated', { detail: mapped }));
-        }
-        if (payload.eventType === 'DELETE') {
-          const id = (payload.old as any)?.id;
-          if (id) {
-            setMovements(prev => prev.filter(m => m.id !== id));
-            window.dispatchEvent(new CustomEvent('stock-movements-updated', { detail: { id, deleted: true } }));
-          }
-        }
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'attendance_logs' }, (payload) => {
-        if (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') {
-          const mapped = payload.new;
-          setAttendanceLogs(prev => upsertItem(prev, mapped, (a, b) => 
-            parseDateTimeToTimestamp(b.timestamp) - parseDateTimeToTimestamp(a.timestamp)
-          ));
-          window.dispatchEvent(new CustomEvent('attendance-logs-updated', { detail: mapped }));
-        }
-        if (payload.eventType === 'DELETE') {
-          const id = (payload.old as any)?.id;
-          if (id) {
-            setAttendanceLogs(prev => prev.filter(l => l.id !== id));
-            window.dispatchEvent(new CustomEvent('attendance-logs-updated', { detail: { id, deleted: true } }));
-          }
-        }
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'competitions' }, (payload) => {
-        if (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') {
-          const mapped = mapCompetition(payload.new);
-          setCompetitions(prev => upsertItem(prev, mapped, (a, b) => 
-            parseDateTimeToTimestamp(b.createdAt) - parseDateTimeToTimestamp(a.createdAt)
-          ));
-          window.dispatchEvent(new CustomEvent('competitions-updated', { detail: mapped }));
-        }
-        if (payload.eventType === 'DELETE') {
-          const id = (payload.old as any)?.id;
-          if (id) {
-            setCompetitions(prev => prev.filter(c => c.id !== id));
-            window.dispatchEvent(new CustomEvent('competitions-updated', { detail: { id, deleted: true } }));
-          }
-        }
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'competition_registrations' }, (payload) => {
-        if (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') {
-          const mapped = mapRegistration(payload.new);
-          
-          if (payload.eventType === 'INSERT') {
-            const comp = competitionsRef.current.find(c => c.id === mapped.competitionId);
-            if (currentUserRef.current?.role === UserRole.MASTER) {
-              addNotification(`[實時] 收到新報名: ${mapped.studentName} (${comp?.title || '未知項目'})`, "info");
-            }
-          } else if (payload.eventType === 'UPDATE') {
-            const oldData = payload.old as any;
-            if (oldData && oldData.status && oldData.status !== (payload.new as any).status) {
-              addNotification(`[實時] 報名狀態更新: ${mapped.studentName} -> ${mapped.status}`, "success");
-            }
-          }
-
-          setRegistrations(prev => upsertItem(prev, mapped, (a, b) => 
-            parseDateTimeToTimestamp(b.createdAt) - parseDateTimeToTimestamp(a.createdAt)
-          ));
-          window.dispatchEvent(new CustomEvent('competition-registrations-updated', { detail: mapped }));
-        }
-        if (payload.eventType === 'DELETE') {
-          const id = (payload.old as any)?.id;
-          if (id) {
-            setRegistrations(prev => prev.filter(r => r.id !== id));
-            window.dispatchEvent(new CustomEvent('competition-registrations-updated', { detail: { id, deleted: true } }));
-          }
-        }
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'inventory_items' }, (payload) => {
-        if (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') {
-          const d = payload.new;
-          const mapped: InventoryItem = {
-            id: d.id,
-            name: d.name,
-            sku: d.sku || d.code || '',
-            code: d.code,
-            category: d.category,
-            unit: d.unit,
-            minThreshold: Number(d.min_threshold ?? d.minThreshold ?? 0),
-            isThresholdEnabled: d.is_threshold_enabled ?? d.isThresholdEnabled ?? true,
-            isNonStock: d.is_non_stock ?? d.isNonStock ?? false,
-            series: d.series,
-            price: d.price !== undefined && d.price !== null ? Number(d.price) : undefined,
-            imageUrl: d.image_url ?? d.imageUrl,
-            isInternalUse: d.is_internal_use ?? d.isInternalUse,
-            sortOrder: d.sort_order ?? d.sortOrder
-          };
-          setItems(prev => upsertItem(prev, mapped, (a, b) => (a.sortOrder ?? 999) - (b.sortOrder ?? 999)));
-          window.dispatchEvent(new CustomEvent('inventory-items-updated', { detail: mapped }));
-        }
-        if (payload.eventType === 'DELETE') {
-          const id = (payload.old as any)?.id;
-          if (id) {
-            setItems(prev => prev.filter(i => i.id !== id));
-            window.dispatchEvent(new CustomEvent('inventory-items-updated', { detail: { id, deleted: true } }));
-          }
-        }
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'school_courses' }, () => {
-        window.dispatchEvent(new CustomEvent('school-courses-updated'));
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'school_course_sessions' }, () => {
-        window.dispatchEvent(new CustomEvent('school-courses-updated'));
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'tutor_shifts' }, () => {
-        window.dispatchEvent(new CustomEvent('tutor-shifts-updated'));
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'expense_claims' }, () => {
-        window.dispatchEvent(new CustomEvent('expense-claims-updated'));
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'teaching_resources' }, () => {
-        window.dispatchEvent(new CustomEvent('teaching-resources-updated'));
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'demo_assets' }, () => {
-        window.dispatchEvent(new CustomEvent('demo-assets-updated'));
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'demo_asset_logs' }, () => {
-        window.dispatchEvent(new CustomEvent('demo-asset-logs-updated'));
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'tquk_exam_dates' }, () => {
-        window.dispatchEvent(new CustomEvent('tquk-exam-dates-updated'));
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'stocktake_records' }, () => {
-        window.dispatchEvent(new CustomEvent('stocktake-records-updated'));
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'tutor_training_modules' }, () => {
-        window.dispatchEvent(new CustomEvent('tutor-training-updated'));
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'tutor_training_questions' }, () => {
-        window.dispatchEvent(new CustomEvent('tutor-training-updated'));
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'tutor_training_submissions' }, () => {
-        window.dispatchEvent(new CustomEvent('tutor-training-updated'));
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'tutor_invites' }, () => {
-        window.dispatchEvent(new CustomEvent('tutor-invites-updated'));
-      })
-      .subscribe((status) => {
-        console.log('Realtime status update:', status);
-        const isSubscribed = status === 'SUBSCRIBED';
-        setIsRealtimeActive(isSubscribed);
-
-        if (isSubscribed) {
-          setIsReconnectingRealtime(false);
-          // 成功連線/重連後，自動拉取一次最新資料，確保離線期間的資料無縫同步 (免 F5)
-          loadData(false);
-          // 伺服器已成功連線 (綠燈亮起)，自動啟動重提工作器發送待同步資料
-          startSyncWorker();
-        } else if (status === 'CLOSED' || status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
-          setIsReconnectingRealtime(true);
-          realtimeChannelRef.current = null;
-          // 自動延遲重連
-          if (reconnectTimeoutRef.current) clearTimeout(reconnectTimeoutRef.current);
-          reconnectTimeoutRef.current = setTimeout(() => {
-            if (currentUserRef.current) {
-              console.log('Auto-reconnecting Realtime channel...');
-              setupRealtime();
-            }
-          }, 3000);
-        }
-      });
-    
-    realtimeChannelRef.current = channel;
-  }, [addNotification, loadData]);
-
-  const broadcastForceReload = () => {
-    if (!realtimeChannelRef.current) return;
-    showModal({
-      title: "全港分校強制更新",
-      message: "此操作將發送訊號強制全港所有分校電腦重新載入 Portal，用於同步重大數據結構變更。確定執行？",
-      confirmLabel: "立即廣播更新",
-      onConfirm: async () => {
-        await realtimeChannelRef.current.send({
-          type: 'broadcast',
-          event: 'FORCE_RELOAD'
-        });
-        addNotification("更新指令已發出", "success");
-      }
-    });
-  };
-
-  useEffect(() => {
-    loadData();
-  }, [loadData]);
-
-  useEffect(() => {
-    if (currentUser && !realtimeChannelRef.current) {
-      setupRealtime();
-    }
-  }, [currentUser, setupRealtime]);
-
-  // 分校電腦長時間開啟 / 頁面恢復 / 網路重連自動連線機制 (已移除高頻輪詢以節省 Egress 流量)
-  const lastSyncTimeRef = useRef<number>(Date.now());
-
-  useEffect(() => {
-    const handleWakeAndSync = () => {
-      if (document.visibilityState === 'visible' && currentUserRef.current) {
-        const now = Date.now();
-        const timeSinceLastSync = now - lastSyncTimeRef.current;
-
-        // 若 Realtime 斷線，或背景休眠超過 15 分鐘，才執行靜默補償加載
-        if (!realtimeChannelRef.current) {
-          console.log('[Tab Activated] Reconnecting Realtime channel...');
-          setupRealtime();
-          loadData(false);
-          lastSyncTimeRef.current = now;
-        } else if (timeSinceLastSync > 15 * 60 * 1000) {
-          console.log('[Tab Activated after long inactivity] Refreshing data...');
-          loadData(false);
-          lastSyncTimeRef.current = now;
-        }
-      }
+    const handleVisible = () => {
+      if (document.visibilityState === 'visible' && currentUserRef.current) void loadData();
     };
-
     const handleOnline = () => {
-      console.log('[Network Online] Reconnecting to Supabase server...');
-      if (currentUserRef.current) {
-        loadData(false);
-        setupRealtime();
-        lastSyncTimeRef.current = Date.now();
-      }
+      if (document.visibilityState === 'visible' && currentUserRef.current) void loadData();
     };
-
-    // 每 15 分鐘輕量檢查 Realtime 狀態；若斷線則自動修復重連，避免每 60 秒下載全部大表消耗大量流量
-    const heartbeatInterval = setInterval(() => {
-      if (currentUserRef.current && document.visibilityState === 'visible') {
-        if (!realtimeChannelRef.current) {
-          console.log('[Heartbeat] Realtime disconnected, reconnecting...');
-          setupRealtime();
-        }
-      }
-    }, 15 * 60 * 1000);
-
-    document.addEventListener('visibilitychange', handleWakeAndSync);
+    window.addEventListener('icc-cloud-write-complete', handleWrite);
+    document.addEventListener('visibilitychange', handleVisible);
     window.addEventListener('online', handleOnline);
-
     return () => {
-      document.removeEventListener('visibilitychange', handleWakeAndSync);
+      if (refreshTimer !== null) clearTimeout(refreshTimer);
+      window.removeEventListener('icc-cloud-write-complete', handleWrite);
+      document.removeEventListener('visibilitychange', handleVisible);
       window.removeEventListener('online', handleOnline);
-      clearInterval(heartbeatInterval);
-      if (reconnectTimeoutRef.current) clearTimeout(reconnectTimeoutRef.current);
     };
-  }, [loadData, setupRealtime]);
-
-  useEffect(() => {
-    return () => {
-      if (realtimeChannelRef.current) {
-        console.log('Cleaning up Realtime connection...');
-        supabase.removeChannel(realtimeChannelRef.current);
-        realtimeChannelRef.current = null;
-      }
-    };
-  }, []);
+  }, [loadData]);
 
   useEffect(() => {
     if (isDarkMode) {
@@ -1543,6 +1103,8 @@ const App: React.FC = () => {
 
           if (!handleSupabaseError(error, addNotification)) {
             const updatedUser = { ...user, password: hashedNewPassword };
+            loadCoordinator.current.invalidate();
+            currentUserRef.current = updatedUser;
             setCurrentUser(updatedUser);
             setViewingBranchId(updatedUser.branchId);
             localStorage.setItem('user_session', JSON.stringify(updatedUser));
@@ -1555,6 +1117,8 @@ const App: React.FC = () => {
       return;
     }
 
+    loadCoordinator.current.invalidate();
+    currentUserRef.current = user;
     setCurrentUser(user);
     setViewingBranchId(user.branchId);
     localStorage.setItem('user_session', JSON.stringify(user));
@@ -1565,11 +1129,10 @@ const App: React.FC = () => {
   };
 
   const handleLogout = () => {
-    if (realtimeChannelRef.current) {
-      supabase.removeChannel(realtimeChannelRef.current);
-      realtimeChannelRef.current = null;
-    }
-    setIsRealtimeActive(false);
+    loadCoordinator.current.invalidate();
+    setIsSyncing(false);
+    setIsLoading(false);
+    currentUserRef.current = null;
     setCurrentUser(null);
     setViewingBranchId(null);
     localStorage.removeItem('user_session');
@@ -1686,7 +1249,7 @@ const App: React.FC = () => {
       case 'sales': return <Sales {...props} />;
       case 'distribution': return <Distribution {...props} applications={[...applications, ...certAccountApps, ...tqukApps, ...partsApps]} />;
       case 'applications': return <Applications {...props} applications={applications} setApplications={setApplications} partsApps={partsApps} setPartsApps={setPartsApps} />;
-      case 'competitions': return <CompetitionApps {...props} isRealtimeActive={isRealtimeActive} />;
+      case 'competitions': return <CompetitionApps {...props} isRealtimeActive={false} />;
       case 'accountApps': return <AccountApps {...props} applications={certAccountApps} setApplications={setCertAccountApps} onTqukPreFill={(data) => { setTqukPreFill(data); setActiveTab('tqukApps'); }} />;
       case 'tqukApps': return <TQUKApps {...props} applications={tqukApps} setApplications={setTqukApps} preFillData={tqukPreFill} onClearPreFill={() => setTqukPreFill(null)} />;
       case 'partsApp': return <PartsApps {...props} applications={partsApps} setApplications={setPartsApps} />;
@@ -1711,14 +1274,12 @@ const App: React.FC = () => {
   return (
     <div className={`min-h-screen flex flex-col md:flex-row transition-colors duration-500 ${isDarkMode ? 'bg-dark-bg text-gray-100' : 'bg-gray-50 text-gray-900'}`}>
       <StarBackground />
-      {isSystemUpdating && (
-        <div className="fixed inset-0 z-[1000] bg-black/80 backdrop-blur-2xl flex flex-col items-center justify-center text-white p-8 animate-in fade-in">
-          <CloudLightning className="w-16 h-16 animate-bounce text-brand-blue mb-6" />
-          <h2 className="text-3xl font-black mb-2 tracking-tight">全港同步更新中...</h2>
-          <p className="text-gray-400 font-bold uppercase tracking-widest">總校已發出強制重新載入訊號</p>
+      {dataLoadError && (
+        <div role="alert" className="fixed bottom-4 left-4 right-4 z-[100] flex items-center justify-between gap-4 rounded-2xl border border-amber-300 bg-amber-50 p-4 text-amber-950 shadow-lg">
+          <span>{dataLoadError}</span>
+          <button type="button" disabled={isSyncing} onClick={() => loadData(true)} className="shrink-0 rounded-xl border border-amber-400 px-4 py-2 font-bold">重新載入</button>
         </div>
       )}
-
       {/* 判斷是否為學校負責人免登入監察連結、新導師註冊連結，或顯示登入介面 */}
       {publicCourseId ? (
         <div className="flex-1">
@@ -1742,11 +1303,13 @@ const App: React.FC = () => {
             notify={addNotification}
             currentUser={currentUser}
             onRegisterSuccess={(newUser) => {
+              loadCoordinator.current.invalidate();
+              currentUserRef.current = newUser;
               setCurrentUser(newUser);
               localStorage.setItem('user_session', JSON.stringify(newUser));
               window.history.replaceState({}, '', window.location.pathname);
               setTutorInviteParams(null);
-            }}
+              }}
             onBackToLogin={() => {
               window.history.replaceState({}, '', window.location.pathname);
               setTutorInviteParams(null);
@@ -1805,7 +1368,7 @@ const App: React.FC = () => {
                         return (
                           <button key={item.id} onClick={() => { setActiveTab(item.id); setIsSidebarOpen(false); }} className={`w-full flex items-center justify-between px-4 py-3 rounded-2xl transition-all font-bold text-sm ${isActive ? 'bg-brand-blue text-white shadow-lg shadow-brand-blue/20 translate-x-2' : 'text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-dark-bg/50 hover:translate-x-1'}`}>
                             <div className="flex items-center space-x-3"><Icon className="w-5 h-5" /><span>{item.name}</span></div>
-                            {count > 0 && <span className={`min-w-[20px] h-5 px-1.5 flex items-center justify-center rounded-full text-[10px] font-black ${isActive ? 'bg-white text-brand-blue' : 'bg-brand-pink text-white'}`}>{count}</span>}
+                            {readyScopeKey === dataScopeKey && count > 0 && (['applications', 'accountApps', 'tqukApps', 'partsApp'].includes(item.id) ? dataScopeRef.current.tables.includes('applications') : item.id === 'distribution' ? dataScopeRef.current.tables.includes('distribution_records') : item.id === 'competitions' ? dataScopeRef.current.tables.includes('competition_registrations') : false) && <span className={`min-w-[20px] h-5 px-1.5 flex items-center justify-center rounded-full text-[10px] font-black ${isActive ? 'bg-white text-brand-blue' : 'bg-brand-pink text-white'}`}>{count}</span>}
                           </button>
                         );
                       })}
@@ -1815,11 +1378,6 @@ const App: React.FC = () => {
               })}
             </nav>
             <div className="p-4 mt-auto border-t dark:border-dark-border space-y-1">
-              {currentUser.role === UserRole.MASTER && (
-                <button onClick={broadcastForceReload} className="w-full flex items-center justify-center space-x-2 py-3 mb-2 bg-brand-pink/10 text-brand-pink font-black text-[10px] uppercase tracking-widest hover:bg-brand-pink hover:text-white rounded-xl transition-all border border-brand-pink/20">
-                  <Radio className="w-4 h-4 animate-pulse" /><span>分校強制同步</span>
-                </button>
-              )}
               <div className="flex items-center space-x-3 p-3.5 bg-gray-50 dark:bg-dark-bg/30 rounded-2xl mb-3 shadow-sm border dark:border-dark-border">
                 <div className="w-10 h-10 rounded-xl bg-brand-blue text-white flex items-center justify-center font-black shadow-inner flex-shrink-0">
                   {isTerminalMode ? <Monitor className="w-5 h-5" /> : (currentUser.fullName || currentUser.username)[0].toUpperCase()}
@@ -1938,48 +1496,10 @@ const App: React.FC = () => {
               </div>
               <div className="flex items-center space-x-3 bg-white/50 dark:bg-dark-card/50 backdrop-blur-md p-1.5 rounded-2xl border dark:border-dark-border shadow-sm">
                 <div className="flex items-center px-3 py-1.5 border-r dark:border-dark-border">
-                  {pendingSyncCount > 0 ? (
-                    <button
-                      onClick={() => {
-                        addNotification("正在立即重連伺服器並重新提交待處理資料...", "info");
-                        startSyncWorker();
-                        setupRealtime();
-                      }}
-                      className="flex items-center space-x-1.5 px-2.5 py-1 bg-amber-500/20 hover:bg-amber-500/30 text-amber-700 dark:text-amber-300 rounded-lg text-[10px] font-black border border-amber-500/40 animate-pulse transition-all shadow-sm"
-                      title="有資料因未連線暫存於本地，點擊立即重新連線並提交"
-                    >
-                      <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                      <span>正在重連server 並重新提交資料 ({pendingSyncCount})</span>
-                    </button>
-                  ) : isSyncing ? (
-                    <div className="flex items-center space-x-1.5 text-amber-500">
-                      <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                      <span className="text-[10px] font-black tracking-tight">同步雲端中...</span>
-                    </div>
-                  ) : isRealtimeActive ? (
-                    <div className="flex items-center space-x-1.5 text-emerald-600 dark:text-emerald-400" title="已成功連接 Supabase 雲端資料庫，數據免 F5 即時雙向同步">
-                      <Wifi className="w-3.5 h-3.5 animate-pulse" />
-                      <span className="text-[10px] font-black tracking-tight">雲端即時連線</span>
-                    </div>
-                  ) : isReconnectingRealtime ? (
-                    <div className="flex items-center space-x-1.5 text-amber-500 animate-pulse" title="正在自動重新連接 Supabase 雲端頻道...">
-                      <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                      <span className="text-[10px] font-black tracking-tight">重連雲端中...</span>
-                    </div>
-                  ) : (
-                    <button
-                      onClick={() => {
-                        addNotification("正在手動重新連接總校伺服器...", "info");
-                        loadData(true);
-                        setupRealtime();
-                      }}
-                      className="flex items-center space-x-1 px-2 py-1 bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 rounded-lg text-[10px] font-black border border-rose-500/30 transition-all shadow-sm"
-                      title="伺服器連線已斷開或閒置，點擊立即重新連接並同步數據"
-                    >
-                      <WifiOff className="w-3.5 h-3.5" />
-                      <span>未連線 (點擊重連)</span>
-                    </button>
-                  )}
+                  <div className={`flex items-center space-x-1.5 text-[10px] font-black ${dataLoadError ? 'text-amber-600' : 'text-brand-teal'}`} title="開啟頁面或按重新整理時讀取資料；儲存須經雲端確認">
+                    {isSyncing ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Database className="w-3.5 h-3.5" />}
+                    <span>{isSyncing ? '讀取本頁資料…' : dataLoadError ? '未能更新' : '按需讀取'}</span>
+                  </div>
                 </div>
                 {currentUser.role === UserRole.MASTER && (
                   <div className="relative" ref={branchMenuRef}>
@@ -1999,38 +1519,13 @@ const App: React.FC = () => {
               </div>
             </header>
 
-            {/* 未連綠自動重提提示條 */}
             {pendingSyncCount > 0 && (
-              <div className="mb-6 p-4 bg-gradient-to-r from-amber-500/15 via-orange-500/15 to-amber-500/15 border-2 border-amber-500/40 rounded-3xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-lg animate-in slide-in-from-top-2">
-                <div className="flex items-center space-x-3.5">
-                  <div className="p-2.5 bg-amber-500 text-white rounded-2xl shadow-sm flex-shrink-0">
-                    <RefreshCw className="w-4 h-4 animate-spin" />
-                  </div>
-                  <div>
-                    <div className="text-xs font-black text-amber-900 dark:text-amber-200 flex items-center space-x-2">
-                      <span>⚠️ 檢測到有 {pendingSyncCount} 筆資料因未連線（未連綠）未能送達伺服器</span>
-                      <span className="px-2 py-0.5 bg-amber-500/20 text-amber-800 dark:text-amber-200 rounded text-[10px] font-mono">已安全暫存本地</span>
-                    </div>
-                    <p className="text-[11px] text-amber-800/90 dark:text-amber-300/90 font-bold mt-0.5">
-                      系統正在重連 Server 並重新提交資料，無需手動重新整理 (F5)，連線成功後將自動寫入資料庫！
-                    </p>
-                  </div>
-                </div>
-                <button
-                  onClick={() => {
-                    startSyncWorker();
-                    setupRealtime();
-                    addNotification("正在立即重連伺服器並重新提交資料...", "info");
-                  }}
-                  className="px-4 py-2 bg-amber-600 hover:bg-amber-700 active:scale-95 text-white font-black text-xs rounded-xl shadow-md transition-all flex items-center space-x-1.5 flex-shrink-0 self-end sm:self-auto"
-                >
-                  <RefreshCw className="w-3.5 h-3.5" />
-                  <span>立即重新發送</span>
-                </button>
+              <div role="status" className="mb-6 rounded-2xl border border-amber-400/50 bg-amber-100/50 p-4 text-sm text-amber-900 dark:text-amber-200">
+                舊版有 {pendingSyncCount} 筆本機紀錄尚未確認雲端結果，請從下方狀態列匯出並核對。系統不會自動重送，也不會當成已儲存。
               </div>
             )}
 
-            {isLoading ? <div className="flex items-center justify-center h-64"><div className="w-12 h-12 border-4 border-brand-blue/20 border-t-brand-blue rounded-full animate-spin" /></div> : renderTabContent()}
+            {isLoading ? <div className="flex items-center justify-center h-64"><div className="w-12 h-12 border-4 border-brand-blue/20 border-t-brand-blue rounded-full animate-spin" /></div> : readyScopeKey === dataScopeKey ? renderTabContent() : <p className="p-6 text-center">資料尚未完整載入，請稍後按「重新載入」。</p>}
           </main>
         </>
       )}
@@ -2212,7 +1707,7 @@ const App: React.FC = () => {
         </div>
       )}
 
-      {/* 斷線自動重連與離線重發佇列全系統狀態列 */}
+      {/* 舊版未確認紀錄核對狀態列 */}
       <SyncStatusBanner />
     </div>
   );

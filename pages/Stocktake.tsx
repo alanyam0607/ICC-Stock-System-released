@@ -180,7 +180,7 @@ const Stocktake: React.FC<StocktakeProps> = ({ stocks, setStocks, branch, user, 
       if (error.code === 'PGRST204') setDbErrorStatus('column_missing');
       else if (error.code === 'PGRST205') setDbErrorStatus('table_missing');
       else if (showLoading) handleSupabaseError(error, notify);
-      setRecords([]);
+      // Preserve the last confirmed view on read failure.
     } else {
       setDbErrorStatus(null);
       setRecords(data || []);
@@ -197,19 +197,10 @@ const Stocktake: React.FC<StocktakeProps> = ({ stocks, setStocks, branch, user, 
 
     window.addEventListener('stocktake-records-updated', handleUpdate);
 
-    const channel = supabase.channel(`stocktake_records_sync_${branch.id}`)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'stocktake_records' }, () => {
-        fetchRecords(false);
-      })
-      .subscribe();
-
+    window.addEventListener('icc-page-refresh', handleUpdate);
     return () => {
       window.removeEventListener('stocktake-records-updated', handleUpdate);
-      try {
-        supabase.removeChannel(channel);
-      } catch (e) {
-        console.warn('Error removing stocktake channel', e);
-      }
+      window.removeEventListener('icc-page-refresh', handleUpdate);
     };
   }, [branch.id]);
 

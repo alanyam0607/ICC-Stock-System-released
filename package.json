@@ -7,11 +7,13 @@
     "dev": "tsx server.ts",
     "lint": "tsc --noEmit",
     "build": "vite build && esbuild server.ts --bundle --platform=node --format=cjs --packages=external --sourcemap --outfile=dist/server.cjs",
-    "start": "node dist/server.cjs"
+    "start": "node dist/server.cjs",
+    "test": "node --import tsx --test tests/*.test.ts",
+    "check:hotfix": "npm test && npm run build"
   },
   "dependencies": {
     "@google/genai": "^1.41.0",
-    "@supabase/supabase-js": "^2.45.0",
+    "@supabase/supabase-js": "2.97.0",
     "@types/bcryptjs": "^3.0.0",
     "@vitejs/plugin-react": "^5.0.0",
     "bcryptjs": "^3.0.3",
@@ -29,7 +31,7 @@
     "react": "^19.2.3",
     "react-dom": "^19.2.3",
     "recharts": "^3.6.0",
-    "resend": "^6.18.1",
+    "resend": "6.37.0",
     "tsx": "^4.21.0",
     "vite": "^6.2.0",
     "xlsx": "^0.18.5"

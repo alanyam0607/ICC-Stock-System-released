@@ -1,11 +1,18 @@
 import { createClient } from '@supabase/supabase-js';
 import { Competition } from './types';
-import { addToSyncQueue, isNetworkOrOfflineError } from './syncQueue';
+import { readCompleteTable } from './lib/completeTableRead';
+import { performConfirmedWrite, createWriteNotifyingFetch, type ConfirmedWriteResult } from './lib/confirmedWrite';
 
 const supabaseUrl = import.meta.env.VITE_SUPABASE_URL || 'https://pocgwmobffznphahkdzi.supabase.co';
 const supabaseKey = import.meta.env.VITE_SUPABASE_ANON_KEY || 'sb_publishable_e-SU_cuaA3lpBZdSKBOrjQ_zc-i1gWX';
 
-export const supabase = createClient(supabaseUrl, supabaseKey);
+export const supabase = createClient(supabaseUrl, supabaseKey, {
+  global: {
+    fetch: createWriteNotifyingFetch(supabaseUrl, (input, init) => fetch(input, init), table => {
+      if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('icc-cloud-write-complete', { detail: { table } }));
+    })
+  }
+});
 
 /**
  * 輔助函數：執行資料庫操作時的錯誤處理
@@ -50,7 +57,7 @@ export const handleSupabaseError = (error: any, notify: (msg: string, type: any)
     } else if (errorDetail.includes('violates unique constraint')) {
       friendlyMsg = `資料重複：此欄位內容已在資料庫中存在，不允許重複新增！`;
     } else if (errorDetail.includes("Could not find the '")) {
-      friendlyMsg = `資料庫尚未建立對應欄位 (${errorDetail})。系統已自動相容處理。`;
+      friendlyMsg = `資料庫尚未建立對應欄位 (${errorDetail})，未有確認儲存；請先核對資料格式。`;
     }
 
     const errMsg = `系統提示: ${friendlyMsg}`;
@@ -75,101 +82,19 @@ export async function checkServerConnection(): Promise<boolean> {
   }
 }
 
-/**
- * 核心保證：向伺服器提交申請單 (含斷線自動重連、重試與離線重提機制)
- * 當網路未連線或伺服器斷開時，自動進入重送佇列並顯示重連狀態，絕不讓使用者每次猜測！
- */
-export async function submitApplicationWithServerRetry(
-  app: any,
-  maxRetries = 2
-): Promise<{ success: boolean; data?: any; error?: any; queued?: boolean }> {
-  const dbPayload = toDBApplication(app);
-  let lastError: any = null;
-
-  for (let attempt = 1; attempt <= maxRetries; attempt++) {
-    try {
-      console.log(`[Server Submission] Attempting to submit application #${app.id} to Supabase (Attempt ${attempt}/${maxRetries})...`);
-      
-      const { data, error } = await safeSupabaseInsert('applications', [dbPayload]);
-      if (!error) {
-        console.log(`[Server Submission SUCCESS] Application #${app.id} successfully written to Supabase!`);
-        return { success: true, data };
-      }
-      
-      lastError = error;
-      console.warn(`[Server Submission Warning] Attempt ${attempt} failed:`, error);
-    } catch (err) {
-      lastError = err;
-      console.error(`[Server Submission Exception] Attempt ${attempt} exception:`, err);
-    }
-
-    if (attempt < maxRetries) {
-      const delayMs = attempt * 700 + Math.floor(Math.random() * 300);
-      await new Promise(resolve => setTimeout(resolve, delayMs));
-    }
-  }
-
-  // 若因網路斷線或通訊失敗，自動納入離線重連佇列並回傳 queued: true
-  if (isNetworkOrOfflineError(lastError)) {
-    console.warn(`[Server Submission] Connection dropped. Enqueuing #${app.id} for auto-resubmit...`);
-    addToSyncQueue({
-      title: `${app.type || '物資'}申請單 #${String(app.id).substring(0, 10)}`,
-      type: 'application_submit',
-      table: 'applications',
-      payload: app
-    });
-    return { success: true, queued: true, error: lastError };
-  }
-
-  return { success: false, error: lastError };
+/** A stable application id permits one insert retry, only after an empty scoped GET. */
+export async function submitApplicationWithServerRetry(app: any, _maxRetries = 2): Promise<ConfirmedWriteResult> {
+  return performConfirmedWrite(supabase, {
+    table: 'applications', type: 'insert', payload: toDBApplication(app), retryAbsentApplication: true
+  });
 }
 
-/**
- * 核心保證：更新伺服器申請單狀態 (含重試與斷線自動重提)
- */
-export async function updateApplicationWithServerRetry(
-  appId: string,
-  updatePayload: any,
-  maxRetries = 2
-): Promise<{ success: boolean; error?: any; queued?: boolean }> {
-  const dbPayload = toDBApplication(updatePayload);
-  let lastError: any = null;
-
-  for (let attempt = 1; attempt <= maxRetries; attempt++) {
-    try {
-      const { error } = await safeSupabaseUpdate('applications', dbPayload, 'id', appId);
-      if (!error) {
-        return { success: true };
-      }
-      lastError = error;
-    } catch (err) {
-      lastError = err;
-    }
-
-    if (attempt < maxRetries) {
-      await new Promise(resolve => setTimeout(resolve, attempt * 600));
-    }
-  }
-
-  if (isNetworkOrOfflineError(lastError)) {
-    console.warn(`[Server Update] Connection dropped. Enqueuing update for #${appId} for auto-resubmit...`);
-    addToSyncQueue({
-      title: `更新申請單 #${String(appId).substring(0, 10)} 狀態`,
-      type: 'application_update',
-      table: 'applications',
-      payload: updatePayload,
-      matchField: 'id',
-      matchValue: appId
-    });
-    return { success: true, queued: true, error: lastError };
-  }
-
-  return { success: false, error: lastError };
+/** Updates never blindly replay: a lost response is checked against the existing row. */
+export async function updateApplicationWithServerRetry(appId: string, updatePayload: any, _maxRetries = 2): Promise<ConfirmedWriteResult> {
+  return safeSupabaseUpdate('applications', toDBApplication(updatePayload), 'id', appId);
 }
 
-/**
- * 通用資料庫操作包裝：若因未連線發送失敗，自動排入佇列並提示使用者
- */
+/** Legacy name retained for callers; no offline queue, timer, reconnect dependency, or blind replay. */
 export async function executeWithServerResubmit(options: {
   title: string;
   table: string;
@@ -177,160 +102,24 @@ export async function executeWithServerResubmit(options: {
   payload?: any;
   matchField?: string;
   matchValue?: any;
-}): Promise<{ success: boolean; queued?: boolean; error?: any }> {
-  const { title, table, type, payload, matchField, matchValue } = options;
-  
-  try {
-    if (type === 'insert') {
-      const { error } = await safeSupabaseInsert(table, Array.isArray(payload) ? payload : [payload]);
-      if (!error) return { success: true };
-      if (isNetworkOrOfflineError(error)) {
-        addToSyncQueue({ title, table, type, payload });
-        return { success: true, queued: true };
-      }
-      return { success: false, error };
-    }
-
-    if (type === 'upsert') {
-      const { error } = await safeSupabaseUpsert(table, payload);
-      if (!error) return { success: true };
-      if (isNetworkOrOfflineError(error)) {
-        addToSyncQueue({ title, table, type, payload });
-        return { success: true, queued: true };
-      }
-      return { success: false, error };
-    }
-
-    if (type === 'update') {
-      const { error } = await safeSupabaseUpdate(table, payload, matchField || 'id', matchValue);
-      if (!error) return { success: true };
-      if (isNetworkOrOfflineError(error)) {
-        addToSyncQueue({ title, table, type, payload, matchField, matchValue });
-        return { success: true, queued: true };
-      }
-      return { success: false, error };
-    }
-
-    if (type === 'delete') {
-      const { error } = await supabase.from(table).delete().eq(matchField || 'id', matchValue);
-      if (!error) return { success: true };
-      if (isNetworkOrOfflineError(error)) {
-        addToSyncQueue({ title, table, type, payload: null, matchField, matchValue });
-        return { success: true, queued: true };
-      }
-      return { success: false, error };
-    }
-
-    return { success: false, error: 'Unknown operation type' };
-  } catch (err) {
-    if (isNetworkOrOfflineError(err)) {
-      addToSyncQueue({ title, table, type, payload, matchField, matchValue });
-      return { success: true, queued: true };
-    }
-    return { success: false, error: err };
-  }
+}): Promise<ConfirmedWriteResult> {
+  return performConfirmedWrite(supabase, options);
 }
 
-/**
- * 安全寫入工具：當 Supabase 資料庫尚未執行最新的 SQL 遷移時，
- * 若 PostgREST 報錯「Could not find the '...' column of '...' in the schema cache」，
- * 自動剝離該未知欄位並重試，避免整個寫入失敗。
- */
-export async function safeSupabaseInsert(tableName: string, payload: any | any[], maxRetries = 10): Promise<{ data: any; error: any }> {
-  let currentPayload = Array.isArray(payload) 
-    ? payload.map(item => ({ ...item }))
-    : { ...payload };
-
-  for (let attempt = 0; attempt < maxRetries; attempt++) {
-    const { data, error } = await supabase.from(tableName).insert(currentPayload);
-    if (!error) {
-      return { data, error: null };
-    }
-
-    const errorMsg = error.message || error.details || (typeof error === 'string' ? error : JSON.stringify(error));
-    const match = errorMsg.match(/Could not find the '([^']+)' column/) ||
-                  errorMsg.match(/column "([^"]+)" of relation/);
-
-    if (match && match[1]) {
-      const missingCol = match[1];
-      console.warn(`[Supabase Schema Fallback] Stripping missing column '${missingCol}' from '${tableName}' insert payload and retrying...`);
-
-      if (Array.isArray(currentPayload)) {
-        currentPayload = currentPayload.map(item => {
-          const newItem = { ...item };
-          delete newItem[missingCol];
-          return newItem;
-        });
-      } else {
-        delete currentPayload[missingCol];
-      }
-    } else {
-      return { data: null, error };
-    }
-  }
-
-  return await supabase.from(tableName).insert(currentPayload);
+export async function safeSupabaseInsert(tableName: string, payload: any | any[], _maxRetries = 10): Promise<ConfirmedWriteResult> {
+  return performConfirmedWrite(supabase, { table: tableName, type: 'insert', payload });
 }
 
-export async function safeSupabaseUpsert(tableName: string, payload: any | any[], maxRetries = 10): Promise<{ data: any; error: any }> {
-  let currentPayload = Array.isArray(payload) 
-    ? payload.map(item => ({ ...item }))
-    : { ...payload };
-
-  for (let attempt = 0; attempt < maxRetries; attempt++) {
-    const { data, error } = await supabase.from(tableName).upsert(currentPayload);
-    if (!error) {
-      return { data, error: null };
-    }
-
-    const errorMsg = error.message || error.details || (typeof error === 'string' ? error : JSON.stringify(error));
-    const match = errorMsg.match(/Could not find the '([^']+)' column/) ||
-                  errorMsg.match(/column "([^"]+)" of relation/);
-
-    if (match && match[1]) {
-      const missingCol = match[1];
-      console.warn(`[Supabase Schema Fallback] Stripping missing column '${missingCol}' from '${tableName}' upsert payload and retrying...`);
-
-      if (Array.isArray(currentPayload)) {
-        currentPayload = currentPayload.map(item => {
-          const newItem = { ...item };
-          delete newItem[missingCol];
-          return newItem;
-        });
-      } else {
-        delete currentPayload[missingCol];
-      }
-    } else {
-      return { data: null, error };
-    }
-  }
-
-  return await supabase.from(tableName).upsert(currentPayload);
+export async function safeSupabaseUpsert(tableName: string, payload: any | any[], _maxRetries = 10): Promise<ConfirmedWriteResult> {
+  return performConfirmedWrite(supabase, { table: tableName, type: 'upsert', payload });
 }
 
-export async function safeSupabaseUpdate(tableName: string, payload: any, matchCol: string, matchVal: any, maxRetries = 10): Promise<{ data: any; error: any }> {
-  let currentPayload = { ...payload };
+export async function safeSupabaseUpdate(tableName: string, payload: any, matchCol: string, matchVal: any, _maxRetries = 10): Promise<ConfirmedWriteResult> {
+  return performConfirmedWrite(supabase, { table: tableName, type: 'update', payload, matchField: matchCol, matchValue: matchVal });
+}
 
-  for (let attempt = 0; attempt < maxRetries; attempt++) {
-    const { data, error } = await supabase.from(tableName).update(currentPayload).eq(matchCol, matchVal);
-    if (!error) {
-      return { data, error: null };
-    }
-
-    const errorMsg = error.message || error.details || (typeof error === 'string' ? error : JSON.stringify(error));
-    const match = errorMsg.match(/Could not find the '([^']+)' column/) ||
-                  errorMsg.match(/column "([^"]+)" of relation/);
-
-    if (match && match[1]) {
-      const missingCol = match[1];
-      console.warn(`[Supabase Schema Fallback] Stripping missing column '${missingCol}' from '${tableName}' update payload and retrying...`);
-      delete currentPayload[missingCol];
-    } else {
-      return { data: null, error };
-    }
-  }
-
-  return await supabase.from(tableName).update(currentPayload).eq(matchCol, matchVal);
+export async function safeSupabaseDelete(tableName: string, matchCol: string, matchVal: any): Promise<ConfirmedWriteResult> {
+  return performConfirmedWrite(supabase, { table: tableName, type: 'delete', matchField: matchCol, matchValue: matchVal });
 }
 
 /**
@@ -408,39 +197,7 @@ export async function fetchAllSupabaseRows(
   selectOrModifier: string | ((query: any) => any) = '*',
   orderOptions?: { column: string; ascending?: boolean }
 ): Promise<{ data: any[]; error: any }> {
-  const PAGE_SIZE = 1000;
-  let allRows: any[] = [];
-  let from = 0;
-  let hasMore = true;
-
-  while (hasMore) {
-    let query: any;
-    if (typeof selectOrModifier === 'function') {
-      query = selectOrModifier(supabase.from(tableName).select('*')).range(from, from + PAGE_SIZE - 1);
-    } else {
-      query = supabase.from(tableName).select(selectOrModifier).range(from, from + PAGE_SIZE - 1);
-      if (orderOptions) {
-        query = query.order(orderOptions.column, { ascending: orderOptions.ascending ?? false });
-      }
-    }
-    const { data, error } = await query;
-    if (error) {
-      console.warn(`[fetchAllSupabaseRows] Error fetching from ${tableName} (offset ${from}):`, error);
-      return { data: allRows, error };
-    }
-    if (data && data.length > 0) {
-      allRows = allRows.concat(data);
-      if (data.length < PAGE_SIZE) {
-        hasMore = false;
-      } else {
-        from += PAGE_SIZE;
-      }
-    } else {
-      hasMore = false;
-    }
-  }
-
-  return { data: allRows, error: null };
+  return readCompleteTable(supabase, tableName, selectOrModifier, orderOptions);
 }
 
 /**

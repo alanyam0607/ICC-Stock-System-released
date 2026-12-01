@@ -36,7 +36,7 @@ import {
 import { QRCodeSVG } from 'qrcode.react';
 import { Branch, User, UserRole, InventoryItem, Stock, StockMovement } from '../types';
 import { CustomSelect, CustomDatePicker } from '../components/UI';
-import { supabase, handleSupabaseError, getNowTimestamp, fetchAllSupabaseRows } from '../supabase';
+import { supabase, handleSupabaseError, getNowTimestamp, fetchAllSupabaseRows, safeSupabaseInsert, safeSupabaseUpdate, safeSupabaseDelete } from '../supabase';
 
 // ----------------------------------------------------------------------
 // Interfaces & Types
@@ -169,6 +169,10 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
   // ----------------------------------------------------------------------
   const [assets, setAssets] = useState<DemoAsset[]>([]);
   const [loading, setLoading] = useState(false);
+  const addBusyRef = useRef(false);
+  const mutationBusyRef = useRef(false);
+  const addNeedsReviewRef = useRef(false);
+  const stockConvertedRef = useRef(false);
   const [activeTab, setActiveTab] = useState<'list' | 'batchUpdate' | 'importExport' | 'historyLogs' | 'expectedReturn'>('list');
 
   // New fields for Expected Return Dates
@@ -316,18 +320,9 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
   const isMaster = user.role === UserRole.MASTER;
 
   // ----------------------------------------------------------------------
-  // DB Fetching with robust localStorage fallback
+  // Cloud reads; failed requests retain only the current confirmed view
   // ----------------------------------------------------------------------
   const LOCAL_STORAGE_LOGS_KEY = 'ic_demo_asset_logs_v1';
-
-  const getLocalStorageLogs = (): DemoAssetLog[] => {
-    try {
-      const stored = localStorage.getItem(LOCAL_STORAGE_LOGS_KEY);
-      return stored ? JSON.parse(stored) : [];
-    } catch {
-      return [];
-    }
-  };
 
   const saveLocalStorageLogs = (data: DemoAssetLog[]) => {
     try {
@@ -341,14 +336,8 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
     try {
       const { data, error } = await fetchAllSupabaseRows('demo_asset_logs');
 
-      if (error) {
-        if (error.code === '42P01') {
-          const localData = getLocalStorageLogs();
-          setLogs(localData);
-        } else {
-          throw error;
-        }
-      } else if (data) {
+      if (error) throw error;
+      if (data) {
         const mappedLogs: DemoAssetLog[] = data.map(row => ({
           id: row.id,
           assetId: row.asset_id || row.assetId || '',
@@ -365,9 +354,7 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
         saveLocalStorageLogs(mappedLogs);
       }
     } catch (err) {
-      console.warn('Unable to query Supabase logs, falling back to offline logs:', err);
-      const localData = getLocalStorageLogs();
-      setLogs(localData);
+      notify('未能讀取資產日誌，已保留上次畫面，請稍後重新整理。', 'error');
     }
   };
 
@@ -378,12 +365,8 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
       ...newLogFields
     };
 
-    const currentLogs = [newLog, ...getLocalStorageLogs()];
-    setLogs(currentLogs);
-    saveLocalStorageLogs(currentLogs);
-
     try {
-      await supabase.from('demo_asset_logs').insert([{
+      const { error } = await safeSupabaseInsert('demo_asset_logs', [{
         id: newLog.id,
         asset_id: newLog.assetId,
         code: newLog.code,
@@ -395,17 +378,13 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
         operator: newLog.operator,
         timestamp: newLog.timestamp
       }]);
-    } catch (e) {
-      console.warn('Postponing cloud log save:', e);
-    }
-  };
-
-  const getLocalStorageAssets = (): DemoAsset[] => {
-    try {
-      const stored = localStorage.getItem(LOCAL_STORAGE_KEY);
-      return stored ? JSON.parse(stored) : [];
-    } catch {
-      return [];
+      if (error) throw error;
+      setLogs(previous => [newLog, ...previous]);
+      return true;
+    } catch (error) {
+      handleSupabaseError(error, notify);
+      notify('資產變更日誌未獲確認，請核對已完成的步驟；不要重複提交。', 'error');
+      return false;
     }
   };
 
@@ -423,24 +402,14 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
       // 嘗試從 Supabase 的 demo_assets 表拉取資料 (完整跨頁)
       const { data, error } = await fetchAllSupabaseRows('demo_assets');
 
-      if (error) {
-        // 若表不存在(42P01)，則啟用 localStorage 備援
-        if (error.code === '42P01') {
-          console.log('demo_assets table not exists on Supabase; switching to offline fallback mode.');
-          const localData = getLocalStorageAssets();
-          setAssets(localData);
-        } else {
-          throw error;
-        }
-      } else if (data) {
+      if (error) throw error;
+      if (data) {
         setAssets(data.map(mapAssetFromDB));
         // 同步更新本地備份
         saveLocalStorageAssets(data.map(mapAssetFromDB));
       }
     } catch (err: any) {
-      console.warn('Unable to query Supabase tables, falling back to offline mode:', err);
-      const localData = getLocalStorageAssets();
-      setAssets(localData);
+      notify('未能讀取資產資料，已保留上次畫面，請稍後重新整理。', 'error');
     } finally {
       if (showLoadingTip) setLoading(false);
     }
@@ -451,99 +420,38 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
     loadLogs();
     setSelectedReturnIds([]);
 
-    // 建立 Supabase 實時訂閱更新 (Realtime Subscription)
-    // 訂閱資產表 (demo_assets) 的所有變更，當有資料新增/修改/刪除時，自動重載
-    const assetsChannel = supabase
-      .channel('schema-db-changes-demo-assets')
-      .on(
-        'postgres_changes',
-        {
-          event: '*',
-          schema: 'public',
-          table: 'demo_assets'
-        },
-        (payload) => {
-          console.log('Realtime update detected for demo_assets:', payload);
-          loadAssets(false);
-          // 觸發自定義事件通知外層即時重算逾期紅色氣泡計數
-          window.dispatchEvent(new CustomEvent('demo-assets-updated'));
-        }
-      )
-      .subscribe();
-
-    // 訂閱日誌表 (demo_asset_logs) 的所有變更，有變更時自動載入日誌
-    const logsChannel = supabase
-      .channel('schema-db-changes-demo-asset-logs')
-      .on(
-        'postgres_changes',
-        {
-          event: '*',
-          schema: 'public',
-          table: 'demo_asset_logs'
-        },
-        (payload) => {
-          console.log('Realtime update detected for demo_asset_logs:', payload);
-          loadLogs();
-        }
-      )
-      .subscribe();
-
-    // 同時監聽 Central Sync 廣播事件，雙重保險確保即時重載
-    const handleAssetsWindowUpdate = () => {
-      loadAssets(false);
-    };
-    const handleLogsWindowUpdate = () => {
-      loadLogs();
-    };
-    window.addEventListener('demo-assets-updated', handleAssetsWindowUpdate);
-    window.addEventListener('demo-asset-logs-updated', handleLogsWindowUpdate);
-
-    return () => {
-      window.removeEventListener('demo-assets-updated', handleAssetsWindowUpdate);
-      window.removeEventListener('demo-asset-logs-updated', handleLogsWindowUpdate);
-      supabase.removeChannel(assetsChannel);
-      supabase.removeChannel(logsChannel);
-    };
+    const handleRefresh = () => { void loadAssets(false); void loadLogs(); };
+    window.addEventListener('icc-page-refresh', handleRefresh);
+    return () => window.removeEventListener('icc-page-refresh', handleRefresh);
   }, [branch.id]);
 
   useEffect(() => {
     setSelectedReturnIds([]);
   }, [activeTab]);
 
-  // Save changes to cloud and local storage
+  // Publish changes only after a confirmed cloud write
   const persistAssetAction = async (
     updatedAllAssets: DemoAsset[],
     actionToPerform: () => any
   ) => {
-    // 1. 同步更動本機 state
-    setAssets(updatedAllAssets);
-    // 2. 存入 localStorage 保障離線安全
-    saveLocalStorageAssets(updatedAllAssets);
-
-    // 3. 嘗試推送到 Supabase
     try {
       const { error } = await actionToPerform();
-      if (error && error.code !== '42P01') {
-        // 如果是真正的寫入錯誤，報警給用戶
-        handleSupabaseError(error, notify);
-      } else if (error && error.code === '42P01') {
-        // 自定義靜默回調，表不存在屬於預期內
-      } else {
-        // 成功，重新加載確保同步
-        loadAssets(false);
-      }
-    } catch (e) {
-      console.warn('Persistence to cloud postponed due to connection:', e);
-    } finally {
-      // 4. 觸發自定義事件通知外層(如 App.tsx)即時重算逾期紅色氣泡計數
+      if (error) throw error;
+      setAssets(updatedAllAssets);
+      saveLocalStorageAssets(updatedAllAssets);
       window.dispatchEvent(new CustomEvent('demo-assets-updated'));
+      return true;
+    } catch (error) {
+      handleSupabaseError(error, notify);
+      notify('資產變更未獲雲端確認，輸入已保留；請核對原紀錄再操作。', 'error');
+      return false;
     }
   };
 
   // ----------------------------------------------------------------------
   // Asset Management CRUD
   // ----------------------------------------------------------------------
-  const handleAddAsset = async (e: React.FormEvent) => {
+  const performAddAsset = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!formCode.trim()) {
       notify('請輸入資產獨立編號', 'error');
@@ -571,6 +479,12 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
       finalName = `${formBrand.trim()} ${formModel.trim()}`.trim() || '自訂電腦';
     }
 
+    const finalLocation = formLocationSelect === 'other' ? formLocationCustom.trim() : formLocationSelect;
+    if (!finalLocation) {
+      notify('請選擇或輸入現時所在地點', 'error');
+      return;
+    }
+
     // 處理庫存轉 Demo 扣減庫存
     if (formType === 'kit' && formConvertFromStock) {
       const currentStock = stocks?.find(s => s.branchId === selectedViewBranchId && s.itemId === formKitItemId);
@@ -583,30 +497,26 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
       const finalQty = currentQty - 1;
 
       // 1. 更新資料庫 stocks 表
-      const { error: stockError } = await supabase
-        .from('stocks')
-        .upsert({ 
-          branch_id: selectedViewBranchId, 
-          item_id: formKitItemId, 
-          quantity: finalQty 
-        }, { onConflict: 'branch_id,item_id' });
-
-      if (stockError) {
-        handleSupabaseError(stockError, notify);
-         return;
+      const { data: changedStock, error: stockError } = await supabase
+        .from('stocks').update({ quantity: finalQty })
+        .eq('branch_id', selectedViewBranchId).eq('item_id', formKitItemId)
+        .eq('quantity', currentQty).select('quantity');
+      if (stockError || !changedStock || changedStock.length !== 1) {
+        addNeedsReviewRef.current = true;
+        notify('未能確認庫存扣減，或庫存已被其他操作修改。請重新整理核對後再操作，勿重複扣貨。', 'error');
+        return;
       }
+      stockConvertedRef.current = true;
 
-      // 2. 記錄進出庫明細 (Stock Movement)
-      if (recordMovement) {
-        await recordMovement({
-          branchId: selectedViewBranchId,
-          itemId: formKitItemId,
-          type: 'Distribution',
-          change: -1,
-          resultQty: finalQty,
-          note: `庫存轉 Demo: 資產外編 ${cleanCode}`
-        });
-      }
+      // A stock deduction and its ledger are separate legacy transactions.
+      // Stop visibly on a partial failure; never report the entire conversion as saved.
+      const movementResult = await safeSupabaseInsert('stock_movements', [{
+        id: `MOV-${crypto.randomUUID()}`, date: getNowTimestamp(),
+        operator: user.username, branch_id: selectedViewBranchId,
+        item_id: formKitItemId, type: 'Distribution', change: -1,
+        result_qty: finalQty, note: `庫存轉 Demo: 資產外編 ${cleanCode}`,
+      }]);
+      if (movementResult.error) throw movementResult.error;
 
       // 3. 同步記憶體內的 stocks 狀態
       if (setStocks && stocks) {
@@ -622,12 +532,6 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
         }
         setStocks(nextStocks);
       }
-    }
-
-    const finalLocation = formLocationSelect === 'other' ? formLocationCustom.trim() : formLocationSelect;
-    if (!finalLocation) {
-      notify('請選擇或輸入現時所在地點', 'error');
-      return;
     }
 
     const newAsset: DemoAsset = {
@@ -649,11 +553,15 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
     };
 
     const newAllAssets = [newAsset, ...assets];
-    await persistAssetAction(newAllAssets, () => 
-      supabase.from('demo_assets').insert([mapAssetToDB(newAsset)])
-    );
+    if (!await persistAssetAction(newAllAssets, () =>
+      safeSupabaseInsert('demo_assets', [mapAssetToDB(newAsset)])
+    )) {
+      addNeedsReviewRef.current = true;
+      if (stockConvertedRef.current) notify('庫存已扣減，但資產登記未確認；請交管理員核對，勿再次扣貨。', 'error');
+      return;
+    }
 
-    await recordAssetLog({
+    const logged = await recordAssetLog({
       assetId: newAsset.id,
       code: newAsset.code,
       fromLocation: '(新註冊資產)',
@@ -664,6 +572,8 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
       operator: user.fullName || user.username
     });
 
+    if (!logged) { addNeedsReviewRef.current = true; return; }
+    stockConvertedRef.current = false;
     notify(`資產 ${cleanCode} 新增成功${formConvertFromStock ? '（已順利扣除一件現存庫存）' : ''}`, 'success');
     
     // Reset Form
@@ -683,6 +593,22 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
     setIsAdding(false);
   };
 
+  const handleAddAsset = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (addBusyRef.current || mutationBusyRef.current) return;
+    if (addNeedsReviewRef.current) {
+      notify('上次提交有未確認或部分完成步驟，請重新整理核對資產與庫存，勿再次提交。', 'error');
+      return;
+    }
+    addBusyRef.current = true;
+    try { await performAddAsset(event); }
+    catch (error) {
+      addNeedsReviewRef.current = true;
+      handleSupabaseError(error, notify);
+      if (stockConvertedRef.current) notify('庫存已扣減，後續步驟未完成；請管理員核對，勿重複提交。', 'error');
+    } finally { addBusyRef.current = false; }
+  };
+
   const handleDeleteAsset = (id: string, code: string) => {
     showModal({
       title: '確定刪除資產？',
@@ -690,15 +616,26 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
       confirmLabel: '確認刪除',
       onConfirm: async () => {
         const filtered = assets.filter(a => a.id !== id);
-        await persistAssetAction(filtered, () => 
-          supabase.from('demo_assets').delete().eq('id', id)
-        );
+        if (!await persistAssetAction(filtered, () =>
+          safeSupabaseDelete('demo_assets', 'id', id)
+        )) return false;
         notify(`資產 [${code}] 已刪除`, 'success');
       }
     });
   };
 
-  const handleUpdateAssetInline = async (updated: DemoAsset) => {
+  const runAssetMutation = async (action: () => Promise<any>) => {
+    if (mutationBusyRef.current || addBusyRef.current) return false;
+    mutationBusyRef.current = true;
+    try { return await action(); }
+    catch (error) { handleSupabaseError(error, notify); return false; }
+    finally { mutationBusyRef.current = false; }
+  };
+  const handleUpdateAssetInline = (asset: DemoAsset) => runAssetMutation(() => performUpdateAssetInline(asset));
+  const handleBatchReturnSelected = () => runAssetMutation(performBatchReturnSelected);
+  const executeBatchLocationUpdate = () => runAssetMutation(performBatchLocationUpdate);
+
+  const performUpdateAssetInline = async (updated: DemoAsset) => {
     const oldAsset = assets.find(a => a.id === updated.id);
     const oldLoc = oldAsset ? oldAsset.currentLocation : '';
     const oldStatus = oldAsset ? oldAsset.status : 'available';
@@ -707,9 +644,13 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
     const resolvedStatus = isUnknownLoc ? 'unknown' : updated.status;
     const finalAsset = { ...updated, status: resolvedStatus };
 
+    const updatedList = assets.map(a => a.id === finalAsset.id ? finalAsset : a);
+    if (!await persistAssetAction(updatedList, () =>
+      safeSupabaseUpdate('demo_assets', mapAssetToDB(finalAsset), 'id', finalAsset.id)
+    )) return false;
     // Log update action if there is indeed any change
     if (oldLoc !== finalAsset.currentLocation || oldStatus !== finalAsset.status || oldAsset?.notes !== finalAsset.notes || oldAsset?.name !== finalAsset.name) {
-      await recordAssetLog({
+      if (!await recordAssetLog({
         assetId: finalAsset.id,
         code: finalAsset.code,
         fromLocation: oldLoc || '(新設立/未記錄)',
@@ -718,18 +659,15 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
         toStatus: finalAsset.status,
         notes: (finalAsset.notes || '').trim() || '日常資產資訊與行蹤修改',
         operator: user.fullName || user.username
-      });
+      })) return false;
     }
 
-    const updatedList = assets.map(a => a.id === finalAsset.id ? finalAsset : a);
-    await persistAssetAction(updatedList, () => 
-      supabase.from('demo_assets').update(mapAssetToDB(finalAsset)).eq('id', finalAsset.id)
-    );
     notify('資產更新成功', 'success');
     setEditingAsset(null);
+    return true;
   };
 
-  const handleBatchReturnSelected = async () => {
+  const performBatchReturnSelected = async () => {
     if (selectedReturnIds.length === 0) {
       notify('請先勾選要收回的資產項目', 'error');
       return;
@@ -771,22 +709,13 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
         });
       });
 
-      // 同步更新本地 state 與離線緩存
-      const newList = assets.map(a => updatedAssetsMap.has(a.id) ? updatedAssetsMap.get(a.id)! : a);
-      setAssets(newList);
-      saveLocalStorageAssets(newList);
-
-      // 載入日誌
-      for (const log of logsToRecord) {
-        await recordAssetLog(log);
-      }
-
-      // 更新雲端資料庫
       for (const asset of selectedAssets) {
-        const updatedAssetObj = updatedAssetsMap.get(asset.id)!;
-        await supabase.from('demo_assets')
-          .update(mapAssetToDB(updatedAssetObj))
-          .eq('id', asset.id);
+        const updated = updatedAssetsMap.get(asset.id)!;
+        const result = await safeSupabaseUpdate('demo_assets', mapAssetToDB(updated), 'id', asset.id);
+        if (result.error) throw result.error;
+        setAssets(previous => previous.map(row => row.id === asset.id ? updated : row));
+        const log = logsToRecord.find(row => row.assetId === asset.id)!;
+        if (!await recordAssetLog(log)) throw new Error('資產已更新，但日誌未確認。');
       }
 
       notify(`已成功將勾選選取的 ${selectedAssets.length} 項物資點收收回至本分校（${branch.name}）！`, 'success');
@@ -796,7 +725,7 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
       window.dispatchEvent(new CustomEvent('demo-assets-updated'));
     } catch (e: any) {
       console.error('Batch return failed:', e);
-      notify('批量點收失敗，請重試。', 'error');
+      notify('批量點收未全部完成，請重新整理核對已完成項目；不要直接重送整批。', 'error');
     } finally {
       setLoading(false);
     }
@@ -941,7 +870,7 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
   // ----------------------------------------------------------------------
   // Batch updates workflow
   // ----------------------------------------------------------------------
-  const executeBatchLocationUpdate = async () => {
+  const performBatchLocationUpdate = async () => {
     // 彙整 textarea 中的輸入 + 掃描所得的資產
     const textCodes = batchCodesInput
       .split(/[\s,，\n]+/) // 兼容 空白、引號、逗號、換行分割
@@ -1003,7 +932,8 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
       return a;
     });
 
-    // 批量逐個存回 Supabase以及記錄行蹤日誌
+    try {
+    // Submit each mutation once, and stop at the first unconfirmed result.
     for (const tgt of targetAssets) {
       const payload: Partial<DemoAsset> = {
         currentLocation: batchNewLocation.trim(),
@@ -1022,11 +952,11 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
         payload.expectedReturnDate = batchExpectedReturnDate;
       }
 
-      await supabase.from('demo_assets')
-        .update(mapAssetToDB({ ...tgt, ...payload } as DemoAsset))
-        .eq('id', tgt.id);
+      const result = await safeSupabaseUpdate('demo_assets', mapAssetToDB({ ...tgt, ...payload } as DemoAsset), 'id', tgt.id);
+      if (result.error) throw result.error;
+      setAssets(previous => previous.map(row => row.id === tgt.id ? { ...tgt, ...payload } : row));
 
-      await recordAssetLog({
+      if (!await recordAssetLog({
         assetId: tgt.id,
         code: tgt.code,
         fromLocation: tgt.currentLocation || '(未記錄)',
@@ -1035,7 +965,13 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
         toStatus: isUnknownLoc ? 'unknown' : (batchStatusUpdate !== 'none' ? batchStatusUpdate : tgt.status),
         notes: `批次修改更動。` + (batchNotesUpdate.trim() ? `備註: ${batchNotesUpdate.trim()}` : ''),
         operator: updatedOperator
-      });
+      })) throw new Error('資產已更新，但日誌未確認。');
+    }
+
+    } catch (error) {
+      handleSupabaseError(error, notify);
+      notify('批次修改未全部完成，輸入已保留。請先重新整理核對已完成項目。', 'error');
+      return;
     }
 
     setAssets(updatedFullList);
@@ -1206,7 +1142,7 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
 
           // 核心：一鍵批次大量插入，避免 individual loop 造成超時！
           const mappedDBAssets = newAssetsToPersist.map(mapAssetToDB);
-          const { error: assetDbErr } = await supabase.from('demo_assets').insert(mappedDBAssets);
+          const { error: assetDbErr } = await safeSupabaseInsert('demo_assets', mappedDBAssets);
           
           if (assetDbErr) {
             console.error('Core batch assets insert error:', assetDbErr);
@@ -1237,9 +1173,10 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
             timestamp: getNowTimestamp()
           }));
 
-          const { error: logsDbErr } = await supabase.from('demo_asset_logs').insert(logPayloads);
+          const { error: logsDbErr } = await safeSupabaseInsert('demo_asset_logs', logPayloads);
           if (logsDbErr) {
-            console.error('Batch logging insert failed:', logsDbErr);
+            await loadAssets(false);
+            throw new Error('資產已新增，但匯入日誌未確認；請核對，勿重新匯入同一批資料。');
           }
 
           // 讀取刷新
@@ -3632,7 +3569,7 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
                                   updatedAt: getNowTimestamp(),
                                   updatedBy: user.fullName || user.username
                                 };
-                                await handleUpdateAssetInline(updatedAsset);
+                                if (!await handleUpdateAssetInline(updatedAsset)) return;
                                 notify(`資產 [${asset.code}] 已成功快速點收歸還至本分校（${branch.name}）！`, 'success');
                               }}
                               className="px-3 py-1.5 bg-brand-blue hover:bg-brand-blue/90 text-white rounded-lg text-[11px] font-bold shadow-md shadow-brand-blue/10 transition-all hover:scale-[1.02] active:scale-[0.98] font-sans"
