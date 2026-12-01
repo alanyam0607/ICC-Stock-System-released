@@ -2,7 +2,7 @@
 
 Base URL: `https://portal.icancode.app/api/agent/v1`
 
-狀態（2026-12-01）：個人 Agent 接入及兩站相容程式已備妥；資料庫 prepare 已執行，正式 Key 為 0 筆。相容版本部署、兩站登入驗收及 activate 仍待完成，**尚未正式開放**；詳見 [帳戶權限切換](PERSONAL-AGENT-ROLLOUT.md)。
+狀態（2026-12-01）：正式版及 Railway preview 已部署，用戶已確認兩站登入及資料正常，prepare／activate migration 已完成；**個人 Agent 接入已啟用**。目前未簽發真實 Key；每位用戶自行在「我的 AI Agent」建立。驗證與權限邊界見 [帳戶權限切換](PERSONAL-AGENT-ROLLOUT.md)。
 
 每位用戶使用自己的獨立 Bearer token。這個 API 不接受 Portal 密碼、瀏覽器 user_session 或 Supabase key。請只把 token 放在自建 Agent 的伺服器環境或秘密管理工具，勿加入 prompt、Git、網頁 JavaScript 或 URL。
 

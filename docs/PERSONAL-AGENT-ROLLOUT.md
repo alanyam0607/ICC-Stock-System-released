@@ -1,6 +1,6 @@
 # 個人 AI Agent 接入：身份切換紀錄
 
-更新：2026-12-01。**程式及資料庫準備已完成；相容版本部署、兩站登入驗收及權限啟用仍待完成，尚未正式開放個人 Agent。**
+更新：2026-12-01。**正式版及 preview 已部署；用戶已確認兩站登入及資料載入正常，權限切換已完成，個人 Agent 接入已啟用。**
 
 ## 已完成與待完成
 
@@ -9,11 +9,11 @@
 | 備份 | 2026-12-01 04:19:31 UTC 的備份已核對；不在文件記錄帳戶資料或憑證 |
 | Prepare migration | 已執行 [prepare-personal-agent-access.sql](database/prepare-personal-agent-access.sql)，加入私人邀請／Agent Key 表及受限註冊功能 |
 | 資料保留 | 準備後 users 114 筆、branches 10 筆，原資料不變；tutor_invites 0 筆、agent_access_keys 0 筆；未簽發正式 Key |
-| Railway 設定 | 3 個伺服器變數已 staged：`SUPABASE_SERVICE_ROLE_KEY`、`ICC_AGENT_SESSION_SECRET`、`PORTAL_ALLOWED_ORIGINS`；不代表相容程式已部署或生效 |
-| 兩個網頁 | 原 Portal 及 Railway preview 均已準備 cookie 登入、帳戶接口及個人 Agent UI；待部署後逐站驗證 |
-| Activate migration | [activate-personal-agent-access.sql](database/activate-personal-agent-access.sql) **尚未執行**；必須先通過兩站登入驗收 |
+| Railway 設定 | 3 個伺服器變數已套用：`SUPABASE_SERVICE_ROLE_KEY`、`ICC_AGENT_SESSION_SECRET`、`PORTAL_ALLOWED_ORIGINS`；只存在原站伺服器環境 |
+| 兩個網頁 | 原 Portal 及 Railway preview 均已部署 cookie 登入、帳戶接口及個人 Agent UI；未登入拒絕／來源限制及分校讀取驗證通過，用戶已確認成功登入及資料正常 |
+| Activate migration | [activate-personal-agent-access.sql](database/activate-personal-agent-access.sql) **已成功執行**；用戶先確認兩站登入及資料正常，再完成逐列比對與權限切換 |
 
-舊 [proposed-agent-access.sql](database/proposed-agent-access.sql) 已被上述 **prepare → 相容部署與驗收 → activate** 流程取代，不再作本輪執行腳本。準備不等於已收緊 users／branches 的原有存取權限。
+舊 [proposed-agent-access.sql](database/proposed-agent-access.sql) 已被上述 **prepare → 相容部署與驗收 → activate** 流程取代，不再作本輪執行腳本。其後 activate 已收緊 users／branches 的原有存取權限。
 
 ## 現有流程如何保留
 
@@ -36,8 +36,21 @@ Portal 與 Agent 管理 session 都是無伺服器 session 撤銷名單的簽名
 
 ## 驗證與邊界
 
-已核對的完整檢查紀錄為 production **336 個測試及 build 通過**、remake **521 個測試、TypeScript 及 build 通過**；session expiry 另有 production 25／25、remake 35／35 focused tests。部署前若產物再變更須重跑對應檢查；兩站正式登入驗收仍待完成，mock 通過不代表正式 Agent 呼叫已驗證。
+已核對的完整檢查紀錄為 production **336 個測試及 build 通過**、remake **521 個測試、TypeScript 及 build 通過**；session expiry 另有 production 25／25、remake 35／35 focused tests。部署前若產物再變更須重跑對應檢查；兩站登入由用戶驗收；沒有簽發真實 Agent Key 或執行正式 Agent 業務寫入，mock 通過不代表這些寫入已在正式資料測試。
 
 本輪保護身份／邀請／Key 與帳戶相關接口；**其他業務表的既有 anon／RLS 狀態未在這次完成全面遷移**。API 只提供已實作查詢及進度、待批報更、待批物料申請三類寫入；不提供批薪、批更、發貨、庫存調整或任意 SQL。固定 ID、確認讀回及 CAS 不等於跨表 transaction；Railway logs 亦不是不可篡改永久帳本。
 
 啟用後回復程式時只選仍相容伺服器登入的版本；保留私人憑證表及身份保護，不重新公開 users，也不回復整個資料庫。
+
+## 本輪已部署版本
+
+- 原 Portal：PR #4，main `5d6f9121dab967af8abb573aa0a5593ed8e4a13b`；Railway `01bf8031-edda-4af4-9e37-6c8d894580d3` SUCCESS。
+- Preview：產物 `3e58703f5359031b1c7f38adbc9938264c221f73`；Railway `90b1f132-b7c3-4eeb-9f9e-367b55c56d87` SUCCESS。
+- 兩站無 cookie 的 session/users 均 401；公開分校 200／10 筆；正確來源空登入 401，錯來源 403。Preview 首頁及主 JS 與已驗證產物逐 byte 相符。原站由 Railway 環境重建，hash 與本機不同；以部署 commit、新登入程式及 API 行為核對，未宣稱逐 byte 相符。
+- 線上測試沒有登入真實帳戶、簽發 Key 或寫業務紀錄。用戶已確認兩站登入及重新整理後資料正常，隨後執行 activate。
+
+## 啟用後驗證
+
+`activate_personal_agent_access` 成功。114 個帳戶、10 間分校與私有 snapshot 逐列完全相同；identity guard = true；匿名 users 讀寫及 branches 寫入均被撤銷，備份 schema 不可由 anon 存取。兩站 Agent management／business API 從未啟用 503 轉為正確的未驗證 401；公開分校讀取仍 200。直接匿名 users REST 查詢回傳 401。Agent Key 仍為 0 筆，由各用戶自行建立。
+
+舊已開啟頁面須重新整理並以原帳戶登入；伺服器核實身份會取代原 localStorage 登入。此次未修改或重建打卡、薪酬、庫存及其他業務資料。
