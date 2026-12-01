@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { transformSync } from 'esbuild';
 import * as confirmedModule from '../lib/confirmedWrite';
+import { createPortalProtectedFetch } from '../lib/portalProtectedFetch';
 import { performConfirmedWrite, writePayloadMatches, createWriteNotifyingFetch } from '../lib/confirmedWrite';
 
 const fixture = { id: 'APP-FIXED-1', status: 'Pending', items: [{ itemId: 'fixture', quantity: 2 }], createdAt: '2026-12-01T02:00:00.000Z' };
@@ -41,7 +42,7 @@ function actualSupabaseModule(client: any) {
   const source = readFileSync(new URL('../supabase.ts', import.meta.url), 'utf8');
   const code = transformSync(source, { loader: 'ts', format: 'cjs', define: { 'import.meta.env': '{}' } }).code;
   const sandbox: any = { module: { exports: {} }, URL, Request, console,
-    require: (id: string) => id === '@supabase/supabase-js' ? { createClient: () => client } : id === './lib/confirmedWrite' ? confirmedModule : {} };
+    require: (id: string) => id === '@supabase/supabase-js' ? { createClient: () => client } : id === './lib/confirmedWrite' ? confirmedModule : id === './lib/portalProtectedFetch' ? { createPortalProtectedFetch } : {} };
   vm.runInNewContext(code, sandbox);
   return sandbox.module.exports;
 }

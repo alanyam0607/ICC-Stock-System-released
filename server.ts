@@ -12,6 +12,9 @@ import { createAgentUserAccess } from "./lib/agentUserAccess";
 import { createAgentKeyStore } from "./lib/agentKeyStore";
 import { createAgentAccessRouter } from "./lib/agentAccessApi";
 import { assertAgentIdentityProtected } from "./lib/agentIdentityGuard";
+import { createPortalAuth } from "./lib/portalAuth";
+import { createPortalAccounts } from "./lib/portalAccounts";
+import { createPortalRouter, portalMasterMiddleware } from "./lib/portalApi";
 
 dotenv.config();
 
@@ -20,7 +23,7 @@ const CONFIG_FILE = path.join(process.cwd(), "auto_reminder_config.json");
 const SUPABASE_URL = process.env.VITE_SUPABASE_URL || 'https://pocgwmobffznphahkdzi.supabase.co';
 const SUPABASE_KEY = process.env.VITE_SUPABASE_ANON_KEY || 'sb_publishable_e-SU_cuaA3lpBZdSKBOrjQ_zc-i1gWX';
 
-const supabaseServer = createClient(SUPABASE_URL, SUPABASE_KEY);
+const supabaseServer = createClient(SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY || SUPABASE_KEY, { auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false } });
 
 interface AutoReminderConfig {
   resendApiKey?: string;
@@ -646,7 +649,13 @@ async function startServer() {
     ? createClient(SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY, {
       auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
     }) : null;
-  const disabledAgentDatabase = { from() { throw new Error('Agent database is not configured.'); } };
+  const disabledAgentDatabase = { from() { throw new Error('Agent database is not configured.'); }, rpc() { throw new Error('Agent database is not configured.'); } };
+  const portalAuth = createPortalAuth({ database: agentDatabase ?? disabledAgentDatabase, signingSecret: process.env.ICC_AGENT_SESSION_SECRET });
+  const portalAccounts = createPortalAccounts({ database: agentDatabase ?? disabledAgentDatabase, auth: portalAuth, signingSecret: process.env.ICC_AGENT_SESSION_SECRET ?? '' });
+  const securePortalCookies = Boolean(process.env.RAILWAY_SERVICE_ID) || !['development', 'test'].includes(process.env.NODE_ENV ?? '');
+  const allowedOrigins = (process.env.PORTAL_ALLOWED_ORIGINS ?? '').split(',').map(value => value.trim()).filter(Boolean);
+  app.use('/api/portal/v1', createPortalRouter({ auth: portalAuth, accounts: portalAccounts, rateLimitConfig: apiRateLimitConfig, production: securePortalCookies, allowedOrigins: allowedOrigins.length ? allowedOrigins : undefined }));
+  app.use(['/api/auto-reminder-settings', '/api/trigger-auto-reminder-now', '/api/send-schedule-emails', '/api/send-school-payroll-emails'], portalMasterMiddleware(portalAuth, securePortalCookies, allowedOrigins));
   const agentUsers = createAgentUserAccess({ database: agentDatabase ?? disabledAgentDatabase,
     signingSecret: process.env.ICC_AGENT_SESSION_SECRET });
   const agentKeys = createAgentKeyStore({ database: agentDatabase ?? disabledAgentDatabase, userAccess: agentUsers });
@@ -660,7 +669,7 @@ async function startServer() {
   // API Route: Get Auto Reminder Settings
   app.get("/api/auto-reminder-settings", (req, res) => {
     const config = loadAutoReminderConfig();
-    res.json(config);
+    res.json({ ...config, resendApiKey: undefined, resendConfigured: Boolean(config.resendApiKey || process.env.RESEND_API_KEY) });
   });
 
   // API Route: Save Auto Reminder Settings
@@ -683,7 +692,7 @@ async function startServer() {
     }
 
     saveAutoReminderConfig(currentConfig);
-    res.json({ success: true, config: currentConfig });
+    res.json({ success: true, config: { ...currentConfig, resendApiKey: undefined, resendConfigured: Boolean(currentConfig.resendApiKey || process.env.RESEND_API_KEY) } });
   });
 
   // API Route: Trigger Auto Reminder Instantly (Test Button)

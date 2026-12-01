@@ -2,13 +2,13 @@
 
 Base URL: `https://portal.icancode.app/api/agent/v1`
 
-狀態：個人 Agent 接入程式已備妥，正式開放前須完成 [帳戶權限切換](PERSONAL-AGENT-ROLLOUT.md)。
+狀態（2026-12-01）：個人 Agent 接入及兩站相容程式已備妥；資料庫 prepare 已執行，正式 Key 為 0 筆。相容版本部署、兩站登入驗收及 activate 仍待完成，**尚未正式開放**；詳見 [帳戶權限切換](PERSONAL-AGENT-ROLLOUT.md)。
 
 每位用戶使用自己的獨立 Bearer token。這個 API 不接受 Portal 密碼、瀏覽器 user_session 或 Supabase key。請只把 token 放在自建 Agent 的伺服器環境或秘密管理工具，勿加入 prompt、Git、網頁 JavaScript 或 URL。
 
 ## 接入
 
-用戶在 Portal「我的 AI Agent」重新驗證密碼，選擇權限及 7／30／90 日到期日後建立 Key，並下載私密連接檔案。Key 只顯示一次；每人只能管理自己的連接。先以 `Authorization: Bearer <token>` 呼叫 `GET /me` 核對身份及權限，再取 `GET /openapi.json` 取得完整 OpenAPI 3.1 規格。由 Agent API 產生的回應帶有 `X-Request-ID`（上游網關或共用 IP 限流回應可能除外），錯誤 body 亦有 requestId，可用於 Railway log 查核。
+Portal 本身使用 12 小時 HttpOnly cookie 登入；用戶在「我的 AI Agent」重新驗證密碼，取得最多 5 分鐘、只存記憶體的管理 session，再選擇權限及 7／30／90 日到期日後建立 Key，並下載私密連接檔案。Key 只顯示一次；每人只能管理自己的連接。先以 `Authorization: Bearer <token>` 呼叫 `GET /me` 核對身份及權限，再取 `GET /openapi.json` 取得完整 OpenAPI 3.1 規格。由 Agent API 產生的回應帶有 `X-Request-ID`（上游網關或共用 IP 限流回應可能除外），錯誤 body 亦有 requestId，可用於 Railway log 查核。
 
 ```python
 import json
@@ -102,10 +102,14 @@ Railway runtime logs 留下 Agent ID、requestId、路由、方法、狀態碼�
 
 用戶可在「我的 AI Agent」撤銷 Key，下次請求會讀取最新狀態。改密碼、離職或權限收窄亦會令舊存取失效；舊 Key 不會隨升職自動擴大權限。Key 的雜湊及授權快照存在只有伺服器可讀寫的專用表。
 
-管理員設定 `SUPABASE_SERVICE_ROLE_KEY` 與 `ICC_AGENT_SESSION_SECRET`，不能使用 `VITE_` 前綴。管理及 Agent API 都會驗證帳戶表是否已受保護；缺少設定、憑證表或保護檢查時拒絕存取，不會回退匿名權限。
+伺服器的 `SUPABASE_SERVICE_ROLE_KEY`、`ICC_AGENT_SESSION_SECRET` 及 `PORTAL_ALLOWED_ORIGINS` 已在 Railway staged，仍待相容部署及啟用；秘密不能使用 `VITE_` 前綴。管理及 Agent API 都會驗證帳戶表是否已受保護；缺少設定、憑證表或保護檢查時拒絕存取，不會回退匿名權限。
+
+Portal 登出只清除該 origin 的 cookie／畫面身份；管理 session 登出只清除記憶體。兩類 session 都是 stateless，已複製的憑證可能有效至到期、改密碼或 signing secret 輪換；停用帳戶亦會拒絕使用。這與可在管理頁撤銷的長期 Agent Key 不同。
 
 ## 驗證範圍
 
-已準備憑證表及保護檢查 SQL，但尚未執行；亦不以正式打卡、申請或寄信作寫入測試。寫入／重試／權限／衝突以隔離 mock 資料測試；正式啟用仍待帳戶權限切換；目前未進行正式 Agent 呼叫驗證。跨表的帳戶停用與單表寫入不是同一 DB transaction；未來若需要不可變審計、強一致的跨表審批或永久 idempotency ledger，需要另做 DB schema／RPC 設計。
+[Prepare SQL](database/prepare-personal-agent-access.sql) 已執行；[Activate SQL](database/activate-personal-agent-access.sql) 待兩站部署及登入驗收通過後才執行。舊 proposed SQL 已被此兩階段流程取代。2026-12-01 04:19:31 UTC 備份已核對；準備後 users 114／branches 10 筆原資料不變，邀請及 Key 各 0 筆，舊未驗證邀請 URL 須重新簽發。
+
+已核對完整檢查紀錄為 production 336 個測試及 build、remake 521 個測試及 TypeScript／build 通過；session expiry 另有 production 25／25、remake 35／35 focused tests。寫入／重試／權限／衝突使用隔離 mock；不以正式打卡、申請或寄信作寫入測試，亦未進行正式 Agent 呼叫驗證。其他業務表既有 anon／RLS 權限不屬本次身份切換的全面修補範圍。跨表的帳戶停用與單表寫入不是同一 DB transaction；未來若需要不可變審計、強一致的跨表審批或永久 idempotency ledger，需要另做 DB schema／RPC 設計。
 
 官方 API 行為參考：[Supabase query filters](https://supabase.com/docs/reference/javascript/using-filters)。

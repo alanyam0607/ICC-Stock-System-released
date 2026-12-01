@@ -1,37 +1,43 @@
-# 個人 AI Agent 接入：實作與待啟用事項
+# 個人 AI Agent 接入：身份切換紀錄
 
-狀態：程式已備妥，未部署、未建立正式 token、未更改 Supabase／Railway。
+更新：2026-12-01。**程式及資料庫準備已完成；相容版本部署、兩站登入驗收及權限啟用仍待完成，尚未正式開放個人 Agent。**
 
-## 使用者流程
+## 已完成與待完成
 
-登入 Portal →「我的 AI Agent」→ 重新驗證目前帳戶密碼 → 選擇 Agent 名稱、權限、到期日 → 只顯示一次個人 Key → 交給自己的 Agent。使用者可隨時撤銷自己的 Key。每個 Agent 依擁有人的已核實權限辦事，沒有共用全校管理 Key。
+| 項目 | 狀態 |
+| --- | --- |
+| 備份 | 2026-12-01 04:19:31 UTC 的備份已核對；不在文件記錄帳戶資料或憑證 |
+| Prepare migration | 已執行 [prepare-personal-agent-access.sql](database/prepare-personal-agent-access.sql)，加入私人邀請／Agent Key 表及受限註冊功能 |
+| 資料保留 | 準備後 users 114 筆、branches 10 筆，原資料不變；tutor_invites 0 筆、agent_access_keys 0 筆；未簽發正式 Key |
+| Railway 設定 | 3 個伺服器變數已 staged：`SUPABASE_SERVICE_ROLE_KEY`、`ICC_AGENT_SESSION_SECRET`、`PORTAL_ALLOWED_ORIGINS`；不代表相容程式已部署或生效 |
+| 兩個網頁 | 原 Portal 及 Railway preview 均已準備 cookie 登入、帳戶接口及個人 Agent UI；待部署後逐站驗證 |
+| Activate migration | [activate-personal-agent-access.sql](database/activate-personal-agent-access.sql) **尚未執行**；必須先通過兩站登入驗收 |
 
-- 預設只讀；可在自己現有能力內選擇進度、報更、待批申請等寫入權。
-- Key 以雜湊儲存，明文只在建立成功時回傳一次；前端只保存在元件記憶體。
-- 到期、撤銷、離職、改密碼會拒絕後續存取；改職級／分校會重新核對，舊 Key 不會因升職自動擴權。
-- 每個模組分別授權：導師只查自己的跨分校出勤／報更；庫存屬自己分校；HQ Admin 的課堂亦只屬自己的指派；只有 Master 有全局課堂管理範圍。
-- API 只提供已實作的查詢及三類寫入，沒有扣庫存、批薪、批更、發貨或任意 SQL。
+舊 [proposed-agent-access.sql](database/proposed-agent-access.sql) 已被上述 **prepare → 相容部署與驗收 → activate** 流程取代，不再作本輪執行腳本。準備不等於已收緊 users／branches 的原有存取權限。
 
-## 正式啟用的阻擋原因（2026-12-01 只讀 metadata 實查）
+## 現有流程如何保留
 
-`public.users`：RLS 關閉，anon 具有 SELECT、UPDATE、INSERT 權限。這是現有 Portal 的身份來源；只新增私人 Agent Key 表不能使它成為可信權限依據。
+- Portal 改用伺服器核實密碼及 12 小時 HttpOnly cookie；前端刪除舊 `user_session`，不再下載／保存密碼或以 localStorage 角色登入。
+- 預設密碼帳戶先完成改密碼才載入業務頁面；Terminal 按伺服器規則豁免。修改個人資料、管理員帳戶／分校操作走受保護接口。
+- 公開註冊必須使用伺服器已確認的邀請；舊本機／未經驗證的邀請 URL 須重新簽發。完成註冊後返回正常登入，不自動接受新帳戶為已登入身份。
+- Preview 保留靜態 host；以同源、限定路徑代理轉交原 Portal，正確轉發 Cookie、實際 Origin 及 Set-Cookie。沒有第二份 Express 提醒排程。
+- 「我的 AI Agent」再次驗證帳戶密碼，取得最多 5 分鐘的記憶體管理 session；可建立、查看及撤銷自己的 Key。預設只讀，可依本人既有權限選擇寫入，期限為 7／30／90 日。
 
-現有登入是在瀏覽器讀取 users.password 後驗證；App/UserManagement/TutorRegister 亦直接讀寫 users。直接撤銷 users 權限會影響登入、改密碼、帳戶管理、註冊及個人資料更新。因此不可把鎖權限與登入遷移分開倉促上線。
+Portal 與 Agent 管理 session 都是無伺服器 session 撤銷名單的簽名憑證。Portal 登出清除瀏覽器 cookie／記憶體；管理頁離開或登出清除記憶體。**已被複製的憑證可能繼續有效，直至到期、改密碼或輪換 signing secret**；停用帳戶亦會拒絕使用。兩個 origin 的 cookie 分開保存，登出其中一站不等同登出另一站。Agent Key 本身可撤銷，每次請求重新核實其狀態及擁有人權限。
 
-## 必要的下一步
+## 啟用次序
 
-1. 準備並驗證伺服器登入／session、個人資料更新、密碼變更、管理員帳戶／分校管理及受限邀請註冊；保留現有業務流程。
-2. 同一個切換方案中撤銷匿名／不受控 users 存取及 branches 寫入，讓瀏覽器只獲安全帳戶資料；核對相關邀請表的信任邊界。審查可更新 views、SECURITY DEFINER RPC 及已有伺服器端點，避免繞過新權限；處理舊客戶端已取得的帳戶憑證與 session。
-3. 執行 [待核准 SQL](database/proposed-agent-access.sql)：建立 RLS 保護的 agent_access_keys 及 service-role-only 身份保護檢查。SQL 有 preflight，現時帳戶權限未修正時會拒絕執行。
-4. Railway 加入伺服器專用 SUPABASE_SERVICE_ROLE_KEY 及 ICC_AGENT_SESSION_SECRET（32 隨機 bytes 的 canonical base64url），不要使用 VITE_ 前綴。
-5. 部署並用隔離帳戶驗證跨用戶拒絕、撤銷／改密碼失效，再開放給一般使用者。
+1. 部署原 Portal 相容後端／前端，以及 preview 相容前端／限定代理；公開前端設定不得含伺服器秘密。
+2. 驗證兩站登入、重新整理還原 session、登出、預設密碼限制及保護資料讀取；測試寫入只用隔離假資料，不以正式打卡／扣庫存／寄信驗證。
+3. 執行 activate：保留身份資料副本並核對逐筆內容，只收緊 users、branches、邀請及 Key 的存取邊界。失敗應回滾該交易，不能以恢復全庫覆蓋期間新增業務紀錄。
+4. 核對保護檢查成功、匿名 users 及 branches 寫入被拒絕、兩站仍能正常登入，再開放個人 Agent。正式 token 建立須由用戶本人操作。
 
-## 已加入的防呆
+管理及 Agent API 每次驗證前必須通過 `agent_identity_is_protected`；缺少檢查、資料庫失聯或身份表仍可由匿名客戶端改動時拒絕使用。沒有匿名 client fallback，也不接受 localStorage 身份。
 
-即使提前配置伺服器環境，管理及 Agent API 每次驗證前都要通過 agent_identity_is_protected RPC；缺少 RPC、資料庫失聯、users／憑證表仍公開存取或 branches 可由客戶端寫入，都返回錯誤並阻止使用。這項檢查涵蓋直接及繼承的表／欄位權限，不代替上述其他存取路徑審查。沒有匿名 client fallback，也不會從 localStorage 接受角色或 Agent 權限。
+## 驗證與邊界
 
-## 驗證與限制
+已核對的完整檢查紀錄為 production **336 個測試及 build 通過**、remake **521 個測試、TypeScript 及 build 通過**；session expiry 另有 production 25／25、remake 35／35 focused tests。部署前若產物再變更須重跑對應檢查；兩站正式登入驗收仍待完成，mock 通過不代表正式 Agent 呼叫已驗證。
 
-測試使用 mock，沒有向正式資料建立課堂進度、報更、申請或 Key。型別檢查的既有 22 項診斷仍獨立保留。短效管理 session 的登出是清除前端記憶體；已複製的 session 最長 5 分鐘到期，改密碼／輪換 signing secret 會立即令它失效。寫入確認、固定 ID 去重與進度 CAS 不等於完整的跨表交易；管理紀錄保留在 Railway logs，非不可篡改永久帳本。
+本輪保護身份／邀請／Key 與帳戶相關接口；**其他業務表的既有 anon／RLS 狀態未在這次完成全面遷移**。API 只提供已實作查詢及進度、待批報更、待批物料申請三類寫入；不提供批薪、批更、發貨、庫存調整或任意 SQL。固定 ID、確認讀回及 CAS 不等於跨表 transaction；Railway logs 亦不是不可篡改永久帳本。
 
-停用／回復時移除新功能配置或回復程式版本即可，保留私人憑證表與帳戶保護，不為回復功能而重新公開 users。
+啟用後回復程式時只選仍相容伺服器登入的版本；保留私人憑證表及身份保護，不重新公開 users，也不回復整個資料庫。

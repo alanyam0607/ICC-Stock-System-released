@@ -1,19 +1,17 @@
 
 import React, { useState, useEffect, useRef } from 'react';
 import { Lock, User as UserIcon, ArrowRight, ShieldCheck, Sun, Moon, AlertCircle, Loader2 } from 'lucide-react';
-import { User, UserRole } from '../types';
+import { User } from '../types';
 import { APP_LOGO } from '../constants';
-import { supabase } from '../supabase';
-import { verifyPassword, hashPassword, isBcryptHash } from '../authSecurity';
+import { loginPortalSession } from '../lib/portalSessionClient';
 
 interface LoginProps {
-  users: User[];
   onLogin: (user: User) => void;
   isDarkMode: boolean;
   setIsDarkMode: (val: boolean) => void;
 }
 
-const Login: React.FC<LoginProps> = ({ users, onLogin, isDarkMode, setIsDarkMode }) => {
+const Login: React.FC<LoginProps> = ({ onLogin, isDarkMode, setIsDarkMode }) => {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
@@ -28,134 +26,38 @@ const Login: React.FC<LoginProps> = ({ users, onLogin, isDarkMode, setIsDarkMode
     }
   }, []);
 
-  const normalize = (str?: string | null): string => {
-    return (str || '').trim().replace(/\s+/g, '').toLowerCase();
-  };
+  const requestRef = useRef<AbortController | null>(null);
+  useEffect(() => () => {
+    requestRef.current?.abort();
+    requestRef.current = null;
+  }, []);
 
   const handleLogin = async () => {
+    if (requestRef.current) return;
     const rawUser = username.trim();
-    const rawPass = password;
-
-    if (!rawUser || !rawPass.trim()) {
+    if (!rawUser || !password.trim()) {
       setError('請輸入帳號與密碼');
       triggerShake();
       return;
     }
-
+    const request = new AbortController();
+    requestRef.current = request;
     setIsLoading(true);
     setError('');
-
     try {
-      const normInput = normalize(rawUser);
-      const inputBase = normInput.includes('@') ? normInput.split('@')[0] : normInput;
-
-      // 檢查帳號比對規則
-      const isMatch = (u: any): boolean => {
-        const normDbUser = normalize(u.username);
-        const normDbFull = normalize(u.fullName || u.full_name || u.name);
-
-        // 1. 直接比對帳號名稱（忽略空格與大小寫，例如 "Jackie Chan" == "JackieChan" == "jackie chan"）
-        if (normDbUser === normInput) return true;
-
-        // 2. 比對全名
-        if (normDbFull && normDbFull === normInput) return true;
-
-        // 3. 使用者未輸入 '@' 尾綴時，智慧比對含有分校尾綴的帳號（如 @ymt, @fh 等）
-        // 例如使用者只輸入 "chrischan"，資料庫中是 "chrischan@ymt" 或 "chrischan@fh"
-        if (!normInput.includes('@')) {
-          if (
-            normDbUser === `${normInput}@ymt` ||
-            normDbUser === `${normInput}@fh` ||
-            normDbUser.startsWith(`${normInput}@`)
-          ) {
-            return true;
-          }
-        }
-
-        // 4. 使用者手動輸入了 '@' 尾綴，但資料庫中帳號未帶尾綴（例如輸入 "JackieChan@SM"，資料庫為 "Jackie Chan"）
-        if (normInput.includes('@')) {
-          if (normDbUser === inputBase || (normDbFull && normDbFull === inputBase)) {
-            return true;
-          }
-        }
-
-        return false;
-      };
-
-      const isPasswordMatch = (u: any): boolean => {
-        if (!u.password) return false;
-        return verifyPassword(rawPass, u.password);
-      };
-
-      // 優先從 props 傳入的 users 查找
-      let candidatePool = [...users];
-
-      // 若候選集為空或未在現有清單中找到候選者，直接向 Supabase 查詢最新用戶資料（防止剛註冊或資料未同步問題）
-      let matchedUsers = candidatePool.filter(isMatch);
-      if (matchedUsers.length === 0) {
-        try {
-          const { data: dbUsers } = await supabase.from('users').select('*');
-          if (dbUsers && dbUsers.length > 0) {
-            candidatePool = dbUsers.map((u: any) => ({
-              ...u,
-              fullName: u.full_name,
-              tutorId: u.tutor_id,
-              scrcUrl: u.scrc_url || u.scrcUrl,
-              teachingRate: u.teaching_rate !== undefined ? Number(u.teaching_rate) : 0,
-              adminRate: u.admin_rate !== undefined ? Number(u.admin_rate) : 0
-            }));
-            matchedUsers = candidatePool.filter(isMatch);
-          }
-        } catch (dbErr) {
-          console.warn('Direct user query error in Login:', dbErr);
-        }
-      }
-
-      // 優先找出密碼正確的帳號
-      const foundUser = matchedUsers.find(isPasswordMatch);
-
-      if (foundUser) {
-        if (foundUser.role === UserRole.RESIGNED) {
-          setError('此帳號已被停用 (已離職)');
-          triggerShake();
-          setIsLoading(false);
-          return;
-        }
-
-        // 雙軌無感自動升級 (Lazy Migration)：
-        // 若該使用者的密碼尚為舊版明文，驗證通過後立即在後台自動轉換為 Bcrypt Hash 存回 Supabase
-        if (!isBcryptHash(foundUser.password)) {
-          const hashedPass = hashPassword(rawPass);
-          foundUser.password = hashedPass;
-          supabase
-            .from('users')
-            .update({ password: hashedPass })
-            .eq('id', foundUser.id)
-            .then(({ error: migErr }) => {
-              if (migErr) {
-                console.warn('[AuthSecurity] Lazy migration sync error:', migErr);
-              } else {
-                console.info(`[AuthSecurity] Seamlessly upgraded password to bcrypt hash for user: ${foundUser.username}`);
-              }
-            });
-        }
-
-        onLogin(foundUser);
-      } else if (matchedUsers.length > 0) {
-        // 帳號確實存在，但密碼不正確
-        setError('密碼錯誤，請重新輸入');
-        triggerShake();
-      } else {
-        // 查無此帳號
-        setError('用戶名或密碼錯誤');
-        triggerShake();
-      }
-    } catch (e: any) {
-      console.error('Login error:', e);
-      setError('登入處理發生異常，請重試');
+      const verifiedUser = await loginPortalSession({ username: rawUser, password }, request.signal);
+      if (request.signal.aborted || requestRef.current !== request) return;
+      setPassword('');
+      onLogin(verifiedUser);
+    } catch (error) {
+      if (request.signal.aborted || requestRef.current !== request) return;
+      setError(error instanceof Error ? error.message : '登入處理發生異常，請重試');
       triggerShake();
     } finally {
-      setIsLoading(false);
+      if (requestRef.current === request) {
+        requestRef.current = null;
+        setIsLoading(false);
+      }
     }
   };
 

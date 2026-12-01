@@ -7,9 +7,9 @@ const plan = (activeTab: string, role = UserRole.ADMIN) => getPortalDataPlan({ a
 const sorted = (values: readonly string[]) => [...values].sort();
 
 test('public, invite and login scopes do not load unrelated business tables', () => {
-  assert.deepEqual(getPortalDataPlan({ role: null, activeTab: 'dashboard' }), ['branches', 'users', 'announcements']);
+  assert.deepEqual(getPortalDataPlan({ role: null, activeTab: 'dashboard' }), ['branches', 'announcements']);
   assert.deepEqual(getPortalDataPlan({ role: UserRole.MASTER, activeTab: 'inventory', publicCourse: true }), []);
-  assert.deepEqual(getPortalDataPlan({ role: null, activeTab: 'dashboard', tutorInvite: true }), ['branches', 'users']);
+  assert.deepEqual(getPortalDataPlan({ role: null, activeTab: 'dashboard', tutorInvite: true }), ['branches']);
 });
 
 test('the original tutor dashboard still needs inventory analytics and attendance still needs App-owned logs', () => {

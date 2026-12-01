@@ -66,8 +66,8 @@ export function getPortalBadgeDataPlan(request: PortalDataPlanRequest): PortalDa
  */
 export function getPortalDataPlan(request: PortalDataPlanRequest): PortalDataTable[] {
   if (request.publicCourse) return [];
-  if (request.tutorInvite) return [...BASE];
-  if (!request.role) return [...BASE, 'announcements'];
+  if (request.tutorInvite) return ['branches'];
+  if (!request.role) return ['branches', 'announcements'];
   const needed = new Set<PortalDataTable>([...BASE, ...(PAGE_DATA[request.activeTab] ?? DASHBOARD)]);
   if (request.includeBadges) getPortalBadgeDataPlan(request).forEach(table => needed.add(table));
   return PORTAL_DATA_TABLES.filter(table => needed.has(table));
