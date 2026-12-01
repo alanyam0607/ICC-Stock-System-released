@@ -43,5 +43,9 @@
     "@types/node": "^22.14.0",
     "esbuild": "^0.28.2",
     "typescript": "~5.8.2"
+  },
+  "packageManager": "npm@11.19.1",
+  "engines": {
+    "node": "22.x"
   }
 }
