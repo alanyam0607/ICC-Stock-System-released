@@ -2,7 +2,7 @@
 
 Base URL: `https://portal.icancode.app/api/agent/v1`
 
-狀態（2026-12-01）：個人 Agent 接入及兩站相容程式已備妥；資料庫 prepare 已執行，正式 Key 為 0 筆。相容版本部署、兩站登入驗收及 activate 仍待完成，**尚未正式開放**；詳見 [帳戶權限切換](PERSONAL-AGENT-ROLLOUT.md)。
+狀態（2026-12-01）：正式版及 Railway preview 已部署，用戶已確認兩站登入及資料正常，prepare／activate migration 已完成；**個人 Agent 接入已啟用**。目前未簽發真實 Key；每位用戶自行在「我的 AI Agent」建立。驗證與權限邊界見 [帳戶權限切換](PERSONAL-AGENT-ROLLOUT.md)。
 
 每位用戶使用自己的獨立 Bearer token。這個 API 不接受 Portal 密碼、瀏覽器 user_session 或 Supabase key。請只把 token 放在自建 Agent 的伺服器環境或秘密管理工具，勿加入 prompt、Git、網頁 JavaScript 或 URL。
 
@@ -102,7 +102,7 @@ Railway runtime logs 留下 Agent ID、requestId、路由、方法、狀態碼�
 
 用戶可在「我的 AI Agent」撤銷 Key，下次請求會讀取最新狀態。改密碼、離職或權限收窄亦會令舊存取失效；舊 Key 不會隨升職自動擴大權限。Key 的雜湊及授權快照存在只有伺服器可讀寫的專用表。
 
-伺服器的 `SUPABASE_SERVICE_ROLE_KEY`、`ICC_AGENT_SESSION_SECRET` 及 `PORTAL_ALLOWED_ORIGINS` 已在 Railway staged，仍待相容部署及啟用；秘密不能使用 `VITE_` 前綴。管理及 Agent API 都會驗證帳戶表是否已受保護；缺少設定、憑證表或保護檢查時拒絕存取，不會回退匿名權限。
+伺服器的 `SUPABASE_SERVICE_ROLE_KEY`、`ICC_AGENT_SESSION_SECRET` 及 `PORTAL_ALLOWED_ORIGINS` 已在原站 Railway 伺服器環境套用，相容版本及資料庫權限保護均已啟用；秘密不能使用 `VITE_` 前綴。管理及 Agent API 都會驗證帳戶表是否已受保護；缺少設定、憑證表或保護檢查時拒絕存取，不會回退匿名權限。
 
 Portal 登出只清除該 origin 的 cookie／畫面身份；管理 session 登出只清除記憶體。兩類 session 都是 stateless，已複製的憑證可能有效至到期、改密碼或 signing secret 輪換；停用帳戶亦會拒絕使用。這與可在管理頁撤銷的長期 Agent Key 不同。
 
