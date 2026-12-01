@@ -21,7 +21,7 @@ var POST_UNKNOWN = "\u539F\u6709\u670D\u52D9\u672A\u80FD\u78BA\u8A8D\u9019\u6B21
 function isRecord(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
-function json(body, status = 200, headers = {}) {
+function json(body, status = 200, headers2 = {}) {
   return new Response(JSON.stringify(body), {
     status,
     headers: {
@@ -30,12 +30,12 @@ function json(body, status = 200, headers = {}) {
       "Netlify-CDN-Cache-Control": "no-store",
       "CDN-Cache-Control": "no-store",
       "X-Content-Type-Options": "nosniff",
-      ...headers
+      ...headers2
     }
   });
 }
-function failure(status, code, error, outcomeUnknown = false, headers) {
-  return json({ error, code, outcomeUnknown }, status, headers);
+function failure(status, code, error2, outcomeUnknown = false, headers2) {
+  return json({ error: error2, code, outcomeUnknown }, status, headers2);
 }
 async function readJson(message) {
   if (!/^application\/json(?:\s*;|$)/i.test(message.headers.get("content-type") || "")) throw new Error("JSON required");
@@ -56,10 +56,10 @@ async function readJson(message) {
     }
     text += decoder.decode();
     return JSON.parse(text);
-  } catch (error) {
+  } catch (error2) {
     void reader.cancel().catch(() => {
     });
-    throw error;
+    throw error2;
   } finally {
     reader.releaseLock();
   }
@@ -135,9 +135,17 @@ async function handleLegacyApiRequest(request, options = {}) {
   request.signal.addEventListener("abort", abort, { once: true });
   if (request.signal.aborted) controller.abort();
   try {
+    const headers2 = { Accept: "application/json", ...isPost ? { "Content-Type": "application/json" } : {} };
+    for (const name of ["cookie", "origin"]) {
+      const value = request.headers.get(name);
+      if (value) {
+        if (value.length > 8192 || /[\r\n\0]/.test(value)) return failure(400, "LEGACY_API_INVALID_HEADERS", "\u8ACB\u91CD\u65B0\u767B\u5165\u4E26\u63D0\u4EA4\u64CD\u4F5C\u3002");
+        headers2[name] = value;
+      }
+    }
     const upstream = await (options.fetcher ?? fetch)(LEGACY_ORIGIN + url.pathname, {
       method: request.method,
-      headers: { Accept: "application/json", ...isPost ? { "Content-Type": "application/json" } : {} },
+      headers: headers2,
       ...body === void 0 ? {} : { body },
       redirect: "manual",
       cache: "no-store",
@@ -161,6 +169,172 @@ async function handleLegacyApiRequest(request, options = {}) {
     return failure(controller.signal.aborted ? 504 : 502, controller.signal.aborted ? "LEGACY_API_TIMEOUT" : "LEGACY_API_UNCONFIRMED_RESPONSE", isPost ? POST_UNKNOWN : "\u539F\u6709\u670D\u52D9\u672A\u80FD\u63D0\u4F9B\u6709\u6548\u63D0\u9192\u8A2D\u5B9A\uFF0C\u8ACB\u7A0D\u5F8C\u91CD\u65B0\u8B80\u53D6\u3002", isPost);
   } finally {
     clearTimeout(timeout);
+    request.signal.removeEventListener("abort", abort);
+  }
+}
+
+// lib/portalApiGateway.ts
+var UPSTREAM = "https://portal.icancode.app";
+var PORTAL = "/api/portal/v1";
+var ACCESS = "/api/agent-access/v1";
+var AGENT = "/api/agent/v1";
+var MAX_RESPONSE = 5 * 1024 * 1024;
+var queryNone = [];
+var fixed = /* @__PURE__ */ new Map();
+function add(prefix, suffix, methods, query = queryNone) {
+  fixed.set(prefix + suffix, { methods, query, agent: prefix !== PORTAL, bodyLimit: prefix === PORTAL ? 32 * 1024 : 64 * 1024 });
+}
+for (const path2 of ["/auth/login", "/auth/password", "/auth/logout", "/register"]) add(PORTAL, path2, ["POST"]);
+add(PORTAL, "/auth/session", ["GET", "HEAD"]);
+add(PORTAL, "/invite", ["GET", "HEAD"], ["token"]);
+add(PORTAL, "/public-course-users", ["GET", "HEAD"], ["courseId"]);
+var tableQuery = ["select", "columns", "order", "limit", "offset"];
+add(PORTAL, "/data/users", ["GET", "HEAD", "POST", "PATCH", "DELETE"], [...tableQuery, "id", "username", "branchId", "role", "tutor_id"]);
+add(PORTAL, "/data/branches", ["GET", "HEAD", "POST", "PATCH", "DELETE"], [...tableQuery, "id", "type"]);
+add(PORTAL, "/data/tutor_invites", ["GET", "HEAD", "POST"], [...tableQuery, "id", "status", "branch_id"]);
+add(ACCESS, "/session", ["POST"]);
+add(ACCESS, "/keys", ["GET", "HEAD", "POST"]);
+add(AGENT, "/me", ["GET", "HEAD"]);
+add(AGENT, "/openapi.json", ["GET", "HEAD"]);
+add(AGENT, "/branches", ["GET", "HEAD"], ["limit", "offset", "branchId"]);
+add(AGENT, "/users", ["GET", "HEAD"], ["limit", "offset", "userId", "branchId"]);
+add(AGENT, "/inventory", ["GET", "HEAD"], ["limit", "offset", "branchId", "itemId"]);
+add(AGENT, "/course-sessions", ["GET", "HEAD"], ["limit", "offset", "sessionId", "courseId", "userId", "fromDate", "toDate"]);
+add(AGENT, "/attendance", ["GET", "HEAD"], ["limit", "offset", "logId", "userId", "branchId", "fromDate", "toDate"]);
+add(AGENT, "/shifts", ["GET", "HEAD", "POST"], ["limit", "offset", "shiftId", "userId", "branchId", "fromDate", "toDate", "status"]);
+add(AGENT, "/requests", ["GET", "HEAD"], ["limit", "offset", "requestId", "branchId", "fromDate", "toDate", "status", "type"]);
+add(AGENT, "/material-requests", ["POST"]);
+function portalGatewayRoute(pathname) {
+  if (pathname.includes("%") || pathname.includes("\\") || /[\u0000-\u0020\u007f]/.test(pathname)) return null;
+  if (fixed.has(pathname)) return fixed.get(pathname);
+  if (/^\/api\/agent-access\/v1\/keys\/[A-Za-z0-9_-]{1,128}$/.test(pathname)) return { methods: ["DELETE"], query: [], agent: true, bodyLimit: 64 * 1024 };
+  if (/^\/api\/agent\/v1\/course-sessions\/[A-Za-z0-9_-]{1,128}\/progress$/.test(pathname)) return { methods: ["PUT"], query: [], agent: true, bodyLimit: 64 * 1024 };
+  return null;
+}
+var PORTAL_GATEWAY_REQUEST_HEADERS = ["cookie", "origin", "accept", "prefer", "range", "range-unit", "content-type", "authorization", "idempotency-key"];
+var readMethods = /* @__PURE__ */ new Set(["GET", "HEAD"]);
+var jsonType = (value) => /^(?:application\/json|application\/vnd\.pgrst\.object\+json)(?:\s*;|$)/i.test(value || "");
+var discard = (response) => {
+  void response.body?.cancel().catch(() => {
+  });
+};
+function headers() {
+  return new Headers({ "Content-Type": "application/json; charset=utf-8", "Cache-Control": "private, no-store, max-age=0", "CDN-Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
+}
+function error(status, code, write = false, extra) {
+  const message = status === 401 ? "\u8ACB\u91CD\u65B0\u767B\u5165\u5F8C\u518D\u8A66\u3002" : status === 403 ? "\u672A\u7372\u6388\u6B0A\u57F7\u884C\u9019\u9805\u64CD\u4F5C\u3002" : status === 404 ? "\u627E\u4E0D\u5230\u9019\u500B API\u3002" : status === 405 ? "\u6B64 API \u4E0D\u63A5\u53D7\u9019\u500B\u64CD\u4F5C\u65B9\u6CD5\u3002" : status === 413 ? "\u8ACB\u6C42\u5167\u5BB9\u8D85\u904E\u5141\u8A31\u5927\u5C0F\u3002" : status === 429 ? "\u8ACB\u7A0D\u5F8C\u518D\u8A66\u3002" : write && status >= 500 ? "\u64CD\u4F5C\u7D50\u679C\u672A\u80FD\u78BA\u8A8D\uFF1B\u8ACB\u5148\u91CD\u65B0\u8B80\u53D6\u6838\u5C0D\uFF0C\u52FF\u76F4\u63A5\u91CD\u8907\u63D0\u4EA4\u3002" : "\u8ACB\u6C42\u672A\u80FD\u5B8C\u6210\uFF0C\u8ACB\u91CD\u65B0\u8B80\u53D6\u5F8C\u6838\u5C0D\u3002";
+  const output = headers();
+  extra?.forEach((value, name) => output.set(name, value));
+  return new Response(JSON.stringify({ code, message, error: { code, message }, outcomeUnknown: write && status >= 500 }), { status, headers: output });
+}
+async function boundedText(message, limit) {
+  const declared = message.headers.get("content-length");
+  if (declared && (!/^\d+$/.test(declared) || Number(declared) > limit)) throw new Error("size");
+  const reader = message.body?.getReader();
+  if (!reader) return "";
+  let size = 0, text = "";
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  try {
+    for (; ; ) {
+      const part = await reader.read();
+      if (part.done) break;
+      size += part.value.byteLength;
+      if (size > limit) throw new Error("size");
+      text += decoder.decode(part.value, { stream: true });
+    }
+    return text + decoder.decode();
+  } catch (problem) {
+    void reader.cancel().catch(() => {
+    });
+    throw problem;
+  } finally {
+    reader.releaseLock();
+  }
+}
+function responseHeaders(upstream) {
+  const output = headers();
+  for (const name of ["retry-after", "www-authenticate", "content-range", "range-unit", "x-request-id"]) {
+    const value = upstream.headers.get(name);
+    if (value && value.length <= 1024) output.set(name, value);
+  }
+  for (const cookie of upstream.headers.getSetCookie()) output.append("Set-Cookie", cookie);
+  return output;
+}
+async function handlePortalApiRequest(request, options = {}) {
+  const url = new URL(request.url), route = portalGatewayRoute(url.pathname), write = !readMethods.has(request.method);
+  if (!route || url.hash || url.username || url.password) return error(404, "PORTAL_GATEWAY_NOT_FOUND");
+  if (!route.methods.includes(request.method)) return error(405, "PORTAL_GATEWAY_METHOD", false, new Headers({ Allow: route.methods.join(", ") }));
+  if (!write && (request.headers.has("transfer-encoding") || Number(request.headers.get("content-length") || 0) > 0)) return error(400, "PORTAL_GATEWAY_BODY");
+  for (const key of url.searchParams.keys()) if (!route.query.includes(key) || url.searchParams.getAll(key).length !== 1) return error(400, "PORTAL_GATEWAY_QUERY");
+  if (url.search.length > 8192 || write && !url.pathname.includes("/data/") && url.search) return error(400, "PORTAL_GATEWAY_QUERY");
+  const outgoing = new Headers({ Accept: "application/json" });
+  for (const name of PORTAL_GATEWAY_REQUEST_HEADERS) {
+    if ((name === "authorization" || name === "idempotency-key") && !route.agent) continue;
+    const value = request.headers.get(name);
+    if (value) {
+      if (value.length > (name === "cookie" ? 8192 : 2048) || /[\r\n\0]/.test(value)) return error(400, "PORTAL_GATEWAY_HEADERS");
+      outgoing.set(name, value);
+    }
+  }
+  let body;
+  if (write) {
+    try {
+      body = await boundedText(request, route.bodyLimit);
+      if (body) {
+        if (!jsonType(request.headers.get("content-type"))) return error(400, "PORTAL_GATEWAY_JSON");
+        const parsed = JSON.parse(body);
+        if (!parsed || typeof parsed !== "object") return error(400, "PORTAL_GATEWAY_JSON");
+      }
+    } catch (problem) {
+      return error(problem instanceof Error && problem.message === "size" ? 413 : 400, "PORTAL_GATEWAY_BODY");
+    }
+  }
+  const controller = new AbortController(), timer = setTimeout(() => controller.abort(), options.timeoutMs ?? 5e4);
+  const abort = () => controller.abort();
+  request.signal.addEventListener("abort", abort, { once: true });
+  if (request.signal.aborted) controller.abort();
+  try {
+    if (controller.signal.aborted) return error(504, "PORTAL_GATEWAY_TIMEOUT", write);
+    const upstream = await (options.fetcher ?? fetch)(UPSTREAM + url.pathname + url.search, {
+      method: request.method,
+      headers: outgoing,
+      ...body ? { body } : {},
+      signal: controller.signal,
+      redirect: "manual",
+      cache: "no-store"
+    });
+    if (upstream.status >= 300 && upstream.status < 400) {
+      discard(upstream);
+      return error(502, "PORTAL_GATEWAY_REDIRECT", write);
+    }
+    const output = responseHeaders(upstream);
+    if (upstream.status === 204) {
+      discard(upstream);
+      return new Response(null, { status: upstream.status, headers: output });
+    }
+    if (!jsonType(upstream.headers.get("content-type"))) {
+      discard(upstream);
+      return error(502, "PORTAL_GATEWAY_INVALID_RESPONSE", write);
+    }
+    if (request.method === "HEAD") {
+      discard(upstream);
+      return new Response(null, { status: upstream.status, headers: output });
+    }
+    const text = await boundedText(upstream, MAX_RESPONSE), parsed = JSON.parse(text);
+    if (!parsed || typeof parsed !== "object") return error(502, "PORTAL_GATEWAY_INVALID_RESPONSE", write);
+    if (!upstream.ok) {
+      const candidate = parsed.code ?? parsed.error?.code;
+      const code = typeof candidate === "string" && /^[A-Z][A-Z0-9_]{0,79}$/.test(candidate) ? candidate : "PORTAL_UPSTREAM_ERROR";
+      const result = error(upstream.status >= 400 && upstream.status <= 599 ? upstream.status : 502, code, write);
+      for (const name of ["retry-after", "www-authenticate", "x-request-id"]) if (output.has(name)) result.headers.set(name, output.get(name));
+      for (const cookie of output.getSetCookie()) result.headers.append("Set-Cookie", cookie);
+      return result;
+    }
+    return new Response(text, { status: upstream.status, headers: output });
+  } catch {
+    return error(controller.signal.aborted ? 504 : 502, controller.signal.aborted ? "PORTAL_GATEWAY_TIMEOUT" : "PORTAL_GATEWAY_UNAVAILABLE", write);
+  } finally {
+    clearTimeout(timer);
     request.signal.removeEventListener("abort", abort);
   }
 }
@@ -240,7 +414,7 @@ function readBody(request, limit, timeoutMs) {
       clearTimeout(timer);
       request.off("data", data);
       request.off("end", end);
-      request.off("error", error);
+      request.off("error", error2);
       request.off("aborted", aborted);
     };
     const fail = (status) => {
@@ -257,12 +431,12 @@ function readBody(request, limit, timeoutMs) {
       cleanup();
       resolve(Buffer.concat(chunks));
     };
-    const error = () => fail(400);
+    const error2 = () => fail(400);
     const aborted = () => fail(400);
     const timer = setTimeout(() => fail(408), timeoutMs);
     request.on("data", data);
     request.once("end", end);
-    request.once("error", error);
+    request.once("error", error2);
     request.once("aborted", aborted);
   });
 }
@@ -287,6 +461,7 @@ function acceptsHtml(header = "") {
 function createRailwayPreviewServer({
   staticDir = fileURLToPath(new URL("./public/", import.meta.url)),
   apiHandler = handleLegacyApiRequest,
+  portalApiHandler = handlePortalApiRequest,
   bodyLimit = MAX_BODY_BYTES,
   bodyTimeoutMs = 1e4,
   env = process.env
@@ -327,6 +502,18 @@ function createRailwayPreviewServer({
       return;
     }
     if (pathname === "/api" || pathname.startsWith("/api/")) {
+      const portalPath = ["/api/portal/", "/api/agent-access/", "/api/agent/"].some((prefix) => pathname.startsWith(prefix));
+      const portalRoute = portalPath ? portalGatewayRoute(pathname) : null;
+      if (portalPath && !portalRoute) {
+        json2(response, 404, "API_NOT_FOUND", "\u627E\u4E0D\u5230\u9019\u500B API\u3002", true);
+        return;
+      }
+      if (portalRoute && !portalRoute.methods.includes(request.method || "")) {
+        response.setHeader("Allow", portalRoute.methods.join(", "));
+        json2(response, 405, "METHOD_NOT_ALLOWED", "\u6B64 API \u4E0D\u63A5\u53D7\u9019\u500B\u65B9\u6CD5\u3002", true);
+        return;
+      }
+      const bodyMaximum = Math.min(bodyLimit, portalRoute?.bodyLimit ?? MAX_BODY_BYTES);
       const controller = new AbortController();
       const abort = () => controller.abort();
       request.once("aborted", abort);
@@ -335,34 +522,46 @@ function createRailwayPreviewServer({
         if (["GET", "HEAD"].includes(request.method || "") && (request.headers["transfer-encoding"] || Number(request.headers["content-length"] || 0) > 0)) {
           throw Object.assign(new Error("Read requests cannot contain a body"), { status: 400 });
         }
-        const body = ["GET", "HEAD"].includes(request.method || "") ? void 0 : await readBody(request, Math.min(bodyLimit, MAX_BODY_BYTES), bodyTimeoutMs);
-        const headers = new Headers();
-        if (request.headers["content-type"]) headers.set("Content-Type", request.headers["content-type"]);
+        for (const name of PORTAL_GATEWAY_REQUEST_HEADERS) {
+          const count = request.rawHeaders.filter((_, index) => index % 2 === 0).filter((value) => value.toLowerCase() === name).length;
+          if (count > 1) throw Object.assign(new Error("Duplicate request header"), { status: 400 });
+        }
+        const body = ["GET", "HEAD"].includes(request.method || "") ? void 0 : await readBody(request, bodyMaximum, bodyTimeoutMs);
+        const headers2 = new Headers();
+        for (const name of PORTAL_GATEWAY_REQUEST_HEADERS) {
+          if (["authorization", "idempotency-key"].includes(name) && !portalRoute?.agent) continue;
+          const value = request.headers[name];
+          if (typeof value === "string") headers2.set(name, value);
+        }
         const apiRequest = new Request(`http://railway-preview.local${rawUrl}`, {
           method: request.method,
-          headers,
+          headers: headers2,
           signal: controller.signal,
           ...body === void 0 ? {} : { body }
         });
-        const result = await apiHandler(apiRequest);
+        const result = await (portalPath ? portalApiHandler : apiHandler)(apiRequest);
         if (response.destroyed) return;
-        result.headers.forEach((value, key) => response.setHeader(key, value));
+        result.headers.forEach((value, key) => {
+          if (key !== "set-cookie") response.setHeader(key, value);
+        });
+        const cookies = result.headers.getSetCookie();
+        if (cookies.length) response.setHeader("Set-Cookie", cookies);
         response.writeHead(result.status);
         if (request.method === "HEAD" || !result.body) {
           await result.body?.cancel();
           response.end();
         } else await pipeline(Readable.fromWeb(result.body), response);
-      } catch (error) {
+      } catch (error2) {
         if (response.headersSent) {
           response.destroy();
           return;
         }
-        const status = [400, 408, 413].includes(error?.status) ? error.status : 502;
+        const status = [400, 408, 413].includes(error2?.status) ? error2.status : 502;
         json2(
           response,
           status,
           status === 413 ? "REQUEST_TOO_LARGE" : status === 408 ? "REQUEST_BODY_TIMEOUT" : "REQUEST_UNAVAILABLE",
-          status === 413 ? "\u8ACB\u6C42\u5167\u5BB9\u4E0D\u53EF\u8D85\u904E 5 MiB\u3002" : "\u8ACB\u6C42\u672A\u80FD\u5B8C\u6210\uFF0C\u8ACB\u4FDD\u7559\u8F38\u5165\u4E26\u6838\u5C0D\u64CD\u4F5C\u7D50\u679C\u3002",
+          status === 413 ? `\u8ACB\u6C42\u5167\u5BB9\u4E0D\u53EF\u8D85\u904E ${bodyMaximum} bytes\u3002` : "\u8ACB\u6C42\u672A\u80FD\u5B8C\u6210\uFF0C\u8ACB\u4FDD\u7559\u8F38\u5165\u4E26\u6838\u5C0D\u64CD\u4F5C\u7D50\u679C\u3002",
           true
         );
       } finally {
