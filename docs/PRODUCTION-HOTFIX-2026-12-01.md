@@ -26,7 +26,7 @@ See [REQUEST-LIMITS.md](REQUEST-LIMITS.md): `/api` reads 120/min and writes 30/m
 
 ## Validation and release
 
-Run `npm ci`, `npm test`, and `npm run build`. Tests use mocked transports and the actual page callbacks, covering interrupted writes, lost replies, duplicate insert reconciliation, partial batches, retained input, complete stock pagination, page navigation, stale responses, and HTTP 429 recovery. They do not start the production server’s email scheduler or create live attendance/stock/payroll records.
+The deployment uses npm 11.19.1 with Node 22 and the committed `package-lock.json`; the stale `bun.lock` was removed so Railpack cannot select a conflicting lockfile. Run `npm ci`, `npm test`, and `npm run build`. Tests use mocked transports and the actual page callbacks, covering interrupted writes, lost replies, duplicate insert reconciliation, partial batches, retained input, complete stock pagination, page navigation, stale responses, and HTTP 429 recovery. They do not start the production server’s email scheduler or create live attendance/stock/payroll records.
 
 Final local verification: **132/132 tests passed**, production frontend/server build passed, and `git diff --check` passed. Full typecheck has 22 existing diagnostics versus 24 in the isolated baseline, with **zero new normalized diagnostics**. The build retains the original large JavaScript chunk warning.
 
