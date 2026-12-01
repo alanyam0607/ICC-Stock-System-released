@@ -1,3 +1,4 @@
+import { createPayrollTutorResolver, isPayrollIdentityReference } from '../lib/payrollIdentity';
 import { decodeClaimNotes } from '../lib/expenseClaimMetadata';
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
@@ -388,129 +389,14 @@ export default function PayrollAudit({
     return isDateInSelectedMonth(ts, monthStr);
   };
 
-  // Helper to check valid non-empty tutor string IDs
-  const isValidId = (val: any): boolean => {
-    if (val === null || val === undefined) return false;
-    const s = String(val).trim();
-    return s.length > 0 && s !== 'unassigned' && s !== 'null' && s !== 'undefined' && s !== 'vacant' && s !== 'not_needed';
-  };
-
-  // Helper to strictly match session tutor IDs against a user profile
-  const isTutorMatch = (sessionTutorId: any, tutor: User): boolean => {
-    if (!isValidId(sessionTutorId)) return false;
-    const sid = String(sessionTutorId).trim().toLowerCase();
-    const tid = (tutor.id || '').trim().toLowerCase();
-    const tuser = (tutor.username || '').trim().toLowerCase();
-    const tStaffId = (tutor.tutorId || '').trim().toLowerCase();
-    const tName = (tutor.fullName || '').trim().toLowerCase();
-
-    // 1. Direct match on tutor object fields
-    if (
-      (tid.length > 0 && tid === sid) ||
-      (tuser.length > 0 && tuser === sid) ||
-      (tStaffId.length > 0 && tStaffId === sid) ||
-      (tName.length > 0 && tName === sid)
-    ) {
-      return true;
-    }
-
-    // 2. Match against user in users roster
-    const matchedUser = users.find(u => {
-      const uId = (u.id || '').trim().toLowerCase();
-      const uUser = (u.username || '').trim().toLowerCase();
-      const uStaff = (u.tutorId || '').trim().toLowerCase();
-      const uFull = (u.fullName || '').trim().toLowerCase();
-      return (
-        (tid.length > 0 && (uId === tid || uUser === tid || uStaff === tid || uFull === tid)) ||
-        (tuser.length > 0 && (uId === tuser || uUser === tuser || uStaff === tuser || uFull === tuser)) ||
-        (tStaffId.length > 0 && (uId === tStaffId || uUser === tStaffId || uStaff === tStaffId || uFull === tStaffId)) ||
-        (tName.length > 0 && (uId === tName || uUser === tName || uStaff === tName || uFull === tName))
-      );
-    });
-
-    if (matchedUser) {
-      const mId = (matchedUser.id || '').trim().toLowerCase();
-      const mUser = (matchedUser.username || '').trim().toLowerCase();
-      const mStaff = (matchedUser.tutorId || '').trim().toLowerCase();
-      const mFull = (matchedUser.fullName || '').trim().toLowerCase();
-      if (
-        (mId.length > 0 && mId === sid) ||
-        (mUser.length > 0 && mUser === sid) ||
-        (mStaff.length > 0 && mStaff === sid) ||
-        (mFull.length > 0 && mFull === sid)
-      ) {
-        return true;
-      }
-    }
-
-    // 2.5 Reverse match: Find user corresponding to sessionTutorId in users roster
-    const sessionUser = users.find(u => {
-      const uId = (u.id || '').trim().toLowerCase();
-      const uUser = (u.username || '').trim().toLowerCase();
-      const uStaff = (u.tutorId || '').trim().toLowerCase();
-      const uFull = (u.fullName || '').trim().toLowerCase();
-      return (
-        (uId.length > 0 && uId === sid) ||
-        (uUser.length > 0 && uUser === sid) ||
-        (uStaff.length > 0 && uStaff === sid) ||
-        (uFull.length > 0 && uFull === sid)
-      );
-    });
-
-    if (sessionUser) {
-      const sId = (sessionUser.id || '').trim().toLowerCase();
-      const sUser = (sessionUser.username || '').trim().toLowerCase();
-      const sStaff = (sessionUser.tutorId || '').trim().toLowerCase();
-      const sFull = (sessionUser.fullName || '').trim().toLowerCase();
-      if (
-        (tid.length > 0 && (tid === sId || tid === sUser || tid === sStaff || tid === sFull)) ||
-        (tuser.length > 0 && (tuser === sId || tuser === sUser || tuser === sStaff || tuser === sFull)) ||
-        (tStaffId.length > 0 && (tStaffId === sId || tStaffId === sUser || tStaffId === sStaff || tStaffId === sFull)) ||
-        (tName.length > 0 && (tName === sId || tName === sUser || tName === sStaff || tName === sFull))
-      ) {
-        return true;
-      }
-    }
-
-    // 3. Match against current logged-in user profile if tutor represents self
-    if (user) {
-      const curId = (user.id || '').trim().toLowerCase();
-      const curUser = (user.username || '').trim().toLowerCase();
-      const curStaff = (user.tutorId || '').trim().toLowerCase();
-      const curFull = (user.fullName || '').trim().toLowerCase();
-      const isCurrentSelf = (tid.length > 0 && (tid === curId || tid === curUser || tid === curStaff)) ||
-                            (tuser.length > 0 && (tuser === curId || tuser === curUser || tuser === curStaff)) ||
-                            (tName.length > 0 && tName === curFull) ||
-                            isTutorRole;
-      if (isCurrentSelf) {
-        if (
-          (curId.length > 0 && curId === sid) ||
-          (curUser.length > 0 && curUser === sid) ||
-          (curStaff.length > 0 && curStaff === sid) ||
-          (curFull.length > 0 && curFull === sid)
-        ) {
-          return true;
-        }
-
-        if (sessionUser) {
-          const sId = (sessionUser.id || '').trim().toLowerCase();
-          const sUser = (sessionUser.username || '').trim().toLowerCase();
-          const sStaff = (sessionUser.tutorId || '').trim().toLowerCase();
-          const sFull = (sessionUser.fullName || '').trim().toLowerCase();
-          if (
-            (curId.length > 0 && (curId === sId || curId === sUser || curId === sStaff || curId === sFull)) ||
-            (curUser.length > 0 && (curUser === sId || curUser === sUser || curUser === sStaff || curUser === sFull)) ||
-            (curStaff.length > 0 && (curStaff === sId || curStaff === sUser || curStaff === sStaff || curStaff === sFull)) ||
-            (curFull.length > 0 && (curFull === sId || curFull === sUser || curFull === sStaff || curFull === sFull))
-          ) {
-            return true;
-          }
-        }
-      }
-    }
-
-    return false;
-  };
+  // Resolve an assignment once to its canonical account; shared placeholders
+  // or display names must never transfer a lesson to another payroll recipient.
+  const payrollTutorResolver = useMemo(() => createPayrollTutorResolver(
+    users.some(profile => profile.id === user.id) ? users : [...users, user]
+  ), [users, user]);
+  const isValidId = isPayrollIdentityReference;
+  const isTutorMatch = (sessionTutorId: unknown, tutor: User): boolean =>
+    payrollTutorResolver.matches(sessionTutorId, tutor);
 
   // Compute Audit Data per Tutor for any given branch filter
   const computeAuditList = (filterBranchId: string, includeExpenses: boolean = true): TutorAuditData[] => {
@@ -704,7 +590,7 @@ export default function PayrollAudit({
 
     if (isTutorRole) {
       // Tutors can only view their OWN data ("導師都可以查自己當月資料")
-      const matchedProfile = users.find(u => u.id === user.id || u.username === user.username || (u.tutorId && u.tutorId === user.tutorId)) || {};
+      const matchedProfile = users.find(u => u.id === user.id) || {};
       const selfUser: User = { ...user, ...matchedProfile };
       if (selfUser.id) {
         candidateUserMap.set(selfUser.id, selfUser);
@@ -798,18 +684,21 @@ export default function PayrollAudit({
     }
 
     const tutorUsers = Array.from(candidateUserMap.values());
+    // Retain historical accounts reconstructed from confirmed attendance/claims.
+    // Their exact IDs must still receive their own stored school assignments.
+    const sessionTutorResolver = createPayrollTutorResolver([...users, ...tutorUsers]);
 
     tutorUsers.forEach(tutor => {
       const userSessions: SchoolSessionDetail[] = [];
 
       monthSchoolSessions.forEach(s => {
-        const isMain = (isTutorMatch(s.main_tutor_id, tutor) || 
-                       (s.check_in_tutor_id && isTutorMatch(s.check_in_tutor_id, tutor))) && 
+        const isMain = (sessionTutorResolver.matches(s.main_tutor_id, tutor) ||
+                       (s.check_in_tutor_id && sessionTutorResolver.matches(s.check_in_tutor_id, tutor))) &&
                        s.main_tutor_status !== 'not_needed';
 
         const asstList = getAssistantTutors(s);
         const targetAsst = !isMain ? asstList.find(a => 
-          isTutorMatch(a.tutor_id, tutor) && 
+          sessionTutorResolver.matches(a.tutor_id, tutor) &&
           a.status !== 'not_needed'
         ) : null;
 
