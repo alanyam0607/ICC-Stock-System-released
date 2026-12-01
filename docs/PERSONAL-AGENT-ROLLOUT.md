@@ -1,0 +1,43 @@
+# 個人 AI Agent 接入：身份切換紀錄
+
+更新：2026-12-01。**程式及資料庫準備已完成；相容版本部署、兩站登入驗收及權限啟用仍待完成，尚未正式開放個人 Agent。**
+
+## 已完成與待完成
+
+| 項目 | 狀態 |
+| --- | --- |
+| 備份 | 2026-12-01 04:19:31 UTC 的備份已核對；不在文件記錄帳戶資料或憑證 |
+| Prepare migration | 已執行 [prepare-personal-agent-access.sql](database/prepare-personal-agent-access.sql)，加入私人邀請／Agent Key 表及受限註冊功能 |
+| 資料保留 | 準備後 users 114 筆、branches 10 筆，原資料不變；tutor_invites 0 筆、agent_access_keys 0 筆；未簽發正式 Key |
+| Railway 設定 | 3 個伺服器變數已 staged：`SUPABASE_SERVICE_ROLE_KEY`、`ICC_AGENT_SESSION_SECRET`、`PORTAL_ALLOWED_ORIGINS`；不代表相容程式已部署或生效 |
+| 兩個網頁 | 原 Portal 及 Railway preview 均已準備 cookie 登入、帳戶接口及個人 Agent UI；待部署後逐站驗證 |
+| Activate migration | [activate-personal-agent-access.sql](database/activate-personal-agent-access.sql) **尚未執行**；必須先通過兩站登入驗收 |
+
+舊 [proposed-agent-access.sql](database/proposed-agent-access.sql) 已被上述 **prepare → 相容部署與驗收 → activate** 流程取代，不再作本輪執行腳本。準備不等於已收緊 users／branches 的原有存取權限。
+
+## 現有流程如何保留
+
+- Portal 改用伺服器核實密碼及 12 小時 HttpOnly cookie；前端刪除舊 `user_session`，不再下載／保存密碼或以 localStorage 角色登入。
+- 預設密碼帳戶先完成改密碼才載入業務頁面；Terminal 按伺服器規則豁免。修改個人資料、管理員帳戶／分校操作走受保護接口。
+- 公開註冊必須使用伺服器已確認的邀請；舊本機／未經驗證的邀請 URL 須重新簽發。完成註冊後返回正常登入，不自動接受新帳戶為已登入身份。
+- Preview 保留靜態 host；以同源、限定路徑代理轉交原 Portal，正確轉發 Cookie、實際 Origin 及 Set-Cookie。沒有第二份 Express 提醒排程。
+- 「我的 AI Agent」再次驗證帳戶密碼，取得最多 5 分鐘的記憶體管理 session；可建立、查看及撤銷自己的 Key。預設只讀，可依本人既有權限選擇寫入，期限為 7／30／90 日。
+
+Portal 與 Agent 管理 session 都是無伺服器 session 撤銷名單的簽名憑證。Portal 登出清除瀏覽器 cookie／記憶體；管理頁離開或登出清除記憶體。**已被複製的憑證可能繼續有效，直至到期、改密碼或輪換 signing secret**；停用帳戶亦會拒絕使用。兩個 origin 的 cookie 分開保存，登出其中一站不等同登出另一站。Agent Key 本身可撤銷，每次請求重新核實其狀態及擁有人權限。
+
+## 啟用次序
+
+1. 部署原 Portal 相容後端／前端，以及 preview 相容前端／限定代理；公開前端設定不得含伺服器秘密。
+2. 驗證兩站登入、重新整理還原 session、登出、預設密碼限制及保護資料讀取；測試寫入只用隔離假資料，不以正式打卡／扣庫存／寄信驗證。
+3. 執行 activate：保留身份資料副本並核對逐筆內容，只收緊 users、branches、邀請及 Key 的存取邊界。失敗應回滾該交易，不能以恢復全庫覆蓋期間新增業務紀錄。
+4. 核對保護檢查成功、匿名 users 及 branches 寫入被拒絕、兩站仍能正常登入，再開放個人 Agent。正式 token 建立須由用戶本人操作。
+
+管理及 Agent API 每次驗證前必須通過 `agent_identity_is_protected`；缺少檢查、資料庫失聯或身份表仍可由匿名客戶端改動時拒絕使用。沒有匿名 client fallback，也不接受 localStorage 身份。
+
+## 驗證與邊界
+
+已核對的完整檢查紀錄為 production **336 個測試及 build 通過**、remake **521 個測試、TypeScript 及 build 通過**；session expiry 另有 production 25／25、remake 35／35 focused tests。部署前若產物再變更須重跑對應檢查；兩站正式登入驗收仍待完成，mock 通過不代表正式 Agent 呼叫已驗證。
+
+本輪保護身份／邀請／Key 與帳戶相關接口；**其他業務表的既有 anon／RLS 狀態未在這次完成全面遷移**。API 只提供已實作查詢及進度、待批報更、待批物料申請三類寫入；不提供批薪、批更、發貨、庫存調整或任意 SQL。固定 ID、確認讀回及 CAS 不等於跨表 transaction；Railway logs 亦不是不可篡改永久帳本。
+
+啟用後回復程式時只選仍相容伺服器登入的版本；保留私人憑證表及身份保護，不重新公開 users，也不回復整個資料庫。

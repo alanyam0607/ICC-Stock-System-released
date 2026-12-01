@@ -1,0 +1,151 @@
+import express from 'express';
+import { randomUUID } from 'node:crypto';
+import { createAgentAuthenticator } from './agentAuth';
+import { createAgentData } from './agentData';
+import { createAgentWrites } from './agentWrites';
+import { AgentApiError, type AgentDatabase, type AgentPrincipal } from './agentTypes';
+import { agentOpenApi } from './agentOpenApi';
+
+interface AgentAuditEvent {
+  event: 'agent_api'; requestId: string; agentId: string | null;
+  method: string; operation: string; status: number; durationMs: number;
+}
+interface Options {
+  database: AgentDatabase;
+  credentials?: string;
+  authenticate?: (header: unknown) => Promise<AgentPrincipal> | AgentPrincipal;
+  clock?: () => number;
+  audit?: (event: AgentAuditEvent) => void;
+}
+
+/** Independent server credentials; never trust a Portal localStorage user/role. */
+export function createAgentRouter(options: Options) {
+  const router = express.Router();
+  const clock = options.clock ?? Date.now;
+  const auth = createAgentAuthenticator(options.credentials, clock);
+  const authenticate = options.authenticate ?? auth.authenticate;
+  let authenticating = 0;
+  const buckets = new Map<string, { start: number; reads: number; writes: number; active: number }>();
+  let active = 0;
+  const audit = options.audit ?? (event => console.info(JSON.stringify(event)));
+
+  router.use(async (req, res, next) => {
+    const started = clock();
+    const requestId = randomUUID();
+    res.locals.requestId = requestId;
+    res.setHeader('X-Request-ID', requestId);
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.once('finish', () => {
+      try {
+        audit({ event: 'agent_api', requestId, agentId: res.locals.principal?.id ?? null,
+          method: req.method, operation: req.route?.path ?? 'unmatched', status: res.statusCode,
+          durationMs: Math.max(0, clock() - started) });
+      } catch { /* Logging failures must not change a confirmed database result. */ }
+    });
+    try {
+      const headers = req.rawHeaders.filter((_, index) => index % 2 === 0);
+      if (headers.filter(name => name.toLowerCase() === 'authorization').length !== 1) {
+        throw new AgentApiError(401, 'AGENT_UNAUTHORIZED', 'A single Bearer Authorization header is required.');
+      }
+      if (authenticating >= 8) {
+        res.setHeader('Retry-After', '60');
+        throw new AgentApiError(429, 'AGENT_AUTH_BUSY', 'Agent verification is busy. Retry after 60 seconds.');
+      }
+      authenticating++;
+      try { res.locals.principal = await authenticate(req.headers.authorization); }
+      finally { authenticating--; }
+      if (Object.keys(req.query).some(key => /token|api.?key|authorization/i.test(key))) {
+        throw new AgentApiError(400, 'INVALID_QUERY', 'Credentials are only accepted in the Authorization header.');
+      }
+      next();
+    } catch (error) { next(error); }
+  });
+
+  router.use((req, res, next) => {
+    const id = (res.locals.principal as AgentPrincipal).id;
+    const now = clock();
+    let bucket = buckets.get(id);
+    if (!bucket) {
+      bucket = { start: now, reads: 0, writes: 0, active: 0 };
+      buckets.set(id, bucket);
+    }
+    if (now - bucket.start >= 60_000) {
+      bucket.start = now; bucket.reads = 0; bucket.writes = 0;
+    }
+    const read = ['GET', 'HEAD'].includes(req.method);
+    const kind = read ? 'reads' : 'writes';
+    if (bucket[kind] >= (read ? 60 : 10) || bucket.active >= 2 || active >= 8) {
+      res.setHeader('Retry-After', '60');
+      next(new AgentApiError(429, 'AGENT_RATE_LIMITED', 'Agent request budget exceeded. Retry after 60 seconds.'));
+      return;
+    }
+    bucket[kind]++; bucket.active++; active++;
+    let released = false;
+    res.locals.release = () => {
+      if (released) return;
+      released = true; bucket!.active--; active--;
+    };
+    const releaseIdle = () => { if (!res.locals.inFlight) res.locals.release(); };
+    res.once('finish', releaseIdle);
+    res.once('close', releaseIdle);
+    next();
+  });
+  router.use(express.json({ limit: '64kb', strict: true }));
+
+  const reply = (res: express.Response, result: unknown, status = 200) =>
+    res.status(status).json({ requestId: res.locals.requestId, ...result as object });
+  const principal = (res: express.Response) => res.locals.principal as AgentPrincipal;
+  const perform = async (res: express.Response, action: () => Promise<any>, created = false) => {
+    res.locals.inFlight = true;
+    try {
+      const result = await action();
+      reply(res, result, created && !result.replayed ? 201 : 200);
+    } finally {
+      res.locals.inFlight = false;
+      res.locals.release();
+    }
+  };
+  const key = (req: express.Request): string => {
+    const occurrences = req.rawHeaders.filter((_, index) => index % 2 === 0)
+      .filter(name => name.toLowerCase() === 'idempotency-key').length;
+    const value = req.headers['idempotency-key'];
+    if (occurrences !== 1 || typeof value !== 'string' || !/^[A-Za-z0-9_-]{16,128}$/.test(value)) {
+      throw new AgentApiError(400, 'IDEMPOTENCY_KEY_REQUIRED', 'Use one Idempotency-Key header with 16–128 letters, digits, underscores or hyphens.');
+    }
+    return value;
+  };
+
+  router.get('/me', (_req, res) => reply(res, { agent: principal(res), apiVersion: '1',
+    limits: { readsPerMinute: 60, writesPerMinute: 10, concurrentRequests: 2 }, serverTime: new Date(clock()).toISOString() }));
+  router.get('/openapi.json', (_req, res) => res.json(agentOpenApi));
+  for (const [path, method] of Object.entries({
+    '/branches': 'branches', '/users': 'users', '/inventory': 'inventory',
+    '/course-sessions': 'courseSessions', '/attendance': 'attendance',
+    '/shifts': 'shifts', '/requests': 'requests',
+  } as const)) {
+    router.get(path, async (req, res) => {
+      const data = createAgentData(options.database, principal(res));
+      await perform(res, () => data[method](req.query));
+    });
+  }
+  router.post('/shifts', async (req, res) => {
+    await perform(res, () => createAgentWrites(options.database, principal(res)).submitShift(req.body, key(req)), true);
+  });
+  router.post('/material-requests', async (req, res) => {
+    await perform(res, () => createAgentWrites(options.database, principal(res)).createMaterialRequest(req.body, key(req)), true);
+  });
+  router.put('/course-sessions/:id/progress', async (req, res) => {
+    await perform(res, () => createAgentWrites(options.database, principal(res)).updateProgress(String(req.params.id), req.body));
+  });
+  router.use((_req, _res, next) => next(new AgentApiError(404, 'AGENT_ENDPOINT_NOT_FOUND', 'Unknown Agent API endpoint or method.')));
+  router.use((error: any, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+    const known = error instanceof AgentApiError;
+    const status = known ? error.status : error.type === 'entity.too.large' ? 413 : error instanceof SyntaxError ? 400 : 503;
+    const code = known ? error.code : status === 413 ? 'BODY_TOO_LARGE' : status === 400 ? 'INVALID_JSON' : 'AGENT_UNAVAILABLE';
+    if (status === 401) res.setHeader('WWW-Authenticate', 'Bearer realm="ICC Agent API"');
+    res.status(status).json({ requestId: res.locals.requestId, error: { code,
+      message: known ? error.message : status === 413 ? 'Request body exceeds 64 KB.' : status === 400 ? 'Invalid JSON body.' : 'Request could not be confirmed. Retry reads later; reconcile writes before retrying.' } });
+  });
+  return router;
+}

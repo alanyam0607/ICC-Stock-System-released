@@ -1,0 +1,242 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { createHash } from 'node:crypto';
+import { IncomingMessage, ServerResponse } from 'node:http';
+import { Duplex } from 'node:stream';
+import type { Socket } from 'node:net';
+import express from 'express';
+import { createAgentRouter } from '../lib/agentApi';
+import { AGENT_SCOPES } from '../lib/agentTypes';
+
+const now = Date.parse('2026-12-01T00:00:00Z');
+const token = `icc_agent_${Buffer.alloc(32, 11).toString('base64url')}`;
+const makeCredential = (value = token, id = 'fixture-agent', overrides = {}) => ({ id,
+  tokenSha256: createHash('sha256').update(value).digest('hex'), scopes: [...AGENT_SCOPES],
+  branchIds: ['*'], userIds: ['*'], expiresAt: '2027-01-01T00:00:00Z', ...overrides });
+const basePath = '/api/agent/v1';
+
+interface Call { table: string; method: string; columns?: string; filters: any[]; signal?: AbortSignal; payload?: unknown }
+function database(handler: (call: Call) => any = () => ({ data: [], error: null })) {
+  const calls: Call[] = [];
+  return { calls, from(table: string) {
+    const call: Call = { table, method: 'read', filters: [] };
+    const builder: any = {
+      select(columns: string) { call.columns = columns; return builder; },
+      insert(payload: unknown) { call.method = 'insert'; call.payload = payload; return builder; },
+      update(payload: unknown) { call.method = 'update'; call.payload = payload; return builder; },
+      delete() { call.method = 'delete'; return builder; },
+      abortSignal(signal: AbortSignal) { call.signal = signal; return builder; },
+      then(resolve: any, reject: any) { calls.push(call); return Promise.resolve().then(() => handler(call)).then(resolve, reject); },
+    };
+    for (const name of ['eq', 'in', 'is', 'gte', 'lte', 'lt', 'gt', 'or', 'order', 'range', 'limit']) {
+      builder[name] = (...args: any[]) => { call.filters.push([name, ...args]); return builder; };
+    }
+    return builder;
+  } };
+}
+
+function appWith(db = database(), options: { credentials?: string; clock?: () => number; audit?: (event: any) => void; authenticate?: Parameters<typeof createAgentRouter>[0]['authenticate'] } = {}) {
+  const app = express(); const events: any[] = [];
+  app.use(basePath, createAgentRouter({ database: db, credentials: JSON.stringify([makeCredential()]), clock: () => now,
+    audit: event => events.push(event), ...options }));
+  app.use((_req, res) => res.type('html').send('<html>SPA fallback</html>'));
+  return { app, db, events };
+}
+
+interface RequestOptions { method?: string; path?: string; body?: string; auth?: string | null; headers?: [string, string][] }
+/** Real Express and Node HTTP message streams, no bound port, scheduler, or live database. */
+async function send(app: express.Express, options: RequestOptions = {}) {
+  const { method = 'GET', path = '/me', body, auth = token, headers = [] } = options;
+  const chunks: Buffer[] = [];
+  const socket = new Duplex({ read() {}, write(chunk, _encoding, callback) { chunks.push(Buffer.from(chunk)); callback(); } });
+  Object.defineProperty(socket, 'remoteAddress', { value: '127.0.0.1' });
+  const req = new IncomingMessage(socket as Socket); req.method = method; req.url = `${basePath}${path}`;
+  const pairs: [string, string][] = [...(auth === null ? [] : [['Authorization', `Bearer ${auth}`] as [string, string]]),
+    ...(body === undefined ? [] : [['Content-Type', 'application/json'], ['Content-Length', String(Buffer.byteLength(body))]] as [string, string][]), ...headers];
+  req.rawHeaders = pairs.flat(); req.headers = {};
+  for (const [key, value] of pairs) if (!Object.hasOwn(req.headers, key.toLowerCase())) req.headers[key.toLowerCase()] = value;
+  const res = new ServerResponse(req); res.assignSocket(socket as Socket);
+  const done = once(res, 'finish');
+  try {
+    (app as any).handle(req, res);
+    if (body !== undefined) req.push(Buffer.from(body));
+    req.complete = true; req.push(null); await done;
+    const raw = Buffer.concat(chunks).toString().split('\r\n\r\n').slice(1).join('\r\n\r\n');
+    return { status: res.statusCode, headers: res.getHeaders(), text: raw, json: raw ? JSON.parse(raw) : null };
+  } finally { socket.destroy(); }
+}
+const tick = () => new Promise<void>(resolve => setImmediate(resolve));
+async function untilCalls(db: ReturnType<typeof database>, count: number) {
+  for (let i = 0; i < 30 && db.calls.length < count; i++) await tick();
+  assert.equal(db.calls.length, count);
+}
+
+test('/me requires one valid header and returns only independent agent grants; malformed config is isolated', async () => {
+  const { app, db } = appWith();
+  for (const options of [{ auth: null }, { auth: 'not-a-valid-token' }, { headers: [['authorization', `Bearer ${token}`] as [string, string]] }]) {
+    const result = await send(app, options);
+    assert.equal(result.status, 401); assert.equal(result.json.error.code, 'AGENT_UNAUTHORIZED');
+    assert.equal(result.headers['www-authenticate'], 'Bearer realm="ICC Agent API"');
+    assert.equal(result.headers['cache-control'], 'no-store');
+  }
+  const result = await send(app);
+  assert.equal(result.status, 200); assert.equal(result.json.agent.id, 'fixture-agent');
+  assert.deepEqual(result.json.agent.scopes, AGENT_SCOPES); assert.deepEqual(result.json.agent.branchIds, ['*']);
+  assert.ok(result.headers['x-request-id']); assert.equal(result.headers['x-request-id'], result.json.requestId);
+  assert.doesNotMatch(result.text, /tokenSha256|password|Bearer|icc_agent_/); assert.equal(db.calls.length, 0);
+  for (const credentials of [undefined, 'malformed-secret-config']) {
+    const disabled = appWith(database(), { credentials });
+    const reply = await send(disabled.app);
+    assert.equal(reply.status, 503); assert.equal(reply.json.error.code, 'AGENT_NOT_CONFIGURED');
+    assert.doesNotMatch(reply.text, /malformed-secret-config/);
+  }
+});
+
+test('unknown API paths/methods never reach SPA, and OpenAPI is protected by the same credential', async () => {
+  const { app } = appWith();
+  for (const options of [{ path: '/missing' }, { method: 'DELETE', path: '/me' }, { method: 'POST', path: '/users', body: '{}' }]) {
+    const reply = await send(app, options);
+    assert.equal(reply.status, 404); assert.equal(reply.json.error.code, 'AGENT_ENDPOINT_NOT_FOUND');
+    assert.match(String(reply.headers['content-type']), /application\/json/); assert.doesNotMatch(reply.text, /SPA fallback/);
+  }
+  assert.equal((await send(app, { path: '/openapi.json', auth: null })).status, 401);
+  const schema = await send(app, { path: '/openapi.json' });
+  assert.equal(schema.status, 200); assert.ok(schema.json.openapi); assert.ok(schema.json.paths);
+  assert.equal(schema.headers['cache-control'], 'no-store'); assert.doesNotMatch(schema.text, new RegExp(token));
+});
+
+test('JSON parser returns sanitized 400/413 and releases capacity; query-string credentials are rejected', async () => {
+  const { app, db } = appWith();
+  for (const body of ['{"private-body-secret":', '"scalar-json"', 'null']) {
+    const reply = await send(app, { method: 'POST', path: '/shifts', body });
+    assert.equal(reply.status, 400); assert.equal(reply.json.error.code, 'INVALID_JSON');
+    assert.doesNotMatch(reply.text, /private-body-secret|scalar-json|SyntaxError/);
+  }
+  const huge = await send(app, { method: 'POST', path: '/shifts', body: JSON.stringify({ note: 'x'.repeat(65536) }) });
+  assert.equal(huge.status, 413); assert.equal(huge.json.error.code, 'BODY_TOO_LARGE');
+  assert.equal((await send(app)).status, 200); assert.equal(db.calls.length, 0);
+  const query = await send(app, { path: `/me?api_key=private-query-secret` });
+  assert.equal(query.status, 400); assert.equal(query.json.error.code, 'INVALID_QUERY');
+  assert.doesNotMatch(query.text, /private-query-secret/);
+});
+
+test('read and write budgets are separate 60/10 fixed windows and rejected calls do not extend the reset', async () => {
+  let clock = now; const { app, db } = appWith(database(), { clock: () => clock });
+  for (let i = 0; i < 60; i++) assert.equal((await send(app)).status, 200);
+  const limited = await send(app);
+  assert.equal(limited.status, 429); assert.equal(limited.headers['retry-after'], '60');
+  assert.equal(limited.json.error.code, 'AGENT_RATE_LIMITED');
+  for (let i = 0; i < 10; i++) assert.equal((await send(app, { method: 'POST', path: '/unknown', body: '{}' })).status, 404);
+  assert.equal((await send(app, { method: 'POST', path: '/unknown', body: '{}' })).status, 429);
+  clock += 59_999; assert.equal((await send(app)).status, 429);
+  clock++; assert.equal((await send(app)).status, 200);
+  assert.equal((await send(app, { method: 'POST', path: '/unknown', body: '{}' })).status, 404);
+  assert.equal(db.calls.length, 0);
+});
+
+test('per-key in-flight limit holds at two and releases after database failures and success', async () => {
+  const pending: ((result: any) => void)[] = [];
+  const db = database(() => new Promise(resolve => pending.push(resolve)));
+  const { app } = appWith(db);
+  const first = send(app, { path: '/branches' }), second = send(app, { path: '/branches' });
+  await untilCalls(db, 2); await tick();
+  assert.equal((await send(app, { path: '/branches' })).status, 429); assert.equal(db.calls.length, 2);
+  pending[0]({ error: { message: 'private-sql-bind-value' }, data: null });
+  const failed = await first;
+  assert.equal(failed.status, 503); assert.equal(failed.json.error.code, 'DATA_UNAVAILABLE');
+  assert.doesNotMatch(failed.text, /private-sql-bind-value/);
+  const third = send(app, { path: '/branches' }); await untilCalls(db, 3); await tick();
+  pending[2]({ data: [], error: null }); assert.equal((await third).status, 200);
+  pending[1]({ data: [], error: null }); assert.equal((await second).status, 200);
+  assert.equal((await send(app)).status, 200);
+});
+
+test('global in-flight limit is eight across credentials and returns capacity when a request settles', async () => {
+  const pending: ((result: any) => void)[] = [];
+  const db = database(() => new Promise(resolve => pending.push(resolve)));
+  const tokens = Array.from({ length: 5 }, (_, i) => `icc_agent_${Buffer.alloc(32, 20 + i).toString('base64url')}`);
+  const { app } = appWith(db, { credentials: JSON.stringify(tokens.map((value, i) => makeCredential(value, `fixture-${i}`))) });
+  const requests: ReturnType<typeof send>[] = [];
+  for (let i = 0; i < 4; i++) for (let n = 0; n < 2; n++) requests.push(send(app, { path: '/branches', auth: tokens[i] }));
+  await untilCalls(db, 8); await tick();
+  assert.equal((await send(app, { auth: tokens[4] })).status, 429);
+  pending[0]({ data: [], error: null }); await requests[0];
+  assert.equal((await send(app, { auth: tokens[4] })).status, 200);
+  for (let i = 1; i < 8; i++) pending[i]({ data: [], error: null });
+  assert.ok((await Promise.all(requests)).every(reply => reply.status === 200));
+});
+
+test('authorization and idempotency validation happen without database writes and release slots on errors', async () => {
+  const db = database();
+  const readOnly = appWith(db, { credentials: JSON.stringify([makeCredential(token, 'fixture-agent', { scopes: ['inventory:read'] })]) });
+  for (let i = 0; i < 3; i++) {
+    const reply = await send(readOnly.app, { path: '/branches' });
+    assert.equal(reply.status, 403); assert.equal(reply.json.error.code, 'INSUFFICIENT_SCOPE');
+  }
+  assert.equal(db.calls.length, 0);
+  const { app } = appWith(db);
+  const validKey = 'fixture-operation-1234';
+  for (const headers of [[], [['Idempotency-Key', 'short']], [['Idempotency-Key', validKey], ['idempotency-key', validKey]]] as [string, string][][]) {
+    const reply = await send(app, { method: 'POST', path: '/shifts', body: '{}', headers });
+    assert.equal(reply.status, 400); assert.equal(reply.json.error.code, 'IDEMPOTENCY_KEY_REQUIRED');
+  }
+  assert.equal(db.calls.length, 0); assert.equal((await send(app)).status, 200);
+});
+
+test('allowlisted directory projection excludes sensitive DB columns even if upstream returned them', async () => {
+  const db = database(() => ({ data: [{ id: 'fictional-user', username: 'fixture', full_name: 'Fictional Person', role: 'tutor', branchId: 'main',
+    password: 'private-password-hash', email: 'private-email-value', scrc_url: 'private-file-url', teaching_rate: 999 }], error: null }));
+  const { app } = appWith(db);
+  const reply = await send(app, { path: '/users' });
+  assert.equal(reply.status, 200); assert.equal(reply.json.data[0].id, 'fictional-user');
+  assert.doesNotMatch(reply.text, /private-|password|email|scrc|teaching_rate/);
+  assert.doesNotMatch(db.calls[0].columns || '', /password|email|scrc|teaching_rate/);
+  assert.ok(db.calls[0].signal instanceof AbortSignal);
+});
+
+test('audit output contains only fixed metadata and logging exceptions cannot break confirmed responses', async () => {
+  const { app, events } = appWith();
+  await send(app, { path: '/me?api_key=private-query-secret', headers: [['X-Private', 'private-header-secret']] });
+  await send(app, { method: 'POST', path: '/shifts', body: '{"private-body-secret":' });
+  await send(app, { path: '/me', auth: 'private-invalid-token' });
+  assert.equal(events.length, 3);
+  const expected = ['event', 'requestId', 'agentId', 'method', 'operation', 'status', 'durationMs'].sort();
+  for (const event of events) {
+    assert.deepEqual(Object.keys(event).sort(), expected); assert.equal(event.event, 'agent_api');
+    assert.ok(Number.isFinite(event.durationMs)); assert.ok(event.requestId);
+  }
+  assert.doesNotMatch(JSON.stringify(events), /private-|icc_agent_|tokenSha256|authorization|payload|body|headers/);
+  const brokenAudit = appWith(database(), { audit: () => { throw Error('private audit failure'); } });
+  assert.equal((await send(brokenAudit.app)).status, 200);
+});
+
+test('async personal-key authentication is awaited, bounded at eight and releases capacity after rejection without legacy-config fallback', async () => {
+  const held: { resolve: (principal: any) => void; reject: (error: Error) => void }[] = [];
+  const headers: unknown[] = [];
+  let hold = true;
+  const ownPrincipal = { id: 'personal-key', ownerId: 'owner-a', scopes: ['directory:read'], branchIds: ['main'], userIds: ['owner-a'] };
+  const { app, db } = appWith(database(), { credentials: undefined, authenticate: async header => {
+    headers.push(header);
+    if (!hold) return ownPrincipal as any;
+    return new Promise((resolve, reject) => held.push({ resolve, reject }));
+  } });
+  assert.equal((await send(app, { auth: null })).status, 401); assert.equal(headers.length, 0);
+  const requests = Array.from({ length: 8 }, () => send(app));
+  for (let i = 0; i < 30 && held.length < 8; i++) await tick();
+  assert.equal(held.length, 8);
+  const busy = await send(app);
+  assert.equal(busy.status, 429); assert.equal(busy.json.error.code, 'AGENT_AUTH_BUSY'); assert.equal(busy.headers['retry-after'], '60');
+  assert.equal(held.length, 8); assert.ok(headers.every(header => header === `Bearer ${token}`));
+  held[0].reject(new Error('private authentication query detail'));
+  const failed = await requests[0]; assert.equal(failed.status, 503); assert.doesNotMatch(failed.text, /private authentication/);
+  hold = false;
+  const succeeding = await send(app);
+  assert.equal(succeeding.status, 200); assert.equal(succeeding.json.agent.ownerId, 'owner-a');
+  // Settle one at a time: the independent per-key execution limit is still two.
+  for (let i = 1; i < 8; i++) {
+    held[i].resolve(ownPrincipal);
+    assert.equal((await requests[i]).status, 200);
+  }
+  assert.equal(db.calls.length, 0);
+});

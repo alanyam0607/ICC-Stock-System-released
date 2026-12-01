@@ -1,5 +1,6 @@
 import { createClient } from '@supabase/supabase-js';
 import { Competition } from './types';
+import { createPortalProtectedFetch } from './lib/portalProtectedFetch';
 import { readCompleteTable } from './lib/completeTableRead';
 import { performConfirmedWrite, createWriteNotifyingFetch, type ConfirmedWriteResult } from './lib/confirmedWrite';
 
@@ -7,8 +8,9 @@ const supabaseUrl = import.meta.env.VITE_SUPABASE_URL || 'https://pocgwmobffznph
 const supabaseKey = import.meta.env.VITE_SUPABASE_ANON_KEY || 'sb_publishable_e-SU_cuaA3lpBZdSKBOrjQ_zc-i1gWX';
 
 export const supabase = createClient(supabaseUrl, supabaseKey, {
+  auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
   global: {
-    fetch: createWriteNotifyingFetch(supabaseUrl, (input, init) => fetch(input, init), table => {
+    fetch: createWriteNotifyingFetch(supabaseUrl, createPortalProtectedFetch(supabaseUrl), table => {
       if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('icc-cloud-write-complete', { detail: { table } }));
     })
   }

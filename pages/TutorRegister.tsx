@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useRef } from 'react';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { 
   GraduationCap, 
   Lock, 
@@ -25,9 +25,8 @@ import {
   Copy
 } from 'lucide-react';
 import { User, UserRole, Branch } from '../types';
-import { APP_LOGO, BRANCHES, getBranchUsernameSuffix, formatFullUsername } from '../constants';
-import { supabase, handleSupabaseError } from '../supabase';
-import { hashPassword } from '../authSecurity';
+import { APP_LOGO, getBranchUsernameSuffix, formatFullUsername } from '../constants';
+import { createPortalAccountClient, type VerifiedTutorInvite, type TutorRegistrationInput } from '../lib/portalAccountClient';
 
 interface TutorRegisterProps {
   inviteParams: {
@@ -42,20 +41,16 @@ interface TutorRegisterProps {
   isDarkMode: boolean;
   setIsDarkMode: (val: boolean) => void;
   notify: (msg: string, type?: 'success' | 'error' | 'info') => void;
-  onRegisterSuccess: (newUser: User) => void;
+  onRegisterSuccess?: (newUser: User) => void; // Legacy caller compatibility; registration never creates a login session.
   onBackToLogin: () => void;
   currentUser?: User | null;
 }
 
 const TutorRegister: React.FC<TutorRegisterProps> = ({
   inviteParams,
-  branches,
-  users,
-  setUsers,
   isDarkMode,
   setIsDarkMode,
   notify,
-  onRegisterSuccess,
   onBackToLogin,
   currentUser
 }) => {
@@ -81,31 +76,40 @@ const TutorRegister: React.FC<TutorRegisterProps> = ({
   const [registeredUser, setRegisteredUser] = useState<User | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
-
-  // 解析目標分校 (若傳入之 branches 尚未載入完成，則使用 constants.tsx 中之預設分校列表)
-  const targetBranch = useMemo(() => {
-    const allBranches = branches.length > 0 ? branches : BRANCHES;
-    return allBranches.find(b => b.id.toLowerCase() === inviteParams.branchId.toLowerCase());
-  }, [branches, inviteParams.branchId]);
-
-  // 解析角色 (預設導師 Tutor)
-  const targetRole = useMemo(() => {
-    if (inviteParams.role === 'trainee') return UserRole.TRAINEE;
-    return UserRole.TUTOR;
-  }, [inviteParams.role]);
+  const registrationIdRef = useRef<string | null>(null);
+  const registrationPayloadRef = useRef<TutorRegistrationInput | null>(null);
+  const [registrationPending, setRegistrationPending] = useState(false);
+  const submitBusyRef = useRef(false);
+  const [verifiedInvite, setVerifiedInvite] = useState<VerifiedTutorInvite | null>(null);
+  const [inviteLoading, setInviteLoading] = useState(true);
+  const [inviteError, setInviteError] = useState('');
+  const [inviteRetry, setInviteRetry] = useState(0);
+  const accountClient = useMemo(() => createPortalAccountClient(), []);
+  useEffect(() => {
+    const controller = new AbortController(); let current = true;
+    setVerifiedInvite(null); setInviteError(''); setInviteLoading(true);
+    setIsSuccess(false); setRegisteredUser(null);
+    accountClient.invite(inviteParams.token, controller.signal).then(data => {
+      if (current) setVerifiedInvite(data);
+    }).catch(err => { if (current) setInviteError(err.message || '未能驗證邀請連結。'); })
+      .finally(() => { if (current) setInviteLoading(false); });
+    return () => { current = false; controller.abort(); };
+  }, [inviteParams.token, inviteRetry, accountClient]);
+  useEffect(() => { registrationIdRef.current = null; registrationPayloadRef.current = null; setRegistrationPending(false); }, [inviteParams.token]);
+  // URL branch/role/expiry are display hints only; the stored invite is authoritative.
+  const targetBranch = verifiedInvite?.branch;
+  const targetRole = verifiedInvite?.invite.role === 'trainee' ? UserRole.TRAINEE : UserRole.TUTOR;
 
   // 驗證連結是否過期
   const isExpired = useMemo(() => {
-    if (!inviteParams.exp) return false;
-    const expTime = Number(inviteParams.exp);
-    if (isNaN(expTime) || expTime <= 0) return false;
+    if (!verifiedInvite?.invite.expires_at) return false;
+    const expTime = Date.parse(verifiedInvite.invite.expires_at);
     return Date.now() > expTime;
-  }, [inviteParams.exp]);
+  }, [verifiedInvite]);
 
   const formattedExpDate = useMemo(() => {
-    if (!inviteParams.exp) return null;
-    const expTime = Number(inviteParams.exp);
-    if (isNaN(expTime) || expTime <= 0) return null;
+    if (!verifiedInvite?.invite.expires_at) return null;
+    const expTime = Date.parse(verifiedInvite.invite.expires_at);
     return new Date(expTime).toLocaleDateString('zh-HK', {
       year: 'numeric',
       month: '2-digit',
@@ -113,7 +117,7 @@ const TutorRegister: React.FC<TutorRegisterProps> = ({
       hour: '2-digit',
       minute: '2-digit'
     });
-  }, [inviteParams.exp]);
+  }, [verifiedInvite]);
 
   // 取得該分校的專屬強制尾綴 (總校: @YMT, 炮台山: @FH)
   const branchSuffix = useMemo(() => {
@@ -132,11 +136,8 @@ const TutorRegister: React.FC<TutorRegisterProps> = ({
     if (rawBase.length < 3) return { valid: false, message: '用戶名稱最少需 3 個字元' };
     if (!/^[a-zA-Z0-9_.-]+$/.test(rawBase)) return { valid: false, message: '只可包含英文字母、數字及底線 (如 ChrisChan)' };
     
-    // 檢查最終帳號在系統中是否重複
-    const exists = users.some(u => u.username.toLowerCase() === finalUsername.toLowerCase());
-    if (exists) return { valid: false, message: `帳號「${finalUsername}」已被註冊，請換一個` };
-    return { valid: true, message: `此帳號可以使用：${finalUsername}` };
-  }, [username, finalUsername, users]);
+    return { valid: true, message: `帳號格式正確：${finalUsername}（提交時由伺服器檢查是否重複）` };
+  }, [username, finalUsername]);
 
   // 圖片壓縮輔助函數
   const compressImage = (file: File, maxWidth = 1200, quality = 0.8): Promise<string> => {
@@ -207,9 +208,10 @@ const TutorRegister: React.FC<TutorRegisterProps> = ({
   // 提交註冊表單
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitBusyRef.current) return;
     setError('');
 
-    if (!targetBranch) {
+    if (!targetBranch || !verifiedInvite || inviteLoading) {
       setError('無效的分校資訊，無法完成註冊。');
       return;
     }
@@ -257,13 +259,14 @@ const TutorRegister: React.FC<TutorRegisterProps> = ({
       return;
     }
 
+    submitBusyRef.current = true;
     setIsSubmitting(true);
 
     try {
       let finalScrcUrl = scrcUrl;
 
       // 如果選取了 SCRC 檔案且尚未上傳至 ImgBB
-      if (scrcFile && !finalScrcUrl) {
+      if (!registrationPayloadRef.current && scrcFile && !finalScrcUrl) {
         setIsUploadingScrc(true);
         const apiKey = import.meta.env.VITE_IMGBB_API_KEY;
         if (apiKey) {
@@ -292,77 +295,34 @@ const TutorRegister: React.FC<TutorRegisterProps> = ({
         setIsUploadingScrc(false);
       }
 
-      const newUserId = `u-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
+      const newUserId = registrationIdRef.current ?? `u-${crypto.randomUUID()}`;
+      registrationIdRef.current = newUserId;
       const cleanEmail = email.trim();
-      const cleanPhone = phone.trim();
-
-      const dbUser: any = {
+      const registration = registrationPayloadRef.current ?? {
         id: newUserId,
         username: cleanUsername,
-        password: hashPassword(password),
-        role: targetRole,
-        branchId: targetBranch.id,
+        password,
         full_name: cleanFullName,
         email: cleanEmail || undefined,
         tutor_id: tutorId.trim() || undefined,
-        scrc_url: finalScrcUrl || undefined,
-        teaching_rate: 0,
-        admin_rate: 0
+        scrc_url: finalScrcUrl || undefined
       };
-
-      // 插入 Supabase 資料庫
-      let { error: insertError } = await supabase.from('users').insert([dbUser]);
-      
-      // 容錯機制：若資料表欄位未配置教學費率欄位
-      if (insertError && (insertError.code === '42703' || insertError.message?.includes('column'))) {
-        delete dbUser.teaching_rate;
-        delete dbUser.admin_rate;
-        const retry = await supabase.from('users').insert([dbUser]);
-        insertError = retry.error;
-      }
-
-      if (insertError) {
-        console.error('Registration failed:', insertError);
-        throw new Error(insertError.message || '註冊失敗，請重試或聯絡管理員');
-      }
-
-      // 如果有 token，嘗試更新 tutor_invites 狀態
-      if (inviteParams.token) {
-        try {
-          await supabase
-            .from('tutor_invites')
-            .update({ 
-              status: 'used', 
-              used_by: newUserId, 
-              used_at: new Date().toISOString() 
-            })
-            .eq('token', inviteParams.token);
-        } catch (invErr) {
-          // 不阻擋正常註冊流程
-          console.warn('Could not update invite token status:', invErr);
-        }
-      }
-
-      const createdUser: User = {
-        ...dbUser,
-        fullName: cleanFullName,
-        tutorId: tutorId.trim() || undefined,
-        scrcUrl: finalScrcUrl || undefined,
-        scrc_url: finalScrcUrl || undefined,
-        teachingRate: 0,
-        adminRate: 0
-      };
-
-      // 更新全域使用者狀態
-      setUsers(prev => [...prev, createdUser]);
+      registrationPayloadRef.current = registration;
+      setRegistrationPending(true);
+      const createdUser = await accountClient.register(inviteParams.token, registration);
       setRegisteredUser(createdUser);
+      setPassword(''); setConfirmPassword('');
       setIsSuccess(true);
       notify(`恭喜 ${cleanFullName} 導師，帳號註冊成功！`, 'success');
 
     } catch (err: any) {
       console.error('Registration error:', err);
-      setError(err.message || '註冊時發生錯誤，請稍後重試');
+      if ((err.status === 400 && err.code === 'INVALID_ACCOUNT_REQUEST') || (err.status === 409 && err.code === 'ACCOUNT_ALREADY_EXISTS')) {
+        registrationPayloadRef.current = null; setRegistrationPending(false);
+      }
+      setError(`${err.message || '註冊時發生錯誤，請稍後重試'}${registrationPayloadRef.current ? ' 再次提交會核對原先提交的資料；請先保留輸入。' : ''}`);
     } finally {
+      submitBusyRef.current = false;
       setIsSubmitting(false);
       setIsUploadingScrc(false);
     }
@@ -435,16 +395,24 @@ const TutorRegister: React.FC<TutorRegisterProps> = ({
           </div>
 
           <button
-            onClick={() => onRegisterSuccess(registeredUser)}
+            onClick={onBackToLogin}
             className="w-full py-4 bg-gradient-to-r from-brand-blue to-indigo-600 text-white rounded-2xl font-black text-sm shadow-xl shadow-brand-blue/30 hover:brightness-110 active:scale-95 transition-all flex items-center justify-center space-x-2"
           >
-            <span>立即進入導師系統</span>
+            <span>返回登入，以新帳戶登入</span>
             <ArrowRight className="w-4 h-4" />
           </button>
         </div>
       </div>
     );
   }
+
+  if (inviteLoading || inviteError) return (
+    <div role={inviteError ? 'alert' : 'status'} className="w-full max-w-[480px] rounded-3xl bg-white dark:bg-dark-card p-8 text-center space-y-4">
+      <p>{inviteLoading ? '正在向伺服器驗證邀請連結…' : inviteError}</p>
+      {inviteError && <button type="button" className="text-brand-blue font-bold" onClick={() => setInviteRetry(value => value + 1)}>重新驗證</button>}
+      <button type="button" className="block mx-auto text-sm" onClick={onBackToLogin}>返回登入</button>
+    </div>
+  );
 
   // 連結過期畫面
   if (isExpired) {
@@ -569,6 +537,7 @@ const TutorRegister: React.FC<TutorRegisterProps> = ({
 
         {/* Registration Form */}
         <form onSubmit={handleSubmit} className="space-y-4">
+          <fieldset disabled={isSubmitting || registrationPending} className={`space-y-4 ${isSubmitting || registrationPending ? 'pointer-events-none' : ''}`}>
           {/* Username */}
           <div className="space-y-1.5">
             <div className="flex justify-between items-center px-1">
@@ -749,6 +718,7 @@ const TutorRegister: React.FC<TutorRegisterProps> = ({
                   onChange={(e) => setPhone(e.target.value)}
                 />
               </div>
+              <p className="text-[10px] text-gray-500">電話暫不儲存至帳戶；請直接提供予分校管理員。</p>
             </div>
           </div>
 
@@ -833,6 +803,7 @@ const TutorRegister: React.FC<TutorRegisterProps> = ({
             </span>
           </div>
 
+          </fieldset>
           {/* Error Message */}
           {error && (
             <div className="p-3 bg-red-50 dark:bg-red-900/20 text-brand-pink rounded-xl text-xs font-black text-center flex items-center justify-center space-x-2 border border-red-100 dark:border-red-900/30 animate-in fade-in">
@@ -854,7 +825,7 @@ const TutorRegister: React.FC<TutorRegisterProps> = ({
               </>
             ) : (
               <>
-                <span>立即提交並註冊導師帳號</span>
+                <span>{registrationPending ? '重試確認原先註冊' : '立即提交並註冊導師帳號'}</span>
                 <ArrowRight className="w-4 h-4" />
               </>
             )}

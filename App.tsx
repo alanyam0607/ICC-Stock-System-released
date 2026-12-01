@@ -57,7 +57,7 @@ import {
 import { User, UserRole, Branch, BranchType, Stock, ApplicationRequest, InventoryItem, StockMovement, DistributionRecord, Competition, CompetitionRegistration } from './types';
 import { APP_LOGO } from './constants';
 import { supabase, handleSupabaseError, getNowTimestamp, toDBRecord, fetchAllSupabaseRows, parseDateTimeToTimestamp } from './supabase';
-import { verifyPassword, hashPassword, isDefaultPassword } from './authSecurity';
+import { changePortalPassword, clearLegacyPortalIdentity, logoutPortalSession, mapPortalUser, restorePortalSession } from './lib/portalSessionClient';
 import Dashboard from './pages/Dashboard';
 import Inventory from './pages/Inventory';
 import Transfer from './pages/Transfer';
@@ -79,6 +79,7 @@ import PublicCourseView from './pages/PublicCourseView';
 import TutorShifts from './pages/TutorShifts';
 import PayrollAudit from './pages/PayrollAudit';
 import ExpenseClaims from './pages/ExpenseClaims';
+import AgentConnections from './pages/AgentConnections';
 import Login from './pages/Login';
 import TutorRegister from './pages/TutorRegister';
 
@@ -312,35 +313,13 @@ const App: React.FC = () => {
   const [users, setUsers] = useState<User[]>([]);
   const [announcement, setAnnouncement] = useState<string>('系統正在初始化公告內容...');
   
-  const [currentUser, setCurrentUser] = useState<User | null>(() => {
-    const savedUser = localStorage.getItem('user_session');
-    if (savedUser) {
-      try {
-        const u = JSON.parse(savedUser);
-        if (u && u.role === UserRole.RESIGNED) {
-          localStorage.removeItem('user_session');
-          return null;
-        }
-        return u;
-      } catch (e) {
-        return null;
-      }
-    }
-    return null;
-  });
-
-  const [viewingBranchId, setViewingBranchId] = useState<string | null>(() => {
-    const savedUser = localStorage.getItem('user_session');
-    if (savedUser) {
-      try {
-        const u = JSON.parse(savedUser);
-        return u.branchId;
-      } catch (e) {
-        return null;
-      }
-    }
-    return null;
-  });
+  const [currentUser, setCurrentUser] = useState<User | null>(null);
+  const [viewingBranchId, setViewingBranchId] = useState<string | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [sessionError, setSessionError] = useState<string | null>(null);
+  const [logoutUnconfirmed, setLogoutUnconfirmed] = useState(false);
+  const authVersionRef = useRef(0);
+  const authRequestRef = useRef<AbortController | null>(null);
 
   const [activeTab, setActiveTab] = useState('dashboard');
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
@@ -552,14 +531,8 @@ const App: React.FC = () => {
           throw new Error('圖片已傳至 ImgBB，但更新用戶資料庫失敗：' + error.message);
         }
 
-        const updatedUser = {
-          ...currentUser,
-          scrcUrl: newUrl,
-          scrc_url: newUrl
-        };
-
-        setCurrentUser(updatedUser);
-        localStorage.setItem('user_session', JSON.stringify(updatedUser));
+        if (currentUserRef.current?.id !== currentUser.id) return;
+        setCurrentUser(prev => prev?.id === currentUser.id ? { ...prev, scrcUrl: newUrl, scrc_url: newUrl } : prev);
         setUsers(prev => prev.map(u => u.id === currentUser.id ? { ...u, scrcUrl: newUrl, scrc_url: newUrl } : u));
         addNotification('SCRC 性罪行紀錄證明上傳成功！', 'success');
       }
@@ -595,17 +568,10 @@ const App: React.FC = () => {
         .update({ email: cleanEmail })
         .eq('id', currentUser.id);
 
-      if (error) {
-        console.warn('Supabase email update warning:', error);
-      }
+      if (error) throw error;
 
-      const updatedUser = {
-        ...currentUser,
-        email: cleanEmail
-      };
-
-      setCurrentUser(updatedUser);
-      localStorage.setItem('user_session', JSON.stringify(updatedUser));
+      if (currentUserRef.current?.id !== currentUser.id) return false;
+      setCurrentUser(prev => prev?.id === currentUser.id ? { ...prev, email: cleanEmail } : prev);
       setUsers(prev => prev.map(u => u.id === currentUser.id ? { ...u, email: cleanEmail } : u));
       addNotification('個人 Email 電子郵箱已成功更新！', 'success');
       return true;
@@ -775,9 +741,9 @@ const App: React.FC = () => {
   const [readyScopeKey, setReadyScopeKey] = useState<string | null>(null);
   const readyScopeRef = useRef<string | null>(null);
   const dataScopeKey = JSON.stringify([currentUser?.id ?? null, currentUser?.role ?? null,
-    viewingBranchId, activeTab, publicCourseId, Boolean(tutorInviteParams)]);
+    viewingBranchId, activeTab, publicCourseId, Boolean(tutorInviteParams), authReady, Boolean(currentUser?.requiresPasswordChange)]);
   const dataScopeRef = useRef<{ key: string; tables: PortalDataTable[] }>({ key: '', tables: [] });
-  dataScopeRef.current = { key: dataScopeKey, tables: getPortalDataPlan({
+  dataScopeRef.current = { key: dataScopeKey, tables: !authReady || currentUser?.requiresPasswordChange ? [] : getPortalDataPlan({
     role: currentUser?.role, activeTab, publicCourse: Boolean(publicCourseId),
     tutorInvite: Boolean(tutorInviteParams), branchType: currentBranch?.type,
   }) };
@@ -787,6 +753,7 @@ const App: React.FC = () => {
       addNotification('連線暫時繁忙，請稍後再試。系統已保留上次成功讀取的資料。', 'info');
     }
     const scope = dataScopeRef.current;
+    if (!scope.tables.length) return Promise.resolve();
     return loadCoordinator.current.run(async (isActive, manualRequested, signal) => {
     const isCurrent = () => isActive() && dataScopeRef.current.key === scope.key;
     if (!isCurrent()) return;
@@ -814,14 +781,7 @@ const App: React.FC = () => {
 
       if (bRes?.data) setBranches(bRes.data);
       if (uRes?.data) {
-        const mappedUsers = uRes.data.map((u: any) => ({
-          ...u,
-          fullName: u.full_name,
-          tutorId: u.tutor_id,
-          scrcUrl: u.scrc_url || u.scrcUrl,
-          teachingRate: u.teaching_rate !== undefined ? Number(u.teaching_rate) : (u.teachingRate !== undefined ? Number(u.teachingRate) : 0),
-          adminRate: u.admin_rate !== undefined ? Number(u.admin_rate) : (u.adminRate !== undefined ? Number(u.adminRate) : 0)
-        }));
+        const mappedUsers = uRes.data.map(mapPortalUser);
         setUsers(mappedUsers);
         
         // Update currentUser if it exists to reflect latest fullName/tutorId
@@ -830,9 +790,9 @@ const App: React.FC = () => {
           const latest = mappedUsers.find(u => u.id === prev.id);
           if (latest) {
             // Only update if data actually changed to avoid infinite loops
-            if (JSON.stringify(latest) === JSON.stringify(prev)) return prev;
-            localStorage.setItem('user_session', JSON.stringify(latest));
-            return latest;
+            const updated = { ...latest, requiresPasswordChange: prev.requiresPasswordChange };
+            if (JSON.stringify(updated) === JSON.stringify(prev)) return prev;
+            return updated;
           }
           return prev;
         });
@@ -1019,128 +979,157 @@ const App: React.FC = () => {
     if (error) handleSupabaseError(error, addNotification);
   }, [currentUser, addNotification]);
 
-  const handleManualPasswordChange = () => {
-    if (!currentUser) return;
-    showModal({
-      title: "🔐 修改個人登入密碼",
-      message: "請設定您的新密碼，新密碼將立即生效：",
-      fields: [
-        { id: 'oldPassword', label: '目前的密碼', type: 'password', placeholder: '驗證身分' },
-        { id: 'newPassword', label: '設定新密碼', type: 'password', placeholder: '輸入新密碼' },
-        { id: 'confirmPassword', label: '再次輸入新密碼', type: 'password', placeholder: '確認新密碼' }
-      ],
-      confirmLabel: "儲存新密碼",
-      onConfirm: async (vals: any) => {
-        const { oldPassword, newPassword, confirmPassword } = vals;
-        if (!verifyPassword(oldPassword, currentUser.password)) {
-          addNotification("目前密碼驗證失敗", "error");
-          return false;
-        }
-        if (!newPassword || newPassword.trim().length < 4) {
-          addNotification("新密碼太短，請至少輸入 4 位數", "error");
-          return false;
-        }
-        if (newPassword === 'icancode') {
-          addNotification("新密碼不得使用預設密碼", "error");
-          return false;
-        }
-        if (newPassword !== confirmPassword) {
-          addNotification("兩次輸入的新密碼不一致", "error");
-          return false;
-        }
-
-        const hashedNewPassword = hashPassword(newPassword.trim());
-
-        const { error } = await supabase
-          .from('users')
-          .update({ password: hashedNewPassword })
-          .eq('id', currentUser.id);
-
-        if (!handleSupabaseError(error, addNotification)) {
-          const updatedUser = { ...currentUser, password: hashedNewPassword };
-          setCurrentUser(updatedUser);
-          localStorage.setItem('user_session', JSON.stringify(updatedUser));
-          addNotification("密碼已成功修改", "success");
-          return true;
-        }
-        return false;
-      }
-    });
-  };
-
-  const handleLogin = (user: User) => {
-    if (user.role !== UserRole.TERMINAL && isDefaultPassword(user.password)) {
-      showModal({
-        title: "🔐 安全性提醒：修改預設密碼",
-        message: "偵測到您正在使用預設密碼「icancode」。為了保護帳號安全，請立即設定新的個人密碼：",
-        fields: [
-          { id: 'newPassword', label: '設定新密碼', type: 'password', placeholder: '輸入新密碼' },
-          { id: 'confirmPassword', label: '再次輸入新密碼', type: 'password', placeholder: '確認新密碼' }
-        ],
-        confirmLabel: "更新密碼並登入",
-        hideCancel: true,
-        onConfirm: async (vals: any) => {
-          const { newPassword, confirmPassword } = vals;
-          if (!newPassword || newPassword.trim().length < 4) {
-            addNotification("新密碼太短，請至少輸入 4 位數", "error");
-            return false;
-          }
-          if (newPassword === 'icancode') {
-            addNotification("新密碼不得再使用預設密碼", "error");
-            return false;
-          }
-          if (newPassword !== confirmPassword) {
-            addNotification("兩次輸入的密碼不一致", "error");
-            return false;
-          }
-
-          const hashedNewPassword = hashPassword(newPassword.trim());
-
-          const { error } = await supabase
-            .from('users')
-            .update({ password: hashedNewPassword })
-            .eq('id', user.id);
-
-          if (!handleSupabaseError(error, addNotification)) {
-            const updatedUser = { ...user, password: hashedNewPassword };
-            loadCoordinator.current.invalidate();
-            currentUserRef.current = updatedUser;
-            setCurrentUser(updatedUser);
-            setViewingBranchId(updatedUser.branchId);
-            localStorage.setItem('user_session', JSON.stringify(updatedUser));
-            addNotification("密碼更新成功，歡迎回來", "success");
-            return true;
-          }
-          return false;
-        }
-      });
-      return;
-    }
-
+  const clearAuthenticatedData = useCallback(() => {
     loadCoordinator.current.invalidate();
-    currentUserRef.current = user;
-    setCurrentUser(user);
-    setViewingBranchId(user.branchId);
-    localStorage.setItem('user_session', JSON.stringify(user));
-    addNotification(`${user.username}，歡迎回來`, "success");
-    if (user.role === UserRole.TERMINAL) {
-      requestWakeLock();
-    }
-  };
-
-  const handleLogout = () => {
-    loadCoordinator.current.invalidate();
+    readyScopeRef.current = null;
+    setReadyScopeKey(null);
+    setDataLoadError(null);
     setIsSyncing(false);
     setIsLoading(false);
     currentUserRef.current = null;
     setCurrentUser(null);
     setViewingBranchId(null);
-    localStorage.removeItem('user_session');
+    setUsers([]);
+    setItems([]); setStocks([]); setApplications([]); setCertAccountApps([]);
+    setTqukApps([]); setPartsApps([]); setMovements([]); setDistributionRecords([]);
+    setAttendanceLogs([]); setCompetitions([]); setRegistrations([]);
+    setTqukPreFill(null); setDemoAssetsOverdueCount(0);
+    setModalConfig(null); setIsScrcModalOpen(false); setIsSidebarOpen(false);
+    clearLegacyPortalIdentity();
     if (wakeLockRef.current) {
-      wakeLockRef.current.release();
+      void wakeLockRef.current.release().catch(() => {});
       wakeLockRef.current = null;
     }
-    addNotification("已成功登出系統", "info");
+  }, []);
+
+  const acceptPortalUser = useCallback((user: User) => {
+    currentUserRef.current = user;
+    setCurrentUser(user);
+    setViewingBranchId(user.branchId);
+    setSessionError(null);
+    setLogoutUnconfirmed(false);
+    setAuthReady(true);
+  }, []);
+
+  useEffect(() => {
+    clearLegacyPortalIdentity();
+    const version = ++authVersionRef.current;
+    const request = new AbortController();
+    authRequestRef.current = request;
+    void restorePortalSession(request.signal).then(user => {
+      if (request.signal.aborted || version !== authVersionRef.current) return;
+      if (user) acceptPortalUser(user);
+      else setAuthReady(true);
+    }).catch(error => {
+      if (request.signal.aborted || version !== authVersionRef.current) return;
+      setSessionError(error instanceof Error ? error.message : '未能確認登入狀態，請重新登入。');
+      setAuthReady(true);
+    });
+    return () => {
+      request.abort();
+      ++authVersionRef.current;
+      authRequestRef.current?.abort();
+    };
+  }, [acceptPortalUser]);
+
+  useEffect(() => {
+    const handleSessionExpired = () => {
+      // A delayed or repeated 401 after local logout must not disturb Login.
+      if (!currentUserRef.current) return;
+      ++authVersionRef.current;
+      authRequestRef.current?.abort();
+      clearAuthenticatedData();
+      setLogoutUnconfirmed(false);
+      setSessionError('登入已失效，可能已逾時或帳戶資料已變更。請重新登入。');
+      setAuthReady(true);
+    };
+    window.addEventListener('icc-portal-session-expired', handleSessionExpired);
+    return () => window.removeEventListener('icc-portal-session-expired', handleSessionExpired);
+  }, [clearAuthenticatedData]);
+
+  const openPasswordChange = useCallback((user: User, required = false) => {
+    let saving = false;
+    const version = authVersionRef.current;
+    showModal({
+      title: required ? '🔐 安全性提醒：修改預設密碼' : '🔐 修改個人登入密碼',
+      message: required ? '請驗證目前密碼並設定新的個人密碼，完成後即可使用系統。' : '請設定您的新密碼，新密碼將於伺服器確認後生效：',
+      fields: [
+        { id: 'oldPassword', label: '目前的密碼', type: 'password', placeholder: '驗證身分' },
+        { id: 'newPassword', label: '設定新密碼', type: 'password', placeholder: '至少 4 個字元' },
+        { id: 'confirmPassword', label: '再次輸入新密碼', type: 'password', placeholder: '確認新密碼' },
+      ],
+      confirmLabel: required ? '更新密碼並登入' : '儲存新密碼',
+      onConfirm: async (vals: any) => {
+        if (saving || version !== authVersionRef.current || currentUserRef.current?.id !== user.id) return false;
+        const { oldPassword, newPassword, confirmPassword } = vals;
+        if (!oldPassword || !newPassword || newPassword.trim().length < 4 || new TextEncoder().encode(newPassword.trim()).length > 72) {
+          addNotification('請輸入目前密碼；新密碼至少 4 個字元，且不超過 72 UTF-8 位元組。', 'error');
+          return false;
+        }
+        if (newPassword.trim().toLowerCase() === 'icancode') {
+          addNotification('新密碼不得使用預設密碼', 'error');
+          return false;
+        }
+        if (newPassword !== confirmPassword) {
+          addNotification('兩次輸入的新密碼不一致', 'error');
+          return false;
+        }
+        saving = true;
+        const request = new AbortController();
+        authRequestRef.current = request;
+        try {
+          const updatedUser = await changePortalPassword({ oldPassword, newPassword: newPassword.trim() }, request.signal);
+          if (request.signal.aborted || version !== authVersionRef.current || currentUserRef.current?.id !== user.id) return false;
+          if (updatedUser.id !== user.id || updatedUser.requiresPasswordChange) throw new Error('伺服器尚未確認密碼更新，請重試。');
+          acceptPortalUser(updatedUser);
+          addNotification('密碼已成功修改', 'success');
+          return true;
+        } catch (error) {
+          if (!request.signal.aborted && version === authVersionRef.current) addNotification(error instanceof Error ? error.message : '密碼未能更新，請重試。', 'error');
+          return false;
+        } finally {
+          saving = false;
+        }
+      },
+    });
+  }, [acceptPortalUser, addNotification, showModal]);
+
+  useEffect(() => {
+    if (currentUser?.requiresPasswordChange) openPasswordChange(currentUser, true);
+  }, [currentUser?.id, currentUser?.requiresPasswordChange, openPasswordChange]);
+
+  const handleManualPasswordChange = () => {
+    if (currentUser) openPasswordChange(currentUser, Boolean(currentUser.requiresPasswordChange));
+  };
+
+  const handleLogin = (user: User) => {
+    ++authVersionRef.current;
+    authRequestRef.current?.abort();
+    clearAuthenticatedData();
+    acceptPortalUser(user);
+    if (!user.requiresPasswordChange) addNotification(`${user.username}，歡迎回來`, 'success');
+  };
+
+  const handleLogout = async () => {
+    const version = ++authVersionRef.current;
+    authRequestRef.current?.abort();
+    clearAuthenticatedData();
+    setAuthReady(false);
+    setSessionError(null);
+    const request = new AbortController();
+    authRequestRef.current = request;
+    try {
+      await logoutPortalSession(request.signal);
+      if (request.signal.aborted || version !== authVersionRef.current) return;
+      setLogoutUnconfirmed(false);
+      addNotification('已成功登出系統', 'info');
+    } catch {
+      if (request.signal.aborted || version !== authVersionRef.current) return;
+      setLogoutUnconfirmed(true);
+      setSessionError('本頁已清除登入資料，但伺服器尚未確認登出。請重試登出，尤其在共用裝置上。');
+    } finally {
+      if (!request.signal.aborted && version === authVersionRef.current) setAuthReady(true);
+    }
   };
 
   const navGroups: NavigationGroup[] = [
@@ -1185,6 +1174,7 @@ const App: React.FC = () => {
         { name: '權限與分校', id: 'userManagement', icon: Users, roles: [UserRole.MASTER, UserRole.ADMIN] },
         { name: '月度薪資與打卡審計', id: 'payrollAudit', icon: FileCheck, roles: [UserRole.MASTER, UserRole.ADMIN, UserRole.TUTOR, UserRole.TRAINEE] },
         { name: '電子證書拆分打包', id: 'certSplitter', icon: FolderArchive, roles: [UserRole.MASTER], allowedBranchIds: ['main'] },
+        { name: '我的 AI Agent', id: 'agentConnections', icon: KeyRound, roles: [UserRole.MASTER, UserRole.ADMIN, UserRole.TUTOR, UserRole.TRAINEE] },
       ]
     }
   ];
@@ -1264,6 +1254,7 @@ const App: React.FC = () => {
       case 'userManagement': return <UserManagement {...props} />;
       case 'payrollAudit': return <PayrollAudit user={currentUser} users={users} branches={branches} notify={addNotification} showModal={showModal} />;
       case 'expenseClaims': return <ExpenseClaims currentUser={currentUser} users={users} branches={branches} addNotification={addNotification} showModal={showModal} />;
+      case 'agentConnections': return <AgentConnections key={currentUser.id} user={currentUser} notify={addNotification} />;
       case 'certSplitter': return <CertSplitter user={currentUser} notify={addNotification} />;
       default: return <Dashboard {...props} records={[]} applications={[]} announcement={announcement} setAnnouncement={setAnnouncement} notify={addNotification} showModal={showModal} />;
     }
@@ -1302,23 +1293,32 @@ const App: React.FC = () => {
             setIsDarkMode={setIsDarkMode}
             notify={addNotification}
             currentUser={currentUser}
-            onRegisterSuccess={(newUser) => {
-              loadCoordinator.current.invalidate();
-              currentUserRef.current = newUser;
-              setCurrentUser(newUser);
-              localStorage.setItem('user_session', JSON.stringify(newUser));
+            onRegisterSuccess={() => {
+              void handleLogout();
               window.history.replaceState({}, '', window.location.pathname);
               setTutorInviteParams(null);
-              }}
+              addNotification('註冊已完成，請使用新帳戶登入。', 'success');
+            }}
             onBackToLogin={() => {
               window.history.replaceState({}, '', window.location.pathname);
               setTutorInviteParams(null);
             }}
           />
         </div>
+      ) : !authReady ? (
+        <div role="status" className="flex-1 flex items-center justify-center gap-3 p-6"><RefreshCw className="h-5 w-5 animate-spin" />正在確認登入狀態…</div>
       ) : !currentUser ? (
-        <div className="flex-1 flex items-center justify-center p-4">
-          <Login users={users} onLogin={handleLogin} isDarkMode={isDarkMode} setIsDarkMode={setIsDarkMode} />
+        <div className="flex-1 flex flex-col items-center justify-center gap-4 p-4">
+          {sessionError && <div role="alert" className="max-w-md rounded-2xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950">{sessionError}{logoutUnconfirmed && <button type="button" className="ml-3 underline font-bold" onClick={() => void handleLogout()}>重試登出</button>}</div>}
+          <Login onLogin={handleLogin} isDarkMode={isDarkMode} setIsDarkMode={setIsDarkMode} />
+        </div>
+      ) : currentUser.requiresPasswordChange ? (
+        <div className="flex-1 flex flex-col items-center justify-center gap-4 p-6 text-center">
+          <Lock className="h-10 w-10 text-brand-blue" />
+          <h1 className="text-xl font-bold">請先修改預設密碼</h1>
+          <p>更新密碼後才會載入帳戶及業務資料。</p>
+          <button type="button" className="rounded-xl bg-brand-blue px-5 py-3 font-bold text-white" onClick={handleManualPasswordChange}>設定新密碼</button>
+          <button type="button" className="px-5 py-3 underline" onClick={() => void handleLogout()}>登出</button>
         </div>
       ) : (
         <>
@@ -1485,7 +1485,7 @@ const App: React.FC = () => {
                   <MapPin className="w-4 h-4 text-brand-teal" />
                   <span>{currentBranch?.name}</span>
                   <span className="opacity-30">•</span>
-                  <span className="uppercase tracking-widest">{isTerminalMode ? '終端模式 (永不登出)' : currentUser.role}</span>
+                  <span className="uppercase tracking-widest">{isTerminalMode ? '終端模式' : currentUser.role}</span>
                   {isTerminalMode && (
                     <div className="flex items-center space-x-1.5 ml-2 px-2 py-0.5 bg-brand-blue/10 text-brand-blue rounded-md text-[9px] border border-brand-blue/20">
                       <Zap className="w-3 h-3 animate-pulse" />

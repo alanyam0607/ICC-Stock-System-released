@@ -8,6 +8,7 @@ import { readCompleteTable } from '../lib/completeTableRead';
 import { runRequestBatch } from '../lib/requestBatch';
 import { getPortalDataPlan, type PortalDataTable } from '../lib/portalDataPlan';
 import { UserRole } from '../types';
+import { mapPortalUser } from '../lib/portalSessionClient';
 
 // Execute the actual App callback and its mount/logout lifecycle, without importing
 // its production Supabase singleton, starting React, or issuing network requests.
@@ -20,7 +21,8 @@ function between(start: string, end: string) {
 const code = transformSync([
   between('  const loadData = useCallback(', '\n  // Only the active page'),
   between('  // Only the active page', '\n  useEffect(() => {\n    let refreshTimer'),
-  between('  const handleLogout = () => {', '\n  const navGroups:'),
+  between('  const clearAuthenticatedData = useCallback(', '\n  const acceptPortalUser'),
+  between('  const handleLogout = async () => {', '\n  const navGroups:'),
   'globalThis.refresh = loadData; globalThis.logout = handleLogout;',
 ].join('\n'), { loader: 'tsx', target: 'es2022' }).code;
 const turn = () => new Promise<void>(resolve => setImmediate(resolve));
@@ -29,7 +31,7 @@ const tableNames = ['branches', 'users', 'inventory_items', 'applications', 'dis
   'stock_movements', 'competitions', 'competition_registrations', 'attendance_logs', 'announcements', 'stocks'];
 function makeRows() {
   const data: Record<string, any[]> = Object.fromEntries(tableNames.map(table => [table, [{ id: `${table}-1` }]]));
-  data.users = [{ id: 'user-1', username: 'Tutor', branchId: 'main' }];
+  data.users = [{ id: 'user-1', username: 'Tutor', role: UserRole.TUTOR, branchId: 'main' }];
   data.branches = [{ id: 'main', name: 'Main' }, { id: 'other', name: 'Other' }];
   data.inventory_items = [{ id: 'book', name: 'Book', sort_order: 0 }];
   data.applications = ['Material', 'Account', 'TQUK', 'Part'].map((type, index) => ({ id: `app-${index}`, type, createdAt: '2026-12-01' }));
@@ -44,7 +46,7 @@ function fixture(options: { cap?: number; tables?: PortalDataTable[] } = {}) {
   const held: Array<() => void> = [];
   const published: string[] = [], notices: Array<{ message: string; type: string }> = [];
   const dispatched: string[] = [];
-  const state: Record<string, any> = { currentUser: { id: 'user-1', username: 'Tutor', branchId: 'main' }, isLoading: true, isSyncing: false };
+  const state: Record<string, any> = { currentUser: { id: 'user-1', username: 'Tutor', role: UserRole.TUTOR, branchId: 'main' }, isLoading: true, isSyncing: false };
   const coordinator = createPortalLoadCoordinator({ now: () => now, random: () => 0 });
   let fail: ((table: string, from: number) => unknown) | null = null;
   let mount!: () => () => void;
@@ -88,7 +90,9 @@ function fixture(options: { cap?: number; tables?: PortalDataTable[] } = {}) {
     useEffect: (effect: () => () => void) => { mount = effect; },
     loadCoordinator: { current: coordinator }, readyScopeRef: { current: null }, dataScopeKey: 'full',
     dataScopeRef: { current: { key: 'full', tables: options.tables ?? tableNames } },
-    readCompleteTable, runRequestBatch, supabase: database,
+    readCompleteTable, runRequestBatch, mapPortalUser, supabase: database,
+    AbortController, authVersionRef: { current: 1 }, authRequestRef: { current: null },
+    clearLegacyPortalIdentity() {}, logoutPortalSession: async () => {},
     Date: { now: () => now }, console: { error() {} },
     CustomEvent: class { constructor(public type: string) {} },
     window: { dispatchEvent: (event: { type: string }) => { dispatched.push(event.type); return true; } },
@@ -104,7 +108,7 @@ function fixture(options: { cap?: number; tables?: PortalDataTable[] } = {}) {
   for (const name of setterNames) sandbox[name] = (value: any) => {
     const key = name.charAt(3).toLowerCase() + name.slice(4);
     state[key] = typeof value === 'function' ? value(state[key]) : value;
-    if (!['isLoading', 'isSyncing', 'dataLoadError', 'isSystemUpdating', 'isRealtimeActive', 'viewingBranchId', 'readyScopeKey'].includes(key)) published.push(key);
+    if (!['isLoading', 'isSyncing', 'dataLoadError', 'isSystemUpdating', 'isRealtimeActive', 'viewingBranchId', 'readyScopeKey', 'authReady', 'sessionError', 'logoutUnconfirmed'].includes(key)) published.push(key);
   };
   vm.createContext(sandbox); vm.runInContext(code, sandbox);
   return {
@@ -203,9 +207,9 @@ test('StrictMode mount cleanup aborts the old bootstrap and permits exactly one 
 
 test('actual logout invalidates an in-flight snapshot so late data cannot publish after session exit', async () => {
   const f = fixture(); f.hold(true); const pending = f.refresh(true); await turn();
-  const oldCalls = [...f.calls]; f.logout(); f.published.length = 0;
+  const oldCalls = [...f.calls]; const logout = f.logout(); f.published.length = 0;
   assert.ok(oldCalls.every(call => call.signal?.aborted));
-  f.release(); assert.equal(await pending, false); await turn();
+  f.release(); assert.equal(await pending, false); await logout; await turn();
   assert.deepEqual(f.published, []); assert.equal(f.state.currentUser, null);
   assert.equal(f.notices.some(notice => notice.type === 'success'), false);
 });
@@ -249,8 +253,8 @@ test('navigation cannot bypass failure cooldown or mark the next page ready with
   assert.equal(f.loaded, true); cleanup();
 });
 
-test('public-course scope is ready without an App business-table read', async () => {
+test('public-course scope performs no App business-table read or false authenticated readiness', async () => {
   const f = fixture({ tables: getPortalDataPlan({ role: null, activeTab: 'dashboard', publicCourse: true }) });
-  assert.equal(await f.refresh(), true); assert.equal(f.loaded, true);
+  await f.refresh(); assert.equal(f.loaded, false, 'public page owns its own read; an empty auth plan cannot confirm a session');
   assert.equal(f.calls.length, 0); assert.deepEqual(f.published, []);
 });

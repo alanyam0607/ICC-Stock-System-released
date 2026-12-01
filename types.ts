@@ -109,6 +109,7 @@ export interface User {
   id: string;
   username: string;
   password?: string;
+  requiresPasswordChange?: boolean;
   role: UserRole;
   branchId: string;
   tutorId?: string;

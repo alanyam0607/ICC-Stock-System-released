@@ -1,5 +1,5 @@
 
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { 
   UserPlus, 
   Building2, 
@@ -38,7 +38,7 @@ import {
 import { User, UserRole, Branch, BranchType, InventoryItem } from '../types';
 import { supabase, handleSupabaseError } from '../supabase';
 import { getBranchUsernameSuffix, formatFullUsername } from '../constants';
-import { hashPassword } from '../authSecurity';
+import { portalUserFromRow } from '../lib/portalAccountClient';
 
 interface UserManagementProps {
   user: User;
@@ -69,6 +69,8 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
   const [generatedInviteToken, setGeneratedInviteToken] = useState<string>('');
   const [inviteCopied, setInviteCopied] = useState(false);
   const [inviteMessageCopied, setInviteMessageCopied] = useState(false);
+  const inviteBusyRef = useRef(false);
+  const [isGeneratingInvite, setIsGeneratingInvite] = useState(false);
   const [inviteHistory, setInviteHistory] = useState<Array<{
     id: string;
     branchId: string;
@@ -78,14 +80,7 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
     expiresAt: number | null;
     createdAt: string;
     note?: string;
-  }>>(() => {
-    try {
-      const saved = localStorage.getItem(`tutor_invites_${user.branchId || branch.id}`);
-      return saved ? JSON.parse(saved) : [];
-    } catch (e) {
-      return [];
-    }
-  });
+  }>>([]);
 
   const isMaster = user.role === UserRole.MASTER;
 
@@ -97,7 +92,7 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
           .from('tutor_invites')
           .select('*')
           .order('created_at', { ascending: false });
-        if (!error && data && data.length > 0) {
+        if (!error && data) {
           const mapped = data.map((d: any) => ({
             id: d.id,
             branchId: d.branch_id,
@@ -123,13 +118,17 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
   }, []);
 
   // 生成導師邀請連結函式
-  const handleGenerateInvite = (
+  const handleGenerateInvite = async (
     targetBranchId = inviteBranchId, 
     role = inviteRole, 
     days = inviteValidityDays, 
     note = inviteNote
   ) => {
-    const token = `inv_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
+    if (inviteBusyRef.current) return;
+    inviteBusyRef.current = true; setIsGeneratingInvite(true);
+    setGeneratedInviteUrl(''); setGeneratedInviteToken('');
+    try {
+    const token = `inv_${Array.from(crypto.getRandomValues(new Uint8Array(32)), value => value.toString(16).padStart(2, '0')).join('')}`;
     const expiresAt = days > 0 ? Date.now() + days * 24 * 60 * 60 * 1000 : null;
     
     const params = new URLSearchParams();
@@ -142,12 +141,7 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
     }
 
     const fullUrl = `${window.location.origin}${window.location.pathname}?${params.toString()}`;
-    setGeneratedInviteUrl(fullUrl);
-    setGeneratedInviteToken(token);
-    setInviteCopied(false);
-    setInviteMessageCopied(false);
-
-    // 儲存於本地歷史紀錄
+    // A link is usable only after the protected server confirms the invite row.
     const newRecord = {
       id: token,
       branchId: targetBranchId,
@@ -159,16 +153,7 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
       note: note.trim() || undefined
     };
 
-    setInviteHistory(prev => {
-      const updated = [newRecord, ...prev.filter(r => r.token !== token)].slice(0, 30);
-      try {
-        localStorage.setItem(`tutor_invites_${targetBranchId}`, JSON.stringify(updated));
-      } catch (err) {}
-      return updated;
-    });
-
-    // 嘗試同步至 Supabase tutor_invites 資料表 (若資料表存在)
-    supabase.from('tutor_invites').insert([{
+    const { data, error } = await supabase.from('tutor_invites').insert([{
       id: token,
       branch_id: targetBranchId,
       role: role,
@@ -176,14 +161,18 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
       created_by: user.username,
       expires_at: expiresAt ? new Date(expiresAt).toISOString() : null,
       status: 'active',
+      note: note.trim() || null,
       created_at: new Date().toISOString()
-    }]).then(({ error }) => {
-      if (error && error.code !== '42P01') {
-        console.warn('Could not save invite record to Supabase:', error);
-      }
-    });
-
+    }]).select('id,token,branch_id,role');
+    if (error) throw error;
+    if (!Array.isArray(data) || data.length !== 1 || data[0].id !== token || data[0].token !== token || data[0].branch_id !== targetBranchId || data[0].role !== role) throw new Error('未能確認邀請連結已儲存，請重新載入邀請記錄。');
+    setGeneratedInviteUrl(fullUrl); setGeneratedInviteToken(token);
+    setInviteCopied(false); setInviteMessageCopied(false);
+    setInviteHistory(prev => [newRecord, ...prev.filter(r => r.token !== token)]);
     notify("已成功生成導師註冊專屬邀請連結！", "success");
+    } catch (error: any) {
+      notify(error?.message || '未能確認邀請連結，請重新載入後再試。', 'error');
+    } finally { inviteBusyRef.current = false; setIsGeneratingInvite(false); }
   };
 
   const handleCopyLinkOnly = (urlToCopy = generatedInviteUrl) => {
@@ -387,6 +376,7 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
   }, [users, branches, branch.id, searchTerm, isMaster]);
 
   const handleAddUser = () => {
+    const newAccountId = `u-${crypto.randomUUID()}`;
     const roleOptions = [
       { value: UserRole.TERMINAL, label: '中心終端 (Terminal)' },
       { value: UserRole.TUTOR, label: '導師 (Tutor)' },
@@ -416,7 +406,7 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
         type: 'select',
         placeholder: '選擇分校...',
         defaultValue: user.branchId,
-        options: branches.map(b => ({ value: b.id, label: b.name }))
+        options: branches.filter(b => isMaster || b.id === user.branchId).map(b => ({ value: b.id, label: b.name }))
       });
     }
 
@@ -446,9 +436,9 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
         const aRate = adminRate ? Math.max(0, parseFloat(adminRate) || 0) : 0;
 
         const newUser: any = { 
-          id: `u-${Date.now()}`, 
+          id: newAccountId,
           username: finalUsername, 
-          password: hashPassword('icancode'), 
+          password: 'icancode', // The authenticated server hashes this input.
           role: role as UserRole, 
           branchId: finalBranchId,
           tutor_id: (role === UserRole.TUTOR || role === UserRole.TRAINEE) ? tutorId : undefined,
@@ -458,26 +448,13 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
           admin_rate: aRate
         };
 
-        let { error } = await supabase.from('users').insert([newUser]);
-        if (error && (error.code === '42703' || error.message?.includes('column') || error.message?.includes('teaching_rate'))) {
-          delete newUser.teaching_rate;
-          delete newUser.admin_rate;
-          const retry = await supabase.from('users').insert([newUser]);
-          error = retry.error;
-        }
+        const { data, error } = await supabase.from('users').insert([newUser]).select();
         if (!handleSupabaseError(error, notify)) {
-          const userToState: User = {
-            ...newUser,
-            fullName: newUser.full_name,
-            tutorId: newUser.tutor_id,
-            teachingRate: tRate,
-            teaching_rate: tRate,
-            adminRate: aRate,
-            admin_rate: aRate
-          };
+          if (!Array.isArray(data) || data.length !== 1 || data[0].id !== newUser.id) { notify('未能確認帳戶已建立，請重新載入名單後核對。', 'error'); return false; }
+          const userToState = portalUserFromRow(data[0]);
           setUsers(prev => [...prev, userToState]);
           notify(`成員「${finalUsername}」已成功加入 ${targetBranchName}。`, "success");
-        }
+        } else return false;
       }
     });
   };
@@ -511,12 +488,11 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
         const { newPassword, confirmPassword } = vals;
         if (!newPassword || newPassword.trim().length < 4) { notify("新密碼太短", "error"); return; }
         if (newPassword !== confirmPassword) { notify("兩次輸入的新密碼不一致", "error"); return; }
-        const hashedPassword = hashPassword(newPassword.trim());
-        const { error } = await supabase.from('users').update({ password: hashedPassword }).eq('id', targetUser.id);
+        const { data, error } = await supabase.from('users').update({ password: newPassword }).eq('id', targetUser.id).select('id');
         if (!handleSupabaseError(error, notify)) {
-          setUsers(prev => prev.map(u => u.id === targetUser.id ? { ...u, password: hashedPassword } : u));
+          if (!Array.isArray(data) || data.length !== 1 || data[0].id !== targetUser.id) { notify('未能確認密碼已更新，請保留輸入並重新核對。', 'error'); return false; }
           notify(`成員「${targetUser.username}」的密碼已更新`, "success");
-        }
+        } else return false;
       }
     });
   };
@@ -555,7 +531,7 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
         label: '指派所屬分校',
         type: 'select',
         defaultValue: targetUser.branchId,
-        options: branches.map(b => ({ value: b.id, label: b.name }))
+        options: branches.filter(b => isMaster || b.id === user.branchId).map(b => ({ value: b.id, label: b.name }))
       });
     }
 
@@ -595,27 +571,13 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
           admin_rate: aRate
         };
 
-        let { error } = await supabase.from('users').update(updatedUser).eq('id', targetUser.id);
-        if (error && (error.code === '42703' || error.message?.includes('column') || error.message?.includes('teaching_rate'))) {
-          delete updatedUser.teaching_rate;
-          delete updatedUser.admin_rate;
-          const retry = await supabase.from('users').update(updatedUser).eq('id', targetUser.id);
-          error = retry.error;
-        }
+        const { data, error } = await supabase.from('users').update(updatedUser).eq('id', targetUser.id).select();
         if (!handleSupabaseError(error, notify)) {
-          const userToState: Partial<User> = {
-            ...updatedUser,
-            fullName: updatedUser.full_name,
-            tutorId: updatedUser.tutor_id,
-            email: updatedUser.email,
-            teachingRate: tRate,
-            teaching_rate: tRate,
-            adminRate: aRate,
-            admin_rate: aRate
-          };
-          setUsers(prev => prev.map(u => u.id === targetUser.id ? { ...u, ...userToState } : u));
+          if (!Array.isArray(data) || data.length !== 1 || data[0].id !== targetUser.id) { notify('未能確認帳戶更新，請重新載入名單後核對。', 'error'); return false; }
+          const userToState = portalUserFromRow(data[0]);
+          setUsers(prev => prev.map(u => u.id === targetUser.id ? userToState : u));
           notify(`成員「${targetUser.username}」資料及時薪已更新`, "success");
-        }
+        } else return false;
       }
     });
   };
@@ -705,12 +667,11 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
 
     showModal({
       title: "徹底刪除校區確認",
-      message: `您確定要移除「${targetBranch.name}」嗎？\n這將導致該分校所有相關成員、庫存及紀錄可能無法正常存取（取決於資料庫約束）。請確保已完成數據備份。`,
+      message: `您確定要移除「${targetBranch.name}」嗎？只可移除沒有成員、庫存或業務紀錄的空分校；伺服器會再次核對。`,
       confirmLabel: "確認刪除",
       onConfirm: async () => {
         setIsProcessing(true);
         try {
-          await supabase.from('stocks').delete().eq('branch_id', targetBranch.id);
           const { error } = await supabase.from('branches').delete().eq('id', targetBranch.id);
           if (!handleSupabaseError(error, notify)) {
             setBranches(prev => prev.filter(b => b.id !== targetBranch.id));
@@ -920,17 +881,18 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
                             {(isMaster || (user.role === UserRole.ADMIN && u.branchId === user.branchId)) && (
                               <button 
                                 onClick={() => { 
-                                  if (u.id === user.id) return notify("不可刪除自己", "error"); 
+                                  if (u.id === user.id) return notify("不可停用自己", "error");
                                   showModal({ 
-                                    title: "安全刪除確認", 
-                                    message: `您確定要從「${groupBranch.name}」中移除成員「${u.username}」嗎？此操作不可逆，該帳號將無法登入系統。`, 
-                                    confirmLabel: '徹底移除', 
+                                    title: "停用帳戶確認",
+                                    message: `您確定要停用「${u.username}」嗎？帳戶將無法登入，既有薪資、打卡及業務紀錄會保留。`,
+                                    confirmLabel: '停用並保留紀錄',
                                     onConfirm: async () => { 
-                                      const { error } = await supabase.from('users').delete().eq('id', u.id); 
+                                      const { data, error } = await supabase.from('users').delete().eq('id', u.id).select('id,role');
                                       if (!handleSupabaseError(error, notify)) { 
-                                        setUsers(prev => prev.filter(usr => usr.id !== u.id)); 
-                                        notify("成員已成功移除", "info"); 
-                                      } 
+                                        if (!Array.isArray(data) || data.length !== 1 || data[0].id !== u.id || data[0].role !== UserRole.RESIGNED) { notify('未能確認帳戶已停用，請重新載入名單後核對。', 'error'); return false; }
+                                        setUsers(prev => prev.map(usr => usr.id === u.id ? { ...usr, role: UserRole.RESIGNED } : usr));
+                                        notify("帳戶已停用，歷史紀錄已保留", "info");
+                                      } else return false;
                                     } 
                                   }); 
                                 }} 
@@ -1142,6 +1104,7 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
                   <button
                     type="button"
                     onClick={() => handleGenerateInvite(inviteBranchId, inviteRole, inviteValidityDays, inviteNote)}
+                    disabled={isGeneratingInvite}
                     className="text-[10px] font-black text-brand-blue hover:underline flex items-center gap-1"
                   >
                     <RefreshCw className="w-3 h-3" />
@@ -1159,6 +1122,7 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
                       <select
                         className="w-full px-3.5 py-2.5 bg-white dark:bg-dark-card border dark:border-dark-border rounded-xl text-xs font-bold outline-none focus:ring-2 focus:ring-brand-blue/20"
                         value={inviteBranchId}
+                        disabled={isGeneratingInvite}
                         onChange={(e) => {
                           const newBId = e.target.value;
                           setInviteBranchId(newBId);
@@ -1185,6 +1149,7 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
                     <select
                       className="w-full px-3.5 py-2.5 bg-white dark:bg-dark-card border dark:border-dark-border rounded-xl text-xs font-bold outline-none focus:ring-2 focus:ring-brand-blue/20"
                       value={inviteRole}
+                      disabled={isGeneratingInvite}
                       onChange={(e) => {
                         const newRole = e.target.value as 'tutor' | 'trainee';
                         setInviteRole(newRole);
@@ -1204,6 +1169,7 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
                     <select
                       className="w-full px-3.5 py-2.5 bg-white dark:bg-dark-card border dark:border-dark-border rounded-xl text-xs font-bold outline-none focus:ring-2 focus:ring-brand-blue/20"
                       value={inviteValidityDays}
+                      disabled={isGeneratingInvite}
                       onChange={(e) => {
                         const newDays = parseInt(e.target.value);
                         setInviteValidityDays(newDays);

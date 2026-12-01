@@ -1,0 +1,153 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import vm from 'node:vm';
+import ts from 'typescript';
+import { transformSync } from 'esbuild';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import AgentConnections, { AgentAccessRequests, AgentAccessRequestError, readAgentKey } from '../pages/AgentConnections';
+import { UserRole } from '../types';
+
+const key = { id: 'fixture-key', label: '私人助理', scopes: ['directory:read'], createdAt: '2026-12-01T01:00:00Z', expiresAt: '2027-03-01T01:00:00Z' };
+const session = { sessionToken: 'fixture-management-only', expiresAt: '2030-01-01T00:00:00Z', availableScopes: ['directory:read'], user: { id: 'owner-1', name: '測試導師', role: 'tutor' } };
+const user = { id: 'owner-1', username: 'fixture-owner', fullName: '測試導師', role: UserRole.TUTOR, branchId: 'main' };
+function handler(name: string, context: Record<string, any>) {
+  const file = fs.readFileSync(new URL('../pages/AgentConnections.tsx', import.meta.url), 'utf8');
+  const source = ts.createSourceFile('AgentConnections.tsx', file, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  let declaration = '';
+  const visit = (node: ts.Node) => {
+    if (ts.isFunctionDeclaration(node) && node.name?.text === name) declaration = node.getText(source).replace(/^export /, '');
+    ts.forEachChild(node, visit);
+  };
+  visit(source); assert.ok(declaration, `Missing actual page handler ${name}`);
+  const sandbox: any = { AgentAccessRequestError, readAgentKey, ...context };
+  vm.createContext(sandbox);
+  vm.runInContext(transformSync(`${declaration}\nglobalThis.invoke = ${name};`, { loader: 'tsx' }).code, sandbox);
+  return sandbox;
+}
+function formFixture(reply: any = { key, token: 'fixture-agent-one-time-token' }) {
+  const changes: string[] = [], state: any = { keys: [], label: 'keep this draft', created: null, uncertain: false };
+  let work: Promise<void> | undefined;
+  const ctx: any = { user, access: session, label: state.label, chosenScopes: ['directory:read'], expiresInDays: 30,
+    keys: [], created: null, createUnconfirmed: false, requests: { call: async () => reply },
+    run: (_name: string, action: () => Promise<void>) => { work = action(); return work; },
+    setCreated: (value: any) => { state.created = value; changes.push('created'); },
+    setKeys: (value: any) => { state.keys = typeof value === 'function' ? value(state.keys) : value; changes.push('keys'); },
+    setLabel: (value: any) => { state.label = value; changes.push('label'); },
+    setCreateUnconfirmed: (value: any) => { state.uncertain = value; },
+    setRevokeId: () => changes.push('revoke-id'), notify: (_message: string, kind: string) => changes.push(`notice:${kind}`),
+  };
+  return { ctx, state, changes, work: () => work! };
+}
+
+test('management client puts its bearer only in headers and does not cache credentials', async () => {
+  let seen: { url: string; init: RequestInit } | null = null;
+  const client = new AgentAccessRequests((async (url, init) => {
+    seen = { url: String(url), init: init! };
+    return new Response(JSON.stringify({ keys: [] }), { status: 200 });
+  }) as typeof fetch);
+  await client.call('/keys', 'GET', undefined, session.sessionToken);
+  assert.equal(seen!.url, '/api/agent-access/v1/keys');
+  assert.equal((seen!.init.headers as Record<string, string>).Authorization, `Bearer ${session.sessionToken}`);
+  assert.equal(seen!.init.cache, 'no-store'); assert.equal(seen!.init.credentials, 'omit'); assert.equal(seen!.init.redirect, 'error');
+  assert.ok(seen!.init.signal instanceof AbortSignal);
+  assert.equal(seen!.url.includes(session.sessionToken), false);
+});
+
+test('logout, owner change or expiry aborts pending requests and rejects even a transport that ignores abort', async () => {
+  let release!: (value: Response) => void; let signal: AbortSignal | null = null;
+  const client = new AgentAccessRequests(((_url, init) => {
+    signal = init!.signal as AbortSignal; return new Promise(resolve => { release = resolve; });
+  }) as typeof fetch);
+  const pending = client.call('/keys', 'GET', undefined, session.sessionToken);
+  client.invalidate(); assert.equal(signal!.aborted, true);
+  release(new Response(JSON.stringify({ keys: [{ ...key, label: 'Previous owner key' }] })));
+  await assert.rejects(pending, error => error instanceof AgentAccessRequestError && error.stale);
+});
+
+test('HTML fallback, HTTP failures and malformed JSON never look like a successful empty list', async () => {
+  for (const response of [new Response('<html>SPA fallback</html>'), new Response(JSON.stringify({ error: { message: 'Expired' } }), { status: 401 }), new Response('null')]) {
+    const client = new AgentAccessRequests((async () => response) as typeof fetch);
+    await assert.rejects(client.call('/keys', 'GET', undefined, 'fixture'), AgentAccessRequestError);
+  }
+});
+
+test('list parser discards unexpected token/hash fields and rejects invalid expiry/revocation dates', () => {
+  const safe = readAgentKey({ ...key, token: 'never-retain', tokenHash: 'never-retain', sessionToken: 'never-retain' });
+  assert.equal(JSON.stringify(safe).includes('never-retain'), false);
+  assert.throws(() => readAgentKey({ ...key, expiresAt: 'invalid' }), AgentAccessRequestError);
+  assert.throws(() => readAgentKey({ ...key, revokedAt: 'invalid' }), AgentAccessRequestError);
+});
+
+test('actual create handler reveals token only after confirmation and retains draft on ambiguous failure', async () => {
+  const success = formFixture(); handler('createKey', success.ctx).invoke({ preventDefault() {} }); await success.work();
+  assert.equal(success.state.created.token, 'fixture-agent-one-time-token'); assert.equal(success.state.keys[0].id, key.id);
+  assert.equal(success.state.label, ''); assert.ok(success.changes.includes('notice:success'));
+
+  const failure = formFixture(); failure.ctx.requests.call = async () => { throw new AgentAccessRequestError('timeout'); };
+  handler('createKey', failure.ctx).invoke({ preventDefault() {} }); await assert.rejects(failure.work(), AgentAccessRequestError);
+  assert.equal(failure.state.label, 'keep this draft'); assert.equal(failure.state.created, null); assert.equal(failure.state.keys.length, 0);
+  assert.equal(failure.state.uncertain, true); assert.deepEqual(failure.changes, []);
+});
+
+test('actual create handler does not retry while a token is still displayed or creation needs reconciliation', () => {
+  for (const guard of [{ created: { key, token: 'shown-once' } }, { createUnconfirmed: true }, { keys: null }]) {
+    const fixture = formFixture(); Object.assign(fixture.ctx, guard);
+    handler('createKey', fixture.ctx).invoke({ preventDefault() {} });
+    assert.equal(fixture.work(), undefined); assert.deepEqual(fixture.changes, []);
+  }
+});
+
+test('actual list refresh retains confirmed list on failure and accepts authoritative empty results', async () => {
+  const fixture = formFixture(); fixture.state.keys = [key];
+  fixture.ctx.requests.call = async () => { throw new AgentAccessRequestError('503', 503); };
+  await assert.rejects(handler('fetchKeys', fixture.ctx).invoke(session));
+  assert.equal(fixture.state.keys[0].id, key.id);
+  fixture.ctx.requests.call = async () => ({ keys: [] });
+  await handler('fetchKeys', fixture.ctx).invoke(session); assert.equal(fixture.state.keys.length, 0);
+});
+
+test('actual reauthentication rejects a successful response belonging to a different Portal user', async () => {
+  const fixture = formFixture(); let submitted: any;
+  Object.assign(fixture.ctx, { password: 'fixture-password', validScopes: (scopes: unknown) => Array.isArray(scopes),
+    setPassword: () => fixture.changes.push('password'), setAccess: () => fixture.changes.push('access'),
+    setSelectedWrites: () => fixture.changes.push('writes'), setMode: () => fixture.changes.push('mode'),
+    fetchKeys: async () => fixture.changes.push('list') });
+  fixture.ctx.requests.call = async (_path: string, _method: string, body: any) => {
+    submitted = body; return { ...session, user: { ...session.user, id: 'different-owner' } };
+  };
+  handler('signIn', fixture.ctx).invoke({ preventDefault() {} });
+  await assert.rejects(fixture.work(), AgentAccessRequestError);
+  assert.equal(submitted.userId, user.id); assert.equal(submitted.password, 'fixture-password');
+  assert.deepEqual(fixture.changes, []);
+});
+
+test('actual operation guard prevents double-submit before React rerenders', async () => {
+  const requests = new AgentAccessRequests(), operation = { current: null as string | null };
+  let release!: () => void, calls = 0;
+  const action = () => { calls++; return new Promise<void>(resolve => { release = resolve; }); };
+  const run = handler('run', { requests, operation, setPending() {}, setError() {}, setAccess() {}, setKeys() {}, setCreated() {}, setRevokeId() {} }).invoke;
+  const first = run('create', action); await run('create', action);
+  assert.equal(calls, 1); release(); await first; assert.equal(operation.current, null);
+});
+
+test('actual revoke handler never hides an active key on failed or unconfirmed DELETE', async () => {
+  for (const response of [{ revoked: false }, { revoked: true }]) {
+    const fixture = formFixture(response); fixture.state.keys = [key]; fixture.ctx.revokeId = key.id;
+    handler('revokeKey', fixture.ctx).invoke(key);
+    if (!response.revoked) {
+      await assert.rejects(fixture.work(), AgentAccessRequestError); assert.equal(fixture.state.keys[0].revoked, undefined); assert.deepEqual(fixture.changes, []);
+    } else {
+      await fixture.work(); assert.equal(fixture.state.keys[0].revoked, true); assert.ok(fixture.changes.includes('notice:success'));
+    }
+  }
+});
+
+test('owner wrapper remounts sensitive state and initial markup only shows password reauthentication', () => {
+  const first = AgentConnections({ user, notify() {} }), second = AgentConnections({ user: { ...user, id: 'owner-2' }, notify() {} });
+  assert.equal(first.key, 'owner-1'); assert.equal(second.key, 'owner-2');
+  const html = renderToStaticMarkup(React.createElement(AgentConnections, { user, notify() {} }));
+  assert.match(html, /驗證目前帳戶/); assert.match(html, /type="password"/); assert.match(html, /autocomplete="current-password"/i);
+  assert.equal(html.includes('建立個人連線'), false); assert.equal(html.includes('fixture-management-only'), false);
+});
