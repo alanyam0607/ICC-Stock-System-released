@@ -1233,7 +1233,7 @@ const App: React.FC = () => {
     };
     switch (activeTab) {
       case 'dashboard': return <Dashboard stocks={stocks} branch={currentBranch} user={currentUser} records={[]} movements={movements} items={items} applications={[...applications, ...certAccountApps, ...tqukApps, ...partsApps]} distributionRecords={distributionRecords} announcement={announcement} setAnnouncement={setAnnouncement} notify={addNotification} showModal={showModal} />;
-      case 'inventory': return <Inventory {...props} applications={applications} />;
+      case 'inventory': return <Inventory {...props} />;
       case 'attendance': return <Attendance {...props} logs={attendanceLogs} setLogs={setAttendanceLogs} />;
       case 'transfer': return <Transfer {...props} />;
       case 'sales': return <Sales {...props} />;

@@ -27,7 +27,7 @@ const DASHBOARD: readonly PortalDataTable[] = [
 // actions. This is a read plan, never a substitute for navigation permissions.
 const PAGE_DATA: Record<string, readonly PortalDataTable[]> = {
   dashboard: DASHBOARD,
-  inventory: ['inventory_items', 'stocks', 'applications', 'stock_movements'],
+  inventory: ['inventory_items', 'stocks', 'stock_movements'],
   attendance: ['attendance_logs'],
   transfer: ['inventory_items', 'stocks'],
   sales: ['inventory_items', 'stocks'],

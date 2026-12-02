@@ -21,7 +21,7 @@ test('the original tutor dashboard still needs inventory analytics and attendanc
 
 test('all original stock and application routes retain secondary-action dependencies without badge-only reads', () => {
   const expected: Record<string, string[]> = {
-    inventory: ['inventory_items', 'stocks', 'applications', 'stock_movements'],
+    inventory: ['inventory_items', 'stocks', 'stock_movements'],
     transfer: ['inventory_items', 'stocks'], sales: ['inventory_items', 'stocks'],
     distribution: ['inventory_items', 'stocks', 'applications', 'distribution_records'],
     applications: ['inventory_items', 'stocks', 'applications'],
@@ -53,7 +53,7 @@ test('badges are an explicit plan respecting original visible roles and warehous
 
 test('plans are deterministic complete-table sets and cannot be mutated by a previous caller', () => {
   const first = plan('inventory'); first.length = 0;
-  const next = plan('inventory'); assert.equal(next.length, 6); assert.equal(new Set(next).size, next.length);
+  const next = plan('inventory'); assert.equal(next.length, 5); assert.ok(!next.includes('applications')); assert.equal(new Set(next).size, next.length);
   assert.ok(next.every(table => PORTAL_DATA_TABLES.includes(table)));
   assert.deepEqual(plan('unknown-route'), plan('dashboard'));
 });

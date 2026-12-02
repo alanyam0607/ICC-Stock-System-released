@@ -1,54 +1,44 @@
 
 import React, { useState, useMemo, useRef, useEffect } from 'react';
-import { 
-  Search, 
-  Package, 
-  Box, 
-  AlertCircle, 
+import {
+  Search,
+  Package,
+  Box,
+  AlertCircle,
   CheckCircle,
-  ChevronRight, 
-  RotateCcw, 
-  ShieldCheck, 
-  Bell, 
-  BellOff, 
-  Download, 
-  Filter, 
-  ChevronDown, 
-  Plus, 
-  Minus, 
-  BookOpen, 
-  LayoutGrid, 
-  Check, 
-  Square, 
-  CheckSquare, 
+  ChevronRight,
+  RotateCcw,
+  ShieldCheck,
+  Bell,
+  BellOff,
+  Download,
+  Filter,
+  ChevronDown,
+  Plus,
+  Minus,
+  BookOpen,
+  LayoutGrid,
+  Check,
+  Square,
+  CheckSquare,
   X,
   Globe,
   Layout,
   Layers,
   RefreshCw,
   Hash,
-  Sparkles,
   Send,
-  BrainCircuit,
   MessageSquareQuote,
   Lightbulb,
   ArrowRight,
-  ClipboardList,
-  CheckCircle2,
-  TrendingUp,
-  Truck,
   Activity,
-  Gauge,
-  Flame,
-  LineChart,
   BarChartBig,
   Scale
 } from 'lucide-react';
-import { Stock, Branch, User, InventoryItem, UserRole, StockMovement, BranchType, ApplicationRequest } from '../types';
+import { Stock, Branch, User, InventoryItem, UserRole, StockMovement } from '../types';
 import { supabase, handleSupabaseError } from '../supabase';
 import { StockReconciliationModal } from '../components/StockReconciliationModal';
 import { verifyPassword } from '../authSecurity';
-import { Type, GoogleGenAI } from "@google/genai";
 
 // 輔助函數：格式化顯示 SKU (隱藏唯一性後綴)
 const formatSku = (sku: string) => sku ? sku.split(':::')[0] : '';
@@ -69,15 +59,6 @@ const isIdMatch = (id1: any, id2: any): boolean => {
   const s1 = n1.replace(/^item-/, '').replace(/^branch-/, '');
   const s2 = n2.replace(/^item-/, '').replace(/^branch-/, '');
   return s1 === s2 && s1 !== '';
-};
-
-// 庫存狀態選項
-type StockStatus = 'Full' | 'Medium' | 'Empty';
-
-const STATUS_LABELS: Record<StockStatus, { label: string, color: string, icon: string, desc: string }> = {
-  Full: { label: '滿', color: 'bg-green-500', icon: '🟢', desc: '空間有限，應減緩進貨' },
-  Medium: { label: '中等', color: 'bg-brand-yellow', icon: '🟡', desc: '存量穩定，可正常調度' },
-  Empty: { label: '很空', color: 'bg-brand-pink', icon: '🔴', desc: '空間充足，建議大量進貨' }
 };
 
 // 實時數字閃爍組件
@@ -107,19 +88,6 @@ const StockNumber: React.FC<{ value: number; isLow?: boolean; isHighlight?: bool
   );
 };
 
-interface AiAnalysisResult {
-  summary: string;
-  bestSellers: string[];
-  replenishmentList: {
-    itemName: string;
-    suggestedQty: number;
-    target: string; 
-    reason: string;
-    isBestSeller?: boolean;
-  }[];
-  tips: string[];
-}
-
 interface InventoryProps {
   stocks: Stock[];
   setStocks: (newStocks: Stock[] | ((prev: Stock[]) => Stock[])) => void;
@@ -130,14 +98,13 @@ interface InventoryProps {
   showModal: (config: any) => void;
   recordMovements: (movements: Omit<StockMovement, 'id' | 'date' | 'operator'>[]) => Promise<void>;
   branches: Branch[];
-  applications: ApplicationRequest[]; 
   movements: StockMovement[];
   setMovements?: React.Dispatch<React.SetStateAction<StockMovement[]>>;
   loadData?: (isManual?: boolean) => Promise<void>;
 }
 
 const Inventory: React.FC<InventoryProps> = ({ 
-  stocks, setStocks, branch, user, items, notify, showModal, recordMovements, branches, applications, movements, setMovements, loadData
+  stocks, setStocks, branch, user, items, notify, showModal, recordMovements, branches, movements, setMovements, loadData
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedCategories, setSelectedCategories] = useState<string[]>([]);
@@ -148,23 +115,12 @@ const Inventory: React.FC<InventoryProps> = ({
   const [isSaving, setIsSaving] = useState(false);
   const [isReconcileOpen, setIsReconcileOpen] = useState(false);
   
-  // Gemini 狀態
-  const [aiPlanningText, setAiPlanningText] = useState('');
-  const [aiResult, setAiResult] = useState<AiAnalysisResult | null>(null);
-  const [isAiLoading, setIsAiLoading] = useState(false);
-  const [showAiSection, setShowAiSection] = useState(false);
-  
-  // 體感庫存狀態
-  const [localStockStatus, setLocalStockStatus] = useState<StockStatus>('Medium');
-  const [warehouseStockStatus, setWarehouseStockStatus] = useState<StockStatus>('Medium');
-  
   const [tempValues, setTempValues] = useState<Record<string, number>>({});
   const [tempEnabled, setTempEnabled] = useState<Record<string, boolean>>({});
 
   const dropdownRef = useRef<HTMLDivElement>(null);
   const isMaster = user.role === UserRole.MASTER;
   const canModify = isMaster || user.role === UserRole.ADMIN;
-  const isMain = branch.id === 'main' || branch.type === BranchType.MAIN;
 
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
@@ -229,149 +185,6 @@ const Inventory: React.FC<InventoryProps> = ({
         return a.sku.localeCompare(b.sku);
       });
   }, [items, searchTerm, selectedCategories]);
-
-  // Gemini 分析邏輯
-  const handleAskGemini = async () => {
-    if (!aiPlanningText.trim()) {
-      notify("請先輸入您的營運規劃或當前情況描述", "error");
-      return;
-    }
-
-    setIsAiLoading(true);
-    setAiResult(null);
-
-    try {
-      let prompt = "";
-      const statusMap = { Full: "已滿", Medium: "中等", Empty: "很空(急需補貨)" };
-
-      if (isMain || isMaster) {
-        const warehouseId = branches.find(b => b.type === BranchType.WAREHOUSE)?.id || 'kwai-chung';
-        const mainBranch = branches.find(b => b.id === 'main' || b.name.includes('總校'));
-        const mainId = mainBranch?.id || 'main';
-        const thirtyDaysAgo = new Date();
-        thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
-
-        const flowContext = filteredItems.map(item => {
-          const mainStock = stocks.find(s => isIdMatch(s.branchId, mainId) && isIdMatch(s.itemId, item.id))?.quantity || 0;
-          const warehouseStock = stocks.find(s => isIdMatch(s.branchId, warehouseId) && isIdMatch(s.itemId, item.id))?.quantity || 0;
-          
-          const recentApps = applications.filter(a => a.type === 'Material' && a.status !== 'Pending' && new Date(a.createdAt.split(' ')[0].split('/').reverse().join('-')) >= thirtyDaysAgo);
-          let branchFlowQty = 0;
-          let branchFlowFreq = 0;
-          recentApps.forEach(app => {
-            const matchItem = app.items.find(ai => ai.itemId === item.id);
-            if (matchItem) { branchFlowQty += (matchItem.confirmedQty || matchItem.requestedQty); branchFlowFreq += 1; }
-          });
-
-          const mainSales = movements.filter(m => m.branchId === mainId && m.type === 'Sale' && m.itemId === item.id && parseDateString(m.date) >= thirtyDaysAgo);
-          const mainSalesQty = mainSales.reduce((sum, m) => sum + Math.abs(m.change), 0);
-
-          return { 
-            name: item.name, 
-            mainStock, 
-            warehouseStock, 
-            branchFlowQty, 
-            branchFlowFreq,
-            mainSalesQty,
-            totalOutFlow: branchFlowQty + mainSalesQty 
-          };
-        });
-
-        prompt = `
-          你是一位 ICanCode 首席供應鏈顧問，負責向韓國採購與分校間的物資調度。
-          
-          當前戰略數據（過去30天）：
-          - 體感空間狀態：總校為「${statusMap[localStockStatus]}」，倉庫為「${statusMap[warehouseStockStatus]}」。
-          - 物資流量數據：${JSON.stringify(flowContext)}
-          - 營運規劃：${aiPlanningText}
-
-          分析指南：
-          1. 識別 Best Selling：哪些品項 branchFlowFreq 或 totalOutFlow 最顯著？
-          2. 下單決策：若倉庫空間允許（非已滿）且流量大，應優先「向韓國採購至倉庫」。
-          3. 撥配決策：若總校銷量高但存量低，或分校頻繁領取，應優先「從倉庫撥配至總校」。
-
-          回覆格式 (JSON)：
-          - summary: 現狀分析精要 (100字內)
-          - bestSellers: 熱賣品項陣列
-          - replenishmentList: 建議清單
-          - tips: 建議陣列
-        `;
-      } else {
-        const localContext = filteredItems.map(item => {
-          const s = stocks.find(s => isIdMatch(s.branchId, branch.id) && isIdMatch(s.itemId, item.id));
-          return { name: item.name, currentQty: s?.quantity || 0 };
-        });
-        prompt = `你是一位物流顧問。分析分校: ${branch.name}。庫存: ${JSON.stringify(localContext)}。規劃: ${aiPlanningText}。請給出補貨建議。回覆為JSON格式。`;
-      }
-
-      const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY! });
-      const response = await ai.models.generateContent({
-        model: "gemini-3-flash-preview",
-        contents: prompt,
-        config: {
-          responseMimeType: "application/json",
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              summary: { type: Type.STRING },
-              bestSellers: { type: Type.ARRAY, items: { type: Type.STRING } },
-              replenishmentList: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    itemName: { type: Type.STRING },
-                    suggestedQty: { type: Type.NUMBER },
-                    target: { type: Type.STRING },
-                    reason: { type: Type.STRING },
-                    isBestSeller: { type: Type.BOOLEAN }
-                  },
-                  required: ["itemName", "suggestedQty", "target", "reason"]
-                }
-              },
-              tips: { type: Type.ARRAY, items: { type: Type.STRING } }
-            },
-            required: ["summary", "replenishmentList", "tips"]
-          }
-        }
-      });
-
-      if (response.text) {
-        const parsed = JSON.parse(response.text);
-        setAiResult(parsed);
-        notify("Gemini 趨勢分析完成", "success");
-      } else {
-        throw new Error("Empty response from AI");
-      }
-    } catch (err: any) {
-      console.error("Gemini Error:", err);
-      notify(`AI 分析連線失敗: ${err.message}`, "error");
-    } finally {
-      setIsAiLoading(false);
-    }
-  };
-
-  const StatusSelector: React.FC<{ value: StockStatus, onChange: (s: StockStatus) => void, label: string }> = ({ value, onChange, label }) => (
-    <div className="space-y-2">
-      <p className="text-[10px] font-black text-gray-400 uppercase tracking-widest ml-1">{label}</p>
-      <div className="flex bg-gray-100 dark:bg-dark-bg p-1 rounded-2xl border-2 dark:border-dark-border">
-        {(['Full', 'Medium', 'Empty'] as StockStatus[]).map((s) => (
-          <button
-            key={s}
-            onClick={() => onChange(s)}
-            className={`flex-1 py-2 px-3 rounded-xl text-[10px] font-black transition-all flex flex-col items-center justify-center ${
-              value === s 
-                ? `${STATUS_LABELS[s].color} text-white shadow-lg scale-[1.02]` 
-                : 'text-gray-400 hover:text-gray-600'
-            }`}
-          >
-            <span className="mb-0.5">{STATUS_LABELS[s].icon} {STATUS_LABELS[s].label}</span>
-          </button>
-        ))}
-      </div>
-      {value && <p className="text-[9px] font-bold text-gray-400 text-center italic">{STATUS_LABELS[value].desc}</p>}
-    </div>
-  );
 
   const toggleInitMode = () => {
     if (isThresholdMode) setIsThresholdMode(false);
@@ -503,156 +316,8 @@ const Inventory: React.FC<InventoryProps> = ({
     notify(`報告匯出成功`, "success");
   };
 
-  const parseDateString = (str: string) => {
-    if (!str) return new Date(0);
-    // 處理 ISO 格式 (YYYY-MM-DD)
-    if (str.includes('-')) {
-      const d = new Date(str);
-      return isNaN(d.getTime()) ? new Date(0) : d;
-    }
-    const [datePart] = str.split(' ');
-    const parts = datePart.split('/');
-    if (parts.length === 3) {
-      const [d, m, y] = parts.map(Number);
-      return new Date(y, m - 1, d);
-    }
-    return new Date(0);
-  };
-
   return (
     <div className="space-y-6 animate-in fade-in duration-700 pb-12">
-      {/* Gemini AI 智能趨勢分析區塊 */}
-      {canModify && !showAllBranches && (
-        <div className="bg-white dark:bg-dark-card rounded-[2.5rem] md:rounded-[3rem] border-2 dark:border-dark-border shadow-2xl overflow-hidden transition-all duration-500">
-          <button 
-            onClick={() => setShowAiSection(!showAiSection)}
-            className={`w-full px-8 py-5 flex items-center justify-between transition-colors ${showAiSection ? 'bg-gradient-to-r from-brand-blue/10 to-brand-teal/10' : 'hover:bg-gray-50 dark:hover:bg-dark-bg/30'}`}
-          >
-            <div className="flex items-center space-x-3">
-              <div className="p-2 bg-gradient-to-br from-brand-blue to-brand-teal text-white rounded-xl shadow-lg animate-pulse">
-                <BrainCircuit className="w-5 h-5" />
-              </div>
-              <div className="text-left">
-                <span className="font-black text-sm text-gray-900 dark:text-gray-100 uppercase tracking-widest block">Gemini 數據流走勢顧問 (測試版)</span>
-                <p className="text-[10px] font-bold text-brand-teal uppercase tracking-widest mt-0.5">{isMain ? '總校模式：分析 Best Selling 與物流流速' : '分校模式：針對本校需求分析'}</p>
-              </div>
-            </div>
-            <div className="flex items-center space-x-2 text-gray-400">
-              <span className="text-[10px] font-black uppercase">{showAiSection ? '收起分析' : '開始銷售走勢分析'}</span>
-              <ChevronDown className={`w-4 h-4 transition-transform duration-500 ${showAiSection ? 'rotate-180' : ''}`} />
-            </div>
-          </button>
-
-          {showAiSection && (
-            <div className="p-8 border-t-2 dark:border-dark-border animate-in slide-in-from-top-4 duration-500 bg-gray-50/30 dark:bg-dark-bg/10">
-              <div className="grid grid-cols-1 lg:grid-cols-12 gap-10">
-                <div className="lg:col-span-4 space-y-6">
-                  {/* 體感空間狀態 */}
-                  <div className="bg-white dark:bg-dark-bg p-5 rounded-[2rem] border-2 border-gray-100 dark:border-dark-border shadow-sm space-y-5">
-                    <div className="flex items-center space-x-2 text-brand-blue mb-2">
-                      <Gauge className="w-4 h-4" />
-                      <h4 className="text-xs font-black uppercase tracking-widest">實體空間體感狀態</h4>
-                    </div>
-                    {isMain ? (
-                      <div className="grid grid-cols-1 gap-6">
-                        <StatusSelector label="總校 (Main) 空間" value={localStockStatus} onChange={setLocalStockStatus} />
-                        <StatusSelector label="倉庫 (Warehouse) 空間" value={warehouseStockStatus} onChange={setWarehouseStockStatus} />
-                      </div>
-                    ) : (
-                      <StatusSelector label="本校庫存空間" value={localStockStatus} onChange={setLocalStockStatus} />
-                    )}
-                  </div>
-
-                  <div className="flex items-center space-x-2 text-brand-blue mb-2">
-                    <LineChart className="w-5 h-5" />
-                    <h4 className="text-xs font-black uppercase tracking-widest">輸入近期營運規劃</h4>
-                  </div>
-                  <textarea 
-                    className="w-full h-32 p-5 bg-white dark:bg-dark-bg border-2 border-gray-100 dark:border-dark-border rounded-[2rem] text-sm font-bold outline-none focus:ring-4 focus:ring-brand-blue/10 focus:border-brand-blue transition-all shadow-inner resize-none dark:text-gray-100"
-                    placeholder={isMain ? "例如：下個月預期進入比賽季，UARO 消耗頻率將劇增..." : "例如：下個月有 20 名新學員報名..."}
-                    value={aiPlanningText}
-                    onChange={(e) => setAiPlanningText(e.target.value)}
-                  />
-                  <button 
-                    onClick={handleAskGemini} 
-                    disabled={isAiLoading}
-                    className="w-full py-4 bg-gray-900 dark:bg-gray-100 dark:text-gray-900 text-white rounded-2xl font-black text-sm flex items-center justify-center space-x-3 shadow-xl hover:bg-brand-blue hover:text-white transition-all transform active:scale-95 disabled:opacity-50"
-                  >
-                    {isAiLoading ? <RefreshCw className="w-5 h-5 animate-spin" /> : <Sparkles className="w-5 h-5" />}
-                    <span>{isAiLoading ? 'Gemini 正在分析銷量走勢...' : '開始深度戰略分析'}</span>
-                  </button>
-                </div>
-
-                <div className="lg:col-span-8">
-                  {!aiResult && !isAiLoading ? (
-                    <div className="h-full bg-white dark:bg-dark-card rounded-[2.5rem] border-2 border-dashed border-gray-200 dark:border-dark-border flex flex-col items-center justify-center text-center p-8 opacity-30">
-                      <TrendingUp className="w-16 h-16 text-gray-400 mb-4" />
-                      <p className="font-black italic text-sm uppercase tracking-widest leading-relaxed">提供規劃資訊以獲得<br/>基於「流速」與「空間」的戰略建議</p>
-                    </div>
-                  ) : isAiLoading ? (
-                    <div className="h-full bg-white dark:bg-dark-card rounded-[2.5rem] p-8 border-2 dark:border-dark-border space-y-6 animate-pulse">
-                      <div className="h-4 bg-gray-100 dark:bg-dark-bg rounded-full w-1/2" />
-                      <div className="grid grid-cols-2 gap-4"><div className="h-20 bg-gray-100 dark:bg-dark-bg rounded-2xl" /><div className="h-20 bg-gray-100 dark:bg-dark-bg rounded-2xl" /></div>
-                      <div className="h-32 bg-gray-100 dark:bg-dark-bg rounded-2xl w-full" />
-                    </div>
-                  ) : (
-                    <div className="space-y-6 animate-in fade-in duration-700">
-                      <div className="p-6 bg-brand-blue/5 rounded-3xl border border-brand-blue/10">
-                        <h4 className="text-[10px] font-black text-brand-blue uppercase tracking-widest mb-3 flex items-center"><CheckCircle2 className="w-4 h-4 mr-2" /> 供應鏈現狀分析精要 (銷量趨勢視角)</h4>
-                        <p className="text-sm font-bold text-gray-700 dark:text-gray-300 leading-relaxed">「{aiResult.summary}」</p>
-                      </div>
-
-                      {aiResult.bestSellers && aiResult.bestSellers.length > 0 && (
-                        <div className="flex flex-wrap gap-2">
-                           {aiResult.bestSellers.map((item, idx) => (
-                             <span key={`inv-best-seller-${item}-${idx}`} className="px-4 py-2 bg-brand-pink/10 text-brand-pink rounded-xl text-[10px] font-black uppercase border border-brand-pink/20 flex items-center">
-                               <Flame className="w-3.5 h-3.5 mr-1.5" /> Best Seller: {item}
-                             </span>
-                           ))}
-                        </div>
-                      )}
-
-                      <div className="bg-white dark:bg-dark-card rounded-[2rem] border-2 dark:border-dark-border shadow-md overflow-hidden">
-                        <div className="bg-gray-900 dark:bg-gray-100 text-white dark:text-gray-900 px-6 py-4 flex items-center justify-between">
-                          <div className="flex items-center space-x-2"><ClipboardList className="w-5 h-5" /><span className="text-xs font-black uppercase tracking-widest">戰略補貨與調配清單</span></div>
-                          <span className="text-[10px] font-black opacity-60 uppercase">AI 根據全港流速動能運算</span>
-                        </div>
-                        <div className="divide-y-2 dark:divide-dark-border max-h-[300px] overflow-y-auto custom-scrollbar">
-                          {aiResult.replenishmentList.map((rec, i) => (
-                            <div key={`inv-rep-rec-${rec.itemName}-${i}`} className="px-6 py-4 flex items-center justify-between group hover:bg-gray-50 dark:hover:bg-dark-bg/30 transition-colors">
-                              <div className="min-w-0 flex-1">
-                                <div className="flex items-center space-x-2 mb-1">
-                                  <p className="font-black text-sm text-gray-900 dark:text-gray-100 truncate">{rec.itemName}</p>
-                                  <span className={`px-2 py-0.5 text-[8px] font-black rounded uppercase border ${rec.target.includes('韓國') ? 'bg-brand-pink/10 text-brand-pink border-brand-pink/20' : 'bg-brand-teal/10 text-brand-teal border-brand-teal/20'}`}>{rec.target}</span>
-                                  {rec.isBestSeller && <span className="text-[8px] px-1.5 py-0.5 bg-brand-yellow text-gray-900 font-black rounded">HOT</span>}
-                                </div>
-                                <p className="text-[10px] font-bold text-gray-400 truncate">{rec.reason}</p>
-                              </div>
-                              <div className="flex flex-col items-end shrink-0 ml-6">
-                                <span className="text-[9px] font-black text-gray-400 uppercase tracking-tighter">建議量</span>
-                                <span className="text-2xl font-black text-brand-blue tabular-nums">+{rec.suggestedQty}</span>
-                              </div>
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                        {aiResult.tips.map((tip, i) => (
-                          <div key={`inv-tip-${i}`} className="flex items-start space-x-3 p-4 bg-brand-teal/5 rounded-2xl border border-brand-teal/10">
-                            <Truck className="w-4 h-4 text-brand-teal shrink-0 mt-0.5" />
-                            <p className="text-[11px] font-black text-gray-600 dark:text-gray-400 leading-tight italic">{tip}</p>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                </div>
-              </div>
-            </div>
-          )}
-        </div>
-      )}
 
       {/* 庫存清單標題與操作區 */}
       <div className="bg-white dark:bg-dark-card p-6 md:p-8 rounded-[2.5rem] md:rounded-[3rem] border-2 dark:border-dark-border shadow-2xl space-y-6 md:space-y-8">
