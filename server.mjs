@@ -204,6 +204,7 @@ add(AGENT, "/attendance", ["GET", "HEAD"], ["limit", "offset", "logId", "userId"
 add(AGENT, "/shifts", ["GET", "HEAD", "POST"], ["limit", "offset", "shiftId", "userId", "branchId", "fromDate", "toDate", "status"]);
 add(AGENT, "/requests", ["GET", "HEAD"], ["limit", "offset", "requestId", "branchId", "fromDate", "toDate", "status", "type"]);
 add(AGENT, "/material-requests", ["POST"]);
+add(AGENT, "/me/stock-ledger", ["GET", "HEAD"], ["limit", "offset", "branchId", "movementId", "itemId", "type", "fromDate", "toDate"]);
 add(AGENT, "/me/course-sessions", ["GET", "HEAD"], ["limit", "offset", "sessionId", "courseId", "fromDate", "toDate"]);
 add(AGENT, "/me/shifts", ["GET", "HEAD", "POST"], ["limit", "offset", "shiftId", "fromDate", "toDate", "status"]);
 add(AGENT, "/me/expenses", ["GET", "HEAD", "POST"], ["limit", "offset", "claimId", "branchId", "fromDate", "toDate", "status"]);
