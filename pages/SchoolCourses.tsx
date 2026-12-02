@@ -2572,8 +2572,8 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
 
       const mainVacant = session.main_tutor_status === 'vacant' || !session.main_tutor_id;
       const asstVacant = assts.some(a => (a.status === 'vacant' || !a.tutor_id) && a.status !== 'not_needed');
-      const isLeaveRequested = session.main_tutor_status === 'leave_requested' || assts.some(a => a.status === 'leave_requested');
-      const isPublicPoolClass = session.is_public_pool === true || mainVacant || asstVacant || isLeaveRequested;
+      // A pending leave request does not open a private assignment to other tutors.
+      const isPublicPoolClass = session.is_public_pool === true || mainVacant || asstVacant;
 
       if (tutorViewScope === 'mine') {
         return isMyClass;

@@ -278,3 +278,27 @@ test('a Master profile does not advertise global actions under a narrow or missi
   const {json}=await send(app);
   assert.ok(!json.operations.some((op:{path:string})=>op.path.startsWith('/master/')));
 });
+
+test('delegated leave is discoverable only with an explicit personal Master leave and course-read grant', async () => {
+  const path = '/master/courses/leave';
+  const grant = { branchIds:['*'], userIds:['*'] };
+  const body = JSON.stringify({courseId:'c',sessionId:'s',version:'a'.repeat(64),tutorId:'t',role:'main',confirm:true});
+  for (const mode of ['admin','tutor','management-only','leave-only','valid'] as const) {
+    const scopes: (typeof AGENT_SCOPES)[number][] = mode === 'management-only'
+      ? ['courses-manage:read','courses-manage:write']
+      : mode === 'leave-only' ? ['course-leave:write'] : ['courses-manage:read','course-leave:write'];
+    const { app } = appWith(database(), { authenticate: () => ({
+      id:'personal', ownerId:'owner', ownerRole:mode==='admin'||mode==='tutor'?mode:'master',
+      branchIds:['hq'],userIds:['owner'],scopes,scopeGrants:Object.fromEntries(scopes.map(s=>[s,grant])),
+    }) });
+    const {json:schema} = await send(app,{path:'/openapi.json'});
+    if (mode === 'valid') {
+      assert.equal(schema.paths[path].put['x-required-scope'],'course-leave:write');
+      assert.equal(schema.paths['/master/courses/apply'],undefined);
+      assert.equal((await send(app,{method:'PUT',path:path+'?tutorId=other',body})).status,400);
+    } else {
+      assert.equal(schema.paths[path],undefined);
+      assert.equal((await send(app,{method:'PUT',path,body})).status,403);
+    }
+  }
+});

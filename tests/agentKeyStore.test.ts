@@ -404,3 +404,22 @@ test('real Supabase builder encodes narrow revision/array CAS without private fi
  assert.equal(first.confirmed,true);assert.equal(second.confirmed,true);assert.equal(requests.filter(r=>r.method==='PATCH').length,2);
  assert.notEqual(first.key.version,second.key.version);assert.equal(row.token_sha256,digest(created.token));
 });
+
+test('Master can add and remove delegated leave independently of course edits; other owners cannot grant it', async () => {
+  const f = await fixture();
+  const scopes = ['courses-manage:read', 'course-leave:write'];
+  for (const owner of [f.a, f.b]) {
+    await assert.rejects(f.store.create(owner, {...body,scopes}),code('INVALID_KEY_REQUEST'));
+  }
+  f.db.data.users[0].role = 'master';
+  const master = await f.access.login({userId:'owner-a', password:'fixture-owner-password-a'});
+  const existing = await f.store.create(master,{...body,scopes:['courses-manage:read','courses-manage:write']});
+  const header = 'Bearer ' + existing.token;
+  assert.ok(!(await f.store.authenticate(header)).scopes.includes('course-leave:write'));
+  const expectedVersion = existing.key.version;
+  await assert.rejects(f.store.updateScopes(master,existing.key.id,{scopes:['course-leave:write'],expectedVersion}), code('INVALID_SCOPE_UPDATE'));
+  const edited = await f.store.updateScopes(master,existing.key.id,{scopes,expectedVersion});
+  assert.deepEqual((await f.store.authenticate(header)).scopes,scopes);
+  await f.store.updateScopes(master,existing.key.id,{scopes:['courses-manage:read'],expectedVersion:edited.key.version});
+  assert.deepEqual((await f.store.authenticate(header)).scopes,['courses-manage:read']);
+});

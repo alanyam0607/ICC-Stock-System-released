@@ -12,9 +12,10 @@ import AgentConnections, {
   readAgentKey,
   agentPermissionDiff,
   toggleAgentPermission,
+  PermissionChoices,
 } from '../pages/AgentConnections';
 import { AGENT_COMMENT } from '../lib/agentGuide';
-import type { AgentScope } from '../lib/agentTypes';
+import { AGENT_SCOPES, reviewReadScope, type AgentScope } from '../lib/agentTypes';
 import { UserRole } from '../types';
 
 const key = {
@@ -379,6 +380,104 @@ test('permission toggles keep required reads coupled and cannot add an unavailab
     added: ['courses:read'],
     removed: ['inventory:read'],
   });
+});
+
+test('leave and schedule writes are independent opt-ins sharing a read that clears both when removed', () => {
+  const available: AgentScope[] = [
+    'courses-manage:read',
+    'courses-manage:write',
+    'course-leave:write',
+    'inventory:read',
+  ];
+  assert.equal(reviewReadScope('course-leave:write'), 'courses-manage:read');
+  assert.deepEqual(toggleAgentPermission([], 'course-leave:write', true, available), [
+    'courses-manage:read',
+    'course-leave:write',
+  ]);
+  assert.deepEqual(toggleAgentPermission([], 'courses-manage:write', true, available), [
+    'courses-manage:read',
+    'courses-manage:write',
+  ]);
+  const both: AgentScope[] = [
+    'inventory:read',
+    'courses-manage:read',
+    'courses-manage:write',
+    'course-leave:write',
+  ];
+  assert.deepEqual(toggleAgentPermission(both, 'courses-manage:read', false, available), ['inventory:read']);
+  assert.deepEqual(toggleAgentPermission(both, 'courses-manage:write', false, available), [
+    'inventory:read',
+    'courses-manage:read',
+    'course-leave:write',
+  ]);
+  assert.deepEqual(toggleAgentPermission(both, 'course-leave:write', false, available), [
+    'inventory:read',
+    'courses-manage:read',
+    'courses-manage:write',
+  ]);
+  assert.deepEqual(toggleAgentPermission([], 'course-leave:write', true, ['course-leave:write']), []);
+});
+
+test('actual Master sign-in still defaults to basic reads and no write scope, including new leave capability', async () => {
+  const fixture = formFixture();
+  const selected: { reads: AgentScope[]; writes: AgentScope[]; mode: string } = {
+    reads: [],
+    writes: [],
+    mode: '',
+  };
+  Object.assign(fixture.ctx, {
+    password: 'fixture-password',
+    validScopes: (value: unknown) => Array.isArray(value) && value.every((scope) => AGENT_SCOPES.includes(scope)),
+    setPassword() {},
+    setAccess() {},
+    setSelectedReads(value: AgentScope[]) {
+      selected.reads = value;
+    },
+    setSelectedWrites(value: AgentScope[]) {
+      selected.writes = value;
+    },
+    setMode(value: string) {
+      selected.mode = value;
+    },
+    fetchKeys: async () => {},
+  });
+  fixture.ctx.requests.call = async () => ({
+    ...session,
+    availableScopes: [...AGENT_SCOPES],
+    user: { ...session.user, role: 'master' },
+  });
+  handler('signIn', fixture.ctx).invoke({ preventDefault() {} });
+  await fixture.work();
+  assert.equal(selected.mode, 'read');
+  assert.deepEqual(Array.from(selected.writes), []);
+  assert.equal(selected.reads.includes('courses-manage:read'), false);
+  for (const scope of ['course-leave:write', 'courses-manage:write'] as AgentScope[])
+    assert.equal(selected.writes.includes(scope), false);
+});
+
+test('rendered leave option states pending-only and pay-sensitive dependency, absent from unprivileged choices', () => {
+  const html = renderToStaticMarkup(
+    React.createElement(PermissionChoices, {
+      available: ['courses-manage:read', 'courses-manage:write', 'course-leave:write'],
+      selected: [],
+      disabled: false,
+      onChange() {},
+    }),
+  );
+  assert.match(html, /代到校導師或助教請假/);
+  assert.match(html, /只提交待處理請假/);
+  assert.match(html, /不代表已批准、取消課堂或更換導師/);
+  assert.match(html, /包含課酬/);
+  assert.equal(html.includes('checked=""'), false);
+  const tutor = renderToStaticMarkup(
+    React.createElement(PermissionChoices, {
+      available: ['courses:read'],
+      selected: [],
+      disabled: false,
+      onChange() {},
+    }),
+  );
+  assert.equal(tutor.includes('代到校導師或助教請假'), false);
 });
 
 test('actual permission save sends the confirmed version, publishes only acknowledged scopes, and keeps the same token', async () => {

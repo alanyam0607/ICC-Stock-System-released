@@ -20,7 +20,7 @@ Agent 以連線檔的 baseUrl 為準，透過單一 Authorization Bearer header 
 
 | 角色 | 資料及操作上限 |
 | --- | --- |
-| Master | 可查全校資料、代報更及提交分校申請。批核分校申請、報銷、報更及管理到校課程須另選對應權限。個人報銷與到校簽到仍限本人。 |
+| Master | 可查全校資料、代報更及提交分校申請。批核分校申請、報銷、報更、管理到校課程及代請假須另選對應權限。個人報銷與到校簽到仍限本人。 |
 | Admin | 可查本校人員、庫存、打卡及更表，替本校人員報更。非倉庫分校可提交及追蹤本校申請。只可查本人獲派課堂，到校簽到與報銷限本人。無全校批核權。 |
 | Tutor | 可查本校庫存及本人資料、打卡、報更、報銷與獲派課堂。只能為自己報更、提交報銷及到校簽到。無分校申請或批核權。 |
 
@@ -190,6 +190,29 @@ v1.2 部署前執行 [Master 審批 SQL](database/master-agent-review.sql)。程
 
 - 新課堂若缺主導師或有待填助教空缺，會進入 Portal 公開招募名單。更改日期後若不再符合原先的每週或單堂規則，課程會轉為指定日期，以保留實際排堂。
 
+## Master 代到校導師或助教請假
+
+在「我的 AI Agent」編輯有效 Key，選擇 `course-leave:write`。此操作同時需要全校課程及課酬讀取權限 `courses-manage:read`。無須授予 `courses-manage:write`。舊 Key 即使具備排堂權限，也不會自動獲得代請假權限。
+
+1. 以 `GET /master/courses?courseId=...` 讀取最新課程版本與實際課堂名單。比對課堂日期、時間、主導師或助教的精確帳戶 ID。不得單憑姓名或課程預設人選提交。
+2. 向 Master 展示課程、課堂、日期、時段、崗位和人選，明確說明只會提交待批申請。取得該筆確認後，呼叫 `PUT /master/courses/leave`。只接受以下欄位，`role` 選 `main` 或 `assistant`。
+
+```json
+{
+  "courseId": "COURSE_ID",
+  "sessionId": "SESSION_ID",
+  "version": "VERSION_FROM_GET",
+  "tutorId": "ASSIGNED_USER_ID",
+  "role": "main",
+  "confirm": true
+}
+```
+
+3. 收到 `confirmed: true` 及 `status: "leave_requested"` 才可回報已提交。原人選及課酬保留，須由 Master 另行處理代課或退堂。請假未處理前仍可能計入原導師的薪酬。已開始、簽到或有進度紀錄的課堂不能申請。
+4. 逾時只可用同一 Key 原樣重送。若收據標示 `replayed: true`，它只證明當時已提交，請重查最新安排。版本或人選有變時須重新查詢及取得確認。每次只處理一堂的一個崗位。
+
+部署 v1.5 時先套用 [Master 代請假程序](database/master-agent-course-leave.sql)。此程序沿用現有私人審批紀錄表。
+
 ### 本機資料庫驗證
 
 在專案根目錄執行以下指令。測試使用記憶體內的虛構資料，毋須連線正式服務。
@@ -197,5 +220,6 @@ v1.2 部署前執行 [Master 審批 SQL](database/master-agent-review.sql)。程
 ```sh
 npm install --prefix tests/postgres --ignore-scripts
 node tests/postgres/check-courses.mjs
+node tests/postgres/check-course-leave.mjs
 node --import tsx tests/postgres/e2e.mjs
 ```

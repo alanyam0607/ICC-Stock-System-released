@@ -44,6 +44,7 @@ const MANAGEMENT_URL = '/api/agent-access/v1';
 const scopeNames: Record<AgentScope, string> = {
   'courses-manage:read': '全校到校課程、可指派導師及課酬',
   'courses-manage:write': '新增及修改到校課程、安排導師與助教',
+  'course-leave:write': '代到校導師或助教請假',
   'accounts:read': '編程帳號申請',
   'accounts:write': '申請編程帳號',
   'certificates:read': '證書申請',
@@ -218,7 +219,7 @@ const formatDate = (value: string) =>
     hour12: false,
   }).format(new Date(value));
 
-function PermissionChoices({
+export function PermissionChoices({
   available,
   selected,
   disabled,
@@ -262,6 +263,11 @@ function PermissionChoices({
                     />
                     <span className="min-w-0 text-gray-800 dark:text-gray-100">
                       {scopeNames[scope]}
+                      {scope === 'course-leave:write' && (
+                        <span className="mt-1 block text-xs leading-5 text-gray-600 dark:text-gray-400">
+                          只提交待處理請假，不代表已批准、取消課堂或更換導師。勾選時會同時開啟包含課酬的全校課程讀取權限。
+                        </span>
+                      )}
                       {unavailable && (
                         <span className="mt-1 block text-xs text-amber-700 dark:text-amber-300">
                           目前身份或分校已不可再授予，請取消此項。
@@ -922,7 +928,7 @@ function AgentConnectionAccount({ user, notify }: Props) {
                 />
                 <p className="text-xs leading-5 text-gray-500">
                   {access.user.role === 'master'
-                    ? 'Master 管理權限涵蓋全校。批核或管理課程會同時開啟相應讀取權限。更改排堂前，請核對課堂、導師、助教及課酬。'
+                    ? 'Master 管理權限涵蓋全校。代請假與管理課程分開勾選，兩者均需要包含課酬的課程讀取權限。批核會同時開啟相應讀取權限。提交前請核對課堂、導師、助教及改動。'
                     : '分校資料限所屬分校，到校課堂限本人目前獲派的課堂。'}
                   報更、報銷及申請按原有流程審批。到校簽到由本人確認到場後即時記錄。
                 </p>

@@ -342,6 +342,7 @@ test('fresh role downgrade narrows an existing Master key across real adapters a
     'expenses-review:write',
     'shifts-review:write',
     'courses-manage:write',
+    'course-leave:write',
   ] as const) {
     assert.throws(
       () => assertMasterScope(downgraded, scope),

@@ -1,3 +1,4 @@
+import { requestCourseLeave } from './agentCourseLeave';
 import { AGENT_COMMENT, agentRoleSummary } from './agentGuide';
 import { createAgentCourseManagement } from './agentCourseManagement';
 import { createMasterReview, reviewKinds } from './agentMasterReview';
@@ -150,6 +151,10 @@ export function createAgentRouter(options: Options) {
   router.post('/master/courses/plan', (req, res) => {
     if (Object.keys(req.query).length) throw new AgentApiError(400, 'INVALID_QUERY', 'Provide the plan in the body.');
     return perform(res, () => courseManagement(res).plan(req.body, key(req)));
+  });
+  router.put('/master/courses/leave', (req, res) => {
+    if (Object.keys(req.query).length) throw new AgentApiError(400, 'INVALID_QUERY', 'Supply the confirmed leave request in the body.');
+    return perform(res, () => requestCourseLeave(db, principal(res), req.body));
   });
   router.put('/master/courses/apply', (req, res) => {
     if (Object.keys(req.query).length) throw new AgentApiError(400, 'INVALID_QUERY', 'Provide the confirmed plan in the body.');

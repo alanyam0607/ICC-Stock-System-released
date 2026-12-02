@@ -243,3 +243,27 @@ test('a refresh begun during a course write cannot clear that write failure when
   assert.equal(await reading, false); assert.equal(f.sandbox.isUsingOffline, true);
   assert.equal(f.sandbox.loadError, warning);
 });
+
+test('pending leave stays visible to the assigned tutor and Master, without opening a private class', () => {
+  const filters = extract(['filteredSessions', 'leaveRequestsSessions']);
+  const pending = { main_tutor_id: 'teacher', main_tutor_status: 'leave_requested',
+    assistant_tutors: [{ id: 'slot', tutor_id: 'assistant', status: 'assigned' }] };
+  const sessions = [
+    { id: 'private', ...pending }, { id: 'public', ...pending, is_public_pool: true },
+    { id: 'vacancy', ...pending, assistant_tutors: [{ id: 'open', tutor_id: null, status: 'vacant' }] },
+    { id: 'assistant-leave', ...pending, main_tutor_status: 'assigned',
+      assistant_tutors: [{ id: 'slot', tutor_id: 'assistant', status: 'leave_requested' }] },
+  ];
+  function visible(user: string, tutorViewScope: string) {
+    const scope: any = { sessions, user, tutorViewScope, isMaster: user === 'master', selectedTutorFilter: 'all',
+      useMemo: (f: () => unknown) => f(), isUserMatch: (id: string, who: string) => id === who };
+    vm.runInNewContext(filters, scope);
+    if (user === 'master') assert.equal(scope.handlers.leaveRequestsSessions.length, 4);
+    return copy(scope.handlers.filteredSessions).map((s: {id:string}) => s.id);
+  }
+  assert.deepEqual(visible('other', 'all'), ['public', 'vacancy']);
+  assert.deepEqual(visible('other', 'pool'), ['public', 'vacancy']);
+  assert.deepEqual(visible('assistant', 'mine'), ['private', 'public', 'assistant-leave']);
+  assert.equal(visible('teacher', 'mine').length, 4);
+  assert.equal(visible('master', 'all').length, 4);
+});

@@ -1,13 +1,34 @@
 export const AGENT_SCOPES = [
-  'directory:read', 'inventory:read', 'courses:read', 'attendance:read',
-  'shifts:read', 'requests:read', 'progress:write', 'shifts:write', 'requests:write',
-  'accounts:read', 'accounts:write', 'certificates:read', 'certificates:write', 'exams:read', 'exams:write', 'parts:write',
-  'expenses:read', 'expenses:write', 'course-checkin:write',
-  'applications-review:read', 'applications-review:write', 'expenses-review:read', 'expenses-review:write',
-  'shifts-review:read', 'shifts-review:write',
-  'courses-manage:read', 'courses-manage:write',
+  'directory:read',
+  'inventory:read',
+  'courses:read',
+  'attendance:read',
+  'shifts:read',
+  'requests:read',
+  'progress:write',
+  'shifts:write',
+  'requests:write',
+  'accounts:read',
+  'accounts:write',
+  'certificates:read',
+  'certificates:write',
+  'exams:read',
+  'exams:write',
+  'parts:write',
+  'expenses:read',
+  'expenses:write',
+  'course-checkin:write',
+  'applications-review:read',
+  'applications-review:write',
+  'expenses-review:read',
+  'expenses-review:write',
+  'shifts-review:read',
+  'shifts-review:write',
+  'courses-manage:read',
+  'courses-manage:write',
+  'course-leave:write',
 ] as const;
-export type AgentScope = typeof AGENT_SCOPES[number];
+export type AgentScope = (typeof AGENT_SCOPES)[number];
 
 export interface AgentScopeGrant {
   branchIds: string[];
@@ -30,8 +51,12 @@ export interface AgentPrincipal {
 export function agentScopePrincipal(principal: AgentPrincipal, scope: AgentScope): AgentPrincipal {
   const grant = principal.scopeGrants?.[scope];
   if (!grant) return principal;
-  return { ...principal, branchIds: grant.branchIds, userIds: grant.userIds,
-    requestFromBranchIds: grant.fromBranchIds ?? principal.requestFromBranchIds };
+  return {
+    ...principal,
+    branchIds: grant.branchIds,
+    userIds: grant.userIds,
+    requestFromBranchIds: grant.fromBranchIds ?? principal.requestFromBranchIds,
+  };
 }
 
 export interface AgentDatabase {
@@ -40,18 +65,26 @@ export interface AgentDatabase {
 }
 
 export function reviewReadScope(scope: AgentScope): AgentScope | undefined {
-  return scope.endsWith('-review:write') || scope === 'courses-manage:write' ? scope.replace(':write', ':read') as AgentScope : undefined;
+  if (scope === 'course-leave:write') return 'courses-manage:read';
+  return scope.endsWith('-review:write') || scope === 'courses-manage:write'
+    ? (scope.replace(':write', ':read') as AgentScope)
+    : undefined;
 }
 
 export class AgentApiError extends Error {
-  constructor(public status: number, public code: string, message: string) {
+  constructor(
+    public status: number,
+    public code: string,
+    message: string,
+  ) {
     super(message);
     this.name = 'AgentApiError';
   }
 }
 
 export function requireAgentScope(principal: AgentPrincipal, scope: AgentScope): void {
-  if (!principal.scopes.includes(scope)) throw new AgentApiError(403, 'INSUFFICIENT_SCOPE', `Required scope: ${scope}`);
+  if (!principal.scopes.includes(scope))
+    throw new AgentApiError(403, 'INSUFFICIENT_SCOPE', `Required scope: ${scope}`);
 }
 
 export function agentAllows(allowed: readonly string[], id: string): boolean {
