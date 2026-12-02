@@ -1,3 +1,4 @@
+import { createAgentCourseManagement } from './agentCourseManagement';
 import { createMasterReview, reviewKinds } from './agentMasterReview';
 import express from 'express';
 import { randomUUID } from 'node:crypto';
@@ -21,6 +22,7 @@ interface AgentAuditEvent {
 interface Options {
   database: AgentDatabase;
   credentials?: string;
+  signingSecret?: string;
   authenticate?: (header: unknown) => Promise<AgentPrincipal> | AgentPrincipal;
   clock?: () => number;
   audit?: (event: AgentAuditEvent) => void;
@@ -139,6 +141,18 @@ export function createAgentRouter(options: Options) {
     });
   }
   const db = options.database;
+  const courseManagement = (res: express.Response) =>
+    createAgentCourseManagement(db, principal(res), options.signingSecret, clock);
+  router.get('/master/courses', (req, res) => perform(res, () => courseManagement(res).courses(req.query)));
+  router.get('/master/course-tutors', (req, res) => perform(res, () => courseManagement(res).staff(req.query)));
+  router.post('/master/courses/plan', (req, res) => {
+    if (Object.keys(req.query).length) throw new AgentApiError(400, 'INVALID_QUERY', 'Provide the plan in the body.');
+    return perform(res, () => courseManagement(res).plan(req.body, key(req)));
+  });
+  router.put('/master/courses/apply', (req, res) => {
+    if (Object.keys(req.query).length) throw new AgentApiError(400, 'INVALID_QUERY', 'Provide the confirmed plan in the body.');
+    return perform(res, () => courseManagement(res).apply(req.body));
+  });
   for (const kind of reviewKinds) {
     router.get('/master/' + kind, async (req, res) => {
       await perform(res, () => createMasterReview(db, principal(res), kind).list(req.query));

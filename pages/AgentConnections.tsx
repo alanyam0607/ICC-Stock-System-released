@@ -9,6 +9,7 @@ type CreatedKey = { key: KeyRecord; token: string };
 type Props = { user: User; notify: (message: string, type: 'success' | 'error' | 'info') => void };
 const MANAGEMENT_URL = '/api/agent-access/v1';
 const scopeNames: Record<AgentScope, string> = {
+  'courses-manage:read': '全校到校課程、可指派導師及課酬', 'courses-manage:write': '新增及修改到校課程、安排導師與助教',
   'accounts:read': '編程帳號申請', 'accounts:write': '申請編程帳號',
   'certificates:read': '證書申請', 'certificates:write': '申請證書',
   'exams:read': '考試、TQUK 登記與考期', 'exams:write': '申請考試、登記 TQUK 及選考期',
@@ -259,7 +260,7 @@ function AgentConnectionAccount({ user, notify }: Props) {
                         const checked = event.currentTarget.checked;
                         const required = reviewReadScope(scope);
                         if (checked && required) setSelectedReads(previous => previous.includes(required) ? previous : [...previous, required]);
-                        if (!checked && scope.endsWith('-review:read')) {
+                        if (!checked && scope.endsWith(':read')) {
                           setSelectedWrites(previous => previous.filter(write => reviewReadScope(write) !== scope));
                         }
                         group.update(previous => checked ? [...previous, scope] : previous.filter(value => value !== scope));
@@ -271,7 +272,7 @@ function AgentConnectionAccount({ user, notify }: Props) {
             </fieldset>
           ))}
           <p className="text-xs leading-5 text-gray-500">
-            {access.user.role === 'master' ? 'Master 批核涵蓋全校。勾選批核會同時開啟相應讀取權限。請逐筆確認分校、內容及結果。' : '分校資料限所屬分校，到校課堂限本人目前獲派的課堂。'}
+            {access.user.role === 'master' ? 'Master 管理權限涵蓋全校。批核或管理課程會同時開啟相應讀取權限。更改排堂前，請核對課堂、導師、助教及課酬。' : '分校資料限所屬分校，到校課堂限本人目前獲派的課堂。'}
             報更、報銷及申請按原有流程審批。到校簽到由本人確認到場後即時記錄。
           </p>
           {createUnconfirmed && <p role="status" className="text-sm text-amber-700 dark:text-amber-300">建立結果未確認。請先重新讀取下方列表核對；如已有新連線但未取得 token，可撤銷後再建立。</p>}

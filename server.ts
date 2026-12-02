@@ -662,7 +662,7 @@ async function startServer() {
   const assertAgentReady = () => assertAgentIdentityProtected(agentDatabase);
   app.use('/api/agent-access/v1', createAgentAccessRouter({ userAccess: agentUsers, keys: agentKeys,
     assertProtected: assertAgentReady, rateLimitConfig: apiRateLimitConfig }));
-  app.use('/api/agent/v1', createAgentRouter({ database: agentDatabase ?? disabledAgentDatabase,
+  app.use('/api/agent/v1', createAgentRouter({ database: agentDatabase ?? disabledAgentDatabase, signingSecret: process.env.ICC_AGENT_SESSION_SECRET,
     authenticate: async header => { await assertAgentReady(); return agentKeys.authenticate(header); } }));
   app.use(express.json({ limit: "10mb" }));
 

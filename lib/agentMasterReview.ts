@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { AgentApiError, requireAgentScope, type AgentDatabase, type AgentPrincipal } from './agentTypes';
+import { AgentApiError, requireAgentScope, type AgentDatabase, type AgentPrincipal, type AgentScope } from './agentTypes';
 import { params, choices, text } from './agentData';
 import { object } from './agentWrites';
 import { branchActions, branchPatch, projectBranchItems, branchDecisions } from './agentBranchApproval';
@@ -78,7 +78,7 @@ const domains = {
       'Approval schedules work. Check availability, date and existing roster with the Master before approving.',
   },
 };
-const digest = (value: unknown) =>
+export const digest = (value: unknown) =>
   createHash('sha256')
     .update(
       JSON.stringify(value, (_key, entry) => {
@@ -110,21 +110,22 @@ const unavailable = (): never => {
 };
 const validVersion = (value: unknown) => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 
+export function assertMasterScope(principal: AgentPrincipal, scope: AgentScope) {
+  requireAgentScope(principal, scope);
+  const grant = principal.scopeGrants?.[scope];
+  if (
+    !principal.ownerId ||
+    principal.ownerRole !== 'master' ||
+    !grant?.branchIds.includes('*') ||
+    !grant.userIds.includes('*')
+  )
+    forbidden();
+}
+
 export function createMasterReview(db: AgentDatabase, principal: AgentPrincipal, kind: ReviewKind) {
   const domain = domains[kind];
   const read = `${kind}-review:read` as const;
   const write = `${kind}-review:write` as const;
-  const authorize = (scope: typeof read | typeof write) => {
-    requireAgentScope(principal, scope);
-    const grant = principal.scopeGrants?.[scope];
-    if (
-      !principal.ownerId ||
-      principal.ownerRole !== 'master' ||
-      !grant?.branchIds.includes('*') ||
-      !grant.userIds.includes('*')
-    )
-      forbidden();
-  };
   const branchOf = (row: Row) => (kind === 'applications' ? row.fromBranchId : row.branch_id);
   async function call(query: Row, args: Row = {}) {
     if (!db.rpc) return unavailable();
@@ -164,7 +165,7 @@ export function createMasterReview(db: AgentDatabase, principal: AgentPrincipal,
   }
   return {
     async list(input: Row) {
-      authorize(read);
+      assertMasterScope(principal, read);
       const { limit, offset } = params(input, [
         'branchId',
         'recordId',
@@ -194,8 +195,8 @@ export function createMasterReview(db: AgentDatabase, principal: AgentPrincipal,
       return { data, nextOffset, asOf: result.asOf };
     },
     async decide(body: unknown) {
-      authorize(read);
-      authorize(write);
+      assertMasterScope(principal, read);
+      assertMasterScope(principal, write);
       const input = object(body, ['recordId', 'branchId', 'version', 'decision', 'confirm']);
       const recordId = text(input, 'recordId'),
         branchId = text(input, 'branchId');

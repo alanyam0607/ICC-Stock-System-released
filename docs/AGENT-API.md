@@ -140,3 +140,44 @@ Portal 登出只清除該 origin 的 cookie／畫面身份；管理 session 登�
 相同 Key、操作及 Idempotency-Key 對應同一筆紀錄。更換連線或刪除原紀錄後，需要先人工核對重複申請。權限驗證與業務寫入分屬不同資料表。不同請求同時提交相同學員時，跨申請查重只屬預檢。課堂及考期修改有單筆條件更新保護。
 
 v1.2 部署前執行 [Master 審批 SQL](database/master-agent-review.sql)。程序使用呼叫者權限，只有伺服器角色可執行。回復舊版程式時保留審批紀錄及新授權名單。需要暫停審批時，撤銷該 Key 或撤銷伺服器角色對此程序的 EXECUTE 權限。對舊 Portal 或其他來源的獨立寫入，需另行核對其版本及權限控制。
+
+## Master 到校課程管理
+
+在「我的 AI Agent」另建個人連線，選擇 `courses-manage:read`（包含課酬）及 `courses-manage:write`。兩項都只供 Master，舊 Key 不會自動升權。每次操作都核對目前身份和授權。
+
+1. 用 `GET /master/course-tutors?search=...` 查可指派人員，以帳戶 ID 核對身份。用 `GET /master/courses?search=...` 查課程，再用 `GET /master/courses?courseId=...` 取得課堂編號、時段、薪酬、助教位置和受保護狀態。
+2. 用 `POST /master/courses/plan` 預覽，附上新的 `Idempotency-Key`（可用 UUID）。重試同一新增操作時沿用原值。新增支援單日、每週或指定日期。修改時須傳入課程編號。
+3. 向 Master 展示課程預設和每堂的變更，包括人選、空缺、公開招募狀態、日期、計薪時數、酬金及不會修改的受保護課堂。取得明確確認後，將預覽傳回的 `courseId`、`version`、`planHash`，連同原本的 `change` 及 `confirm: true` 交給 `PUT /master/courses/apply`。確認由 Agent 負責取得，API 核對的是簽署的預覽及確認欄位。
+4. 只有收到 `confirmed: true` 才可報告已儲存。網絡逾時請原樣重送 apply。重播收據只證明該次操作已完成，請再按編號查閱最新安排。版本衝突須重新預覽及確認。
+
+以下例子只替換一堂的主導師。請先核對真實 ID 及時薪。
+
+```json
+{
+  "courseId": "COURSE_ID",
+  "change": {
+    "action": "edit",
+    "sessions": {
+      "ids": ["SESSION_ID"],
+      "patch": {"assignments": {"main": {"tutorId": "ACCOUNT_ID", "pay": {"rate": 200}}}}
+    }
+  }
+}
+```
+
+- `course` 只改課程預設。修改現有堂用 `sessions.ids`，或明確選 `sessions.allUpcoming: true`。補堂用 `addDates`，改日期只限一個明確的課堂 ID。每次最多影響 200 堂，亦受請求大小限制。
+- 香港時間已開課、有簽到、進度或照片的堂不能修改。批量選擇會跳過受保護課堂。此 API 不提供刪堂或重建整批課堂。
+- 未提供 `assistants` 會保留原助教。提供時必須列出完整名單，`[]` 代表移除全部。換人或轉角色須明確提供時薪，原人的補貼及分段時薪不會轉移。計薪時數按 `baseDuration` 及 `mealBreakDuration` 核對，補貼原因含「月薪」時按現行規則沒有額外課酬。
+- 儲存時會再查撞堂和已批更份。Portal 其他流程其後改動排班時仍需核對。課程設定和本次更動的課堂與操作收據在同一交易提交。
+
+- 新課堂若缺主導師或有待填助教空缺，會進入 Portal 公開招募名單。更改日期後若不再符合原先的每週或單堂規則，課程會轉為指定日期，以保留實際排堂。
+
+### 本機資料庫驗證
+
+在專案根目錄執行以下指令。測試使用記憶體內的虛構資料，毋須連線正式服務。
+
+```sh
+npm install --prefix tests/postgres --ignore-scripts
+node tests/postgres/check-courses.mjs
+node --import tsx tests/postgres/e2e.mjs
+```

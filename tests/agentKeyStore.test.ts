@@ -249,11 +249,12 @@ test('authentication database errors fail closed and do not return upstream SQL 
 
 test('only a Master can grant review rights with matching read access; demotion removes them', async () => {
   const f = await fixture();
-  const request = { ...body, scopes: ['directory:read','expenses-review:read','expenses-review:write'] };
+  const request = { ...body, scopes: ['directory:read','expenses-review:read','expenses-review:write','courses-manage:read','courses-manage:write'] };
   await assert.rejects(f.store.create(f.a,request),code('INVALID_KEY_REQUEST'));
   f.db.data.users[0].role = 'master';
   const session = await f.access.login({ userId:'owner-a', password:'fixture-owner-password-a' });
   await assert.rejects(f.store.create(session,{...request,scopes:['expenses-review:write']}),code('INVALID_KEY_REQUEST'));
+  await assert.rejects(f.store.create(session,{...request,scopes:['courses-manage:write']}),code('INVALID_KEY_REQUEST'));
   const created = await f.store.create(session,request);
   const header = 'Bearer ' + created.token;
   assert.equal((await f.store.authenticate(header)).ownerRole, 'master');

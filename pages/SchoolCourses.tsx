@@ -87,7 +87,7 @@ export function getAssistantTutors(item: {
     try {
       assts = JSON.parse(assts);
     } catch (e) {
-      assts = [];
+      assts = undefined;
     }
   }
   if (Array.isArray(assts) && assts.length > 0) {
@@ -95,6 +95,15 @@ export function getAssistantTutors(item: {
     return assts.map(assistant => ({ ...assistant, rate_tiers: Array.isArray(assistant.rate_tiers) ? assistant.rate_tiers.map(tier => ({ ...tier })) : assistant.rate_tiers }));
   }
   if (item.assistant_tutor_status === 'not_needed') {
+    return [];
+  }
+  // Course templates have no status column; an explicitly empty list with empty legacy mirrors means no assistant.
+  const hasLegacyPay = [item.assistant_tutor_rate, item.assistant_tutor_hour_subsidy, item.assistant_tutor_rate_subsidy,
+    item.assistant_tutor_extra_subsidy].some(value => value != null && Number(value) !== 0) || !!item.assistant_tutor_subsidy_reason ||
+    (Array.isArray(item.assistant_tutor_rate_tiers) ? item.assistant_tutor_rate_tiers.length > 0 :
+      !!item.assistant_tutor_rate_tiers && String(item.assistant_tutor_rate_tiers).replace(/\s/g, '') !== '[]');
+  if (Array.isArray(assts) && assts.length === 0 && !item.assistant_tutor_id && !item.assistant_tutor_status &&
+      !hasLegacyPay) {
     return [];
   }
   if (item.assistant_tutor_id || item.assistant_tutor_rate !== undefined || item.assistant_tutor_status) {

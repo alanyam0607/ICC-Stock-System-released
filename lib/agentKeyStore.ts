@@ -76,7 +76,7 @@ export function createAgentKeyStore(options: {
       return problem(400, 'INVALID_KEY_REQUEST', 'Select permitted scopes and an expiry of 7, 30 or 90 days.');
     }
     if (scopes.some((scope: AgentScope) => reviewReadScope(scope) && !scopes.includes(reviewReadScope(scope)))) {
-      return problem(400, 'INVALID_KEY_REQUEST', 'Review access requires the matching read permission.');
+      return problem(400, 'INVALID_KEY_REQUEST', 'Master write access requires the matching read permission.');
     }
     const current = await list(session);
     if (current.keys.filter(key => !key.revokedAt && Date.parse(key.expiresAt) > clock()).length >= 20) {

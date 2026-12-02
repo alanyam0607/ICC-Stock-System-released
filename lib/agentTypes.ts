@@ -5,6 +5,7 @@ export const AGENT_SCOPES = [
   'expenses:read', 'expenses:write', 'course-checkin:write',
   'applications-review:read', 'applications-review:write', 'expenses-review:read', 'expenses-review:write',
   'shifts-review:read', 'shifts-review:write',
+  'courses-manage:read', 'courses-manage:write',
 ] as const;
 export type AgentScope = typeof AGENT_SCOPES[number];
 
@@ -39,7 +40,7 @@ export interface AgentDatabase {
 }
 
 export function reviewReadScope(scope: AgentScope): AgentScope | undefined {
-  return scope.endsWith('-review:write') ? scope.replace(':write', ':read') as AgentScope : undefined;
+  return scope.endsWith('-review:write') || scope === 'courses-manage:write' ? scope.replace(':write', ':read') as AgentScope : undefined;
 }
 
 export class AgentApiError extends Error {
