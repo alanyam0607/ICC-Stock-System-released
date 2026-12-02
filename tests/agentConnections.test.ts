@@ -432,6 +432,68 @@ test('stock ledger is an independent read opt-in and never implicitly grants inv
   ]);
 });
 
+test('stock receipt and adjustment writes are independent and removing their shared inventory read clears both', () => {
+  const available: AgentScope[] = [
+    'inventory:read',
+    'stock-restock:write',
+    'stock-adjust:write',
+    'stock-ledger:read',
+  ];
+  for (const scope of ['stock-restock:write', 'stock-adjust:write'] as AgentScope[]) {
+    assert.equal(reviewReadScope(scope), 'inventory:read');
+    assert.deepEqual(toggleAgentPermission([], scope, true, available), ['inventory:read', scope]);
+    assert.deepEqual(
+      toggleAgentPermission([], scope, true, [scope]),
+      [],
+      'A write cannot be selected without its prerequisite',
+    );
+  }
+  const both: AgentScope[] = ['inventory:read', 'stock-ledger:read', 'stock-restock:write', 'stock-adjust:write'];
+  assert.deepEqual(toggleAgentPermission(both, 'inventory:read', false, available), ['stock-ledger:read']);
+  assert.deepEqual(toggleAgentPermission(both, 'stock-restock:write', false, available), [
+    'inventory:read',
+    'stock-ledger:read',
+    'stock-adjust:write',
+  ]);
+  assert.deepEqual(toggleAgentPermission(both, 'stock-adjust:write', false, available), [
+    'inventory:read',
+    'stock-ledger:read',
+    'stock-restock:write',
+  ]);
+});
+
+test('rendered stock writes distinguish added quantity from absolute target and disclose all-branch read without ledger expansion', () => {
+  const html = renderToStaticMarkup(
+    React.createElement(PermissionChoices, {
+      available: ['inventory:read', 'stock-restock:write', 'stock-adjust:write'],
+      selected: ['inventory:read'],
+      disabled: false,
+      onChange() {},
+    }),
+  );
+  for (const label of [
+    '入貨（指定分校或倉庫）',
+    '調整庫存（指定分校或倉庫）',
+    '正整數新增數量',
+    '目標庫存，可為 0',
+    '先預覽',
+    '全校教材及庫存讀取',
+    '流水帳仍只限本分校',
+  ])
+    assert.ok(html.includes(label), label);
+  assert.equal((html.match(/checked=""/g) || []).length, 1, 'Neither stock write is preselected');
+  const nonMaster = renderToStaticMarkup(
+    React.createElement(PermissionChoices, {
+      available: ['inventory:read', 'stock-ledger:read'],
+      selected: ['inventory:read'],
+      disabled: false,
+      onChange() {},
+    }),
+  );
+  assert.equal(nonMaster.includes('入貨（指定分校或倉庫）'), false);
+  assert.equal(nonMaster.includes('調整庫存（指定分校或倉庫）'), false);
+});
+
 test('actual Master and Admin sign-in never preselects available stock ledger access', async () => {
   for (const role of ['master', 'admin']) {
     const fixture = formFixture();
@@ -535,7 +597,12 @@ test('actual Master sign-in still defaults to basic reads and no write scope, in
   assert.equal(selected.mode, 'read');
   assert.deepEqual(Array.from(selected.writes), []);
   assert.equal(selected.reads.includes('courses-manage:read'), false);
-  for (const scope of ['course-leave:write', 'courses-manage:write'] as AgentScope[])
+  for (const scope of [
+    'course-leave:write',
+    'courses-manage:write',
+    'stock-restock:write',
+    'stock-adjust:write',
+  ] as AgentScope[])
     assert.equal(selected.writes.includes(scope), false);
 });
 

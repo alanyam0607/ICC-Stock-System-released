@@ -130,7 +130,8 @@ assert.deepEqual(await keys(), before);
 await f.db.exec('SET ROLE service_role');
 const { AGENT_SCOPES } = await import('../../lib/agentTypes.ts');
 const setScopes = (list) => f.db.query('UPDATE public.agent_access_keys SET scopes=$1 WHERE id=$2', [list,f.key]);
-await setScopes(AGENT_SCOPES);
+// This fixture ends at v1.6. The v1.7 migration and its full allowlist are exercised separately.
+await setScopes(AGENT_SCOPES.filter(s => !['stock-restock:write','stock-adjust:write'].includes(s)));
 await setScopes(['stock-ledger:read']);
 await assert.rejects(setScopes(['stock-ledger:write']), /agent_access_keys_scopes_check/);
 console.log('Stock ledger opt-in migration passed');

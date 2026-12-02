@@ -20,11 +20,31 @@ Agent 以連線檔的 baseUrl 為準，透過單一 Authorization Bearer header 
 
 | 角色 | 資料及操作上限 |
 | --- | --- |
-| Master | 庫存流水帳只限本校。可查全校課程和庫存、代報更及提交分校申請。批核分校申請、報銷、報更、管理到校課程及代請假須另選對應權限。個人報銷與到校簽到仍限本人。 |
+| Master | 庫存流水帳只限本校。可另選指定分校或倉庫入貨及庫存調整。可查全校課程和庫存、代報更及提交分校申請。批核分校申請、報銷、報更、管理到校課程及代請假須另選對應權限。個人報銷與到校簽到仍限本人。 |
 | Admin | 可查本校人員、庫存流水帳、庫存、打卡及更表，替本校人員報更。非倉庫分校可提交及追蹤本校申請。只可查本人獲派課堂，到校簽到與報銷限本人。無全校批核權。 |
 | Tutor | 可查本校庫存及本人資料、打卡、報更、報銷與獲派課堂。只能為自己報更、提交報銷及到校簽到。無流水帳、分校申請或批核權。 |
 
 Admin、Tutor 的教學進度提交沿用總校及炮台山的權限，並只限本人獲派課堂。學校課堂沒有分校欄位，系統以當堂的主導師及助教帳戶識別本人。申請教材可指定其他供貨分校，這不授予讀取該分校申請或庫存的權限。
+
+## Master 入貨及調整庫存
+
+每次處理一個明確指定的分校或倉庫和一款實體教材。僅限個人 Master Key。入貨與調整可分開授權，皆須同時授予全校 `inventory:read`。舊 Key 不會自動獲授權。查閱流水帳仍限本分校。零件、帳號、證書、考試和非庫存項目沿用原有流程。此操作不會處理補貨申請或校際調貨。
+
+| action | quantity 的意義 | 另需權限 |
+| --- | --- | --- |
+| restock | 新增的件數，必須是正整數 | stock-restock:write |
+| adjust | 調整後的實際總數，必須是非負整數，可填 0 | stock-adjust:write |
+
+1. 核對分校和教材的 ID，向 `POST /master/stock/plan` 傳入以下格式。預覽不會改動庫存。原因會列入流水，請勿寫入個人資料。
+
+```json
+{"action":"restock","branchId":"BRANCH_ID","itemId":"ITEM_ID","quantity":5,"reason":"收到新一批教材"}
+```
+
+2. 向 Master 展示分校或倉庫、教材、SKU、原數、差額、新數及原因。等持有人明確確認後，向 `POST /master/stock/apply` 傳送原有五個欄位，加上預覽回傳的 `version` 和 `confirm: true`。每筆新操作以 UUID 作為單一 `Idempotency-Key` 標頭。兩站共用真實資料。伺服器會檢查版本及確認欄位，持有人確認由 Agent 負責取得。
+3. 收到 `confirmed: true` 和流水編號後才可回報成功。逾時時，保留同一條 Key、同一個標頭值和完全相同的內容再查證。切勿另建操作或改用另一條 Key 重試。`replayed: true` 表示曾完成，收據的結餘屬當時數量。庫存版本衝突須先核對結果、重新預覽並再次取得確認。
+
+部署 v1.7 前套用 [Master 庫存操作程序](database/master-agent-stock.sql)。每次提交同時更新庫存、新增流水及保存私人收據。網頁舊有庫存寫入未全部納入同一交易流程，避免在不同介面同時修改同一項庫存。
 
 ## 本分校庫存流水帳
 
@@ -230,4 +250,5 @@ npm install --prefix tests/postgres --ignore-scripts
 node tests/postgres/check-courses.mjs
 node tests/postgres/check-course-leave.mjs
 node --import tsx tests/postgres/e2e.mjs
+node --import tsx tests/postgres/check-master-stock.mjs
 ```

@@ -323,3 +323,113 @@ test('only opted-in personal Master/Admin keys discover a GET-only home ledger',
     assert.ok(db.calls.every(call => call.method === 'read'));
   }
 });
+
+const stockIntent = { action: 'restock', branchId: 'warehouse', itemId: 'material-1', quantity: 5, reason: 'Fixture delivery' };
+const stockVersion = 'b'.repeat(64);
+const stockKey = 'stock-router-fixture-0001';
+function stockApp(scopes: string[] = ['inventory:read', 'stock-restock:write', 'stock-adjust:write'], ownerRole = 'master',
+  behavior?: (mode: string, args: any, result: any) => any) {
+  const calls: { name: string; mode: string; args: any }[] = [];
+  const db = Object.assign(database(() => { throw Error('Stock routes may only use their transaction RPC.'); }), {
+    rpc(name: string, payload: any) {
+      const mode = payload.p_mode, args = payload.p_args;
+      calls.push({ name, mode, args: structuredClone(args) });
+      return { async abortSignal() {
+        const { confirm: _confirm, idempotencyKey: _key, ...intent } = args;
+        const after = args.action === 'restock' ? 10 + args.quantity : args.quantity;
+        const state = { ...intent, branchName: 'Warehouse', itemName: 'Material', sku: 'MAT-1', beforeQuantity: 10,
+          afterQuantity: after, change: after - 10, stockExists: true, version: stockVersion };
+        const result = mode === 'plan' ? { ...state, plannedAt: '2026-12-02T03:00:00Z' }
+          : { ...state, confirmed: true, replayed: mode === 'reconcile', idempotencyKey: args.idempotencyKey,
+            movementId: 'movement-router-test', decidedAt: '2026-12-02T03:01:00Z' };
+        return behavior ? behavior(mode, args, result) : { data: result, error: null };
+      } };
+    },
+  });
+  const grants = Object.fromEntries(scopes.map(scope => [scope, { branchIds: ['*'], userIds: ['*'] }]));
+  return { ...appWith(db, { authenticate: () => ({ id: 'fixture-personal-key', ownerId: 'master-fixture', ownerRole,
+    branchIds: ['home'], userIds: ['master-fixture'], scopes: scopes as any, scopeGrants: grants }) }), calls };
+}
+
+test('Master stock routes preview without a key and apply one exact confirmed intent with a single header', async () => {
+  const { app, calls, events } = stockApp();
+  const plan = await send(app, { method: 'POST', path: '/master/stock/plan', body: JSON.stringify(stockIntent) });
+  assert.equal(plan.status, 200); assert.equal(plan.json.afterQuantity, 15); assert.equal(plan.json.confirmed, undefined);
+  assert.equal(plan.headers['cache-control'], 'no-store'); assert.equal(plan.json.version, stockVersion);
+  const applied = await send(app, { method: 'POST', path: '/master/stock/apply',
+    body: JSON.stringify({ ...stockIntent, version: plan.json.version, confirm: true }), headers: [['Idempotency-Key', stockKey]] });
+  assert.equal(applied.status, 200); assert.equal(applied.json.confirmed, true); assert.equal(applied.json.replayed, false);
+  assert.equal(applied.json.idempotencyKey, stockKey); assert.equal(applied.json.movementId, 'movement-router-test');
+  assert.deepEqual(calls.map(call => call.mode), ['plan', 'apply']);
+  assert.equal(calls[1].args.idempotencyKey, stockKey);
+  const logged = JSON.stringify(events);
+  assert.doesNotMatch(logged, /Fixture delivery|stock-router-fixture|material-1|warehouse/);
+});
+
+test('stock route rejects missing/duplicate idempotency, query fields and unsupported methods before any RPC', async () => {
+  const { app, calls } = stockApp();
+  const body = JSON.stringify({ ...stockIntent, version: stockVersion, confirm: true });
+  for (const headers of [[], [['Idempotency-Key', stockKey], ['idempotency-key', stockKey]], [['Idempotency-Key', 'bad']]] as [string, string][][]) {
+    const response = await send(app, { method: 'POST', path: '/master/stock/apply', body, headers });
+    assert.equal(response.status, 400); assert.equal(response.json.error.code, 'IDEMPOTENCY_KEY_REQUIRED');
+  }
+  assert.equal((await send(app, { method: 'POST', path: '/master/stock/plan?branchId=other', body: JSON.stringify(stockIntent) })).status, 400);
+  assert.equal((await send(app, { method: 'PUT', path: '/master/stock/apply', body })).status, 404);
+  assert.equal((await send(app, { path: '/master/stock/plan' })).status, 404);
+  assert.equal(calls.length, 0);
+});
+
+test('stock discovery exposes only the selected action and requires both inventory and matching personal Master grant', async () => {
+  const both = stockApp();
+  const identity = (await send(both.app, { path: '/me' })).json;
+  for (const operation of identity.operations.filter((entry: any) => entry.path.startsWith('/master/stock/'))) {
+    assert.deepEqual(operation.requiredScopes, ['inventory:read']);
+    assert.deepEqual(operation.requiredAnyScope, ['stock-restock:write', 'stock-adjust:write']);
+    assert.deepEqual(operation.allowedActions, ['restock', 'adjust']);
+  }
+  for (const action of ['restock', 'adjust']) {
+    const { app, calls } = stockApp(['inventory:read', `stock-${action}:write`]);
+    const schema = (await send(app, { path: '/openapi.json' })).json;
+    assert.equal(schema.info.version, '1.7.0');
+    for (const path of ['/master/stock/plan', '/master/stock/apply']) {
+      assert.deepEqual(Object.keys(schema.paths[path]), ['post']);
+      const operation = schema.paths[path].post;
+      assert.deepEqual(operation['x-allowed-actions'], [action]);
+      const variants = operation.requestBody.content['application/json'].schema.oneOf;
+      assert.equal(variants.length, 1); assert.equal(variants[0].properties.action.const, action);
+    }
+    const operation = (await send(app, { path: '/me' })).json.operations.find((entry: any) => entry.path === '/master/stock/apply');
+    assert.deepEqual(operation.requiredScopes, ['inventory:read', `stock-${action}:write`]);
+    assert.deepEqual(operation.requiredAnyScope, [`stock-${action}:write`]);
+    assert.deepEqual(operation.allowedActions, [action]);
+    const other = action === 'restock' ? 'adjust' : 'restock';
+    const response = await send(app, { method: 'POST', path: '/master/stock/plan', body: JSON.stringify({ ...stockIntent, action: other }) });
+    assert.equal(response.status, 403); assert.equal(calls.length, 0);
+  }
+  for (const [scopes, role] of [
+    [['inventory:read'], 'master'], [['stock-restock:write'], 'master'],
+    [['inventory:read', 'stock-restock:write'], 'admin'], [['inventory:read', 'stock-restock:write'], 'tutor'],
+  ] as [string[], string][]) {
+    const { app, calls } = stockApp(scopes, role);
+    const schema = (await send(app, { path: '/openapi.json' })).json;
+    assert.equal(schema.paths['/master/stock/plan'], undefined); assert.equal(schema.paths['/master/stock/apply'], undefined);
+    const response = await send(app, { method: 'POST', path: '/master/stock/plan', body: JSON.stringify(stockIntent) });
+    assert.equal(response.status, 403); assert.equal(calls.length, 0);
+  }
+});
+
+test('stock API reconciles lost responses and never returns success or database details for an unconfirmed write', async () => {
+  for (const recovered of [true, false]) {
+    const { app, calls } = stockApp(undefined, 'master', (mode, _args, result) => {
+      if (mode === 'apply') throw Error('private database credentials and business values');
+      return recovered ? { data: result } : { error: { message: 'private SQL statement' } };
+    });
+    const response = await send(app, { method: 'POST', path: '/master/stock/apply',
+      body: JSON.stringify({ ...stockIntent, version: stockVersion, confirm: true }), headers: [['Idempotency-Key', stockKey]] });
+    assert.equal(response.status, recovered ? 200 : 503);
+    if (recovered) { assert.equal(response.json.confirmed, true); assert.equal(response.json.replayed, true); }
+    else { assert.equal(response.json.confirmed, undefined); assert.equal(response.json.error.code, 'STOCK_OPERATION_UNCONFIRMED'); }
+    assert.ok(response.json.requestId); assert.doesNotMatch(response.text, /private|credentials|SQL statement/);
+    assert.deepEqual(calls.map(call => call.mode), ['apply', 'reconcile']);
+  }
+});

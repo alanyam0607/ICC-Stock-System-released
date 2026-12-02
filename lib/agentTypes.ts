@@ -2,6 +2,8 @@ export const AGENT_SCOPES = [
   'directory:read',
   'inventory:read',
   'stock-ledger:read',
+  'stock-restock:write',
+  'stock-adjust:write',
   'courses:read',
   'attendance:read',
   'shifts:read',
@@ -66,6 +68,7 @@ export interface AgentDatabase {
 }
 
 export function reviewReadScope(scope: AgentScope): AgentScope | undefined {
+  if (scope === 'stock-restock:write' || scope === 'stock-adjust:write') return 'inventory:read';
   if (scope === 'course-leave:write') return 'courses-manage:read';
   return scope.endsWith('-review:write') || scope === 'courses-manage:write'
     ? (scope.replace(':write', ':read') as AgentScope)

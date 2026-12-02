@@ -296,3 +296,24 @@ test('bad injected clock is sanitized and password fingerprints cannot be reused
   const rotated = createAgentUserAccess({ database, signingSecret: Buffer.alloc(32, 32).toString('base64url'), clock: () => 0 });
   await rejects(rotated.authenticateSession(sessionToken), 401);
 });
+
+test('stock writes are Master-only opt-ins, independent from each other and home ledger', async () => {
+  const { access, state } = fixture();
+  state.user.role = 'master';
+  const writes = ['stock-restock:write', 'stock-adjust:write'] as const;
+  for (const scope of writes) {
+    const issued = grant({scopes: ['inventory:read', scope, 'stock-ledger:read']});
+    const current = await access.resolvePrincipal(issued);
+    assert.deepEqual(current.scopes, issued.scopes);
+    assert.deepEqual(current.scopeGrants[scope], {branchIds:['*'],userIds:['*']});
+    assert.deepEqual(current.scopeGrants['stock-ledger:read']?.branchIds, ['main']);
+    for (const role of ['admin','tutor']) {
+      state.user.role = role;
+      const downgraded = await access.resolvePrincipal(issued);
+      for (const write of writes) assert.equal(downgraded.scopes.includes(write), false);
+    }
+    state.user.role = 'master';
+  }
+  const old = await access.resolvePrincipal(grant({scopes:['inventory:read']}));
+  assert.deepEqual(old.scopes,['inventory:read']);
+});

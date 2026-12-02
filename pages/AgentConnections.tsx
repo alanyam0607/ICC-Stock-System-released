@@ -64,6 +64,8 @@ const scopeNames: Record<AgentScope, string> = {
   'directory:read': '帳戶及分校',
   'inventory:read': '教材及庫存',
   'stock-ledger:read': '本分校庫存流水帳',
+  'stock-restock:write': '入貨（指定分校或倉庫）',
+  'stock-adjust:write': '調整庫存（指定分校或倉庫）',
   'courses:read': '課堂及進度',
   'attendance:read': '打卡紀錄',
   'shifts:read': '報更紀錄',
@@ -264,6 +266,18 @@ export function PermissionChoices({
                     />
                     <span className="min-w-0 text-gray-800 dark:text-gray-100">
                       {scopeNames[scope]}
+                      {scope === 'stock-restock:write' && (
+                        <span className="mt-1 block text-xs leading-5 text-gray-600 dark:text-gray-400">
+                          只供
+                          Master。填寫正整數新增數量，先預覽變更前後庫存，再明確確認。會同時開啟全校教材及庫存讀取，流水帳仍只限本分校。
+                        </span>
+                      )}
+                      {scope === 'stock-adjust:write' && (
+                        <span className="mt-1 block text-xs leading-5 text-gray-600 dark:text-gray-400">
+                          只供 Master。填寫調整後的目標庫存，可為
+                          0，並說明原因。先預覽再確認，會同時開啟全校教材及庫存讀取，流水帳仍只限本分校。
+                        </span>
+                      )}
                       {scope === 'stock-ledger:read' && (
                         <span className="mt-1 block text-xs leading-5 text-gray-600 dark:text-gray-400">
                           只供 Master／Admin，獨立讀取本人所屬分校的庫存變動紀錄。Master
@@ -935,7 +949,7 @@ function AgentConnectionAccount({ user, notify }: Props) {
                 />
                 <p className="text-xs leading-5 text-gray-500">
                   {access.user.role === 'master'
-                    ? 'Master 管理權限涵蓋全校。代請假與管理課程分開勾選，兩者均需要包含課酬的課程讀取權限。批核會同時開啟相應讀取權限。提交前請核對課堂、導師、助教及改動。'
+                    ? 'Master 可為每次庫存操作明確選擇分校或倉庫。入貨與調整庫存分開勾選，均會開啟全校庫存讀取，提交前需要預覽確認。流水帳讀取仍只限本分校。代請假與管理課程分開勾選，兩者均需要包含課酬的課程讀取權限。'
                     : '分校資料限所屬分校，到校課堂限本人目前獲派的課堂。'}
                   報更、報銷及申請按原有流程審批。到校簽到由本人確認到場後即時記錄。
                 </p>
