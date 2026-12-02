@@ -115,7 +115,7 @@ test('closing or changing the modal aborts an outstanding read and a late respon
   const pending = fetchPublicCourseScrc(query, controller.signal, async (_input, init) => {
     calls++;
     upstreamSignal = init?.signal as AbortSignal;
-    return new Promise((done) => {
+    return new Promise<Response>((done) => {
       resolve = done;
     });
   });
