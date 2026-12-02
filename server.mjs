@@ -222,6 +222,8 @@ for (const kind of ["applications", "expenses", "shifts"]) {
 }
 add(AGENT, "/master/courses", ["GET", "HEAD"], ["courseId", "search", "fromDate", "toDate", "limit", "offset"]);
 add(AGENT, "/master/course-tutors", ["GET", "HEAD"], ["search", "limit", "offset"]);
+add(AGENT, "/master/stock/plan", ["POST"]);
+add(AGENT, "/master/stock/apply", ["POST"]);
 add(AGENT, "/master/courses/plan", ["POST"]);
 add(AGENT, "/master/courses/apply", ["PUT"]);
 add(AGENT, "/master/courses/leave", ["PUT"]);
