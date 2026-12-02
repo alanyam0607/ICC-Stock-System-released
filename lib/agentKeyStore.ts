@@ -4,6 +4,7 @@ import { createAgentUserAccess, type AgentUserSession } from './agentUserAccess'
 
 const TABLE = 'agent_access_keys';
 const PUBLIC_COLUMNS = 'id,owner_id,label,scopes,created_at,expires_at,revoked_at';
+const MANAGEMENT_COLUMNS = `${PUBLIC_COLUMNS},grant_snapshot,password_fingerprint`;
 const AUTH_COLUMNS = `${PUBLIC_COLUMNS},token_sha256,grant_snapshot,password_fingerprint`;
 const problem = (status: number, code: string, message: string): never => { throw new AgentApiError(status, code, message); };
 const unauthorized = () => problem(401, 'AGENT_UNAUTHORIZED', 'Invalid, expired or revoked agent credential.');
@@ -18,8 +19,16 @@ function sameJson(left: any, right: any): boolean {
   }
   return false;
 }
+function stable(value: any): any {
+  if (Array.isArray(value)) return value.map(stable);
+  if (value && typeof value === 'object') return Object.fromEntries(Object.keys(value).sort().map(key => [key, stable(value[key])]));
+  return value;
+}
+const timestamp = (value: unknown) => typeof value === 'string' && Number.isFinite(Date.parse(value)) ? new Date(Date.parse(value)).toISOString() : value;
+const keyVersion = (row: any) => hash(JSON.stringify(stable({ v: 1, id: row.id, owner: row.owner_id, label: row.label, scopes: row.scopes,
+  created: timestamp(row.created_at), expires: timestamp(row.expires_at), revoked: timestamp(row.revoked_at), grants: row.grant_snapshot })));
 const publicKey = (row: any) => ({ id: row.id, label: row.label, scopes: row.scopes,
-  createdAt: row.created_at, expiresAt: row.expires_at, revokedAt: row.revoked_at });
+  createdAt: row.created_at, expiresAt: row.expires_at, revokedAt: row.revoked_at, version: keyVersion(row) });
 function bearer(header: unknown): string {
   if (typeof header !== 'string' || header.length > 80) return unauthorized();
   const match = /^Bearer (icc_agent_([A-Za-z0-9_-]{43}))$/i.exec(header);
@@ -51,7 +60,7 @@ export function createAgentKeyStore(options: {
     for (;;) {
       let response: any;
       try {
-        response = await db.from(TABLE).select(PUBLIC_COLUMNS).eq('owner_id', session.user.id)
+        response = await db.from(TABLE).select(`${PUBLIC_COLUMNS},grant_snapshot`).eq('owner_id', session.user.id)
           .order('created_at', { ascending: false }).order('id', { ascending: false })
           .range(data.length, data.length + 49).abortSignal(signal);
       } catch { return unavailable(); }
@@ -117,6 +126,86 @@ export function createAgentKeyStore(options: {
     if (stored.length === 1 && isRevoked(stored[0])) return { revoked: true };
     return problem(503, 'KEY_REVOCATION_UNCONFIRMED', 'Revocation was not confirmed. Refresh the key list.');
   }
+  async function updateScopes(session: AgentUserSession, keyId: string, body: unknown) {
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(keyId)) return problem(400, 'INVALID_KEY_ID', 'Invalid key ID.');
+    if (!body || typeof body !== 'object' || Array.isArray(body)
+      || Object.keys(body).some(key => !['scopes', 'expectedVersion'].includes(key))) {
+      return problem(400, 'INVALID_SCOPE_UPDATE', 'Provide selected scopes and the displayed key version only.');
+    }
+    const { scopes, expectedVersion } = body as { scopes?: unknown; expectedVersion?: unknown };
+    if (!Array.isArray(scopes) || !scopes.length || new Set(scopes).size !== scopes.length
+      || scopes.some(scope => typeof scope !== 'string' || !session.policy.scopes.includes(scope as AgentScope))
+      || typeof expectedVersion !== 'string' || !/^[a-f0-9]{64}$/.test(expectedVersion)
+      || scopes.some((scope: AgentScope) => reviewReadScope(scope) && !scopes.includes(reviewReadScope(scope)))) {
+      return problem(400, 'INVALID_SCOPE_UPDATE', 'Select currently permitted scopes, matching Master read permissions, and a valid key version.');
+    }
+    const read = async () => {
+      const found = await rows(db.from(TABLE).select(MANAGEMENT_COLUMNS).eq('id', keyId).eq('owner_id', session.user.id).limit(2));
+      if (!found.length) return problem(404, 'KEY_NOT_FOUND', 'This key does not belong to the verified account.');
+      if (found.length !== 1 || found[0]?.id !== keyId || found[0].owner_id !== session.user.id) return unavailable();
+      return found[0];
+    };
+    const active = (row: any) => {
+      if (row.revoked_at !== null || !Number.isFinite(Date.parse(row.expires_at)) || Date.parse(row.expires_at) <= clock()) {
+        return problem(409, 'KEY_INACTIVE', 'Expired or revoked keys cannot be edited. Create a new key if needed.');
+      }
+      if (row.password_fingerprint !== session.passwordFingerprint) {
+        return problem(409, 'KEY_AUTH_CHANGED', 'This key belongs to an earlier password. Create a new key after verifying your current account.');
+      }
+    };
+    const before = await read(); active(before);
+    if (keyVersion(before) !== expectedVersion) return problem(409, 'KEY_SCOPE_CONFLICT', 'The key changed. Refresh its current permissions before confirming again.');
+    if (!Array.isArray(before.scopes) || !before.grant_snapshot || typeof before.grant_snapshot !== 'object'
+      || Array.isArray(before.grant_snapshot) || before.grant_snapshot.scope_revision != null
+      && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(before.grant_snapshot.scope_revision)) return unavailable();
+    const prior = before.grant_snapshot, savedGrants = prior.scopeGrants ?? {};
+    const requestedGrants = Object.fromEntries((scopes as AgentScope[]).map(scope => [scope,
+      before.scopes.includes(scope)
+        ? savedGrants[scope] ?? { branchIds: prior.branchIds, userIds: prior.userIds,
+          ...(scope.startsWith('requests:') ? { fromBranchIds: prior.branchIds } : {}) }
+        : session.policy.scopeGrants[scope],
+    ]));
+    // Re-read the actual account/password/branch, intersect each retained grant,
+    // and allow explicitly added scopes only under the current account ceiling.
+    // The original narrow baseline stays bound to the original owner/home.
+    const resolved = await userAccess.resolvePrincipal({ id: keyId, ownerId: session.user.id, passwordFingerprint: before.password_fingerprint,
+      scopes: scopes as AgentScope[], branchIds: prior.branchIds, userIds: prior.userIds, scopeGrants: requestedGrants });
+    if (resolved.scopes.length !== scopes.length || scopes.some(scope => !resolved.scopes.includes(scope))) {
+      return problem(409, 'KEY_SCOPE_UNAVAILABLE', 'One or more selected permissions no longer fit this account or the original key grant. Refresh permissions or create a new key.');
+    }
+    if (resolved.ownerRole !== session.user.role || !resolved.branchIds.includes(session.user.branchId)) {
+      return problem(401, 'OWNER_AUTH_REQUIRED', 'Your role or branch changed. Verify your Portal account again.');
+    }
+    const grant = { branchIds: resolved.branchIds, userIds: resolved.userIds, scopeGrants: resolved.scopeGrants };
+    active(before);
+    if (sameJson(scopes, before.scopes) && sameJson(grant, { branchIds: prior.branchIds, userIds: prior.userIds, scopeGrants: prior.scopeGrants })) {
+      const current = await read(); active(current);
+      if (keyVersion(current) !== expectedVersion) return problem(409, 'KEY_SCOPE_CONFLICT', 'The key changed. Refresh its current permissions before confirming again.');
+      return { confirmed: true as const, key: publicKey(current) };
+    }
+    const updatedGrant = { ...prior, ...grant, scope_revision: randomUUID() };
+    let update = db.from(TABLE).update({ scopes: [...scopes], grant_snapshot: updatedGrant })
+      .eq('id', keyId).eq('owner_id', session.user.id).is('revoked_at', null)
+      .eq('expires_at', before.expires_at).eq('created_at', before.created_at).eq('label', before.label)
+      .eq('scopes', `{${before.scopes.map((scope: string) => JSON.stringify(scope)).join(',')}}`);
+    update = prior.scope_revision == null
+      ? update.is('grant_snapshot->>scope_revision', null)
+      : update.eq('grant_snapshot->>scope_revision', prior.scope_revision);
+    const exact = (row: any) => row?.id === keyId && row.owner_id === session.user.id && row.revoked_at === null
+      && row.password_fingerprint === before.password_fingerprint && row.label === before.label
+      && timestamp(row.created_at) === timestamp(before.created_at) && timestamp(row.expires_at) === timestamp(before.expires_at)
+      && sameJson(row.scopes, scopes) && sameJson(row.grant_snapshot, updatedGrant);
+    const response = await result(update.select(MANAGEMENT_COLUMNS));
+    if (!response.error && Array.isArray(response.data) && response.data.length === 1 && exact(response.data[0])) {
+      active(response.data[0]); return { confirmed: true as const, key: publicKey(response.data[0]) };
+    }
+    // An uncertain UPDATE is only read back, never replayed. Revision prevents
+    // A->B->A edits from making an old management screen valid again.
+    const stored = await read(); active(stored);
+    if (exact(stored)) return { confirmed: true as const, key: publicKey(stored) };
+    if (keyVersion(stored) !== expectedVersion) return problem(409, 'KEY_SCOPE_CONFLICT', 'The key changed during this update. Refresh its permissions before confirming again.');
+    return problem(503, 'KEY_SCOPE_UPDATE_UNCONFIRMED', 'The permission update could not be confirmed. Refresh the key list before retrying.');
+  }
   async function authenticate(header: unknown): Promise<AgentPrincipal> {
     const digest = hash(bearer(header));
     const data = await rows(db.from(TABLE).select(AUTH_COLUMNS).eq('token_sha256', digest).limit(2));
@@ -129,5 +218,5 @@ export function createAgentKeyStore(options: {
     return userAccess.resolvePrincipal({ id: key.id, ownerId: key.owner_id, passwordFingerprint: key.password_fingerprint,
       scopes: key.scopes, branchIds: key.grant_snapshot.branchIds, userIds: key.grant_snapshot.userIds, scopeGrants: key.grant_snapshot.scopeGrants });
   }
-  return { list, create, revoke, authenticate };
+  return { list, create, revoke, updateScopes, authenticate };
 }

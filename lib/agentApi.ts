@@ -1,3 +1,4 @@
+import { AGENT_COMMENT, agentRoleSummary } from './agentGuide';
 import { createAgentCourseManagement } from './agentCourseManagement';
 import { createMasterReview, reviewKinds } from './agentMasterReview';
 import express from 'express';
@@ -126,7 +127,8 @@ export function createAgentRouter(options: Options) {
     return value;
   };
 
-  router.get('/me', (_req, res) => reply(res, { agent: principal(res), apiVersion: '1',
+  router.get('/me', (_req, res) => reply(res, { agent: principal(res), apiVersion: '1', comment: AGENT_COMMENT,
+    roleSummary: agentRoleSummary(principal(res).ownerRole),
     operations: agentDiscovery(principal(res)).operations,
     limits: { readsPerMinute: 60, writesPerMinute: 10, concurrentRequests: 2 }, serverTime: new Date(clock()).toISOString() }));
   router.get('/openapi.json', (_req, res) => res.json(agentDiscovery(principal(res)).schema));

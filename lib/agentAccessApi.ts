@@ -24,7 +24,8 @@ export function createAgentAccessRouter(options: {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.once('finish', () => {
       try { audit({ event: 'agent_access', requestId: res.locals.requestId, ownerId: res.locals.ownerId ?? null,
-        operation: req.route?.path ?? 'unmatched', method: req.method, status: res.statusCode }); } catch {}
+        operation: req.route?.path ?? 'unmatched', method: req.method, status: res.statusCode,
+        ...(res.locals.keyId ? { keyId: res.locals.keyId } : {}) }); } catch {}
     });
     if (req.method === 'POST' && req.path === '/session') {
       const now = clock(), client = apiRateLimitClientKey(req, options.rateLimitConfig.trustRailwayEdge);
@@ -69,6 +70,11 @@ export function createAgentAccessRouter(options: {
   }));
   router.get('/keys', async (req, res) => run(res, async () => options.keys.list(await session(req, res))));
   router.post('/keys', async (req, res) => run(res, async () => options.keys.create(await session(req, res), req.body), 201));
+  router.put('/keys/:id/scopes', async (req, res) => run(res, async () => {
+    const updated = await options.keys.updateScopes(await session(req, res), String(req.params.id), req.body);
+    if (updated.confirmed && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(updated.key.id)) res.locals.keyId = updated.key.id;
+    return updated;
+  }));
   router.delete('/keys/:id', async (req, res) => run(res, async () => options.keys.revoke(await session(req, res), String(req.params.id))));
   router.use((_req, _res, next) => next(new AgentApiError(404, 'AGENT_ENDPOINT_NOT_FOUND', 'Unknown connection management endpoint.')));
   router.use((error: any, _req: express.Request, res: express.Response, _next: express.NextFunction) => {

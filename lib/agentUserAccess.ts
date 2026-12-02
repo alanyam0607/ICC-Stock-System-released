@@ -176,7 +176,8 @@ export function createAgentUserAccess(options: { database: AgentDatabase; signin
       if (!await verifyPassword(input.password, row.password)) return unauthorized();
       if (await verifyPassword('icancode', row.password)) return requirePasswordChange();
       const access = await ownerAccess(row), iat = nowSeconds(), exp = iat + SESSION_SECONDS;
-      const payload = { v: 1, ownerId: row.id, pwFingerprint: passwordFingerprint(row.id, row.password), iat, exp, nonce: randomBytes(16).toString('base64url') };
+      const payload = { v: 1, ownerId: row.id, ownerRole: access.user.role, ownerBranchId: access.user.branchId,
+        pwFingerprint: passwordFingerprint(row.id, row.password), iat, exp, nonce: randomBytes(16).toString('base64url') };
       const encoded = Buffer.from(JSON.stringify(payload)).toString('base64url');
       return { ...access, passwordFingerprint: payload.pwFingerprint, availableScopes: [...access.policy.scopes], sessionToken: `${SESSION_PREFIX}${encoded}.${mac('icc-owner-session-v1', encoded).toString('base64url')}`, expiresAt: new Date(exp * 1000).toISOString() };
     },
@@ -190,13 +191,15 @@ export function createAgentUserAccess(options: { database: AgentDatabase; signin
       let payload: Record<string, any>;
       try { payload = JSON.parse(payloadBytes.toString('utf8')); } catch { return unauthorized(); }
       const now = nowSeconds();
-      if (!object(payload) || Object.keys(payload).length !== 6 || Object.keys(payload).some(key => !['v', 'ownerId', 'pwFingerprint', 'iat', 'exp', 'nonce'].includes(key))
+      if (!object(payload) || Object.keys(payload).length !== 8 || Object.keys(payload).some(key => !['v', 'ownerId', 'ownerRole', 'ownerBranchId', 'pwFingerprint', 'iat', 'exp', 'nonce'].includes(key))
         || payload.v !== 1 || !validId(payload.ownerId) || !Number.isSafeInteger(payload.iat) || payload.iat < 0 || payload.iat > now
+        || !personalRoles.has(payload.ownerRole) || !validId(payload.ownerBranchId)
         || payload.exp !== payload.iat + SESSION_SECONDS || now >= payload.exp
         || typeof payload.pwFingerprint !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(payload.pwFingerprint)
         || typeof payload.nonce !== 'string' || !/^[A-Za-z0-9_-]{22}$/.test(payload.nonce)) return unauthorized();
       const row = await ownerRow(payload.ownerId);
-      if (!row || !constantEqual(payload.pwFingerprint, passwordFingerprint(row.id, row.password))) return unauthorized();
+      if (!row || !constantEqual(payload.pwFingerprint, passwordFingerprint(row.id, row.password))
+        || row.role !== payload.ownerRole || row.branchId !== payload.ownerBranchId) return unauthorized();
       return { ...await ownerAccess(row), passwordFingerprint: payload.pwFingerprint };
     },
     async resolvePrincipal(grant: StoredAgentUserGrant): Promise<OwnedAgentPrincipal> {

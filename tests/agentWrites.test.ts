@@ -27,6 +27,7 @@ test('personal shift grants require the actual home branch and reject another ac
 
 test('request origin and actor grants constrain a broad supplier branch grant before DB access', async () => {
   const db = new FakeDatabase();
+  db.rows.users[0].role = 'admin';
   const scoped: AgentPrincipal = { ...principal, ownerId: 'tutor-1', branchIds: ['*'], userIds: ['*'], scopeGrants: {
     'requests:write': { branchIds: ['*'], userIds: ['tutor-1'], fromBranchIds: ['main'] },
   } };
@@ -38,6 +39,21 @@ test('request origin and actor grants constrain a broad supplier branch grant be
   assert.equal(db.rows.applications[0].fromBranchId, 'main'); assert.equal(db.rows.applications[0].toBranchId, 'ymt');
   assert.equal(db.rows.applications[0].referenceId, 'AGENT/fixture-agent/tutor-1');
   assert.equal(db.writes.length, 1);
+});
+
+test('personal material requests recheck current administrator role and origin even with a stale broad grant', async () => {
+  const db = new FakeDatabase();
+  const api = createAgentWrites(db, { ...principal, ownerId: 'tutor-1' });
+  for (const role of ['tutor', 'trainee']) {
+    db.rows.users[0].role = role;
+    await assert.rejects(api.createMaterialRequest(request, requestKey('demoted-' + role)), errorCode('APPLICATION_OWNER_REQUIRED'));
+  }
+  db.rows.users[0].role = 'admin';
+  await assert.rejects(api.createMaterialRequest({ ...request, userId: 'tutor-2', fromBranchId: 'ymt', toBranchId: 'main' }, requestKey('admin-other-home')), errorCode('REQUEST_ORIGIN_NOT_ALLOWED'));
+  assert.equal(db.writes.length, 0);
+  db.rows.users[0].role = 'master';
+  assert.equal((await api.createMaterialRequest({ ...request, userId: 'tutor-2', fromBranchId: 'ymt', toBranchId: 'main' }, requestKey('master-other-home'))).confirmed, true);
+  assert.equal(db.rows.applications[0].fromBranchId, 'ymt');
 });
 
 test('independent progress grant keeps an admin staffing grant from editing other tutors lessons', async () => {

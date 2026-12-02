@@ -56,7 +56,8 @@ test('exact owner ID login verifies database password, returns sanitized profile
   assert.deepEqual(login.user, profile());
   assert.doesNotMatch(JSON.stringify(login), /correct test password|password"|passwordHash/);
   const payload = JSON.parse(Buffer.from(login.sessionToken.slice('icc_manage_'.length).split('.')[0], 'base64url').toString());
-  assert.deepEqual(Object.keys(payload).sort(), ['exp', 'iat', 'nonce', 'ownerId', 'pwFingerprint', 'v']);
+  assert.deepEqual(Object.keys(payload).sort(), ['exp', 'iat', 'nonce', 'ownerBranchId', 'ownerId', 'ownerRole', 'pwFingerprint', 'v']);
+  assert.equal(payload.ownerRole, 'tutor'); assert.equal(payload.ownerBranchId, 'main');
   assert.equal(payload.exp - payload.iat, 300);
   assert.doesNotMatch(JSON.stringify(payload), /correct test password/);
   assert.equal(state.calls.filter(call => call.table === 'users').every(call => call.id === baseOwner.id && call.limit === 2 && call.signal instanceof AbortSignal), true);
@@ -128,27 +129,45 @@ test('validly signed but malformed/extended session payloads are rejected', asyn
     const sig = createHmac('sha256', Buffer.from(secret, 'base64url')).update(`icc-owner-session-v1\0${encoded}`).digest('base64url');
     return `icc_manage_${encoded}.${sig}`;
   };
-  const good = { v: 1, ownerId: baseOwner.id, pwFingerprint: 'A'.repeat(43), iat: 1, exp: 301, nonce: 'A'.repeat(22) };
-  for (const payload of [null, [], { ...good, exp: 999 }, { ...good, role: 'master' }, { ...good, v: 2 }, { ...good, iat: 1.5 }, { ...good, ownerId: '*' }, { ...good, nonce: '' }]) {
+  const good = { v: 1, ownerId: baseOwner.id, ownerRole: 'tutor', ownerBranchId: 'main', pwFingerprint: 'A'.repeat(43), iat: 1, exp: 301, nonce: 'A'.repeat(22) };
+  for (const payload of [null, [], { ...good, exp: 999 }, { ...good, role: 'master' }, { ...good, ownerRole: 'root' }, { ...good, ownerBranchId: '*' }, { ...good, ownerRole: undefined }, { ...good, ownerBranchId: undefined }, { ...good, v: 2 }, { ...good, iat: 1.5 }, { ...good, ownerId: '*' }, { ...good, nonce: '' }]) {
     await rejects(access.authenticateSession(token(payload)), 401);
   }
 });
 
-test('each management request freshly verifies password fingerprint, active role and current branch policy', async () => {
+test('management session role or home branch changes require fresh verification, including promotions', async () => {
   const { access, state } = fixture();
   const { sessionToken } = await access.login({ userId: baseOwner.id, password: baseOwner.password });
   state.user.role = 'admin';
-  assert.equal((await access.authenticateSession(sessionToken)).user.role, 'admin');
+  await rejects(access.authenticateSession(sessionToken), 401);
+  const admin = await access.login({ userId: baseOwner.id, password: baseOwner.password });
+  assert.equal((await access.authenticateSession(admin.sessionToken)).user.role, 'admin');
   state.user.branchId = 'branch-2'; state.branch = { id: 'branch-2', name: 'Demo 2', type: 'branch' };
-  const moved = await access.authenticateSession(sessionToken);
+  await rejects(access.authenticateSession(admin.sessionToken), 401);
+  const movedLogin = await access.login({ userId: baseOwner.id, password: baseOwner.password });
+  const moved = await access.authenticateSession(movedLogin.sessionToken);
   assert.deepEqual(moved.policy.branchIds, ['branch-2']);
   assert.equal(moved.policy.scopes.includes('courses:read'), true);
   state.user.role = 'resigned';
-  await rejects(access.authenticateSession(sessionToken), 403);
+  await rejects(access.authenticateSession(movedLogin.sessionToken), 401);
   state.user.role = 'tutor'; state.user.password = 'a changed password';
   await rejects(access.authenticateSession(sessionToken), 401);
   state.user = null;
   await rejects(access.authenticateSession(sessionToken), 401);
+});
+
+test('Master demotion or promotion cannot reuse a previously verified management session', async () => {
+  const { access, state } = fixture();
+  state.user.role = 'master';
+  const master = await access.login({ userId: baseOwner.id, password: baseOwner.password });
+  for (const role of ['admin', 'tutor', 'trainee', 'resigned']) {
+    state.user.role = role;
+    await rejects(access.authenticateSession(master.sessionToken), 401);
+  }
+  state.user.role = 'admin';
+  const admin = await access.login({ userId: baseOwner.id, password: baseOwner.password });
+  state.user.role = 'master';
+  await rejects(access.authenticateSession(admin.sessionToken), 401);
 });
 
 test('database errors, inconsistent rows and unknown branches fail closed without leaking upstream errors', async () => {

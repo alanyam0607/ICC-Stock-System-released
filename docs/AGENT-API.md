@@ -6,7 +6,25 @@ Base URL: `https://portal.icancode.app/api/agent/v1`
 
 在「我的 AI Agent」驗證 Portal 密碼後，逐項選擇讀取及提交權限，再選擇 7／30／90 日有效期。下載的連線檔只顯示一次密鑰。請將檔案保存在 Agent 的秘密儲存區，避免將 token 加入對話、Git、網頁 JavaScript 或網址。
 
-Agent 以連線檔的 baseUrl 為準，透過單一 Authorization Bearer header 呼叫 GET /me 取得實際權限、operations、伺服器時間及限額，再讀取 GET /openapi.json 取得此 Key 的可用方法和欄位。遇到網絡中斷請保留 requestId 或 X-Request-ID，方便追查。所有舊 Key 維持原有 scope 名單。要增加功能，請另建一條連線並更新 Agent 的私密設定。
+Agent 以連線檔的 baseUrl 為準，透過單一 Authorization Bearer header 呼叫 GET /me 取得實際權限、operations、伺服器時間及限額，再讀取 GET /openapi.json 取得此 Key 的可用方法和欄位。遇到網絡中斷請保留 requestId 或 X-Request-ID，方便追查。連線設定及 `GET /me` 的 `comment`、`GET /openapi.json` 的 `info.x-agent-comment` 都載有供 Agent 閱讀的操作指引。連線檔內的權限屬下載時的快照，以即時回應為準。
+
+### 逐條修改權限
+
+用本人 Portal 密碼驗證，在連線列表選定仍有效的 Key，核對新增及移除項目再確認。Token 和到期日保持不變，所有使用該 Token 的 Agent 都會受影響。若懷疑密鑰外洩，請撤銷並另建連線。Agent Token 本身無權編輯授權。
+
+- 伺服器以目前角色、分校及該 Key 的授權範圍核對每次請求。保留的權限不會因升職自動擴大。舊 Key 因轉校、密碼更改、撤銷或到期而失效時，請重新驗證及另建連線。
+- 頁面以版本核對修改。另一個頁面先儲存時，請重讀權限再確認。若提交逾時，先查當前狀態。更改會影響後續請求，已通過驗證並開始處理的操作可能仍會完成。
+- 管理端 `PUT /api/agent-access/v1/keys/{id}/scopes` 只接受本人短期管理憑證和 `{scopes,expectedVersion}`，不屬於 Agent 可用的操作。請勿把 Portal 密碼或管理憑證交給 Agent。
+
+### 個人 Agent 的角色上限
+
+| 角色 | 資料及操作上限 |
+| --- | --- |
+| Master | 可查全校資料、代報更及提交分校申請。批核分校申請、報銷、報更及管理到校課程須另選對應權限。個人報銷與到校簽到仍限本人。 |
+| Admin | 可查本校人員、庫存、打卡及更表，替本校人員報更。非倉庫分校可提交及追蹤本校申請。只可查本人獲派課堂，到校簽到與報銷限本人。無全校批核權。 |
+| Tutor | 可查本校庫存及本人資料、打卡、報更、報銷與獲派課堂。只能為自己報更、提交報銷及到校簽到。無分校申請或批核權。 |
+
+Admin、Tutor 的教學進度提交沿用總校及炮台山的權限，並只限本人獲派課堂。學校課堂沒有分校欄位，系統以當堂的主導師及助教帳戶識別本人。申請教材可指定其他供貨分校，這不授予讀取該分校申請或庫存的權限。
 
 ## 個人操作與分校申請
 
@@ -31,7 +49,7 @@ Agent 以連線檔的 baseUrl 為準，透過單一 Authorization Bearer header 
 
 ## Master 審批
 
-在「我的 AI Agent」另建連線，按需要分別開啟全校申請、報銷或報更的讀取和批核。每類預設關閉，批核需要相應讀取權限。只有目前仍為 Master 的帳戶可使用這些接口。
+在「我的 AI Agent」建立或修改個人連線，按需要分別開啟全校申請、報銷或報更的讀取和批核。每類預設關閉，批核需要相應讀取權限。只有目前仍為 Master 的帳戶可使用這些接口。
 
 | 清單 | 讀取 | 批核 |
 | --- | --- | --- |
@@ -143,7 +161,7 @@ v1.2 部署前執行 [Master 審批 SQL](database/master-agent-review.sql)。程
 
 ## Master 到校課程管理
 
-在「我的 AI Agent」另建個人連線，選擇 `courses-manage:read`（包含課酬）及 `courses-manage:write`。兩項都只供 Master，舊 Key 不會自動升權。每次操作都核對目前身份和授權。
+在「我的 AI Agent」建立或修改個人連線，選擇 `courses-manage:read`（包含課酬）及 `courses-manage:write`。兩項都只供 Master，舊 Key 不會自動升權。每次操作都核對目前身份和授權。
 
 1. 用 `GET /master/course-tutors?search=...` 查可指派人員，以帳戶 ID 核對身份。用 `GET /master/courses?search=...` 查課程，再用 `GET /master/courses?courseId=...` 取得課堂編號、時段、薪酬、助教位置和受保護狀態。
 2. 用 `POST /master/courses/plan` 預覽，附上新的 `Idempotency-Key`（可用 UUID）。重試同一新增操作時沿用原值。新增支援單日、每週或指定日期。修改時須傳入課程編號。

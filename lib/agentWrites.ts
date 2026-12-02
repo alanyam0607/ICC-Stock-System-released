@@ -174,7 +174,15 @@ function createAgentWritesCore(db: AgentDatabase, principal: AgentPrincipal) {
     const recipientName = input.recipientName === undefined ? '' : text(input.recipientName, 'recipientName', 100, true).trim();
     const recipientPhone = input.recipientPhone === undefined ? '' : text(input.recipientPhone, 'recipientPhone', 50, true).trim();
     if (delivery === '順豐到付' && (!recipientName || !recipientPhone)) return fail(400, 'RECIPIENT_REQUIRED', 'Recipient name and phone are required for 順豐到付.');
-    const actor = await staff(userId); await branch(from); await branch(to);
+    const actor = await staff(userId);
+    if (principal.ownerId) {
+      // Fresh personal ownership check also protects a request whose owner was
+      // demoted after bearer authentication but before this operation began.
+      const owner = principal.ownerId === actor.id ? actor : await staff(principal.ownerId);
+      if (!['master', 'admin'].includes(owner.role)) return fail(403, 'APPLICATION_OWNER_REQUIRED', 'An active administrator or Master owner is required.');
+      if (owner.role !== 'master' && owner.branchId !== from) return fail(403, 'REQUEST_ORIGIN_NOT_ALLOWED', 'A personal administrator can request supplies only for their current home branch.');
+    }
+    await branch(from); await branch(to);
     if ((!principal.userIds.includes('*') || !principal.branchIds.includes('*') || principal.requestFromBranchIds && !principal.requestFromBranchIds.includes('*')) && actor.branchId !== from) {
       return fail(403, 'STAFF_BRANCH_MISMATCH', 'The requesting staff account must belong to the requesting branch.');
     }

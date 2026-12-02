@@ -84,7 +84,8 @@ test('/me requires one valid header and returns only independent agent grants; m
   assert.equal(result.status, 200); assert.equal(result.json.agent.id, 'fixture-agent');
   assert.deepEqual(result.json.agent.scopes, AGENT_SCOPES); assert.deepEqual(result.json.agent.branchIds, ['*']);
   assert.ok(result.headers['x-request-id']); assert.equal(result.headers['x-request-id'], result.json.requestId);
-  assert.doesNotMatch(result.text, /tokenSha256|password|Bearer|icc_agent_/); assert.equal(db.calls.length, 0);
+  assert.doesNotMatch(result.text, /tokenSha256|password|icc_agent_/);
+  assert.doesNotMatch(result.text.replace('Authorization: Bearer header', ''), /Bearer/); assert.equal(db.calls.length, 0);
   for (const credentials of [undefined, 'malformed-secret-config']) {
     const disabled = appWith(database(), { credentials });
     const reply = await send(disabled.app);
@@ -102,6 +103,9 @@ test('unknown API paths/methods never reach SPA, and OpenAPI is protected by the
   }
   assert.equal((await send(app, { path: '/openapi.json', auth: null })).status, 401);
   const schema = await send(app, { path: '/openapi.json' });
+  const profile = (await send(app, {})).json;
+  assert.match(profile.comment, /scopeGrants/);
+  assert.equal(schema.json.info['x-agent-comment'], profile.comment);
   assert.equal(schema.status, 200); assert.ok(schema.json.openapi); assert.ok(schema.json.paths);
   assert.equal(schema.headers['cache-control'], 'no-store'); assert.doesNotMatch(schema.text, new RegExp(token));
 });
@@ -259,4 +263,18 @@ test('discovery shows only callable methods for the effective personal key', asy
   assert.equal((await send(app, { path: '/me/expenses?claimId=1' })).status, 403);
   assert.equal((await send(app, { path: '/certificate-catalog' })).status, 403);
   assert.equal(db.calls.length, 0);
+});
+
+test('a Master profile does not advertise global actions under a narrow or missing read grant', async () => {
+  const { app } = appWith(database(), { authenticate: () => ({
+    id:'personal', ownerId:'owner', ownerRole:'master', branchIds:['hq'], userIds:['owner'],
+    scopes:['courses-manage:read','courses-manage:write','expenses-review:write'],
+    scopeGrants:{
+      'courses-manage:read':{branchIds:['hq'],userIds:['owner']},
+      'courses-manage:write':{branchIds:['*'],userIds:['*']},
+      'expenses-review:write':{branchIds:['*'],userIds:['*']},
+    },
+  }) });
+  const {json}=await send(app);
+  assert.ok(!json.operations.some((op:{path:string})=>op.path.startsWith('/master/')));
 });

@@ -4,6 +4,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { createAgentKeyStore } from '../lib/agentKeyStore';
 import { createAgentUserAccess, type AgentUserSession } from '../lib/agentUserAccess';
 import { AgentApiError } from '../lib/agentTypes';
+import { createClient } from '@supabase/supabase-js';
 
 type Row = Record<string, any>;
 const clone = <T>(value: T): T => structuredClone(value);
@@ -47,7 +48,11 @@ class Database {
     this.calls.push(query);
     const normal = () => {
       const data = this.data[query.table];
-      const matches = (row: Row) => query.filters.every(([, column, value]) => (row[column] ?? null) === value);
+      const matches = (row: Row) => query.filters.every(([, column, value]) => {
+        if (column === 'grant_snapshot->>scope_revision') return (row.grant_snapshot?.scope_revision ?? null) === value;
+        if (column === 'scopes' && typeof value === 'string' && value.startsWith('{')) return JSON.stringify(row.scopes) === JSON.stringify(JSON.parse(`[${value.slice(1,-1)}]`));
+        return (row[column] ?? null) === value;
+      });
       let found: Row[];
       if (query.op === 'insert') {
         assert.equal(query.table, 'agent_access_keys', 'no writes to users/branches');
@@ -55,7 +60,8 @@ class Database {
         const row = clone(query.payload); data.push(row); found = [row];
       } else if (query.op === 'update') {
         assert.equal(query.table, 'agent_access_keys');
-        assert.deepEqual(Object.keys(query.payload), ['revoked_at'], 'only revocation is mutable');
+        assert.ok(JSON.stringify(Object.keys(query.payload).sort()) === JSON.stringify(['revoked_at'])
+          || JSON.stringify(Object.keys(query.payload).sort()) === JSON.stringify(['grant_snapshot','scopes']), 'only revocation or scope-grant update is mutable');
         found = data.filter(matches); found.forEach(row => Object.assign(row, clone(query.payload)));
       } else {
         found = data.filter(matches);
@@ -260,4 +266,141 @@ test('only a Master can grant review rights with matching read access; demotion 
   assert.equal((await f.store.authenticate(header)).ownerRole, 'master');
   f.db.data.users[0].role = 'admin';
   assert.deepEqual((await f.store.authenticate(header)).scopes,['directory:read']);
+});
+
+test('scope updates preserve the token, expiry, identity and password binding; expose only confirmed public metadata', async () => {
+  const f=await fixture(),created=await f.store.create(f.a,body),original=clone(f.db.data.agent_access_keys[0]);
+  const scopes=['attendance:read','inventory:read']; f.db.calls=[];
+  const result=await f.store.updateScopes(f.a,created.key.id,{scopes,expectedVersion:created.key.version});
+  assert.equal(result.confirmed,true);assert.deepEqual(result.key.scopes,scopes);assert.match(result.key.version,/^[a-f0-9]{64}$/);assert.notEqual(result.key.version,created.key.version);
+  assert.doesNotMatch(JSON.stringify(result),/icc_agent_|token_sha256|password_fingerprint|scopeGrants|grant_snapshot/);
+  const stored=f.db.data.agent_access_keys[0];
+  for(const field of ['id','owner_id','label','token_sha256','password_fingerprint','created_at','expires_at','revoked_at'])assert.deepEqual(stored[field],original[field]);
+  assert.match(stored.grant_snapshot.scope_revision,/^[0-9a-f-]{36}$/);
+  assert.deepEqual((await f.store.authenticate(`Bearer ${created.token}`)).scopes,scopes);
+  const write=f.db.writes[0];assert.deepEqual(Object.keys(write.payload).sort(),['grant_snapshot','scopes']);
+  assert.ok(write.filters.some(([kind,column,value])=>kind==='is'&&column==='grant_snapshot->>scope_revision'&&value===null));
+  assert.equal(write.filters.some(([,column])=>['token_sha256','password_fingerprint','grant_snapshot'].includes(column)),false,'private values never enter CAS URL');
+  const listed=(await f.store.list(f.a)).keys[0];assert.equal(listed.version,result.key.version);
+});
+
+test('public version is stable across timestamp representation and JSON object order, and a no-op does not write',async()=>{
+ const f=await fixture(),created=await f.store.create(f.a,body),row=f.db.data.agent_access_keys[0];
+ row.created_at=row.created_at.replace('.000Z','+00:00');row.expires_at=row.expires_at.replace('.000Z','+00:00');
+ row.grant_snapshot=Object.fromEntries(Object.entries(row.grant_snapshot).reverse());
+ const listed=(await f.store.list(f.a)).keys[0];assert.equal(listed.version,created.key.version);
+ f.db.calls=[];const result=await f.store.updateScopes(f.a,created.key.id,{scopes:body.scopes,expectedVersion:created.key.version});
+ assert.equal(result.confirmed,true);assert.equal(f.db.writes.length,0);assert.equal(result.key.version,created.key.version);
+});
+
+test('a no-op rechecks the key after account verification and does not confirm a concurrently revoked key',async()=>{
+ const f=await fixture(),created=await f.store.create(f.a,body);f.db.calls=[];
+ f.db.hook=(query,normal)=>{const result=normal();if(query.table==='users')f.db.data.agent_access_keys[0].revoked_at=new Date(NOW).toISOString();return result;};
+ await assert.rejects(f.store.updateScopes(f.a,created.key.id,{scopes:body.scopes,expectedVersion:created.key.version}),code('KEY_INACTIVE'));
+ assert.equal(f.db.writes.length,0);
+});
+
+test('explicitly adding a Master scope does not expand an already issued self-only scope after promotion',async()=>{
+ const f=await fixture(),created=await f.store.create(f.b,body);
+ f.db.data.users[1].role='master';const current=await f.access.login({userId:'owner-b',password:'fixture-owner-password-b'});
+ const scopes=[...body.scopes,'courses-manage:read','courses-manage:write'];
+ const updated=await f.store.updateScopes(current,created.key.id,{scopes,expectedVersion:created.key.version});assert.equal(updated.confirmed,true);
+ const resolved=await f.store.authenticate(`Bearer ${created.token}`);
+ assert.deepEqual(resolved.scopeGrants?.['shifts:read'],{branchIds:['branch-b'],userIds:['owner-b']});
+ assert.deepEqual(resolved.scopeGrants?.['courses-manage:write'],{branchIds:['*'],userIds:['*']});
+ assert.deepEqual(resolved.branchIds,['branch-b']);
+});
+
+test('branch move cannot rebind an existing key, and retained rights narrow after demotion',async()=>{
+ const f=await fixture(),created=await f.store.create(f.a,body);
+ f.db.data.users[0].branchId='branch-b';let current=await f.access.login({userId:'owner-a',password:'fixture-owner-password-a'});f.db.calls=[];
+ await assert.rejects(f.store.updateScopes(current,created.key.id,{scopes:body.scopes,expectedVersion:created.key.version}),code('OWNER_ACCESS_DISABLED'));assert.equal(f.db.writes.length,0);
+ f.db.data.users[0].branchId='branch-a';f.db.data.users[0].role='tutor';current=await f.access.login({userId:'owner-a',password:'fixture-owner-password-a'});
+ const result=await f.store.updateScopes(current,created.key.id,{scopes:body.scopes,expectedVersion:created.key.version});assert.equal(result.confirmed,true);
+ assert.deepEqual(f.db.data.agent_access_keys[0].grant_snapshot.scopeGrants['shifts:read'].userIds,['owner-a']);
+});
+
+test('scope update rejects forged owner/grants, unavailable scope, duplicate scope and missing Master read dependency before any key read',async()=>{
+ const f=await fixture(),created=await f.store.create(f.a,body);f.db.calls=[];
+ const good={scopes:['shifts:read'],expectedVersion:created.key.version};
+ for(const value of [{...good,ownerId:'owner-b'},{...good,grant_snapshot:{}},{...good,token:'forged'},
+   {...good,scopes:[]},{...good,scopes:['shifts:read','shifts:read']},{...good,scopes:['courses-manage:write']},
+   {...good,expectedVersion:'bad'},null])await assert.rejects(f.store.updateScopes(f.a,created.key.id,value),code('INVALID_SCOPE_UPDATE'));
+ assert.equal(f.db.calls.length,0);
+ f.db.data.users[0].role='master';const current=await f.access.login({userId:'owner-a',password:'fixture-owner-password-a'});
+ await assert.rejects(f.store.updateScopes(current,created.key.id,{...good,scopes:['courses-manage:write']}),code('INVALID_SCOPE_UPDATE'));
+});
+
+test('another owner, expired/revoked key or previous-password key cannot be updated',async()=>{
+ const f=await fixture(),created=await f.store.create(f.a,body),input={scopes:['shifts:read'],expectedVersion:created.key.version};f.db.calls=[];
+ await assert.rejects(f.store.updateScopes(f.b,created.key.id,input),code('KEY_NOT_FOUND'));assert.equal(f.db.writes.length,0);
+ const row=f.db.data.agent_access_keys[0];
+ row.revoked_at=new Date(NOW).toISOString();await assert.rejects(f.store.updateScopes(f.a,created.key.id,input),code('KEY_INACTIVE'));row.revoked_at=null;
+ f.setNow(Date.parse(row.expires_at));await assert.rejects(f.store.updateScopes(f.a,created.key.id,input),code('KEY_INACTIVE'));f.setNow(NOW);
+ row.password_fingerprint='earlier password';await assert.rejects(f.store.updateScopes(f.a,created.key.id,input),code('KEY_AUTH_CHANGED'));assert.equal(f.db.writes.length,0);
+});
+
+for(const committed of [false,true])test(`uncertain scope UPDATE ${committed?'committed':'not committed'} is read back exactly once and never reissued`,async()=>{
+ const f=await fixture(),created=await f.store.create(f.a,body);f.db.calls=[];
+ f.db.hook=(query,normal)=>{if(query.op==='update'){if(committed)normal();return{data:null,error:true};}return normal();};
+ const promise=f.store.updateScopes(f.a,created.key.id,{scopes:['shifts:read'],expectedVersion:created.key.version});
+ if(committed)assert.equal((await promise).confirmed,true);else await assert.rejects(promise,code('KEY_SCOPE_UPDATE_UNCONFIRMED'));
+ assert.equal(f.db.writes.length,1);
+});
+
+test('unreadable scope outcome and mismatching stored grants never become successful updates',async()=>{
+ for(const mode of ['read-error','wrong-grant'] as const){
+  const f=await fixture(),created=await f.store.create(f.a,body);let attempted=false;f.db.calls=[];
+  f.db.hook=(query,normal)=>{
+   if(query.op==='update'){attempted=true;if(mode==='wrong-grant'){normal();f.db.data.agent_access_keys[0].grant_snapshot.scopeGrants['shifts:read'].userIds=['unexpected'];}return{data:null,error:true};}
+   if(attempted&&mode==='read-error')return{data:null,error:true};return normal();
+  };
+  await assert.rejects(f.store.updateScopes(f.a,created.key.id,{scopes:['shifts:read'],expectedVersion:created.key.version}),code(mode==='read-error'?'AGENT_STORE_UNAVAILABLE':'KEY_SCOPE_CONFLICT'));
+  assert.equal(f.db.writes.length,1);
+ }
+});
+
+test('revision prevents concurrent overwrite and ABA; revoked state is never revived',async()=>{
+ const f=await fixture(),created=await f.store.create(f.a,body);
+ const first=await f.store.updateScopes(f.a,created.key.id,{scopes:['shifts:read'],expectedVersion:created.key.version});
+ const second=await f.store.updateScopes(f.a,created.key.id,{scopes:body.scopes,expectedVersion:first.key.version});
+ assert.notEqual(second.key.version,created.key.version);f.db.calls=[];
+ await assert.rejects(f.store.updateScopes(f.a,created.key.id,{scopes:['shifts:read'],expectedVersion:created.key.version}),code('KEY_SCOPE_CONFLICT'));assert.equal(f.db.writes.length,0);
+ f.db.hook=(query,normal)=>{if(query.op==='update'){f.db.data.agent_access_keys[0].grant_snapshot.scope_revision=randomUUID();}return normal();};
+ await assert.rejects(f.store.updateScopes(f.a,created.key.id,{scopes:['shifts:read'],expectedVersion:second.key.version}),code('KEY_SCOPE_CONFLICT'));assert.equal(f.db.writes.length,1);
+ const fresh=(await f.store.list(f.a)).keys[0];f.db.calls=[];
+ f.db.hook=(query,normal)=>{if(query.op==='update')f.db.data.agent_access_keys[0].revoked_at=new Date(NOW).toISOString();return normal();};
+ await assert.rejects(f.store.updateScopes(f.a,created.key.id,{scopes:['shifts:read'],expectedVersion:fresh.version}),code('KEY_INACTIVE'));
+ assert.equal(f.db.data.agent_access_keys[0].revoked_at,new Date(NOW).toISOString());
+});
+
+test('fresh account ceiling is checked again even if role changes after the management-session check',async()=>{
+ const f=await fixture(),created=await f.store.create(f.a,body);f.db.calls=[];
+ f.db.hook=(query,normal)=>{const result=normal();if(query.op==='read'&&query.table==='agent_access_keys')f.db.data.users[0].role='tutor';return result;};
+ await assert.rejects(f.store.updateScopes(f.a,created.key.id,{scopes:['attendance:read','requests:write'],expectedVersion:created.key.version}),code('KEY_SCOPE_UNAVAILABLE'));
+ assert.equal(f.db.writes.length,0);
+});
+
+test('real Supabase builder encodes narrow revision/array CAS without private fingerprints, digests or full grants in URLs',async()=>{
+ const f=await fixture(),created=await f.store.create(f.a,body);let row=clone(f.db.data.agent_access_keys[0]);
+ const requests:{url:URL;method:string;payload?:Row}[]=[];
+ const client=createClient('https://fixture.invalid','local-public-fixture',{auth:{persistSession:false,autoRefreshToken:false},global:{fetch:async(input,init)=>{
+  const url=new URL(String(input)),method=init?.method??'GET';assert.equal(url.hostname,'fixture.invalid');assert.equal(url.pathname,'/rest/v1/agent_access_keys');
+  const payload=init?.body?JSON.parse(String(init.body)):undefined;requests.push({url,method,payload});
+  assert.equal(url.searchParams.get('id'),`eq.${row.id}`);assert.equal(url.searchParams.get('owner_id'),`eq.${row.owner_id}`);
+  if(method==='PATCH'){
+   assert.equal(url.searchParams.get('revoked_at'),'is.null');
+   assert.equal(url.searchParams.get('scopes'),`eq.{${row.scopes.map((scope:string)=>JSON.stringify(scope)).join(',')}}`);
+   assert.equal(url.searchParams.get('grant_snapshot->>scope_revision'),row.grant_snapshot.scope_revision?`eq.${row.grant_snapshot.scope_revision}`:'is.null');
+   for(const field of ['password_fingerprint','token_sha256','grant_snapshot'])assert.equal(url.searchParams.has(field),false);
+   assert.equal(url.href.includes(row.password_fingerprint),false);assert.equal(url.href.includes(row.token_sha256),false);
+   row={...row,...clone(payload)};
+  } else assert.equal(method,'GET');
+  return new Response(JSON.stringify([row]),{status:200,headers:{'content-type':'application/json'}});
+ }}});
+ const store=createAgentKeyStore({database:client,userAccess:f.access,clock:()=>NOW});
+ const first=await store.updateScopes(f.a,created.key.id,{scopes:['shifts:read'],expectedVersion:created.key.version});
+ const second=await store.updateScopes(f.a,created.key.id,{scopes:body.scopes,expectedVersion:first.key.version});
+ assert.equal(first.confirmed,true);assert.equal(second.confirmed,true);assert.equal(requests.filter(r=>r.method==='PATCH').length,2);
+ assert.notEqual(first.key.version,second.key.version);assert.equal(row.token_sha256,digest(created.token));
 });

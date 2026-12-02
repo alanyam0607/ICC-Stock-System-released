@@ -26,7 +26,7 @@ function database() {
     agent_access_keys: [],
   };
   const calls: Call[] = [];
-  const db = { data, calls, fail: false, from(table: string) {
+  const db = { data, calls, fail: false, failWrites: false, from(table: string) {
     assert.ok(Object.hasOwn(data, table));
     const call: Call = { table, op: 'read', columns: '', filters: [], offset: 0, count: Infinity };
     const q: any = {
@@ -43,13 +43,18 @@ function database() {
         return Promise.resolve().then(() => {
           calls.push(call); assert.ok(call.signal instanceof AbortSignal);
           if (db.fail) return { data: null, error: { message: 'private upstream SQL password detail' } };
-          const matches = (row: Row) => call.filters.every(([column, value]) => (row[column] ?? null) === value);
+          if(db.failWrites&&call.op!=='read')return{data:null,error:{message:'private write detail'}};
+          const matches = (row: Row) => call.filters.every(([column, value]) => {
+            if (column === 'grant_snapshot->>scope_revision') return (row.grant_snapshot?.scope_revision ?? null) === value;
+            if (column === 'scopes' && typeof value === 'string' && value.startsWith('{')) return JSON.stringify(row.scopes) === JSON.stringify(JSON.parse(`[${value.slice(1,-1)}]`));
+            return (row[column] ?? null) === value;
+          });
           let found: Row[];
           if (call.op === 'insert') {
             assert.equal(table, 'agent_access_keys');
             const row = structuredClone(call.payload!); data[table].push(row); found = [row];
           } else if (call.op === 'update') {
-            assert.equal(table, 'agent_access_keys'); assert.deepEqual(Object.keys(call.payload!), ['revoked_at']);
+            assert.equal(table, 'agent_access_keys'); assert.ok(['revoked_at','grant_snapshot,scopes'].includes(Object.keys(call.payload!).sort().join(',')));
             found = data[table].filter(matches); found.forEach(row => Object.assign(row, call.payload));
           } else found = data[table].filter(matches).slice(call.offset, call.offset + call.count);
           return { data: found.map(row => Object.fromEntries(call.columns.split(',').map(column => [column, structuredClone(row[column] ?? null)]))), error: null };
@@ -143,6 +148,7 @@ test('guard failure blocks password reads and every key CRUD before credentials 
     { method: 'POST', path: '/session', body: JSON.stringify({ userId: 'owner-a', password: 'fictional-password-a' }) },
     { auth: session }, { auth: session, method: 'POST', body: JSON.stringify(keyBody) },
     { auth: session, method: 'DELETE', path: '/keys/00000000-0000-4000-8000-000000000001' },
+    { auth: session, method: 'PUT', path: '/keys/00000000-0000-4000-8000-000000000001/scopes', body: JSON.stringify({scopes:['shifts:read'],expectedVersion:'a'.repeat(64)}) },
   ]) {
     const reply = await send(f.app, request);
     assert.equal(reply.status, 503); assert.equal(reply.json.error.code, 'AGENT_MANAGEMENT_UNAVAILABLE');
@@ -181,7 +187,7 @@ test('management session freshly rechecks password, role and expiry before key a
   f.db.data.users[0].password = 'changed fictional password';
   assert.equal((await send(f.app, { auth: session, method: 'POST', body: JSON.stringify(keyBody) })).status, 401);
   f.db.data.users[0].password = 'fictional-password-a'; f.db.data.users[0].role = 'resigned';
-  assert.equal((await send(f.app, { auth: session })).status, 403);
+  assert.equal((await send(f.app, { auth: session })).status, 401, 'a changed role invalidates the previously verified management session');
   f.db.data.users[0].role = 'tutor'; f.setNow(NOW + 300_000);
   assert.equal((await send(f.app, { auth: session })).status, 401);
   assert.equal(f.db.data.agent_access_keys.length, 0);
@@ -252,4 +258,51 @@ test('audit records only fixed metadata, never credentials/body/query, and audit
   assert.doesNotMatch(JSON.stringify(f.events), /private-|icc_manage_|icc_agent_|fictional-password|fingerprint|authorization|headers|body/);
   const broken = fixture({ audit: () => { throw new Error('private audit error'); } });
   assert.equal((await login(broken.app)).status, 200);
+});
+
+test('PUT key scopes verifies the owner session and confirms only public metadata without changing the bearer',async()=>{
+ const f=fixture(),session=(await login(f.app)).json.sessionToken;
+ const created=await send(f.app,{auth:session,method:'POST',body:JSON.stringify(keyBody)});
+ assert.match(created.json.key.version,/^[a-f0-9]{64}$/);
+ const originalHash=f.db.data.agent_access_keys[0].token_sha256;
+ const path=`/keys/${created.json.key.id}/scopes`,payload={scopes:['shifts:read','attendance:read'],expectedVersion:created.json.key.version};
+ const unauth=await send(f.app,{method:'PUT',path,body:JSON.stringify(payload)});assert.equal(unauth.status,401);
+ const reply=await send(f.app,{auth:session,method:'PUT',path,body:JSON.stringify(payload)});
+ assert.equal(reply.status,200);assert.equal(reply.json.confirmed,true);assert.deepEqual(reply.json.key.scopes,payload.scopes);
+ assert.match(reply.json.key.version,/^[a-f0-9]{64}$/);assert.notEqual(reply.json.key.version,created.json.key.version);
+ assert.doesNotMatch(reply.text,/icc_agent_|scopeGrants|grant_snapshot|password_fingerprint|token_sha256/);assert.equal(reply.headers['cache-control'],'no-store');
+ assert.equal(f.db.data.agent_access_keys[0].token_sha256,originalHash);
+ assert.deepEqual((await f.keys.authenticate(`Bearer ${created.json.token}`)).scopes,payload.scopes);
+ const listed=await send(f.app,{auth:session});assert.equal(listed.json.keys[0].version,reply.json.key.version);
+ const stale=await send(f.app,{auth:session,method:'PUT',path,body:JSON.stringify(payload)});assert.equal(stale.status,409);assert.equal(stale.json.error.code,'KEY_SCOPE_CONFLICT');
+ const event=f.events.find(e=>e.operation==='/keys/:id/scopes'&&e.status===200);assert.equal(event?.ownerId,'owner-a');assert.equal(event?.keyId,created.json.key.id);
+ assert.deepEqual(Object.keys(event).sort(),['event','keyId','method','operation','ownerId','requestId','status']);
+ assert.equal(f.events.find(e=>e.operation==='/keys/:id/scopes'&&e.status===409)?.keyId,undefined);
+});
+
+test('scope endpoint cannot edit another owner, accept forged grants, or bypass fresh role/home/password checks',async()=>{
+ const f=fixture(),a=(await login(f.app)).json.sessionToken,b=(await login(f.app,'owner-b','fictional-password-b')).json.sessionToken;
+ const created=await send(f.app,{auth:a,method:'POST',body:JSON.stringify(keyBody)}),path=`/keys/${created.json.key.id}/scopes`;
+ const payload={scopes:['shifts:read','attendance:read'],expectedVersion:created.json.key.version};
+ assert.equal((await send(f.app,{auth:b,method:'PUT',path,body:JSON.stringify(payload)})).status,404);
+ for(const extra of [{ownerId:'owner-b'},{currentUserId:'owner-b'},{grant_snapshot:{}},{token:'replace-token'},{scopes:['courses-manage:write']}]){
+  assert.equal((await send(f.app,{auth:a,method:'PUT',path,body:JSON.stringify({...payload,...extra})})).status,400);
+ }
+ assert.equal((await send(f.app,{auth:a,method:'PUT',path,body:JSON.stringify(payload),headers:[['authorization',`Bearer ${a}`]]})).status,401);
+ for(const changed of [{role:'master'},{branchId:'branch-b'},{password:'changed fixture password'}]){
+  Object.assign(f.db.data.users[0],changed);const reply=await send(f.app,{auth:a,method:'PUT',path,body:JSON.stringify(payload)});assert.equal(reply.status,401);
+  Object.assign(f.db.data.users[0],{role:'tutor',branchId:'main',password:'fictional-password-a'});
+ }
+ assert.equal(f.db.calls.filter(call=>call.op==='update').length,0);
+});
+
+test('scope endpoint returns failure for an unconfirmed write, oversized body and expired management session',async()=>{
+ const f=fixture(),session=(await login(f.app)).json.sessionToken;
+ const created=await send(f.app,{auth:session,method:'POST',body:JSON.stringify(keyBody)}),path=`/keys/${created.json.key.id}/scopes`;
+ const payload={scopes:['shifts:read','attendance:read'],expectedVersion:created.json.key.version};
+ f.db.failWrites=true;const failed=await send(f.app,{auth:session,method:'PUT',path,body:JSON.stringify(payload)});
+ assert.equal(failed.status,503);assert.equal(failed.json.error.code,'KEY_SCOPE_UPDATE_UNCONFIRMED');assert.doesNotMatch(failed.text,/private write/);
+ assert.deepEqual(f.db.data.agent_access_keys[0].scopes,keyBody.scopes);
+ assert.equal((await send(f.app,{auth:session,method:'PUT',path,body:JSON.stringify({...payload,extra:'x'.repeat(8192)})})).status,413);
+ f.setNow(NOW+300000);assert.equal((await send(f.app,{auth:session,method:'PUT',path,body:JSON.stringify(payload)})).status,401);
 });
