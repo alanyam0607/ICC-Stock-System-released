@@ -1,4 +1,7 @@
 import express from 'express';
+import { portalBusinessColumns } from './portalBusinessColumns';
+import type { createPortalBusiness } from './portalBusiness';
+import type { createPortalPublicCourse } from './portalPublicCourse';
 import { randomUUID } from 'node:crypto';
 import { AgentApiError } from './agentTypes';
 import { createPortalAuth } from './portalAuth';
@@ -15,6 +18,8 @@ export function readPortalCookie(req: express.Request, production = true): strin
 export function createPortalRouter(options: {
   auth: ReturnType<typeof createPortalAuth>;
   accounts: ReturnType<typeof createPortalAccounts>;
+  business?: ReturnType<typeof createPortalBusiness>;
+  publicCourse?: ReturnType<typeof createPortalPublicCourse>;
   rateLimitConfig: ApiRateLimitConfig;
   production?: boolean;
   allowedOrigins?: string[];
@@ -36,6 +41,27 @@ export function createPortalRouter(options: {
       b.count++;attempts.set(key,b);
     } next();
   });
+  let activeData=0;
+  const dataBody=express.json({limit:'24mb',strict:true});
+  router.all('/data/:table',(req,res,next)=>{
+    const table=String(req.params.table);
+    if(!portalBusinessColumns.has(table))return next('route');
+    // Login bootstrap expects a nullable announcement. Staff notices stay private.
+    if(table==='announcements' && req.method==='GET' && !req.headers.cookie?.includes(cookieName+'=')){
+      res.json([]);return;
+    }
+    const cookie=readPortalCookie(req,production);
+    if(!options.business)throw new AgentApiError(503,'DATA_DISABLED','尚未啟用業務資料存取。');
+    // Verify the signed envelope before buffering business payloads. The
+    // database still validates the live account revision on every request.
+    options.auth.rateIdentity(cookie);
+    if(activeData>=36)throw new AgentApiError(429,'PORTAL_BUSY','系統忙碌，請稍後重試。');
+    activeData++;
+    dataBody(req,res,(error)=>{
+      if(error){activeData--;next(error);return;}
+      options.business!.handle(req,res,table,cookie).catch(next).finally(()=>{activeData--;});
+    });
+  });
   router.use(express.json({limit:'32kb',strict:true}));
   const run=async(res:express.Response,action:()=>Promise<unknown>)=>{if(active>=8)throw new AgentApiError(429,'PORTAL_BUSY','系統忙碌，請稍後重試。');active++;try{await action();}finally{active--;}};
   const actor=async(req:express.Request,allowDefault=false)=>{
@@ -52,7 +78,11 @@ export function createPortalRouter(options: {
   router.post('/auth/logout',(_req,res)=>{res.clearCookie(cookieName,{httpOnly:true,secure:production,sameSite:'strict',path:'/'});res.json({success:true});});
   router.get('/invite',async(req,res)=>run(res,async()=>{if(Object.keys(req.query).some(k=>k!=='token'))throw new AgentApiError(400,'INVALID_INVITE','邀請格式錯誤。');res.json(await options.accounts.invite(req.query.token));}));
   router.post('/register',async(req,res)=>run(res,async()=>res.status(201).json(await options.accounts.register(req.body))));
-  router.get('/public-course-users',async(req,res)=>run(res,async()=>{if(Object.keys(req.query).some(k=>k!=='courseId'))throw new AgentApiError(400,'INVALID_COURSE','課程格式錯誤。');res.json(await options.accounts.publicCourseUsers(req.query.courseId));}));
+  router.get('/public-course',async(req,res)=>run(res,async()=>{
+    if(!options.publicCourse||typeof req.query.courseId!=='string'||Object.keys(req.query).length!==1)throw new AgentApiError(400,'INVALID_COURSE','課程格式錯誤。');
+    res.json(await options.publicCourse.read(req.query.courseId));
+  }));
+  router.get('/public-course-users',async(req,res)=>run(res,async()=>{if(Object.keys(req.query).some(k=>k!=='courseId'))throw new AgentApiError(400,'INVALID_COURSE','課程格式錯誤。');if(!options.publicCourse||typeof req.query.courseId!=='string')throw new AgentApiError(400,'INVALID_COURSE','課程格式錯誤。');res.json(await options.publicCourse.users(req.query.courseId));}));
   router.all('/data/:table',async(req,res)=>run(res,async()=>{
     const table=String(req.params.table);
     if(!['users','branches','tutor_invites'].includes(table))throw new AgentApiError(404,'UNKNOWN_ACCOUNT_TABLE','找不到端點。');

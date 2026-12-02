@@ -270,3 +270,12 @@ test('directory traversal and expired shared deadlines are bounded and cannot pr
   await assert.rejects(f.auth.getUser('user-a', aborted.signal), assertError(503));
   assert.equal(f.state.calls.length, 1000);
 });
+
+test('rate accounting uses only a verified session and separate logins share the same budget', async () => {
+  const {auth}=fixture();
+  const one=await signIn(auth), two=await signIn(auth);
+  assert.equal(auth.rateIdentity(one.token),auth.rateIdentity(two.token));
+  assert.match(auth.rateIdentity(one.token), /^portal:[a-f0-9]{64}$/);
+  assert.throws(()=>auth.rateIdentity(one.token+'bad'));
+  assert.equal((await auth.authenticate(one.token)).sessionExpiry,Date.parse(one.expiresAt));
+});

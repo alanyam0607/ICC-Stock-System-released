@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createClient } from '@supabase/supabase-js';
 import { createPortalProtectedFetch } from '../lib/portalProtectedFetch';
+import { PORTAL_PROTECTED_TABLES, disablePortalRealtime } from '../lib/portalBusinessTables';
 
 const SUPABASE = 'https://fixture-project.supabase.co';
 const PORTAL = 'https://portal.example.test';
@@ -33,7 +34,7 @@ function assertProtected(call: Call, table: string) {
 }
 
 test('real SDK routes all protected tables through same-origin cookies and retains GET filters/ranges', async () => {
-  for (const table of ['users', 'branches', 'tutor_invites']) {
+  for (const table of PORTAL_PROTECTED_TABLES) {
     const h = harness(() => json([{ id: 'fixture-1' }]));
     const result = await h.client.from(table).select('id').eq('id','fixture-1').order('id').range(50,99);
     assert.equal(result.error, null); assert.deepEqual(result.data, [{ id: 'fixture-1' }]);
@@ -80,8 +81,6 @@ test('routing matches the exact Supabase origin/table and preserves other reques
   const h = harness();
   const init: RequestInit = { method:'GET',headers:{authorization:'fixture-only',apikey:'fixture-only'},credentials:'omit' };
   for (const url of [
-    `${SUPABASE}/rest/v1/stocks?select=*`,
-    `${SUPABASE}/rest/v1/users_archive?select=*`,
     `${SUPABASE}/rest/v1/rpc/users`,
     `${SUPABASE}/storage/v1/object/users`,
     'https://other-project.supabase.co/rest/v1/users?select=*',
@@ -93,10 +92,10 @@ test('routing matches the exact Supabase origin/table and preserves other reques
   }
 });
 
-test('non-protected Request-body passthrough stays readable', async () => {
+test('business Request-body routes through the same authenticated gateway and stays readable', async () => {
   const h = harness();
   await h.wrapped(new Request(`${SUPABASE}/rest/v1/stock_movements`,{method:'POST',body:'{"id":"movement-1"}',headers:{'content-type':'application/json'}}));
-  assert.equal(h.calls.length,1); assert.equal(h.calls[0].url.origin,SUPABASE); assert.equal(h.calls[0].body,'{"id":"movement-1"}');
+  assert.equal(h.calls.length,1); assertProtected(h.calls[0], 'stock_movements'); assert.equal(h.calls[0].body,'{"id":"movement-1"}');
 });
 
 test('protected Request preserves range headers and body but never forwards caller identity headers', async () => {
@@ -130,4 +129,32 @@ test('SDK mutation without representation accepts 204 without fabricating return
   const result=await h.client.from('users').update({full_name:'New name'}).eq('id','fixture-user');
   assert.equal(result.error,null); assert.equal(result.data,null); assert.equal(result.status,204);
   assert.equal(h.calls.length,1); assertProtected(h.calls[0],'users');
+});
+
+
+test('new unknown REST table fails closed instead of escaping through the anonymous client', async () => {
+  const h = harness();
+  const response = await h.wrapped(`${SUPABASE}/rest/v1/users_archive?select=*`);
+  assert.equal(response.status, 404); assert.equal(h.calls.length, 0);
+});
+
+test('stock upsert, repeated time filters and JSON compare-and-swap predicates are preserved byte for byte', async () => {
+  const h = harness(() => json([{ branch_id: 'home', item_id: 'item', quantity: 8 }]));
+  await h.client.from('stocks').upsert([{branch_id:'home',item_id:'item',quantity:8}],{onConflict:'branch_id,item_id'}).select();
+  assertProtected(h.calls[0],'stocks'); assert.equal(h.calls[0].url.searchParams.get('on_conflict'),'branch_id,item_id');
+  assert.match(h.calls[0].headers.get('prefer')!,/resolution=merge-duplicates/);
+  const query='?timestamp=gte.2026-01-01&timestamp=lte.2026-12-31&or=(user_id.eq.u1,user_id.eq.u2)&select=*';
+  await h.wrapped(`${SUPABASE}/rest/v1/attendance_logs${query}`);
+  assert.equal(h.calls[1].url.search,query);
+  await h.client.from('applications').update({status:'Pending'}).eq('id','app').eq('items',JSON.stringify([{itemId:'one',requestedQty:1}])).select();
+  assertProtected(h.calls[2],'applications'); assert.equal(h.calls[2].url.searchParams.get('items'),'eq.[{"itemId":"one","requestedQty":1}]');
+});
+
+test('disabled Realtime opens no channel and never claims subscription or broadcast success', async () => {
+  const h=harness(); const client=disablePortalRealtime(h.client); let acknowledged=false;
+  const channel=client.channel('fixture').on('postgres_changes',{event:'*',schema:'public',table:'stocks'},()=>{}).subscribe(()=>acknowledged=true);
+  assert.deepEqual(client.getChannels(),[]); assert.equal(acknowledged,false);
+  assert.equal(await channel.send({type:'broadcast',event:'changed'}),'error');
+  assert.equal(await client.removeChannel(channel),'ok'); assert.deepEqual(await client.removeAllChannels(),[]);
+  assert.equal(h.calls.length,0);
 });

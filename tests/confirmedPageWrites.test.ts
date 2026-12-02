@@ -18,7 +18,7 @@ function callback(file: string, name: string, context: Record<string, any>) {
   };
   visit(source); assert.ok(code, `Missing actual callback ${file}:${name}`);
   const sandbox: any = { console: { log() {}, warn() {}, error() {} }, useCallback: (fn: any) => fn,
-    claimReadVersion: { current: 0 }, shiftReadVersion: { current: 0 }, ...context };
+    claimScope: 'test', claimScopeRef: { current: 'test' }, claimReadVersion: { current: 0 }, shiftReadVersion: { current: 0 }, ...context };
   vm.createContext(sandbox);
   vm.runInContext(transformSync(code + `\nglobalThis.run = ${name};`, { loader: 'tsx' }).code, sandbox);
   return sandbox;

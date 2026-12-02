@@ -485,7 +485,7 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
   // Create or Update Module
   const handleSaveModule = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!canManage) return;
+    if (!isMaster) return;
 
     const serializedDesc = serializeDescriptionPayload(
       moduleForm.description,
@@ -564,7 +564,7 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
   };
 
   const handleDeleteModule = async (mId: string, title: string) => {
-    if (!canManage) return;
+    if (!isMaster) return;
     
     showModal({
       title: '刪除培訓模組',
@@ -602,7 +602,7 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
   // Create or Update Question
   const handleSaveQuestion = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!canManage) return;
+    if (!isMaster) return;
 
     if (!questionForm.questionText.trim()) {
       notify('請填寫題目描述', 'error');
@@ -1039,7 +1039,7 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
 
           {canManage && (
             <>
-              <button
+              {isMaster && <button
                 onClick={() => { setActiveTab('management'); setSelectedModule(null); }}
                 className={`px-4 py-2 rounded-xl text-xs font-black transition-all ${
                   activeTab === 'management'
@@ -1048,7 +1048,7 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
                 }`}
               >
                 設課與題庫設定
-              </button>
+              </button>}
               <button
                 onClick={() => { setActiveTab('grading'); setSelectedModule(null); }}
                 className={`px-4 py-2 rounded-xl text-xs font-black transition-all ${
@@ -1638,7 +1638,7 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
           )}
 
           {/* ==================== TAB 2: MANAGEMENT & CREATE QUESTIONS ==================== */}
-          {activeTab === 'management' && canManage && (
+          {activeTab === 'management' && isMaster && (
             <div className="space-y-6">
               <div className="flex justify-between items-center bg-gray-50 dark:bg-dark-bg/20 p-4 rounded-2xl border dark:border-dark-border">
                 <span className="text-xs text-gray-500 font-black">
@@ -1969,7 +1969,7 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
       )}
 
       {/* ==================== MODAL A: CREATE/EDIT MODULE ==================== */}
-      {isModuleModalOpen && canManage && (
+      {isModuleModalOpen && isMaster && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
           <form onSubmit={handleSaveModule} className="bg-white dark:bg-dark-card rounded-3xl border dark:border-dark-border p-6 max-w-md w-full space-y-4 shadow-xl max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between border-b pb-3 dark:border-dark-border">
@@ -2106,7 +2106,7 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
       )}
 
       {/* ==================== MODAL B: CREATE/EDIT QUESTION ==================== */}
-      {isQuestionModalOpen && canManage && (
+      {isQuestionModalOpen && isMaster && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
           <form onSubmit={handleSaveQuestion} className="bg-white dark:bg-dark-card rounded-3xl border dark:border-dark-border p-6 max-w-lg w-full space-y-4 shadow-xl max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between border-b pb-3 dark:border-dark-border">

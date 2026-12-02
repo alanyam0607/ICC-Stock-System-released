@@ -53,7 +53,7 @@ test('directory never returns passwords and limits private details to self, mast
   for (const r of tutor.filter(r => r.id !== 'self')) for (const key of ['email', 'scrc_url', 'teaching_rate', 'admin_rate']) assert.equal(key in r, false);
   const admin = await f.accounts.list('users', f.actor('admin'), params());
   assert.equal(admin.find(r => r.id === 'self').teaching_rate, 150);
-  assert.equal('email' in admin.find(r => r.id === 'other'), false); assert.equal('email' in admin.find(r => r.id === 'master'), false);
+  assert.equal(admin.some(r => r.id === 'other'), false); assert.equal(tutor.some(r => r.id === 'other'), false); assert.equal('email' in admin.find(r => r.id === 'master'), false);
   const master = await f.accounts.list('users', f.actor('master'), params());
   assert.ok(master.every(r => r.email === 'private-email'));
   assert.doesNotMatch(JSON.stringify([tutor, admin, master]), /fictional password|"password"/);

@@ -24,8 +24,7 @@ import {
   ShieldCheck,
   ShieldAlert
 } from 'lucide-react';
-import { supabase } from '../supabase';
-import { createPortalAccountClient } from '../lib/portalAccountClient';
+import { readPublicCourseSnapshot } from '../lib/publicCourseSnapshot';
 import { APP_LOGO } from '../constants';
 import { parseSubSessions, SubSessionsDisplay } from '../components/SubSessions';
 
@@ -101,7 +100,7 @@ export const PublicCourseView: React.FC<PublicCourseViewProps> = ({ courseId, on
   const [previewPhotoUrl, setPreviewPhotoUrl] = useState<string | null>(null);
   const readVersionRef = useRef(0);
   const readAbortRef = useRef<AbortController | null>(null);
-  const accountClient = useMemo(() => createPortalAccountClient(), []);
+
 
   // Load course details, sessions and tutor names
   const loadPublicCourseData = async () => {
@@ -110,31 +109,12 @@ export const PublicCourseView: React.FC<PublicCourseViewProps> = ({ courseId, on
     const controller = new AbortController(); readAbortRef.current = controller;
     setLoading(true);
     try {
-      // Fetch course
-      const { data: dbCourse, error: cErr } = await supabase
-        .from('school_courses')
-        .select('*')
-        .eq('id', courseId)
-        .abortSignal(controller.signal).maybeSingle();
-
-      if (cErr) throw cErr;
-
-      // Fetch sessions
-      const { data: dbSessions, error: sErr } = await supabase
-        .from('school_course_sessions')
-        .select('*')
-        .eq('course_id', courseId)
-        .order('session_date', { ascending: true }).abortSignal(controller.signal);
-
-      if (sErr) throw sErr;
-
-      // The public endpoint projects names only for actual course assignments.
-      const dbUsers = await accountClient.publicCourseUsers(courseId, controller.signal);
+      const { course: dbCourse, sessions: dbSessions, users: dbUsers } = await readPublicCourseSnapshot(courseId, controller.signal);
       if (version !== readVersionRef.current) return;
       setLoadError(null);
       setCourse(dbCourse || null);
       setSessions(dbSessions || []);
-      setUsers(dbUsers.map(u => ({ id: u.id, fullName: u.full_name, username: u.username })));
+      setUsers(dbUsers.map(u => ({ id: u.id, fullName: u.full_name, username: u.username || '' })));
     } catch (err) {
       if (version !== readVersionRef.current) return;
       console.error('Error loading public course view:', err);
@@ -419,7 +399,7 @@ export const PublicCourseView: React.FC<PublicCourseViewProps> = ({ courseId, on
                 {courseTitle}
               </h1>
               <p className="text-xs text-gray-500 font-medium">
-                以下為本機構導師於課堂後登記之教學進度筆記、簽到紀錄與活動照片
+                以下為本機構導師於課堂後登記之教學進度筆記、簽到狀態與活動照片。
               </p>
             </div>
           </div>
@@ -505,10 +485,11 @@ export const PublicCourseView: React.FC<PublicCourseViewProps> = ({ courseId, on
               )}
             </div>
 
+
             {/* View Mode Toggle */}
             <div className="flex items-center gap-1 bg-gray-100 p-1 rounded-xl">
               <button
-                onClick={() => setViewMode('timeline')}
+                aria-pressed={viewMode === 'timeline'} onClick={() => setViewMode('timeline')}
                 className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-black transition-all ${
                   viewMode === 'timeline'
                     ? 'bg-indigo-600 text-white shadow-xs'
@@ -519,7 +500,7 @@ export const PublicCourseView: React.FC<PublicCourseViewProps> = ({ courseId, on
                 <span>課堂時序明細</span>
               </button>
               <button
-                onClick={() => setViewMode('gallery')}
+                aria-pressed={viewMode === 'gallery'} onClick={() => setViewMode('gallery')}
                 className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-black transition-all ${
                   viewMode === 'gallery'
                     ? 'bg-indigo-600 text-white shadow-xs'
@@ -657,6 +638,7 @@ export const PublicCourseView: React.FC<PublicCourseViewProps> = ({ courseId, on
                     </div>
                   </div>
 
+
                   {/* Teaching Progress Note & Photos */}
                   <div className="space-y-1.5">
                     <div className="text-xs font-black text-gray-800 flex items-center gap-1.5 mb-1">
@@ -720,7 +702,7 @@ export const PublicCourseView: React.FC<PublicCourseViewProps> = ({ courseId, on
             到校課程教學進度與相片監察系統 • 版權所有
           </p>
           <p>
-            數據每當導師於課堂打卡簽到或更新進度筆記時即時同步。
+            按重新整理可讀取最新課堂日程、進度及照片。
           </p>
         </div>
 

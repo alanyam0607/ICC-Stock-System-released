@@ -1,3 +1,4 @@
+import { firstCheckIn, lessonLeaveEdit } from '../lib/portalLessonEdits';
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { 
   Calendar as CalendarIcon, 
@@ -208,8 +209,6 @@ export interface SchoolCourseSession {
   progress_photos?: string[];
 }
 
-const LOCAL_STORAGE_COURSES_KEY = 'ic_school_courses_v1';
-const LOCAL_STORAGE_SESSIONS_KEY = 'ic_school_course_sessions_v1';
 
 // User matching helper across ID, username, tutorId, and fullName
 export const isUserMatch = (targetId: any, u: User | null | undefined): boolean => {
@@ -1415,23 +1414,6 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
     }
   }, [isMaster, payrollActiveTab, activeTutorsInPayrollMonth]);
 
-  // Cache confirmed reads only; legacy local-only drafts are never treated as server data.
-  const saveLocalCourses = (data: SchoolCourse[]) => {
-    try {
-      localStorage.setItem(LOCAL_STORAGE_COURSES_KEY, JSON.stringify(data));
-    } catch (e) {
-      console.error(e);
-    }
-  };
-
-  const saveLocalSessions = (data: SchoolCourseSession[]) => {
-    try {
-      localStorage.setItem(LOCAL_STORAGE_SESSIONS_KEY, JSON.stringify(data));
-    } catch (e) {
-      console.error(e);
-    }
-  };
-
   // Main Fetch Logic
   const loadData = useCallback(async (showLoading = true) => {
     const version = ++readVersionRef.current;
@@ -1480,8 +1462,6 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
       if (version !== readVersionRef.current) return false;
       setCourses(dbCourses);
       setSessions(mappedSessions);
-      saveLocalCourses(dbCourses);
-      saveLocalSessions(mappedSessions);
       setIsUsingOffline(false);
       setHasLoadedData(true);
       setLoadError(null);
@@ -1892,33 +1872,18 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
         if (!allowSchoolWrite()) return false;
         readVersionRef.current += 1; // Earlier reads cannot undo this write/review state.
         setLoading(true);
-        const updatedSession = { ...session };
-        if (isMainTutor) {
-          updatedSession.main_tutor_status = 'leave_requested';
-        } else {
-          let assts = [...getAssistantTutors(session)];
-          if (asstIndex < assts.length) {
-            assts[asstIndex].status = 'leave_requested';
-          }
-          updatedSession.assistant_tutors = assts;
-          if (assts[0]) {
-            updatedSession.assistant_tutor_status = assts[0].status;
-          }
-        }
-
-        {
-          try {
-            const { error } = await safeSupabaseUpdate('school_course_sessions', updatedSession, 'id', session.id);
-            if (error) throw error;
-            notify('請假申請已提交至總校校長審核中！', 'success');
-            setSelectedSession(null);
-            loadData();
-          } catch (err) {
-            handleSupabaseError(err, notify);
-            return false;
-          } finally {
-            setLoading(false);
-          }
+        try {
+          const edit = lessonLeaveEdit(session, isMainTutor, asstIndex);
+          const { error } = await safeSupabaseUpdate('school_course_sessions', edit, 'id', session.id);
+          if (error) throw error;
+          notify('請假申請已提交至總校審核。', 'success');
+          setSelectedSession(null);
+          loadData();
+        } catch (err) {
+          handleSupabaseError(err, notify);
+          return false;
+        } finally {
+          setLoading(false);
         }
       }
     });
@@ -2247,7 +2212,6 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
         if (error) throw error;
         const updated = sessions.map(s => s.id === session.id ? updatedSession : s);
         setSessions(updated);
-        saveLocalSessions(updated);
         setSelectedSession(updatedSession);
         notify('已成功獨立更新此堂課薪酬與貼金設定！', 'success');
         loadData();
@@ -2512,10 +2476,7 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
     }
 
     const checkInPayload = {
-      is_checked_in: true,
-      check_in_time: checkInSession.check_in_time || nowStr,
-      check_in_tutor_id: user.id,
-      check_in_tutor_name: user.fullName || user.username,
+      ...firstCheckIn(checkInSession, user.id, user.fullName || user.username, nowStr),
       progress_note: finalNote,
       progress_photos: allPhotos
     };
@@ -2534,14 +2495,13 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
         };
         const updated = sessions.map(s => s.id === checkInSession.id ? updatedSession : s);
         setSessions(updated);
-        saveLocalSessions(updated);
         if (selectedSession && selectedSession.id === checkInSession.id) {
           setSelectedSession(updatedSession);
         }
 
         setSubmitProgress(100);
         await new Promise(r => setTimeout(r, 200));
-        notify('課後簽到與教學進度已成功上傳至伺服器！糧表已同步標註。', 'success');
+        notify('課堂紀錄已儲存至伺服器。', 'success');
         setIsCheckInModalOpen(false);
       } catch (err: any) {
         console.error('Upload check-in error:', err);

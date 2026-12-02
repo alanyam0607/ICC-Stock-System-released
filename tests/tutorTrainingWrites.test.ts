@@ -21,7 +21,7 @@ function callbacks(names: string[], context: any) {
 
 test('actual module failure preserves form and fixed id/timestamp; no success or local cache mutation', async () => {
   const notifications: any[] = [], writes: any[] = [], changes: any[] = [];
-  const context: any = { canManage: true, moduleForm: { title: 'Fixture', videoUrl: '', description: 'fixture', allowedRoles: [], allowedBranches: [] },
+  const context: any = { canManage: true, isMaster: true, moduleForm: { title: 'Fixture', videoUrl: '', description: 'fixture', allowedRoles: [], allowedBranches: [] },
     editingModule: null, modules: [], questions: [], submissions: [], user: { username: 'fixture' },
     pendingWriteIds: { current: {} }, crypto: { randomUUID: () => 'fixture-id' }, getNowTimestamp: () => '2026-12-01T02:00:00Z',
     serializeDescriptionPayload: (value: any) => value,
@@ -56,7 +56,7 @@ test('empty children are confirmed by GET and do not block a legitimate module d
   const deleted: any[] = [];
   const context: any = { fetchAllSupabaseRows: async () => ({ data: [], error: null }),
     safeSupabaseDelete: async (...args: any[]) => { deleted.push(args); return { data: [{ id: 'module-fixture' }], error: null }; },
-    canManage: true, modules: [{ id: 'module-fixture' }], questions: [], submissions: [],
+    canManage: true, isMaster: true, modules: [{ id: 'module-fixture' }], questions: [], submissions: [],
     setModules() {}, setQuestions() {}, setSubmissions() {}, notify() {}, handleSupabaseError() {}, showModal: (config: any) => { context.modal = config; } };
   const api = callbacks(['deleteTrainingChildren', 'handleDeleteModule'], context);
   await api.handleDeleteModule('module-fixture', 'Fixture'); await context.modal.onConfirm();
@@ -77,7 +77,7 @@ test('bulk child delete retains module_id filter and refuses incomplete id confi
 
 test('failed module deletion after confirmed child changes reports partial outcome without clearing UI or claiming success', async () => {
   const notices: any[] = [], changes: any[] = [];
-  const context: any = { canManage: true, deleteTrainingChildren: async () => 1,
+  const context: any = { canManage: true, isMaster: true, deleteTrainingChildren: async () => 1,
     safeSupabaseDelete: async () => ({ error: { message: 'unconfirmed module delete' } }),
     modules: [], questions: [], submissions: [], setModules: (x: any) => changes.push(x), setQuestions: (x: any) => changes.push(x), setSubmissions: (x: any) => changes.push(x),
     notify: (...args: any[]) => notices.push(args), handleSupabaseError: (error: any, notify: any) => notify(error.message, 'error'),

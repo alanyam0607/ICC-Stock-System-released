@@ -314,35 +314,33 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
     setIsProcessing(true);
     try {
       const data = JSON.parse(decodedText);
-      if (Math.abs(Date.now() - data.timestamp) > 60000) {
+      if (!Number.isFinite(data.timestamp) || Math.abs(Date.now() - data.timestamp) > 60000) {
         notify("簽到碼已過時，請導師刷新 QR Code", "error");
         isProcessingRef.current = false;
         setIsProcessing(false);
         return;
       }
       
+      const staff = users.find(person => person.id === data.userId && person.username === data.username);
+      if (!staff || ![UserRole.MASTER, UserRole.ADMIN, UserRole.TUTOR, UserRole.TRAINEE].includes(staff.role)
+        || (!isMaster && staff.branchId !== user.branchId)) {
+        notify("找不到所屬分校的有效打卡帳戶，請重新整理或聯絡管理員。", "error");
+        return;
+      }
       // 1. Fetch latest logs from database
       const { data: dbLogs, error: dbLogsError } = await supabase
         .from('attendance_logs')
-        .select('id, type, timestamp, purpose, created_at, original_timestamp')
+        .select('id, type, timestamp, purpose, original_timestamp')
         .eq('user_id', data.userId)
         .order('timestamp', { ascending: false })
         .limit(10);
       
-      if (dbLogsError) {
-        console.warn("Supabase query error, falling back/merging with local logs:", dbLogsError);
+      if (dbLogsError || !Array.isArray(dbLogs)) {
+        notify("暫時未能讀取最新打卡狀態，請重新掃描。", "error");
+        return;
       }
-
-      // 2. Merge database logs with local logs prop (bypasses potential RLS read restrictions)
-      const mergedQueryLogs = dbLogs || [];
-      const localUserLogs = (logs || []).filter(l => l.user_id === data.userId);
-      const allFetchedLogs = [...mergedQueryLogs];
-      localUserLogs.forEach(loc => {
-        if (!allFetchedLogs.some(f => f.id === loc.id)) {
-          allFetchedLogs.push(loc);
-        }
-      });
-      
+      // Only a fresh, authorized result can determine the next punch.
+      const allFetchedLogs = dbLogs;
       let lastLog = null;
       if (allFetchedLogs.length > 0) {
         const sortedLastLogs = [...allFetchedLogs].sort((a, b) => {
@@ -359,8 +357,8 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
             return a.type === 'IN' ? -1 : 1;
           }
           
-          const orderA = a.created_at || a.id || '';
-          const orderB = b.created_at || b.id || '';
+          const orderA = a.id || '';
+          const orderB = b.id || '';
           return orderB.localeCompare(orderA); // Descending (latest first)
         });
         lastLog = sortedLastLogs[0];

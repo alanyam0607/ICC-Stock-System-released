@@ -12,9 +12,11 @@ import { createAgentUserAccess } from "./lib/agentUserAccess";
 import { createAgentKeyStore } from "./lib/agentKeyStore";
 import { createAgentAccessRouter } from "./lib/agentAccessApi";
 import { assertAgentIdentityProtected } from "./lib/agentIdentityGuard";
+import { createPortalBusiness } from './lib/portalBusiness';
+import { createPortalPublicCourse } from './lib/portalPublicCourse';
 import { createPortalAuth } from "./lib/portalAuth";
 import { createPortalAccounts } from "./lib/portalAccounts";
-import { createPortalRouter, portalMasterMiddleware } from "./lib/portalApi";
+import { createPortalRouter, portalMasterMiddleware, readPortalCookie } from "./lib/portalApi";
 
 dotenv.config();
 
@@ -643,7 +645,7 @@ async function startServer() {
   if (process.env.RAILWAY_SERVICE_ID && !apiRateLimitConfig.trustRailwayEdge) {
     console.warn('[API rate limit] Railway edge trust is not enabled; limits use the socket peer and may be shared. See docs/REQUEST-LIMITS.md.');
   }
-  app.use('/api', createApiRateLimiter(apiRateLimitConfig));
+
   // Dedicated server credential only; never fall back to an anonymous client for identity/key management.
   const agentDatabase = process.env.SUPABASE_SERVICE_ROLE_KEY
     ? createClient(SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY, {
@@ -654,7 +656,15 @@ async function startServer() {
   const portalAccounts = createPortalAccounts({ database: agentDatabase ?? disabledAgentDatabase, auth: portalAuth, signingSecret: process.env.ICC_AGENT_SESSION_SECRET ?? '' });
   const securePortalCookies = Boolean(process.env.RAILWAY_SERVICE_ID) || !['development', 'test'].includes(process.env.NODE_ENV ?? '');
   const allowedOrigins = (process.env.PORTAL_ALLOWED_ORIGINS ?? '').split(',').map(value => value.trim()).filter(Boolean);
-  app.use('/api/portal/v1', createPortalRouter({ auth: portalAuth, accounts: portalAccounts, rateLimitConfig: apiRateLimitConfig, production: securePortalCookies, allowedOrigins: allowedOrigins.length ? allowedOrigins : undefined }));
+  app.use('/api', createApiRateLimiter(apiRateLimitConfig, undefined, request => {
+    if (!request.path.startsWith('/portal/v1/data/')) return undefined;
+    try { return portalAuth.rateIdentity(readPortalCookie(request, securePortalCookies)); }
+    catch { return undefined; }
+  }));
+  app.use('/api/portal/v1', createPortalRouter({ auth: portalAuth, accounts: portalAccounts,
+    business: createPortalBusiness({db: agentDatabase ?? disabledAgentDatabase, url: SUPABASE_URL, publicKey: SUPABASE_KEY, authenticate: portalAuth.authenticate}),
+    publicCourse: createPortalPublicCourse(agentDatabase ?? disabledAgentDatabase),
+    rateLimitConfig: apiRateLimitConfig, production: securePortalCookies, allowedOrigins: allowedOrigins.length ? allowedOrigins : undefined }));
   app.use(['/api/auto-reminder-settings', '/api/trigger-auto-reminder-now', '/api/send-schedule-emails', '/api/send-school-payroll-emails'], portalMasterMiddleware(portalAuth, securePortalCookies, allowedOrigins));
   const agentUsers = createAgentUserAccess({ database: agentDatabase ?? disabledAgentDatabase,
     signingSecret: process.env.ICC_AGENT_SESSION_SECRET });

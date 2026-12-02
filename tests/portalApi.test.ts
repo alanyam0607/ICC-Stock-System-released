@@ -15,6 +15,7 @@ function fixture(production = true) {
     calls: [] as any[], data: [] as any[], hold: null as null | (() => Promise<void>) };
   const result = () => ({ user: { ...state.user }, requiresPasswordChange: state.defaultPassword, token: 'private-cookie-token', expiresAt: '2026-12-02T00:00:00Z', rawUser: { password: 'private-password' } });
   const auth: any = {
+    rateIdentity(token:string) { if (token!=='private-cookie-token') throw new AgentApiError(401,'INVALID_SESSION','Sign in again.');return 'fixture'; },
     async login(body: any) { state.calls.push(['login', body]); if (state.authError) throw state.authError; await state.hold?.(); return result(); },
     async authenticate(token: string) {
       state.calls.push(['authenticate', token]); if (state.authError) throw state.authError;
@@ -32,7 +33,11 @@ function fixture(production = true) {
     return state.data;
   };
   const app = express();
-  app.use(base, createPortalRouter({ auth, accounts, production, rateLimitConfig: { readPerMinute: 120, writePerMinute: 30, maxClients: 10_000, trustRailwayEdge: false } }));
+  app.use(base, createPortalRouter({ auth, accounts, production,
+    business: { invalidate() {}, async handle(req,res,table,cookie) {
+      assert.equal(cookie,'private-cookie-token');
+      state.calls.push(['business', table, req.body]);res.json([{id:'confirmed'}]);
+    }}, rateLimitConfig: { readPerMinute: 120, writePerMinute: 30, maxClients: 10_000, trustRailwayEdge: false } }));
   app.use('/legacy', portalMasterMiddleware(auth, production), (_req, res) => res.json({ confirmed: true }));
   app.use((_req, res) => res.type('html').send('<html>SPA fallback</html>'));
   return { app, state };
@@ -107,7 +112,7 @@ test('default-password session permits session display and own password change b
 
 test('account gateway table allowlist, explicit error statuses and representation behavior never fall through to SPA', async () => {
   const f = fixture();
-  for (const path of ['/data/applications', '/data/users/extra', '/auth/LOGIN', '/auth/login/', '/unknown']) {
+  for (const path of ['/data/unlisted_table', '/data/users/extra', '/auth/LOGIN', '/auth/login/', '/unknown']) {
     const reply = await send(f.app, { path, method: 'POST', body: '{}' }); assert.equal(reply.status, 404); assert.doesNotMatch(reply.text, /SPA fallback/);
   }
   f.state.accountError = new AgentApiError(409, 'ACCOUNT_CHANGED', 'Read again.');
@@ -151,4 +156,21 @@ test('legacy mail/settings middleware requires fresh non-default master and sani
   assert.equal((await send(f.app, { path: '/legacy', absolute: true, method: 'POST', origin: null })).status, 403);
   f.state.authError = new Error('private upstream authentication SQL');
   const failed = await send(f.app, { path: '/legacy', absolute: true }); assert.equal(failed.status, 503); assert.doesNotMatch(failed.text, /private upstream|SQL/);
+});
+
+test('business requests need a signed Portal session, including writes and head requests', async () => {
+ const f=fixture();
+ for(const path of ['/data/attendance_logs','/data/stocks','/data/expense_claims']) {
+   for(const cookie of [null,'__Host-icc_portal=unverified']){
+     for(const method of ['GET','HEAD','POST']) {
+       assert.equal((await send(f.app,{path,cookie,method,body:method==='POST'?'{}':undefined})).status,401);
+     }
+   }
+ }
+ assert.equal(f.state.calls.length,0);
+ const body=JSON.stringify({note:'A'.repeat(40000)});
+ assert.equal((await send(f.app,{path:'/data/stock_movements',method:'POST',body,origin:null})).status,403);
+ const res=await send(f.app,{path:'/data/stock_movements',method:'POST',body});
+ assert.equal(res.status,200); assert.equal(f.state.calls[0][2].note.length,40000);
+ assert.doesNotMatch(res.text,/token/);
 });

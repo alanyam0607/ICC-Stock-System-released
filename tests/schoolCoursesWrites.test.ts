@@ -1,3 +1,4 @@
+import { firstCheckIn, lessonLeaveEdit } from '../lib/portalLessonEdits';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -44,7 +45,7 @@ function fixture(realLoader = false) {
     isUsingOffline: false, hasLoadedData: true, isSubmittingCheckIn: false,
     user: { id: 'tutor-1', username: 'Tutor' }, tutorUsers: [{ id: 'tutor-3', fullName: 'New Tutor' }],
     sessions: [session], courses: [{ id: 'course-1', course_name: 'Course' }], selectedSession: session,
-    checkInSession: session, checkInSubSessions: [{ title: 'Session 1', note: 'Keep this draft', photos: ['photo'] }],
+    firstCheckIn, lessonLeaveEdit, checkInSession: session, checkInSubSessions: [{ title: 'Session 1', note: 'Keep this draft', photos: ['photo'] }],
     editingCourseId: null, courseSaveIdRef: { current: null }, readVersionRef: { current: 0 }, courseName: 'New Course',
     useCallback: (callback: any) => callback,
     startDate: '2026-12-01', endDate: '2026-12-01', recurrence: 'single', selectedWeekdays: [], selectedSpecificDates: [],

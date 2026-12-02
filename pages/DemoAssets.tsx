@@ -642,7 +642,7 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
 
     const isUnknownLoc = updated.currentLocation === '未知' || updated.currentLocation === 'unknown';
     const resolvedStatus = isUnknownLoc ? 'unknown' : updated.status;
-    const finalAsset = { ...updated, status: resolvedStatus };
+    const finalAsset = { ...updated, status: resolvedStatus, updatedBy: user.fullName || user.username, updatedAt: getNowTimestamp() };
 
     const updatedList = assets.map(a => a.id === finalAsset.id ? finalAsset : a);
     if (!await persistAssetAction(updatedList, () =>

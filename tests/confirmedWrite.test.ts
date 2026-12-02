@@ -42,7 +42,7 @@ function actualSupabaseModule(client: any) {
   const source = readFileSync(new URL('../supabase.ts', import.meta.url), 'utf8');
   const code = transformSync(source, { loader: 'ts', format: 'cjs', define: { 'import.meta.env': '{}' } }).code;
   const sandbox: any = { module: { exports: {} }, URL, Request, console,
-    require: (id: string) => id === '@supabase/supabase-js' ? { createClient: () => client } : id === './lib/confirmedWrite' ? confirmedModule : id === './lib/portalProtectedFetch' ? { createPortalProtectedFetch } : {} };
+    require: (id: string) => id === '@supabase/supabase-js' ? { createClient: () => client } : id === './lib/confirmedWrite' ? confirmedModule : id === './lib/portalProtectedFetch' ? { createPortalProtectedFetch } : id === './lib/portalBusinessTables' ? { disablePortalRealtime: (value: any) => value } : {} };
   vm.runInNewContext(code, sandbox);
   return sandbox.module.exports;
 }

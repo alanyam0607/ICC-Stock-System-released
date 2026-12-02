@@ -100,7 +100,7 @@ export function createApiRateLimit(config: ApiRateLimitConfig, clock: () => numb
 
   return {
     get clientCount() { return clients.size; },
-    consume(request: RequestLike): ApiRateLimitDecision {
+    consume(request: RequestLike, verifiedBudget?:string): ApiRateLimitDecision {
       const method = request.method.toUpperCase();
       const kind = method === 'GET' || method === 'HEAD' ? 'read'
         : ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method) ? 'write' : null;
@@ -109,7 +109,7 @@ export function createApiRateLimit(config: ApiRateLimitConfig, clock: () => numb
       const sampled = clock();
       const now = lastNow = Math.max(lastNow, Number.isFinite(sampled) ? sampled : lastNow);
       if (now >= nextSweep) sweep(now);
-      const key = apiRateLimitClientKey(request, config.trustRailwayEdge);
+      const key = verifiedBudget ?? apiRateLimitClientKey(request, config.trustRailwayEdge);
       let client = clients.get(key);
       if (!client) {
         // Do not evict an active blocked client: that would let address churn reset its budget.
@@ -137,10 +137,10 @@ export function createApiRateLimit(config: ApiRateLimitConfig, clock: () => numb
 }
 
 /** Mount at /api before express.json(). Static assets and preflights do not consume a budget. */
-export function createApiRateLimiter(config: ApiRateLimitConfig = readApiRateLimitConfig(), clock?: () => number): RequestHandler {
+export function createApiRateLimiter(config: ApiRateLimitConfig = readApiRateLimitConfig(), clock?: () => number, verifiedBudget?: (request: Parameters<RequestHandler>[0]) => string | undefined): RequestHandler {
   const limiter = createApiRateLimit(config, clock);
   return (request, response, next) => {
-    const decision = limiter.consume(request);
+    const decision = limiter.consume(request, verifiedBudget?.(request));
     if (decision.allowed === true) { next(); return; }
     response.setHeader('Retry-After', String(decision.retryAfterSeconds));
     response.setHeader('Cache-Control', 'no-store');

@@ -510,6 +510,10 @@ const Applications: React.FC<ApplicationsProps> = ({
     remainingItems: ApplicationItem[],
     extraTrackingNumber?: string
   ) => {
+    if (user.role !== UserRole.MASTER && app.fromBranchId !== app.toBranchId && shipItems.some(item => !item.isNonStock)) {
+      notify('跨校發貨會同時修改兩校庫存，請由 Master 處理；尚未更新申請或庫存。', 'error');
+      return false;
+    }
     const shippedAt = getNowTimestamp();
     const finalTrackingNumber = extraTrackingNumber !== undefined ? extraTrackingNumber : app.trackingNumber;
     

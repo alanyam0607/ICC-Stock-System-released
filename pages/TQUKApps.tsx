@@ -1003,6 +1003,11 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
         
         const remainingItems = app.items.filter((_, idx) => !selectedIndices.includes(idx));
 
+        if (user.role !== UserRole.MASTER && remainingItems.length > 0) {
+          notify('部分學員拆批須由 Master 處理。你可以選取整批提交考期；原有學生紀錄尚未變更。', 'error');
+          return false;
+        }
+
         if (remainingItems.length === 0) {
           // 整批報名
           const { error } = await supabase.from('applications').update(toDBApplication({ 

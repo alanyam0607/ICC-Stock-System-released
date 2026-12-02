@@ -257,17 +257,12 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
     return compressedDataUrl;
   };
 
-  // Local storage backup functions
-  const saveLocalClaims = (claimsList: ExpenseClaim[]) => {
-    try {
-      localStorage.setItem('icc_expense_claims_v1', JSON.stringify(claimsList));
-    } catch (e) {
-      console.error('Failed to save local expense claims:', e);
-    }
-  };
 
   const [claimReadError, setClaimReadError] = useState<string | null>(null);
   const claimReadVersion = useRef(0);
+  const claimScope = `${currentUser.id}:${currentUser.role}:${currentUser.branchId}`;
+  const claimScopeRef = useRef(claimScope);
+  claimScopeRef.current = claimScope;
 
   // Fetch claims from Supabase
   const loadData = useCallback(async (isManual = false, showLoading = true) => {
@@ -277,7 +272,7 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
 
     try {
       const { data, error } = await fetchAllSupabaseRows('expense_claims', q => q.order('created_at', { ascending: false }));
-      if (version !== claimReadVersion.current) return;
+      if (version !== claimReadVersion.current || claimScopeRef.current !== claimScope) return;
 
       if (error) throw error;
       if (!Array.isArray(data)) throw new Error('報銷資料回應不完整');
@@ -321,24 +316,25 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
           };
         });
         setClaims(mapped);
-        saveLocalClaims(mapped);
       } else {
         setClaims([]);
       }
       setClaimReadError(null);
     } catch (err) {
-      if (version !== claimReadVersion.current) return;
+      if (version !== claimReadVersion.current || claimScopeRef.current !== claimScope) return;
       console.error('Error loading expense claims:', err);
-      setClaimReadError('未能讀取伺服器報銷紀錄；現有畫面未更新，本機舊暫存不作已提交或已批准紀錄。');
+      setClaimReadError('未能讀取伺服器報銷紀錄。現有畫面未更新。本機舊暫存不作已提交或已批准紀錄。');
     } finally {
-      if (version === claimReadVersion.current) {
+      if (version === claimReadVersion.current && claimScopeRef.current === claimScope) {
         setLoading(false);
         setIsSyncing(false);
       }
     }
-  }, []);
+  }, [claimScope]);
 
   useEffect(() => {
+    setClaims([]);
+    setClaimReadError(null);
     loadData(false, true);
 
     const handleUpdate = () => {
@@ -494,7 +490,6 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
 
         const updatedList = claims.map(c => c.id === editingClaim.id ? updatedClaim : c);
         setClaims(updatedList);
-        saveLocalClaims(updatedList);
 
         if (selectedClaim?.id === editingClaim.id) {
           setSelectedClaim(updatedClaim);
@@ -573,7 +568,6 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
 
       const updatedList = [newClaim, ...claims];
       setClaims(updatedList);
-      saveLocalClaims(updatedList);
 
       addNotification(
         isPhys
@@ -622,7 +616,6 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
 
       const updatedList = claims.map(c => c.id === claim.id ? updatedClaim : c);
       setClaims(updatedList);
-      saveLocalClaims(updatedList);
       if (selectedClaim?.id === claim.id) {
         setSelectedClaim(updatedClaim);
       }
@@ -664,7 +657,6 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
 
       const updatedList = claims.map(c => c.id === claim.id ? updatedClaim : c);
       setClaims(updatedList);
-      saveLocalClaims(updatedList);
       if (selectedClaim?.id === claim.id) setSelectedClaim(updatedClaim);
 
       addNotification(
@@ -709,7 +701,6 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
 
           const updatedList = claims.map(c => c.id === claim.id ? updatedClaim : c);
           setClaims(updatedList);
-          saveLocalClaims(updatedList);
           if (selectedClaim?.id === claim.id) setSelectedClaim(updatedClaim);
 
           addNotification(`已成功批准！金額 HK$ ${formatClaimAmount(claim.amount)} 已加入【月度薪資與打卡審計】報銷項目。`, 'success');
@@ -759,7 +750,6 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
 
           const updatedList = claims.map(c => c.id === claim.id ? updatedClaim : c);
           setClaims(updatedList);
-          saveLocalClaims(updatedList);
           if (selectedClaim?.id === claim.id) setSelectedClaim(updatedClaim);
 
           addNotification('已拒絕此項報銷申請。', 'info');
@@ -806,7 +796,6 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
 
           const updatedList = claims.filter(c => c.id !== claim.id);
           setClaims(updatedList);
-          saveLocalClaims(updatedList);
           if (selectedClaim?.id === claim.id) setSelectedClaim(null);
 
           addNotification(
@@ -1249,7 +1238,6 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
       if (error) throw error;
       const combined = [...demoItems, ...claims];
       setClaims(combined);
-      saveLocalClaims(combined);
       addNotification('已成功建立示範報銷單據！', 'success');
     } catch (e: any) {
       addNotification('建立示範資料失敗：' + (e.message || '請重試'), 'error');

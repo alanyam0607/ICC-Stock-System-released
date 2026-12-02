@@ -75,6 +75,7 @@ export function createPortalAccounts(options: { database: Db; auth: ReturnType<t
     if (table === 'tutor_invites') administrator(actor!);
     checkSelect(table, params);
     let q = db.from(table).select(columns[table]);
+    if (table === 'users' && actor!.user.role !== 'master') q = q.eq('branchId', actor!.user.branchId);
     if (table === 'tutor_invites' && actor!.user.role !== 'master') q = q.eq('branch_id', actor!.user.branchId);
     const allowedFilters = table === 'users' ? ['id','username','branchId','role','tutor_id'] : table === 'branches' ? ['id','type'] : ['id','status','branch_id'];
     let ordered = false;

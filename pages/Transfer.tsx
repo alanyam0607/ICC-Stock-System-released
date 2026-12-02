@@ -15,7 +15,7 @@ import {
   RefreshCw,
   Building2
 } from 'lucide-react';
-import { Stock, Branch, User, BranchType, StockMovement, InventoryItem } from '../types';
+import { UserRole, Stock, Branch, User, BranchType, StockMovement, InventoryItem } from '../types';
 import { CustomSelect } from '../components/UI';
 import { supabase, handleSupabaseError } from '../supabase';
 
@@ -47,7 +47,7 @@ interface TransferProps {
   branches: Branch[];
 }
 
-const Transfer: React.FC<TransferProps> = ({ stocks, setStocks, branch, notify, recordMovements, items, showModal, branches }) => {
+const Transfer: React.FC<TransferProps> = ({ stocks, setStocks, branch, user, notify, recordMovements, items, showModal, branches }) => {
   const [activeMode, setActiveMode] = useState<'transfer' | 'restock' | 'pickup' | 'return'>('transfer');
   const [isSubmitting, setIsSubmitting] = useState(false);
   
@@ -95,6 +95,12 @@ const Transfer: React.FC<TransferProps> = ({ stocks, setStocks, branch, notify, 
   };
 
   const processBatchSubmit = async () => {
+    // Home-only permissions must fail before any leg of a cross-branch write.
+    if (user.role !== UserRole.MASTER && (mode !== 'restock' || branch.id !== user.branchId ||
+      batchItems.some(item => (item.restockTo || branch.id) !== user.branchId))) {
+      notify('跨校調配、取貨及退貨請由 Master 處理；管理員只可為所屬分校進貨。', 'error');
+      return false;
+    }
     if (isSubmitting) return;
     setIsSubmitting(true);
 

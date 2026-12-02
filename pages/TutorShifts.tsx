@@ -47,7 +47,7 @@ interface TutorShiftsProps {
   showModal: (config: any) => void;
 }
 
-const STORAGE_KEY = 'ic_tutor_shifts_v1';
+const STORAGE_KEY = 'ic_tutor_shifts_updated';
 
 // Format Date object to local YYYY-MM-DD
 const formatLocalDate = (d: Date): string => {
@@ -640,12 +640,9 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
 
   const saveShiftsState = useCallback((newShifts: TutorShift[]) => {
     setShifts(newShifts);
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(newShifts));
-      window.dispatchEvent(new Event('tutor-shifts-updated'));
-    } catch (e) {
-      console.error('Failed to save tutor shifts to localStorage:', e);
-    }
+    // Notify other tabs without persisting anyone's roster.
+    try { localStorage.setItem(STORAGE_KEY, String(Date.now())); } catch {}
+    window.dispatchEvent(new Event('tutor-shifts-updated'));
   }, []);
 
   const shiftReadVersion = useRef(0);
@@ -696,7 +693,6 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
 
         // Supabase is authoritative; directly update state and localStorage
         loaded = mapped;
-        try { localStorage.setItem(STORAGE_KEY, JSON.stringify(mapped)); } catch { /* Cache failure does not undo a confirmed server read. */ }
       } else {
         throw error || new Error('報更資料回應不完整');
       }
