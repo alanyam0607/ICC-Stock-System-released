@@ -5,6 +5,7 @@
     "buildCommand": "npm test && npm run build"
   },
   "deploy": {
+    "preDeployCommand": ["node voucher-runtime/check.cjs"],
     "startCommand": "npm start"
   }
 }

@@ -269,7 +269,8 @@ export function PermissionChoices({
                       {scope === 'expenses:write' && (
                         <span className="mt-1 block text-xs leading-5 text-gray-600 dark:text-gray-400">
                           只限本人及所屬分校。上傳前須逐次確認同意公開第三方 ImgBB
-                          儲存，先遮蓋單據敏感資料。上傳圖片不代表已提交報銷，實體正本仍須交回。
+                          儲存，先遮蓋單據敏感資料。上傳圖片不代表已提交報銷。提交確認後，Agent 會領取 PDF
+                          並私下交回實際檔案，實體報銷須列印交收表及交回正本。
                         </span>
                       )}
                       {scope === 'progress:write' && (

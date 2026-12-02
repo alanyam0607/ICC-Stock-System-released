@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { createAgentExpenses } from '../lib/agentExpenses';
 import { AgentApiError, type AgentPrincipal } from '../lib/agentTypes';
 import { decodeClaimNotes, toDatabaseClaimPayload } from '../lib/expenseClaimMetadata';
+import { voucherFileName } from '../lib/voucherFileName';
 
 type Row = Record<string, any>;
 const principal: AgentPrincipal = {
@@ -90,10 +91,14 @@ class Database {
         full_name: '假資料導師',
         role: 'tutor',
         branchId: 'fh',
+        tutor_id: 'T-FIXTURE',
         password: 'never-read',
       },
     ],
-    branches: [{ id: 'fh' }, { id: 'main' }],
+    branches: [
+      { id: 'fh', name: '假資料分校' },
+      { id: 'main', name: '假資料總校' },
+    ],
     expense_claims: [],
   };
   hook?: (q: Query, normal: () => any) => any;
@@ -604,4 +609,210 @@ test('invalid date/page queries and malformed successful reads never masquerade 
   db.hook = undefined;
   db.data.expense_claims = [saved('a', { amount: '' })];
   await assert.rejects(api.expenses({ claimId: 'a' }), code('EXPENSE_DATA_UNAVAILABLE'));
+});
+
+test('confirmed and replayed submissions describe the formal voucher using the original stored name and number', async () => {
+  for (const receiptType of ['physical', 'electronic']) {
+    const db = new Database(),
+      api = createAgentExpenses(db, principal);
+    const first = await api.submitExpense({ ...body, receiptType }, key);
+    assert.deepEqual(first.pdf, {
+      method: 'GET',
+      path: `/me/expenses/${first.id}/pdf`,
+      contentType: 'application/pdf',
+      fileName: voucherFileName(first.claimNumber, '假資料導師', body.title, receiptType === 'physical'),
+    });
+    db.data.users[0].full_name = 'Renamed current profile';
+    const replay = await api.submitExpense({ ...body, receiptType }, key);
+    assert.deepEqual(replay.pdf, first.pdf);
+    assert.equal(replay.replayed, true);
+    assert.equal(db.writes.length, 1);
+    assert.equal(JSON.stringify(first.pdf).includes(key), false);
+  }
+});
+
+test('print returns a safe formal voucher projection, stored applicant identity and current branch metadata', async () => {
+  const db = new Database(),
+    api = createAgentExpenses(db, principal, () => Date.parse('2026-12-02T00:00:00Z'));
+  const created = await api.submitExpense(body, key),
+    row = db.data.expense_claims[0];
+  row.payment_account_info = 'private-bank';
+  row.payme_qr_url = 'private-payment-qr';
+  row.master_payment_proof_url = 'private-proof';
+  db.data.users[0].full_name = 'New profile name';
+  const writesBefore = db.writes.length,
+    callsBefore = db.calls.length;
+  const result = await api.printExpense(created.id, key);
+  assert.deepEqual(result, {
+    id: created.id,
+    claimNumber: created.claimNumber,
+    applicantName: '假資料導師',
+    applicantRole: 'tutor',
+    tutorId: 'T-FIXTURE',
+    branchName: '假資料分校',
+    title: body.title,
+    category: body.category,
+    amount: body.amount,
+    receiptType: 'physical',
+    receiptUrl: body.receiptUrl,
+    physicalReceiptReceived: false,
+    notes: body.notes,
+    status: 'pending',
+    createdAt: '2026-12-02T00:00:00.000Z',
+    reviewedAt: null,
+    reviewedBy: null,
+  });
+  const calls = db.calls.slice(callsBefore);
+  assert.equal(
+    calls.some((q) => /password|payment_account|payme_qr|master_payment_proof/.test(q.columns)),
+    false,
+  );
+  assert.equal(db.writes.length, writesBefore);
+  const claimRead = calls.find((q) => q.table === 'expense_claims')!;
+  assert.deepEqual(claimRead.filters, [
+    ['eq', 'id', created.id],
+    ['eq', 'applicant_id', principal.ownerId],
+    ['eq', 'branch_id', 'fh'],
+  ]);
+  assert.equal(new Set(calls.map((q) => q.signal)).size, 1, 'one bounded deadline for the entire read');
+});
+
+test('print requires the original submitting personal key and original idempotency key, even for Master', async () => {
+  const db = new Database(),
+    original = await createAgentExpenses(db, principal).submitExpense(body, key);
+  const readsBefore = db.calls.length;
+  for (const p of [
+    { ...principal, ownerId: undefined },
+    { ...principal, scopes: ['expenses:read'] as AgentPrincipal['scopes'] },
+    { ...principal, id: 'different-key-same-owner' },
+    { ...principal, id: 'master-key', ownerId: 'master-owner' },
+  ])
+    await assert.rejects(createAgentExpenses(db, p).printExpense(original.id, key), AgentApiError);
+  await assert.rejects(
+    createAgentExpenses(db, principal).printExpense(original.id, `${key}-other`),
+    code('EXPENSE_OWNER_REQUIRED'),
+  );
+  await assert.rejects(
+    createAgentExpenses(db, principal).printExpense(original.id, ''),
+    code('IDEMPOTENCY_KEY_REQUIRED'),
+  );
+  assert.equal(db.calls.length, readsBefore, 'mismatched identity/key denied before reading any claim');
+  assert.equal(db.writes.length, 1);
+});
+
+test('print rechecks live owner/home and cannot borrow wildcard management scope or expose mismatched response rows', async () => {
+  for (const change of ['inactive', 'branch', 'owner', 'grant', 'wrong-response'] as const) {
+    const db = new Database(),
+      api = createAgentExpenses(db, principal),
+      created = await api.submitExpense(body, key);
+    if (change === 'inactive') db.data.users[0].role = 'resigned';
+    if (change === 'branch') db.data.users[0].branchId = 'main';
+    if (change === 'owner') db.data.expense_claims[0].applicant_id = 'another-owner';
+    if (change === 'wrong-response')
+      db.hook = (q, normal) =>
+        q.table === 'expense_claims'
+          ? { data: [{ ...db.data.expense_claims[0], applicant_id: 'another-owner' }], error: null }
+          : normal();
+    const scoped =
+      change === 'grant'
+        ? createAgentExpenses(db, {
+            ...principal,
+            scopeGrants: { 'expenses:write': { branchIds: ['main'], userIds: ['tutor-1'] } },
+          })
+        : api;
+    await assert.rejects(
+      scoped.printExpense(created.id, key),
+      code(
+        change === 'wrong-response'
+          ? 'EXPENSE_DATA_UNAVAILABLE'
+          : change === 'branch' || change === 'owner'
+            ? 'EXPENSE_NOT_FOUND'
+            : 'EXPENSE_OWNER_REQUIRED',
+      ),
+    );
+    assert.equal(db.writes.length, 1);
+  }
+});
+
+test('print preserves approved status and legacy AG number without fabricating verification or new writes', async () => {
+  const db = new Database(),
+    api = createAgentExpenses(db, principal);
+  const created = await api.submitExpense({ ...body, notes: '' }, key),
+    row = db.data.expense_claims[0];
+  const digest = createHash('sha256')
+    .update(JSON.stringify([principal.id, 'EXPENSE', key]))
+    .digest('hex');
+  const legacyNumber = `CLM-AG-${digest.slice(0, 16).toUpperCase()}`;
+  Object.assign(row, toDatabaseClaimPayload({ claim_number: legacyNumber }, row), {
+    status: 'approved',
+    reviewed_by: 'Stored reviewer',
+    reviewed_at: '2026-12-02T02:00:00Z',
+  });
+  const result = await api.printExpense(created.id, key);
+  assert.equal(result.claimNumber, legacyNumber);
+  assert.equal(result.status, 'approved');
+  assert.equal(result.reviewedBy, 'Stored reviewer');
+  assert.equal(result.reviewedAt, row.reviewed_at);
+  assert.equal(result.notes, null);
+  assert.equal(result.physicalReceiptReceived, false);
+  const replay = await api.submitExpense({ ...body, notes: '' }, key);
+  assert.equal(replay.pdf.fileName, voucherFileName(legacyNumber, row.applicant_name, row.title, true));
+  assert.equal(db.writes.length, 1);
+});
+
+test('print refuses malformed claim data and wrong derived numbers while unsafe receipt URLs are omitted', async () => {
+  for (const change of [
+    { amount: -1 },
+    { amount: '' },
+    { amount: 'NaN' },
+    { status: 'invented' },
+    { applicant_name: null },
+    { created_at: 'not-a-date' },
+    { title: '' },
+    { applicant_role: 'invented' },
+    { notes: 'broken metadata' },
+  ]) {
+    const db = new Database(),
+      api = createAgentExpenses(db, principal),
+      created = await api.submitExpense(body, key);
+    Object.assign(db.data.expense_claims[0], change);
+    await assert.rejects(api.printExpense(created.id, key), code('EXPENSE_DATA_UNAVAILABLE'));
+    assert.equal(db.writes.length, 1);
+  }
+  for (const claimNumber of ['../../unsafe', 'CLM-2612-2222', 'CLM-AG-0000000000000000']) {
+    const db = new Database(),
+      api = createAgentExpenses(db, principal),
+      created = await api.submitExpense(body, key);
+    const row = db.data.expense_claims[0];
+    Object.assign(row, toDatabaseClaimPayload({ claim_number: claimNumber }, row));
+    await assert.rejects(api.printExpense(created.id, key), code('EXPENSE_DATA_UNAVAILABLE'));
+  }
+  const db = new Database(),
+    api = createAgentExpenses(db, principal),
+    created = await api.submitExpense(body, key);
+  db.data.expense_claims[0].receipt_url = 'https://127.0.0.1/private';
+  assert.equal((await api.printExpense(created.id, key)).receiptUrl, null);
+  assert.equal(db.writes.length, 1);
+});
+
+test('print fails closed for missing branch, malformed GET response and read errors', async () => {
+  for (const mode of ['missing-branch', 'duplicate', 'read-error'] as const) {
+    const db = new Database(),
+      api = createAgentExpenses(db, principal),
+      created = await api.submitExpense(body, key);
+    if (mode === 'missing-branch') db.data.branches = [];
+    else
+      db.hook = (q, normal) =>
+        q.table !== 'expense_claims'
+          ? normal()
+          : mode === 'duplicate'
+            ? { data: [db.data.expense_claims[0], db.data.expense_claims[0]], error: null }
+            : { data: null, error: { message: 'private connection details' } };
+    await assert.rejects(api.printExpense(created.id, key), (error) => {
+      assert.ok(code('EXPENSE_DATA_UNAVAILABLE')(error));
+      assert.doesNotMatch(String(error), /private connection/);
+      return true;
+    });
+    assert.equal(db.writes.length, 1);
+  }
 });

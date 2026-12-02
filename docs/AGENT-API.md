@@ -75,6 +75,12 @@ Master 和 Admin 可單獨授予 `stock-ledger:read`。舊 Key 和 `inventory:re
 
 查未來七日行程時，以香港今日至第六日後為日期範圍，合併本人課堂和 status=approved 的更，後者使用 approved_start_time／approved_end_time。提交報更只需 date、startTime、endTime、workType 及可選 note。
 
+## 報銷成功後自動交付 PDF
+
+`POST /me/expenses` 確認成功及 replay 均回傳 `pdf`，包含 `method`、`path`、`fileName` 及 `contentType`。Agent 須立即用同一個人 Key 的 `expenses:write`，帶原報銷提交 `Idempotency-Key` 領取 `GET /me/expenses/{id}/pdf`。把回應 path 接在可信 baseUrl 後，保留 `/api/agent/v1`。
+
+領取二進位 `application/pdf` 後，用安全的 `pdf.fileName` 私下交回實際附件，不公開上傳或只回文字連結。若 `X-Receipt-Image: unavailable`，說明單據未嵌入並另外附回原單據副本。實體單需列印 Portal 交收表，連同正本交回。下載失敗只重試 GET，不重新提交報銷或重傳圖片。完整合約見 [報銷 PDF 流程](AGENT-EXPENSE-PDF.md)。本節新增接口以即時 OpenAPI 為準，不代表已部署。
+
 ## 單據及課堂圖片上傳
 
 個人 Key 可使用 `POST /me/expenses/receipt-upload`（`expenses:write`）及 `POST /course-sessions/{id}/photo-upload?tutorId=...`（`progress:write`）。上傳前必須取得公開第三方 ImgBB 儲存的明確同意，課堂照片亦可經公開課程連結查看。先遮蓋不必要的敏感資料。

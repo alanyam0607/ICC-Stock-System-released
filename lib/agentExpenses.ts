@@ -9,13 +9,36 @@ import {
   type AgentPrincipal,
 } from './agentTypes';
 import { decodeClaimNotes, isPhysicalClaim, toDatabaseClaimPayload } from './expenseClaimMetadata';
+import { voucherFileName } from './voucherFileName';
+
+export interface AgentExpensePrint {
+  id: string;
+  claimNumber: string;
+  applicantName: string;
+  applicantRole: string;
+  tutorId: string;
+  branchName: string;
+  title: string;
+  category: string;
+  amount: number;
+  receiptType: 'physical' | 'electronic';
+  receiptUrl: string | null;
+  physicalReceiptReceived: boolean | null;
+  notes: string | null;
+  status: string;
+  createdAt: string;
+  reviewedAt: string | null;
+  reviewedBy: string | null;
+}
 
 type Row = Record<string, any>;
 const CATEGORIES = ['教材雜費', '分校用品', '交通費', '活動/應酬費', '維修與保養', '其他'];
 const STATUSES = ['pending', 'approved', 'claimed', 'rejected'];
 const READ_COLUMNS =
   'id,applicant_id,branch_id,title,category,amount,receipt_url,notes,status,reject_reason,reviewed_by,reviewed_at,master_paid_at,created_at,updated_at';
-const WRITE_COLUMNS = READ_COLUMNS;
+const WRITE_COLUMNS = `${READ_COLUMNS},applicant_name`;
+const PRINT_COLUMNS =
+  'id,applicant_id,applicant_name,applicant_role,branch_id,title,category,amount,receipt_url,notes,status,created_at,reviewed_at,reviewed_by';
 const fail = (status: number, code: string, message: string): never => {
   throw new AgentApiError(status, code, message);
 };
@@ -209,6 +232,27 @@ function displayNumber(created: Date, digest: string): string {
   return `CLM-${parts.year}${parts.month}-${suffix}`;
 }
 
+function expenseDigest(principal: AgentPrincipal, idempotencyKey: unknown): string {
+  if (typeof idempotencyKey !== 'string' || !/^[A-Za-z0-9_-]{16,128}$/.test(idempotencyKey)) {
+    return fail(
+      400,
+      'IDEMPOTENCY_KEY_REQUIRED',
+      'A 16–128 character Idempotency-Key is required (letters, numbers, _ or -).',
+    );
+  }
+  return createHash('sha256')
+    .update(JSON.stringify([identifier(principal.id, 'agentId'), 'EXPENSE', idempotencyKey]))
+    .digest('hex');
+}
+function storedText(value: unknown, maximum: number, empty = false): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length <= maximum &&
+    (empty || Boolean(value.trim())) &&
+    !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(value)
+  );
+}
+
 /** Owner-only reimbursement; no approval, payment, payroll or receipt-received writes. */
 export function createAgentExpenses(db: AgentDatabase, principal: AgentPrincipal, nowMs = Date.now) {
   async function owner(scope: 'expenses:read' | 'expenses:write', signal: AbortSignal): Promise<Row> {
@@ -217,7 +261,7 @@ export function createAgentExpenses(db: AgentDatabase, principal: AgentPrincipal
     const ownerId = identifier(principal.ownerId, 'ownerId');
     const grant = agentScopePrincipal(principal, scope);
     if (!agentAllows(grant.userIds, ownerId)) return denied();
-    const user = await one(db, 'users', 'id,username,full_name,role,branchId', ownerId, signal);
+    const user = await one(db, 'users', 'id,username,full_name,role,branchId,tutor_id', ownerId, signal);
     if (
       !user ||
       !['master', 'admin', 'tutor', 'trainee'].includes(user.role) ||
@@ -301,12 +345,7 @@ export function createAgentExpenses(db: AgentDatabase, principal: AgentPrincipal
 
   async function submitExpense(body: unknown, idempotencyKey: unknown) {
     const input = object(body, ['branchId', 'title', 'category', 'amount', 'receiptType', 'receiptUrl', 'notes']);
-    if (typeof idempotencyKey !== 'string' || !/^[A-Za-z0-9_-]{16,128}$/.test(idempotencyKey))
-      return fail(
-        400,
-        'IDEMPOTENCY_KEY_REQUIRED',
-        'A 16–128 character Idempotency-Key is required (letters, numbers, _ or -).',
-      );
+    const digest = expenseDigest(principal, idempotencyKey);
     const title = text(input.title, 'title').trim();
     if (!CATEGORIES.includes(input.category))
       return fail(400, 'INVALID_CATEGORY', 'Use an existing expense category.');
@@ -323,9 +362,6 @@ export function createAgentExpenses(db: AgentDatabase, principal: AgentPrincipal
       user = await owner('expenses:write', signal);
     if (input.branchId !== undefined && input.branchId !== user.branchId) return denied();
     if (!(await one(db, 'branches', 'id', user.branchId, signal))) return denied();
-    const digest = createHash('sha256')
-      .update(JSON.stringify([principal.id, 'EXPENSE', idempotencyKey]))
-      .digest('hex');
     const id = `AGENT-EXPENSE-${digest}`,
       legacyNumber = `CLM-AG-${digest.slice(0, 16).toUpperCase()}`,
       created = new Date(nowMs()),
@@ -386,13 +422,24 @@ export function createAgentExpenses(db: AgentDatabase, principal: AgentPrincipal
     const confirmed = (row: Row, replayed: boolean) => {
       if (!STATUSES.includes(row.status)) return unavailable();
       const storedNumber = receiptMetadata(row).claimNumber;
-      if (!storedNumber) return unavailable();
+      if (!storedNumber || !storedText(row.applicant_name, 500)) return unavailable();
       return {
         id,
         claimNumber: storedNumber,
         status: row.status as string,
         confirmed: true as const,
         replayed,
+        pdf: {
+          method: 'GET' as const,
+          path: `/me/expenses/${id}/pdf`,
+          fileName: voucherFileName(
+            storedNumber,
+            row.applicant_name,
+            row.title,
+            receiptMetadata(row).receiptType === 'physical',
+          ),
+          contentType: 'application/pdf' as const,
+        },
       };
     };
     const previous = await one(db, 'expense_claims', WRITE_COLUMNS, id, signal);
@@ -421,8 +468,7 @@ export function createAgentExpenses(db: AgentDatabase, principal: AgentPrincipal
       );
     }
     if (observed && matches(observed)) return confirmed(observed, true);
-    if (observed)
-      return fail(409, 'IDEMPOTENCY_CONFLICT', 'The key identifies a different stored reimbursement.');
+    if (observed) return fail(409, 'IDEMPOTENCY_CONFLICT', 'The key identifies a different stored reimbursement.');
     return fail(
       503,
       'WRITE_UNCONFIRMED',
@@ -432,5 +478,82 @@ export function createAgentExpenses(db: AgentDatabase, principal: AgentPrincipal
   async function authorizeReceiptUpload() {
     await owner('expenses:write', AbortSignal.timeout(6000));
   }
-  return { expenses, submitExpense, authorizeReceiptUpload };
+
+  async function printExpense(claimId: unknown, idempotencyKey: unknown): Promise<AgentExpensePrint> {
+    requireAgentScope(principal, 'expenses:write');
+    if (!principal.ownerId) return denied();
+    const rowId = identifier(claimId, 'claimId'),
+      digest = expenseDigest(principal, idempotencyKey);
+    // Even Master and another personal key of the same owner cannot print a
+    // claim they did not submit with this exact original request key.
+    if (rowId !== `AGENT-EXPENSE-${digest}`) return denied();
+    const signal = AbortSignal.timeout(10_000),
+      user = await owner('expenses:write', signal);
+    const records = await rows(
+      db
+        .from('expense_claims')
+        .select(PRINT_COLUMNS)
+        .eq('id', rowId)
+        .eq('applicant_id', user.id)
+        .eq('branch_id', user.branchId)
+        .limit(2),
+      signal,
+    );
+    if (!records.length)
+      return fail(
+        404,
+        'EXPENSE_NOT_FOUND',
+        'The original reimbursement is not available in the current owner scope.',
+      );
+    if (records.length !== 1) return unavailable();
+    const row = records[0];
+    if (!row || row.id !== rowId || row.applicant_id !== user.id || row.branch_id !== user.branchId)
+      return unavailable();
+    const meta = receiptMetadata(row),
+      amount = Number(row.amount),
+      stamp = Date.parse(row.created_at);
+    if (
+      !storedText(row.created_at, 100) ||
+      !Number.isFinite(stamp) ||
+      (meta.claimNumber !== `CLM-AG-${digest.slice(0, 16).toUpperCase()}` &&
+        meta.claimNumber !== displayNumber(new Date(stamp), digest)) ||
+      !storedText(row.applicant_name, 500) ||
+      !['master', 'admin', 'tutor', 'trainee'].includes(row.applicant_role) ||
+      !storedText(row.title, 200) ||
+      !CATEGORIES.includes(row.category) ||
+      !STATUSES.includes(row.status) ||
+      !['number', 'string'].includes(typeof row.amount) ||
+      cents(amount) === null ||
+      !['physical', 'electronic'].includes(String(meta.receiptType)) ||
+      meta.decoded.metadata.receipt_type !== meta.receiptType ||
+      meta.decoded.metadata.is_physical !== (meta.receiptType === 'physical') ||
+      (meta.decoded.notes !== null && !storedText(meta.decoded.notes, 5000, true)) ||
+      (row.reviewed_at != null && !storedText(row.reviewed_at, 100, true)) ||
+      (row.reviewed_by != null && !storedText(row.reviewed_by, 500, true)) ||
+      (user.tutor_id != null && !storedText(user.tutor_id, 200, true))
+    )
+      return unavailable();
+    const branch = await one(db, 'branches', 'id,name', user.branchId, signal);
+    if (!branch || !storedText(branch.name, 500)) return unavailable();
+    return {
+      id: rowId,
+      claimNumber: meta.claimNumber!,
+      applicantName: row.applicant_name,
+      applicantRole: row.applicant_role,
+      tutorId: user.tutor_id ?? '',
+      branchName: branch.name,
+      title: row.title,
+      category: row.category,
+      amount,
+      receiptType: meta.receiptType as 'physical' | 'electronic',
+      receiptUrl: safeStoredUrl(row.receipt_url),
+      physicalReceiptReceived: meta.physicalReceiptReceived,
+      notes: meta.decoded.notes,
+      status: row.status,
+      createdAt: row.created_at,
+      reviewedAt: row.reviewed_at || null,
+      reviewedBy: row.reviewed_by || null,
+    };
+  }
+  return { expenses, submitExpense, authorizeReceiptUpload, printExpense };
 }

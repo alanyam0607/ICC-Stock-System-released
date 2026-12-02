@@ -38,6 +38,12 @@ X-Confirm-ImgBB: public
 
 提交失敗時保留並重用已上傳的 URL，先核對是否已建立報銷，不要為同一張單據再次上傳。只有正式提交回應確認完成，才向持有人表示已提交報銷。
 
+## 報銷確認後交回 PDF 實檔
+
+報銷成功或 replay 回應會包含 `pdf`。Agent 立即以同一條個人 Key、`expenses:write` 及原報銷提交 `Idempotency-Key` 領取二進位 PDF，再私下交回實際檔案。圖片上傳 key 不能用於領取 PDF。下載失敗只重試 GET，不重新提交報銷或重傳圖片。
+
+正式表格沿用 Portal 匯出格式。實體單需列印交收表及交回正本。`X-Receipt-Image: unavailable` 時另附回原單據副本並提醒用戶，不能宣稱已嵌入。保留 API baseUrl prefix、檔名及完整處理步驟見 [報銷 PDF 流程](AGENT-EXPENSE-PDF.md)。
+
 ## 另外追加課堂照片
 
 先讀取課堂的最新 `progress_note`，再 `PUT /course-sessions/{id}/progress`。附相只限個人 Key，不另需 Idempotency-Key，使用既有條件更新核對最新進度、照片及導師指派。

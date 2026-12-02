@@ -60,3 +60,32 @@ test('discovered media contract uses upload-specific headers and status, while b
     'Progress uses its existing compare-and-swap, not upload idempotency',
   );
 });
+
+test('only personal expense writers discover the GET-only submitted voucher and both confirmed POST responses explain the handoff', () => {
+  const path = '/me/expenses/{id}/pdf';
+  for (const [ownerId, scopes, expected] of [
+    ['owner', ['expenses:write'], true],
+    ['owner', ['expenses:read'], false],
+    ['owner', ['progress:write'], false],
+    [undefined, [...AGENT_SCOPES], false],
+  ] as [string | undefined, AgentPrincipal['scopes'], boolean][]) {
+    const { schema, operations } = agentDiscovery({ ...principal, ownerId, scopes });
+    assert.equal(Boolean(schema.paths[path]), expected);
+    assert.equal(
+      operations.some((operation) => operation.path === path),
+      expected,
+    );
+    if (expected) {
+      assert.deepEqual(Object.keys(schema.paths[path]), ['get']);
+      assert.equal((schema.paths[path] as any).get['x-required-scope'], 'expenses:write');
+    }
+  }
+  const { schema } = agentDiscovery({ ...principal, scopes: ['expenses:write'] });
+  const post = (schema.paths['/me/expenses'] as any).post;
+  for (const status of ['200', '201']) {
+    const response = post.responses[status];
+    assert.equal(response.content['application/json'].schema.properties.pdf.properties.method.const, 'GET');
+    assert.match(response.description, /actual file privately to the same user/);
+    assert.match(response.description, /must never trigger a new submission/);
+  }
+});

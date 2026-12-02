@@ -786,6 +786,11 @@ test('download includes safe Agent comment and last confirmed scopes without iss
   assert.equal(payload.comment, AGENT_COMMENT);
   assert.match(payload.comment, /X-Confirm-ImgBB: public/);
   assert.match(payload.comment, /submitted:false/);
+  assert.match(payload.comment, /實際 PDF 檔案私下交回同一位用戶/);
+  assert.match(payload.comment, /只重試領取 PDF/);
+  assert.match(payload.comment, /原報銷提交 Idempotency-Key/);
+  assert.match(payload.comment, /X-Receipt-Image/);
+
   assert.match(payload.comment, /唔好自動重試/);
   assert.equal(payload.token, 'one-time-test-token');
   assert.deepEqual(payload.scopes, ['courses:read']);
@@ -818,7 +823,15 @@ test('upload-related permissions remain explicit opt-in and explain public shari
   const html = renderToStaticMarkup(React.createElement(PermissionChoices, options));
   assert.ok(html.includes('提交本人待批報銷及上傳單據圖片'));
   assert.ok(html.includes('更新教學進度及上傳課堂圖片'));
-  for (const text of ['公開第三方 ImgBB', '遮蓋單據敏感資料', '不代表已提交報銷', '公開課程連結', '不會自動簽到'])
+  for (const text of [
+    '公開第三方 ImgBB',
+    '遮蓋單據敏感資料',
+    '不代表已提交報銷',
+    '私下交回實際檔案',
+    '列印交收表',
+    '公開課程連結',
+    '不會自動簽到',
+  ])
     assert.ok(html.includes(text), text);
   assert.doesNotMatch(html, /checked=""/);
   const readOnly = renderToStaticMarkup(

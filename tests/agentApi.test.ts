@@ -36,7 +36,7 @@ function database(handler: (call: Call) => any = () => ({ data: [], error: null 
   } };
 }
 
-function appWith(db = database(), options: { imgBBKey?:string; imageFetcher?:typeof fetch; credentials?: string; clock?: () => number; audit?: (event: any) => void; authenticate?: Parameters<typeof createAgentRouter>[0]['authenticate'] } = {}) {
+function appWith(db = database(), options: { renderVoucher?: Parameters<typeof createAgentRouter>[0]['renderVoucher']; imgBBKey?:string; imageFetcher?:typeof fetch; credentials?: string; clock?: () => number; audit?: (event: any) => void; authenticate?: Parameters<typeof createAgentRouter>[0]['authenticate'] } = {}) {
   const app = express(); const events: any[] = [];
   app.use(basePath, createAgentRouter({ database: db, credentials: JSON.stringify([makeCredential()]), clock: () => now,
     audit: event => events.push(event), ...options }));
@@ -63,7 +63,7 @@ async function send(app: express.Express, options: RequestOptions = {}) {
     if (body !== undefined) req.push(Buffer.isBuffer(body) ? body : Buffer.from(body));
     req.complete = true; req.push(null); await done;
     const raw = Buffer.concat(chunks).toString().split('\r\n\r\n').slice(1).join('\r\n\r\n');
-    return { status: res.statusCode, headers: res.getHeaders(), text: raw, json: raw ? JSON.parse(raw) : null };
+    return { status: res.statusCode, headers: res.getHeaders(), text: raw, json: raw && !raw.startsWith('%PDF-') ? JSON.parse(raw) : null };
   } finally { socket.destroy(); }
 }
 const tick = () => new Promise<void>(resolve => setImmediate(resolve));
@@ -575,4 +575,40 @@ test('lesson uploads need live assignment and a separate confirmed update to pub
   assert.deepEqual(session.progress_photos, ['https://example.test/existing.jpg', first.json.url]);
   assert.equal(session.is_checked_in, false);
   assert.equal(sent, 1);
+});
+
+test('confirmed claim hands back a private PDF through a separate, retryable GET', async () => {
+  const owner = { id: 't1', username:'fixture', role:'tutor', branchId:'local' };
+  let claim: unknown, prints=0;
+  const db=database(call=>{
+    if(call.table==='users') return {data:[owner],error:null};
+    if(call.table==='branches')return {data:[{id:'local',name:'分校'}],error:null};
+    assert.equal(call.table,'expense_claims');
+    if(call.method==='insert')claim=call.payload;
+    return {data:claim ? [claim] : [],error:null};
+  });
+  const {app}=appWith(db,{
+    authenticate:()=>({id:'key',ownerId:'t1',ownerRole:'tutor',userIds:['t1'],branchIds:['local'],scopes:['expenses:write']}),
+    renderVoucher:async row=>{
+      assert.equal(row.status,'pending');
+      if(!prints++) throw new Error('printer busy');
+      return {bytes:Buffer.from('%PDF-1.4\n%%EOF'),embedded:false};
+    },
+  });
+  const headers:[string,string][]=[['Idempotency-Key','test-print-expense-001']];
+  const result=await send(app,{method:'POST',path:'/me/expenses',headers,body:JSON.stringify({
+    title:'車票',amount:12,category:'交通費',receiptType:'physical',receiptUrl:'https://i.ibb.co/demo/photo.jpg',
+  })});
+  assert.equal(result.status,201,result.text);
+  assert.ok(result.json.confirmed);
+  const {path}=result.json.pdf;
+  assert.equal((await send(app,{path})).status,400);
+  assert.equal((await send(app,{path,headers})).status,503);
+  const pdf=await send(app,{path,headers});
+  assert.equal(pdf.status,200,pdf.text);
+  assert.equal(pdf.headers['cache-control'],'no-store');
+  assert.equal(pdf.headers['content-type'],'application/pdf');
+  assert.equal(pdf.headers['x-receipt-image'],'unavailable');
+  assert.ok(pdf.text.startsWith('%PDF-'));
+  assert.equal(db.calls.filter(call=>call.method==='insert').length,1);
 });

@@ -1,0 +1,3 @@
+@tailwind base;
+@tailwind utilities;
+.font-sans {font-family: Inter, system-ui, "Noto Sans CJK HK", sans-serif;}

@@ -8,6 +8,7 @@ import { accountPaths } from './agentAccountsSpec';
 import { certificatePaths } from './agentCertificatesSpec';
 import { examPaths } from './agentExamsSpec';
 import { mediaPaths, progressBodySchema, progressResponseSchema } from './agentMediaSpec';
+import { expensePdfPaths, expenseSubmissionSuccessResponses } from './agentExpensePdfSpec';
 
 const text = { type: 'string' };
 const id = { type: 'string', minLength: 1, maxLength: 100 };
@@ -37,7 +38,8 @@ const requestedItems = { type: 'array', minItems: 1, maxItems: 50, items: object
 const submission = (operationId: string, scope: AgentScope, summary: string, body: object) => ({
   operationId, summary, 'x-required-scope': scope, parameters: [idempotency],
   requestBody: { required: true, content: json(body) },
-  responses: { ...responses, '201': { description: 'Confirmed pending submission.' } },
+  responses: { ...responses, '201': { description: 'Confirmed pending submission.' },
+    ...(operationId === 'submitMyExpense' ? expenseSubmissionSuccessResponses : {}) },
 });
 
 export const agentOpenApi = {
@@ -67,7 +69,7 @@ export const agentOpenApi = {
     },
     '/me/expenses': {
       ...read('listMyExpenses', 'My home-branch claims by creation date or claim ID.', ['claimId', 'branchId', 'status', 'fromDate', 'toDate'], 'expenses:read'),
-      post: submission('submitMyExpense', 'expenses:write', 'Submit my HKD reimbursement for review. Use an existing HTTPS receipt link, or first upload a redacted image with explicit consent via /me/expenses/receipt-upload. Uploading alone does not submit a claim. Use a separate submission Idempotency-Key. Physical originals still require handover.',
+      post: submission('submitMyExpense', 'expenses:write', 'Submit my HKD reimbursement for review. Use an existing HTTPS receipt link, or first upload a redacted image with explicit consent via /me/expenses/receipt-upload. Uploading alone does not submit a claim. Use a separate submission Idempotency-Key. After confirmed success or replay, immediately GET the returned pdf.path and return the actual PDF file privately to the same user. If the PDF fails, retry GET only. Physical claims require the printed Portal handover form plus original receipt.',
         object({ branchId: id, title: { ...text, minLength: 1, maxLength: 200 },
           category: { ...text, enum: ['教材雜費', '分校用品', '交通費', '活動/應酬費', '維修與保養', '其他'] },
           amount: { type: 'number', minimum: 0.01, maximum: 1000000, multipleOf: 0.01 },
@@ -76,6 +78,7 @@ export const agentOpenApi = {
         }, ['title', 'category', 'amount', 'receiptType', 'receiptUrl'])),
     },
     ...mediaPaths,
+    ...expensePdfPaths,
     '/part-catalog': read('listPartCatalog', 'Shared parts catalogue for authorized branches.', ['branchId', 'itemId'], 'requests:read'),
     '/part-requests': { post: submission('submitPartRequest', 'parts:write', 'Request parts from HQ. Track with GET /requests?type=Part.',
       object({ branchId: id, items: requestedItems }, ['items'])) },

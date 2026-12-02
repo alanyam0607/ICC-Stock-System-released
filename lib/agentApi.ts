@@ -1,3 +1,4 @@
+import { renderAgentVoucher } from './agentVoucher';
 import { readStockLedger } from './agentStockLedger';
 import { createAgentMasterStock } from './agentMasterStock';
 import { requestCourseLeave } from './agentCourseLeave';
@@ -28,6 +29,7 @@ interface Options {
   database: AgentDatabase;
   credentials?: string;
   signingSecret?: string;
+  renderVoucher?: typeof renderAgentVoucher;
   imgBBKey?: string;
   imageFetcher?: typeof fetch;
   authenticate?: (header: unknown) => Promise<AgentPrincipal> | AgentPrincipal;
@@ -284,6 +286,25 @@ export function createAgentRouter(options: Options) {
   for (const [path, read] of Object.entries(personalReads)) {
     router.get(path, async (req, res) => perform(res, () => read(principal(res))(req.query)));
   }
+  router.get('/me/expenses/:id/pdf', async (req,res)=>{
+    if(req.method!=='GET')throw new AgentApiError(405,'METHOD_NOT_ALLOWED','Use GET to download a claim PDF.');
+    if(Object.keys(req.query).length)throw new AgentApiError(400,'INVALID_QUERY','No query parameters are accepted.');
+    res.locals.inFlight=true;
+    try {
+      const expense=await createAgentExpenses(db,principal(res)).printExpense(req.params.id,key(req));
+      const result=await (options.renderVoucher ?? renderAgentVoucher)(expense);
+      res.setHeader('Content-Disposition',`attachment; filename="ICanCode_${expense.claimNumber}.pdf"`);
+      res.setHeader('X-Receipt-Image',result.embedded?'embedded':'unavailable');
+      res.setHeader('Referrer-Policy','no-referrer');
+      res.setHeader('X-Robots-Tag','noindex, noarchive');
+      res.setHeader('Content-Type','application/pdf');
+      res.setHeader('Content-Length',result.bytes.length);
+      res.end(result.bytes);
+    } finally {
+      res.locals.inFlight=false;
+      res.locals.release();
+    }
+  });
   const submissions = {
     '/me/shifts': (owner: AgentPrincipal) => createAgentSelfSchedule(db, owner).submitShift,
     '/me/expenses': (owner: AgentPrincipal) => createAgentExpenses(db, owner).submitExpense,
