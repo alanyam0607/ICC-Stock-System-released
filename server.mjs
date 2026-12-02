@@ -229,6 +229,8 @@ add(AGENT, "/exams/dates", ["GET", "HEAD"], ["branchId", "fromDate", "toDate", "
 function portalGatewayRoute(pathname) {
   if (pathname.includes("%") || pathname.includes("\\") || /[\u0000-\u0020\u007f]/.test(pathname)) return null;
   if (fixed.has(pathname)) return fixed.get(pathname);
+  if (/^\/api\/agent-access\/v1\/keys\/[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\/scopes$/.test(pathname))
+    return { methods: ["PUT"], query: [], agent: true, bodyLimit: 8 * 1024 };
   if (/^\/api\/agent-access\/v1\/keys\/[A-Za-z0-9_-]{1,128}$/.test(pathname)) return { methods: ["DELETE"], query: [], agent: true, bodyLimit: 64 * 1024 };
   if (/^\/api\/agent\/v1\/course-sessions\/[A-Za-z0-9_-]{1,128}\/progress$/.test(pathname)) return { methods: ["PUT"], query: [], agent: true, bodyLimit: 64 * 1024 };
   if (/^\/api\/agent\/v1\/me\/course-sessions\/[A-Za-z0-9_-]{1,128}\/check-in$/.test(pathname)) return { methods: ["PUT"], query: [], agent: true, bodyLimit: 64 * 1024 };
