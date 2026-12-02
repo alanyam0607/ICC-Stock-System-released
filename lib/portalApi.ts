@@ -78,6 +78,14 @@ export function createPortalRouter(options: {
   router.post('/auth/logout',(_req,res)=>{res.clearCookie(cookieName,{httpOnly:true,secure:production,sameSite:'strict',path:'/'});res.json({success:true});});
   router.get('/invite',async(req,res)=>run(res,async()=>{if(Object.keys(req.query).some(k=>k!=='token'))throw new AgentApiError(400,'INVALID_INVITE','邀請格式錯誤。');res.json(await options.accounts.invite(req.query.token));}));
   router.post('/register',async(req,res)=>run(res,async()=>res.status(201).json(await options.accounts.register(req.body))));
+  router.get('/public-course-scrc',async(req,res)=>run(res,async()=>{
+    if(req.method!=='GET'){res.setHeader('Allow','GET');res.status(405).end();return;}
+    res.setHeader('Referrer-Policy','no-referrer');
+    res.setHeader('X-Robots-Tag','noindex, nofollow, noarchive');
+    if(!options.publicCourse || Object.keys(req.query).sort().join(',')!=='courseId,ref,sessionId')
+      throw new AgentApiError(400,'INVALID_SCRC_REQUEST','請從課表選擇導師。');
+    res.json(await options.publicCourse.document(req.query.courseId,req.query.sessionId,req.query.ref));
+  }));
   router.get('/public-course',async(req,res)=>run(res,async()=>{
     if(!options.publicCourse||typeof req.query.courseId!=='string'||Object.keys(req.query).length!==1)throw new AgentApiError(400,'INVALID_COURSE','課程格式錯誤。');
     res.json(await options.publicCourse.read(req.query.courseId));

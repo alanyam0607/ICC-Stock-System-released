@@ -10,7 +10,7 @@ import { AgentApiError } from '../lib/agentTypes';
 
 const origin = 'https://portal.icancode.app', base = '/api/portal/v1';
 const safeUser = { id: 'self', username: 'fictional', role: 'tutor', branchId: 'main' };
-function fixture(production = true) {
+function fixture(production = true, publicCourse?: Parameters<typeof createPortalRouter>[0]['publicCourse']) {
   const state = { user: { ...safeUser }, defaultPassword: false, authError: null as Error | null, accountError: null as Error | null,
     calls: [] as any[], data: [] as any[], hold: null as null | (() => Promise<void>) };
   const result = () => ({ user: { ...state.user }, requiresPasswordChange: state.defaultPassword, token: 'private-cookie-token', expiresAt: '2026-12-02T00:00:00Z', rawUser: { password: 'private-password' } });
@@ -33,7 +33,7 @@ function fixture(production = true) {
     return state.data;
   };
   const app = express();
-  app.use(base, createPortalRouter({ auth, accounts, production,
+  app.use(base, createPortalRouter({ auth, accounts, production, publicCourse,
     business: { invalidate() {}, async handle(req,res,table,cookie) {
       assert.equal(cookie,'private-cookie-token');
       state.calls.push(['business', table, req.body]);res.json([{id:'confirmed'}]);
@@ -173,4 +173,23 @@ test('business requests need a signed Portal session, including writes and head 
  const res=await send(f.app,{path:'/data/stock_movements',method:'POST',body});
  assert.equal(res.status,200); assert.equal(f.state.calls[0][2].note.length,40000);
  assert.doesNotMatch(res.text,/token/);
+});
+
+test('public document route is explicit, unauthenticated and never cacheable', async () => {
+  const ref='1'.repeat(64);
+  const f=fixture(true, {
+    read: async () => { throw Error('unexpected'); },
+    users: async () => { throw Error('unexpected'); },
+    document: async (course,lesson,key) => {
+      assert.deepEqual([course,lesson,key],['c1','s1',ref]);
+      return {url:'https://example.test/doc'};
+    },
+  });
+  const path='/public-course-scrc?courseId=c1&sessionId=s1&ref='+ref;
+  const reply=await send(f.app,{path,cookie:null,origin:null});
+  assert.equal(reply.status,200);
+  assert.equal(reply.headers['cache-control'],'no-store');
+  assert.equal(reply.headers['referrer-policy'],'no-referrer');
+  assert.deepEqual(reply.json,{url:'https://example.test/doc'});
+  assert.equal((await send(f.app,{path:path+'&userId=any',cookie:null})).status,400);
 });

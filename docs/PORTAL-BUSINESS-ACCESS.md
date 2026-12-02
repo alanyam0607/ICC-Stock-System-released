@@ -8,7 +8,7 @@ Run npm run check:hotfix and the isolated PostgreSQL fixtures under tests/postgr
 
 Apply docs/database/portal-{boundary,shared,staff,operations,verify}.sql in that order as one transaction, once only. The transaction saves prior table ACLs and policies in portal_guard.previous_access. Compare business row counts and revisions before and after deployment. Review any differences in the context of concurrent activity.
 
-Check both sites, anonymous denial, signed-in role and home-branch reads, and the independent Agent API. Refresh older tabs. Outdated direct database clients must migrate to the authenticated API. Public branch names and existing public course links remain available. Per owner choice the links include lesson progress and photos. Treat links as public and avoid posting personal information. Payroll and account details are excluded.
+Check both sites, anonymous denial, signed-in role and home-branch reads, and the independent Agent API. Refresh older tabs. Outdated direct database clients must migrate to the authenticated API. Public branch names and existing public course links remain available. Per owner choice the links include lesson progress, photos and on-demand SCRC originals for instructors assigned to the selected lesson. The school must obtain consent before upload. Document references are short-lived and checked again at request time. A copied external document URL or downloaded file may remain available after a reassignment. Treat links as public and avoid posting personal information. Payroll and account details are excluded.
 
 ## Recovery
 

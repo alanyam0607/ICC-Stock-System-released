@@ -746,6 +746,7 @@ const TutorRegister: React.FC<TutorRegisterProps> = ({
               <span className="text-[9px] text-gray-400">可於入職後補交</span>
             </div>
 
+            <p className="text-sm text-gray-600 dark:text-gray-300">上傳後，任何持有你任教課程公開連結的人均可查看原件。如不同意公開，請略過並聯絡校務處。</p>
             <input 
               ref={fileInputRef}
               type="file" 

@@ -7085,7 +7085,7 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
                                   title="點擊檢視導師 SCRC 查核證明"
                                 >
                                   <ShieldCheck className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
-                                  <span>{mainTutor.scrcUrl ? 'SCRC 已核實' : 'SCRC 未上傳'}</span>
+                                  <span>{mainTutor.scrcUrl ? 'SCRC 已提供' : 'SCRC 未提供'}</span>
                                 </button>
                               )}
                             </div>
@@ -7117,7 +7117,7 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
                                           title="點擊檢視 SCRC 查核證明"
                                         >
                                           <ShieldCheck className="w-2.5 h-2.5 text-emerald-600" />
-                                          <span>{asstUser.scrcUrl ? 'SCRC已核實' : 'SCRC未傳'}</span>
+                                          <span>{asstUser.scrcUrl ? 'SCRC 已提供' : 'SCRC 未提供'}</span>
                                         </button>
                                       )}
                                     </span>
@@ -7433,13 +7433,13 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
                   </div>
                   <div className="p-3 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900 rounded-xl flex items-center gap-2 text-emerald-700 dark:text-emerald-400 text-xs font-bold">
                     <Check className="w-4 h-4 text-emerald-600" />
-                    <span>該導師已向學校/機構提供有效 SCRC 性罪行紀錄查核證明</span>
+                    <span>已提供 SCRC 文件，請自行核對文件內容及有效期。</span>
                   </div>
                 </div>
               ) : (
                 <div className="p-8 border-2 border-dashed border-gray-200 dark:border-dark-border rounded-2xl text-center bg-gray-50/50 dark:bg-dark-bg/30 space-y-2">
                   <ShieldAlert className="w-10 h-10 text-amber-500 mx-auto opacity-80" />
-                  <p className="text-sm font-black text-gray-800 dark:text-gray-200">本導師尚未上傳 SCRC 性罪行紀錄證明</p>
+                  <p className="text-sm font-black text-gray-800 dark:text-gray-200">本導師尚未提供 SCRC 文件</p>
                   <p className="text-xs text-gray-400">導師可於登入後點擊左下角個人姓名進行上傳。</p>
                 </div>
               )}

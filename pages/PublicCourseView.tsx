@@ -1,3 +1,5 @@
+import { PublicCourseScrcBadge, PublicCourseScrcDialog } from '../components/PublicCourseScrc';
+import { validPublicScrcRef, type PublicCoursePerson } from '../lib/publicCourseScrc';
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { 
   BookOpen, 
@@ -58,7 +60,7 @@ interface SchoolCourseSession {
   progress_photos?: string[];
 }
 
-interface UserSummary {
+interface UserSummary extends PublicCoursePerson {
   id: string;
   fullName?: string;
   username: string;
@@ -76,6 +78,7 @@ export const PublicCourseView: React.FC<PublicCourseViewProps> = ({ courseId, on
   const [sessions, setSessions] = useState<SchoolCourseSession[]>([]);
   const [users, setUsers] = useState<UserSummary[]>([]);
   const [copiedLink, setCopiedLink] = useState<boolean>(false);
+  const [scrcPreview, setScrcPreview] = useState<{ courseId: string; sessionId: string; person: UserSummary; tutorName: string } | null>(null);
 
   // Filters & State
   const [startDate, setStartDate] = useState<string>(() => {
@@ -114,7 +117,7 @@ export const PublicCourseView: React.FC<PublicCourseViewProps> = ({ courseId, on
       setLoadError(null);
       setCourse(dbCourse || null);
       setSessions(dbSessions || []);
-      setUsers(dbUsers.map(u => ({ id: u.id, fullName: u.full_name, username: u.username || '' })));
+      setUsers(dbUsers.map(u => ({ id: u.id, fullName: u.full_name, username: u.username || '', scrc_provided: typeof u.scrc_provided === 'boolean' ? u.scrc_provided : undefined, scrc_ref: validPublicScrcRef(u.scrc_ref) ? u.scrc_ref : undefined })));
     } catch (err) {
       if (version !== readVersionRef.current) return;
       console.error('Error loading public course view:', err);
@@ -162,6 +165,26 @@ export const PublicCourseView: React.FC<PublicCourseViewProps> = ({ courseId, on
     const found = users.find(u => u.id === id);
     return found?.fullName || found?.username || id;
   };
+
+  const renderTutorScrc = (tutorId: string | undefined, sessionId: string) => {
+    if (!tutorId || tutorId === 'none' || tutorId === 'vacant') return null;
+    const person = users.find(user => user.id === tutorId);
+    const tutorName = getTutorDisplayName(tutorId);
+    return <PublicCourseScrcBadge provided={person?.scrc_provided} tutorName={tutorName}
+      onView={person && validPublicScrcRef(person.scrc_ref) ? () => {
+        setPreviewPhotoUrl(null);
+        setScrcPreview({ courseId, sessionId, person, tutorName });
+      } : undefined} />;
+  };
+
+  useEffect(() => {
+    if (!scrcPreview) return;
+    const person = users.find(user => user.id === scrcPreview.person.id);
+    const session = sessions.find(row => row.id === scrcPreview.sessionId);
+    const remainsAssigned = session && (session.main_tutor_id === scrcPreview.person.id ||
+      getAssistantTutors(session).some(assistant => assistant.tutor_id === scrcPreview.person.id));
+    if (scrcPreview.courseId !== courseId || !remainsAssigned || person?.scrc_ref !== scrcPreview.person.scrc_ref) setScrcPreview(null);
+  }, [courseId, sessions, users, scrcPreview]);
 
   // Filtered Sessions
   const filteredSessions = useMemo(() => {
@@ -613,6 +636,7 @@ export const PublicCourseView: React.FC<PublicCourseViewProps> = ({ courseId, on
                       </div>
                       <div className="flex items-center gap-2 flex-wrap font-black text-gray-900 text-xs">
                         <span>{mainTutorName}</span>
+                        {renderTutorScrc(s.main_tutor_id, s.id)}
 
                       </div>
                     </div>
@@ -627,8 +651,9 @@ export const PublicCourseView: React.FC<PublicCourseViewProps> = ({ courseId, on
                         ) : (
                           asstTutors.map((asst, aIdx) => {
                             return (
-                              <span key={aIdx} className="inline-flex items-center gap-1.5 mr-2 mb-1 bg-white px-2 py-1 rounded-lg border border-gray-200 text-[11px]">
+                              <span key={aIdx} className="inline-flex max-w-full flex-wrap items-center gap-1.5 mr-2 mb-1 bg-white px-2 py-1 rounded-lg border border-gray-200 text-[11px]">
                                 <span>#{aIdx + 1}: <b>{getTutorDisplayName(asst.tutor_id)}</b></span>
+                                {renderTutorScrc(asst.tutor_id, s.id)}
 
                               </span>
                             );
@@ -707,6 +732,10 @@ export const PublicCourseView: React.FC<PublicCourseViewProps> = ({ courseId, on
         </div>
 
       </div>
+
+      {scrcPreview?.courseId === courseId && <PublicCourseScrcDialog courseId={courseId}
+        sessionId={scrcPreview.sessionId} person={scrcPreview.person} tutorName={scrcPreview.tutorName}
+        onClose={() => setScrcPreview(null)} />}
 
       {/* PHOTO LIGHTBOX POPUP */}
       {previewPhotoUrl && (

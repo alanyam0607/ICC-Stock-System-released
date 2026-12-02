@@ -2,11 +2,20 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createPortalPublicCourse, projectPublicCourse } from '../lib/portalPublicCourse';
 
-function fixture(options: { cap?: number; failure?: string; empty?: boolean; repeat?: boolean } = {}) {
+function fixture(
+  options: { cap?: number; failure?: string; empty?: boolean; repeat?: boolean; now?: () => number } = {},
+) {
   const tables: Record<string, any[]> = {
     school_courses: options.empty
       ? []
-      : [{ id: 'course-1', course_name: '公開課程', main_salary: 999, school_contact_phone: 'private-phone' }],
+      : [
+          {
+            id: 'course-1',
+            course_name: '公開課程',
+            main_salary: 999,
+            school_contact_phone: 'private-phone',
+          },
+        ],
     school_course_sessions: [
       {
         id: 's1',
@@ -94,7 +103,11 @@ function fixture(options: { cap?: number; failure?: string; empty?: boolean; rep
       return q;
     },
   };
-  return { service: createPortalPublicCourse(db), calls, tables };
+  return {
+    service: createPortalPublicCourse(db, options.now ? 'fixture'.repeat(8) : '', options.now),
+    calls,
+    tables,
+  };
 }
 
 test('public endpoint completes server-capped pages and exposes only course-local people and schedule', async () => {
@@ -127,11 +140,7 @@ test('public endpoint completes server-capped pages and exposes only course-loca
     f.calls.filter((c) => c.table === 'users').map((c) => c.offset),
     [0, 1, 2, 3],
   );
-  assert.ok(
-    f.calls.every(
-      (c) => !c.select.includes('*') && !c.select.includes('password'),
-    ),
-  );
+  assert.ok(f.calls.every((c) => !c.select.includes('*') && !c.select.includes('password')));
 });
 
 test('legacy public people endpoint uses exactly the same safe course-local projection', async () => {
@@ -140,7 +149,11 @@ test('legacy public people endpoint uses exactly the same safe course-local proj
   assert.deepEqual(Object.keys(result), ['users']);
   assert.ok(result.users.every((row) => /^person-\d+$/.test(row.id)));
   assert.doesNotMatch(JSON.stringify(result), /private-|username|password|email|teaching_rate/);
-  assert.ok(f.calls.every(call => !call.select.includes('progress_note') && !call.select.includes('progress_photos')));
+  assert.ok(
+    f.calls.every(
+      (call) => !call.select.includes('progress_note') && !call.select.includes('progress_photos'),
+    ),
+  );
 });
 
 test('vacant historical IDs and absent display names cannot reveal login names or private absence status', () => {
@@ -175,8 +188,70 @@ test('missing course is distinct from a failed or repeated-page read and no part
   await assert.rejects(fixture({ empty: true }).service.read('course-1'), (e: any) => e.status === 404);
   for (const table of ['school_courses', 'school_course_sessions', 'users'])
     await assert.rejects(fixture({ failure: table }).service.read('course-1'), (e: any) => e.status === 503);
-  await assert.rejects(fixture({ cap: 1, repeat: true }).service.read('course-1'), (e: any) => e.status === 503);
+  await assert.rejects(
+    fixture({ cap: 1, repeat: true }).service.read('course-1'),
+    (e: any) => e.status === 503,
+  );
   const f = fixture();
   await assert.rejects(f.service.read('../users'), (e: any) => e.status === 400);
   assert.equal(f.calls.length, 0);
+});
+
+test('SCRC originals load only for the selected course and assigned lesson, with current paperwork', async () => {
+  let time = 3600000;
+  const { service, tables, calls } = fixture({ now: () => time });
+  const [main, assistant, empty, , unrelated] = tables.users;
+  main.scrc_url = 'https://example.test/main.png';
+  assistant.scrc_url = 'https://example.test/helper.pdf';
+  unrelated.scrc_url = 'https://example.test/other.png';
+  empty.scrc_url = null;
+  tables.school_course_sessions[0].assistant_tutor_id = unrelated.id;
+  const snapshot = await service.read('course-1');
+  const [first, second, third] = snapshot.users;
+  assert.equal(snapshot.users.length, 3);
+  assert.equal(first.scrc_provided, true);
+  assert.equal(third.scrc_provided, false);
+  assert.doesNotMatch(JSON.stringify(snapshot), /main.png|helper.pdf|other.png|private-|scrc_url/);
+  const legacy = await service.users('course-1');
+  assert.doesNotMatch(JSON.stringify(legacy), /scrc/);
+  calls.length = 0;
+  const doc = (ref: unknown, lesson = 's1') => service.document('course-1', lesson, ref);
+  assert.deepEqual(await doc(first.scrc_ref), { url: main.scrc_url });
+  assert.deepEqual(await doc(second.scrc_ref), { url: assistant.scrc_url });
+  assert.ok(calls.every((c) => !c.select.includes('progress')));
+  await assert.rejects(doc(second.scrc_ref, 's2'));
+  await assert.rejects(service.document('other', 's1', second.scrc_ref));
+  await assert.rejects(doc(main.id));
+  main.scrc_url = 'https://example.test/replaced.png';
+  await assert.rejects(doc(first.scrc_ref));
+  tables.school_course_sessions[0].assistant_tutors[0].tutor_id = unrelated.id;
+  await assert.rejects(doc(second.scrc_ref));
+  tables.school_course_sessions[0].assistant_tutors[0].tutor_id = assistant.id;
+  time += 2 * 3600000;
+  await assert.rejects(doc(second.scrc_ref));
+});
+
+test('invalid SCRC locations and obsolete assistant mirrors never receive document references', () => {
+  for (const url of ['http://example.test/x', 'data:x', 'https://user:pass@example.test/x', 'https://']) {
+    const out = projectPublicCourse(
+      { id: 'c' },
+      [
+        {
+          id: 's',
+          course_id: 'c',
+          main_tutor_id: 'a',
+          assistant_tutors: 'bad-json',
+          assistant_tutor_id: 'b',
+        },
+      ],
+      [
+        { id: 'a', scrc_url: url },
+        { id: 'b', scrc_url: 'https://example.test/other.png' },
+      ],
+      () => {
+        throw new Error('Unexpected reference');
+      },
+    );
+    assert.deepEqual(out.users, [{ id: 'person-1', full_name: '導師' }]);
+  }
 });

@@ -1,7 +1,9 @@
+import type { PublicCoursePerson } from './publicCourseScrc';
+
 export interface PublicCourseSnapshot {
   course: { id: string; course_name: string } | null;
   sessions: any[];
-  users: { id: string; full_name?: string; username?: string }[];
+  users: PublicCoursePerson[];
   progressVisible: true;
 }
 

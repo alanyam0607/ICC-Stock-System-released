@@ -1642,6 +1642,7 @@ const App: React.FC = () => {
                 <ShieldCheck className="w-4 h-4 text-emerald-600" />
                 <span>SCRC 性罪行紀錄證明文件圖片</span>
               </h4>
+              <p className="text-sm text-gray-600 dark:text-gray-300">持有你任教課程公開連結的人可查看 SCRC 原件。如不同意公開，請先聯絡校務處。</p>
 
               {currentUser.scrcUrl ? (
                 <div className="space-y-3">
@@ -1663,7 +1664,7 @@ const App: React.FC = () => {
                   </div>
                   <p className="text-xs text-emerald-600 dark:text-emerald-400 font-bold flex items-center gap-1.5">
                     <Check className="w-4 h-4 stroke-[3]" />
-                    <span>SCRC 性罪行紀錄證明圖片已在系統中核實保存</span>
+                    <span>已提供 SCRC 文件，查核結果及有效期須另行核對。</span>
                   </p>
                 </div>
               ) : (

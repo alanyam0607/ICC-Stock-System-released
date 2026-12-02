@@ -663,7 +663,7 @@ async function startServer() {
   }));
   app.use('/api/portal/v1', createPortalRouter({ auth: portalAuth, accounts: portalAccounts,
     business: createPortalBusiness({db: agentDatabase ?? disabledAgentDatabase, url: SUPABASE_URL, publicKey: SUPABASE_KEY, authenticate: portalAuth.authenticate}),
-    publicCourse: createPortalPublicCourse(agentDatabase ?? disabledAgentDatabase),
+    publicCourse: createPortalPublicCourse(agentDatabase ?? disabledAgentDatabase, process.env.ICC_AGENT_SESSION_SECRET),
     rateLimitConfig: apiRateLimitConfig, production: securePortalCookies, allowedOrigins: allowedOrigins.length ? allowedOrigins : undefined }));
   app.use(['/api/auto-reminder-settings', '/api/trigger-auto-reminder-now', '/api/send-schedule-emails', '/api/send-school-payroll-emails'], portalMasterMiddleware(portalAuth, securePortalCookies, allowedOrigins));
   const agentUsers = createAgentUserAccess({ database: agentDatabase ?? disabledAgentDatabase,

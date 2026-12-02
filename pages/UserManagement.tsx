@@ -826,7 +826,7 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
                                     title="按下查看 SCRC 性罪行紀錄證明"
                                   >
                                     <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                                    <span>{u.scrcUrl ? 'SCRC 紀錄已核實 (點擊查看)' : 'SCRC 尚未上傳 (點擊查看/代傳)'}</span>
+                                    <span>{u.scrcUrl ? 'SCRC 文件已提供 (點擊查看)' : 'SCRC 尚未上傳 (點擊查看/代傳)'}</span>
                                   </button>
                                 </div>
                                 <div className="flex flex-wrap items-center gap-1.5 text-[9px] font-extrabold pt-1">
@@ -986,6 +986,7 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
               </div>
               <div>
                 <h3 className="font-black text-lg text-gray-900 dark:text-gray-100">SCRC 性罪行紀錄查核證明</h3>
+                <p className="text-sm text-gray-600 dark:text-gray-300">持有該成員任教課程公開連結的人可查看原件。代傳前請先取得本人同意。</p>
                 <p className="text-xs text-gray-500 font-bold mt-0.5">
                   成員：{viewingScrcUser.fullName || viewingScrcUser.username} {viewingScrcUser.tutorId ? `(導師編號: ${viewingScrcUser.tutorId})` : ''}
                 </p>
@@ -1013,7 +1014,7 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
                   </div>
                   <div className="p-3 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900 rounded-xl flex items-center gap-2 text-emerald-700 dark:text-emerald-400 text-xs font-bold">
                     <Check className="w-4 h-4 text-emerald-600" />
-                    <span>已上傳合規 SCRC 性罪行紀錄查核證明圖片</span>
+                    <span>已提供 SCRC 文件，查核結果及有效期須另行核對。</span>
                   </div>
                 </div>
               ) : (
