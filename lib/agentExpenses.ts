@@ -191,8 +191,26 @@ function summary(row: Row) {
   };
 }
 
+// Same display alphabet and layout as ExpenseClaims.generateClaimNumber.
+// The full digest remains the database identity. The short suffix is for display only.
+const claimAlphabet = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
+const claimMonth = new Intl.DateTimeFormat('en-GB', {
+  timeZone: 'Asia/Hong_Kong',
+  year: '2-digit',
+  month: '2-digit',
+});
+
+function displayNumber(created: Date, digest: string): string {
+  const parts = Object.fromEntries(claimMonth.formatToParts(created).map(({ type, value }) => [type, value]));
+  const suffix = Array.from(
+    Buffer.from(digest.slice(0, 8), 'hex'),
+    (byte) => claimAlphabet[byte % claimAlphabet.length],
+  ).join('');
+  return `CLM-${parts.year}${parts.month}-${suffix}`;
+}
+
 /** Owner-only reimbursement; no approval, payment, payroll or receipt-received writes. */
-export function createAgentExpenses(db: AgentDatabase, principal: AgentPrincipal) {
+export function createAgentExpenses(db: AgentDatabase, principal: AgentPrincipal, nowMs = Date.now) {
   async function owner(scope: 'expenses:read' | 'expenses:write', signal: AbortSignal): Promise<Row> {
     requireAgentScope(principal, scope);
     if (!principal.ownerId) return denied();
@@ -309,8 +327,10 @@ export function createAgentExpenses(db: AgentDatabase, principal: AgentPrincipal
       .update(JSON.stringify([principal.id, 'EXPENSE', idempotencyKey]))
       .digest('hex');
     const id = `AGENT-EXPENSE-${digest}`,
-      claimNumber = `CLM-AG-${digest.slice(0, 16).toUpperCase()}`,
-      now = new Date().toISOString();
+      legacyNumber = `CLM-AG-${digest.slice(0, 16).toUpperCase()}`,
+      created = new Date(nowMs()),
+      claimNumber = displayNumber(created, digest),
+      now = created.toISOString();
     const payload = toDatabaseClaimPayload({
       id,
       claim_number: claimNumber,
@@ -340,8 +360,14 @@ export function createAgentExpenses(db: AgentDatabase, principal: AgentPrincipal
       created_at: now,
       updated_at: now,
     });
-    const matches = (row: Row) => {
+    const matches = (row: Row, fresh = false) => {
       const meta = receiptMetadata(row);
+      // Replays can cross a Hong Kong month boundary or predate this format.
+      const storedDate = Date.parse(row.created_at);
+      const numberMatches = fresh
+        ? meta.claimNumber === claimNumber
+        : meta.claimNumber === legacyNumber ||
+          (Number.isFinite(storedDate) && meta.claimNumber === displayNumber(new Date(storedDate), digest));
       return (
         row.id === id &&
         row.applicant_id === user.id &&
@@ -350,7 +376,7 @@ export function createAgentExpenses(db: AgentDatabase, principal: AgentPrincipal
         row.category === input.category &&
         cents(Number(row.amount)) === amountCents &&
         row.receipt_url === url &&
-        meta.claimNumber === claimNumber &&
+        numberMatches &&
         meta.receiptType === input.receiptType &&
         meta.decoded.metadata.receipt_type === input.receiptType &&
         meta.decoded.metadata.is_physical === (input.receiptType === 'physical') &&
@@ -359,7 +385,15 @@ export function createAgentExpenses(db: AgentDatabase, principal: AgentPrincipal
     };
     const confirmed = (row: Row, replayed: boolean) => {
       if (!STATUSES.includes(row.status)) return unavailable();
-      return { id, claimNumber, status: row.status as string, confirmed: true as const, replayed };
+      const storedNumber = receiptMetadata(row).claimNumber;
+      if (!storedNumber) return unavailable();
+      return {
+        id,
+        claimNumber: storedNumber,
+        status: row.status as string,
+        confirmed: true as const,
+        replayed,
+      };
     };
     const previous = await one(db, 'expense_claims', WRITE_COLUMNS, id, signal);
     if (previous) {
@@ -373,7 +407,7 @@ export function createAgentExpenses(db: AgentDatabase, principal: AgentPrincipal
       Array.isArray(result.data) &&
       result.data.length === 1 &&
       result.data[0]?.status === 'pending' &&
-      matches(result.data[0])
+      matches(result.data[0], true)
     )
       return confirmed(result.data[0], false);
     let observed: Row | null;
@@ -387,7 +421,8 @@ export function createAgentExpenses(db: AgentDatabase, principal: AgentPrincipal
       );
     }
     if (observed && matches(observed)) return confirmed(observed, true);
-    if (observed) return fail(409, 'IDEMPOTENCY_CONFLICT', 'The key identifies a different stored reimbursement.');
+    if (observed)
+      return fail(409, 'IDEMPOTENCY_CONFLICT', 'The key identifies a different stored reimbursement.');
     return fail(
       503,
       'WRITE_UNCONFIRMED',

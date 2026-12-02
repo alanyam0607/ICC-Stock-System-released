@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { createAgentExpenses } from '../lib/agentExpenses';
 import { AgentApiError, type AgentPrincipal } from '../lib/agentTypes';
 import { decodeClaimNotes, toDatabaseClaimPayload } from '../lib/expenseClaimMetadata';
@@ -191,6 +192,104 @@ test('submission derives exact owner/current home branch and writes pending sche
     db.calls.some((q) => q.columns.split(',').includes('password')),
     false,
   );
+});
+
+test('new claim numbers use the Portal alphabet and Hong Kong month/year at exact calendar boundaries', async () => {
+  for (const [stamp, period] of [
+    ['2026-01-31T15:59:59.999Z', '2601'],
+    ['2026-01-31T16:00:00.000Z', '2602'],
+    ['2026-12-31T15:59:59.999Z', '2612'],
+    ['2026-12-31T16:00:00.000Z', '2701'],
+    ['2028-02-29T15:59:59.999Z', '2802'],
+    ['2028-02-29T16:00:00.000Z', '2803'],
+  ]) {
+    const db = new Database();
+    const result = await createAgentExpenses(db, principal, () => Date.parse(stamp)).submitExpense(body, key);
+    assert.match(result.claimNumber!, new RegExp(`^CLM-${period}-[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{4}$`), stamp);
+    assert.equal(decodeClaimNotes(db.data.expense_claims[0].notes).metadata.claim_number, result.claimNumber);
+    assert.equal(db.data.expense_claims[0].created_at, stamp);
+  }
+});
+
+test('new four-character claim suffixes never include ambiguous characters or use the legacy AG format', async () => {
+  const db = new Database();
+  const api = createAgentExpenses(db, principal, () => Date.parse('2026-12-02T00:00:00Z'));
+  for (let index = 0; index < 32; index++) {
+    const result = await api.submitExpense(body, `${key}-alphabet-${index}`);
+    assert.match(result.claimNumber!, /^CLM-2612-[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{4}$/);
+  }
+  assert.equal(db.data.expense_claims.length, 32);
+});
+
+test('a retry after the Hong Kong year boundary preserves the original claim number and creation date', async () => {
+  const db = new Database();
+  let now = Date.parse('2026-12-31T15:59:59.999Z');
+  const api = createAgentExpenses(db, principal, () => now);
+  const first = await api.submitExpense(body, key);
+  assert.match(first.claimNumber!, /^CLM-2612-/);
+  const originalRow = clone(db.data.expense_claims[0]);
+  now = Date.parse('2026-12-31T16:00:00.000Z');
+  const replay = await api.submitExpense(body, key);
+  assert.equal(replay.replayed, true);
+  assert.equal(replay.id, first.id);
+  assert.equal(replay.claimNumber, first.claimNumber);
+  assert.deepEqual(db.data.expense_claims[0], originalRow);
+  assert.equal(db.writes.length, 1);
+  const next = await api.submitExpense(body, `${key}-next-month`);
+  assert.match(next.claimNumber!, /^CLM-2701-/);
+  assert.notEqual(next.id, first.id);
+});
+
+test('a committed response lost across a month boundary retains the stored month on retry', async () => {
+  const db = new Database();
+  let now = Date.parse('2026-11-30T15:59:59.999Z');
+  let committed = false;
+  db.hook = (query, normal) => {
+    if (query.operation === 'insert') {
+      normal();
+      committed = true;
+      return { data: null, error: true };
+    }
+    if (committed && query.table === 'expense_claims') return { data: null, error: true };
+    return normal();
+  };
+  const api = createAgentExpenses(db, principal, () => now);
+  await assert.rejects(api.submitExpense(body, key), code('WRITE_UNCONFIRMED'));
+  const storedNumber = decodeClaimNotes(db.data.expense_claims[0].notes).metadata.claim_number;
+  assert.ok(typeof storedNumber === 'string');
+  assert.match(storedNumber, /^CLM-2611-[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{4}$/);
+  now = Date.parse('2026-11-30T16:00:00.000Z');
+  db.hook = undefined;
+  const replay = await api.submitExpense(body, key);
+  assert.equal(replay.confirmed, true);
+  assert.equal(replay.replayed, true);
+  assert.equal(replay.claimNumber, storedNumber);
+  assert.equal(db.writes.length, 1);
+});
+
+test('existing CLM-AG digest claim numbers remain unchanged on read and replay, including after approval', async () => {
+  const db = new Database();
+  let now = Date.parse('2026-11-30T04:00:00Z');
+  const api = createAgentExpenses(db, principal, () => now);
+  const first = await api.submitExpense(body, key),
+    row = db.data.expense_claims[0];
+  const digest = createHash('sha256')
+    .update(JSON.stringify([principal.id, 'EXPENSE', key]))
+    .digest('hex');
+  assert.equal(first.id, `AGENT-EXPENSE-${digest}`);
+  const legacyNumber = `CLM-AG-${digest.slice(0, 16).toUpperCase()}`;
+  Object.assign(row, toDatabaseClaimPayload({ claim_number: legacyNumber }, row), { status: 'approved' });
+  const storedRow = clone(row);
+  now = Date.parse('2027-01-01T00:00:00Z');
+  const replay = await api.submitExpense(body, key);
+  assert.equal(replay.claimNumber, legacyNumber);
+  assert.equal(replay.status, 'approved');
+  assert.equal(replay.confirmed, true);
+  assert.equal(replay.replayed, true);
+  assert.equal((await api.expenses({ claimId: first.id })).data[0].claimNumber, legacyNumber);
+  assert.deepEqual(row, storedRow);
+  assert.equal(db.writes.length, 1);
+  await assert.rejects(api.submitExpense({ ...body, amount: body.amount + 1 }, key), code('IDEMPOTENCY_CONFLICT'));
 });
 
 test('same key returns stored status after approval/receipt handoff without duplicate submission or payment data', async () => {
