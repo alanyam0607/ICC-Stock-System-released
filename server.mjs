@@ -213,6 +213,12 @@ for (const path2 of ["/account-catalog", "/certificate-catalog", "/part-catalog"
 for (const path2 of ["/account-requests", "/certificate-applications", "/exams/applications"]) {
   add(AGENT, path2, ["GET", "HEAD", "POST"], ["branchId", "requestId", "fromDate", "toDate", "status", "type", "limit", "offset"]);
 }
+for (const kind of ["applications", "expenses", "shifts"]) {
+  const filters = ["branchId", "recordId", "status", "limit", "offset"];
+  if (kind === "applications") filters.push("type");
+  add(AGENT, "/master/" + kind, ["GET", "HEAD"], filters);
+  add(AGENT, "/master/" + kind + "/decision", ["PUT"]);
+}
 add(AGENT, "/part-requests", ["POST"]);
 add(AGENT, "/exams/tquk-courses", ["GET", "HEAD"], ["branchId"]);
 add(AGENT, "/exams/dates", ["GET", "HEAD"], ["branchId", "fromDate", "toDate", "limit", "offset"]);
