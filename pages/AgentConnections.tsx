@@ -674,7 +674,7 @@ function AgentConnectionAccount({ user, notify }: Props) {
           </div>
           <div>
             <h1 id="agent-connections-title" className="text-2xl font-bold text-gray-900 dark:text-white">
-              我的 AI Agent
+              我的 AI Agent（Beta）
             </h1>
             <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">
               把日常工作交給自己的助手，權限由你逐項決定。
