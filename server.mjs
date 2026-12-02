@@ -173,6 +173,31 @@ async function handleLegacyApiRequest(request, options = {}) {
   }
 }
 
+// lib/portalBusinessColumns.ts
+var portalBusinessColumns = /* @__PURE__ */ new Map([
+  ["announcements", "id,content,updated_at".split(",")],
+  ["applications", "id,fromBranchId,toBranchId,status,type,items,createdAt,shippedAt,referenceId,reference_id,delivery_date,delivery_time,delivery_contact,delivery_phone,delivery_method,recipient_name,recipient_phone,tracking_number".split(",")],
+  ["attendance_logs", "id,user_id,username,branch_id,type,purpose,timestamp,lunch_minutes,verified_by,verified_at,original_timestamp".split(",")],
+  ["competition_registrations", "id,competition_id,branch_id,student_name,field_data,status,reference_id,created_at".split(",")],
+  ["competitions", "id,title,deadline,fee,quota,custom_fields,created_at".split(",")],
+  ["demo_asset_logs", "id,asset_id,code,from_location,to_location,from_status,to_status,notes,operator,timestamp,created_at".split(",")],
+  ["demo_assets", "id,code,name,type,brand,model,serial_number,status,notes,branch_id,current_location,updated_at,updated_by,expected_return_date,qr_code,created_at".split(",")],
+  ["distribution_records", "id,studentName,orderId,item_id,branch_id,qty,status,created_at,distributed_at,operator,application_id,expected_date,account_user,account_pass,remarks".split(",")],
+  ["expense_claims", "id,applicant_id,applicant_name,applicant_role,branch_id,title,category,amount,receipt_url,payment_method,payme_qr_url,payment_account_info,notes,status,reject_reason,master_payment_proof_url,master_paid_at,reviewed_by,reviewed_at,created_at,updated_at".split(",")],
+  ["inventory_items", "id,name,sku,category,sort_order,series,picture_url,unit_price,linked_tquk_course".split(",")],
+  ["school_course_sessions", "id,course_id,course_name,session_date,start_time,end_time,base_duration,main_tutor_id,main_tutor_rate,main_tutor_hour_subsidy,main_tutor_rate_subsidy,main_tutor_extra_subsidy,main_tutor_subsidy_reason,main_tutor_status,assistant_tutor_id,assistant_tutor_rate,assistant_tutor_hour_subsidy,assistant_tutor_rate_subsidy,assistant_tutor_extra_subsidy,assistant_tutor_subsidy_reason,assistant_tutor_status,is_public_pool,notes,meal_break_duration,main_tutor_rate_tiers,assistant_tutor_rate_tiers,assistant_tutors,is_checked_in,check_in_time,check_in_tutor_id,check_in_tutor_name,progress_note,progress_photos".split(",")],
+  ["school_courses", "id,course_name,start_date,end_date,recurrence,start_time,end_time,base_duration,main_tutor_id,main_tutor_rate,main_tutor_hour_subsidy,main_tutor_rate_subsidy,main_tutor_extra_subsidy,main_tutor_subsidy_reason,assistant_tutor_id,assistant_tutor_rate,assistant_tutor_hour_subsidy,assistant_tutor_rate_subsidy,assistant_tutor_extra_subsidy,assistant_tutor_subsidy_reason,created_at,created_by,meal_break_duration,main_tutor_rate_tiers,assistant_tutor_rate_tiers,weekdays,assistant_tutors".split(",")],
+  ["stock_movements", "id,date,type,change,operator,note,result_qty,branch_id,item_id".split(",")],
+  ["stocks", "branch_id,item_id,quantity,min_threshold,is_threshold_enabled".split(",")],
+  ["stocktake_records", "id,sessionId,branchId,itemId,date,recordedQty,actualQty,monthlyVariance,cumulativeVariance,recoveryAmount".split(",")],
+  ["teaching_resources", "id,name,type,parent_id,url,file_type,notes,created_at,created_by,allowed_branches,allowed_roles,sort_order".split(",")],
+  ["tquk_exam_dates", "id,date_str,created_at,start_time,end_time,restricted_slots".split(",")],
+  ["tutor_shifts", "id,tutor_id,tutor_name,branch_id,shift_date,available_start_time,available_end_time,approved_start_time,approved_end_time,status,tutor_note,admin_note,created_at,updated_at,updated_by".split(",")],
+  ["tutor_training_modules", "id,title,video_url,description,created_at,created_by".split(",")],
+  ["tutor_training_questions", "id,module_id,type,question_text,image_url,options,correct_answer,sort_order".split(",")],
+  ["tutor_training_submissions", "id,user_id,module_id,status,answers,score,submitted_at,notes".split(",")]
+]);
+
 // lib/portalApiGateway.ts
 var UPSTREAM = "https://portal.icancode.app";
 var PORTAL = "/api/portal/v1";
@@ -188,10 +213,19 @@ for (const path2 of ["/auth/login", "/auth/password", "/auth/logout", "/register
 add(PORTAL, "/auth/session", ["GET", "HEAD"]);
 add(PORTAL, "/invite", ["GET", "HEAD"], ["token"]);
 add(PORTAL, "/public-course-users", ["GET", "HEAD"], ["courseId"]);
+add(PORTAL, "/public-course", ["GET", "HEAD"], ["courseId"]);
+fixed.get(PORTAL + "/public-course").largeResponse = true;
 var tableQuery = ["select", "columns", "order", "limit", "offset"];
 add(PORTAL, "/data/users", ["GET", "HEAD", "POST", "PATCH", "DELETE"], [...tableQuery, "id", "username", "branchId", "role", "tutor_id"]);
 add(PORTAL, "/data/branches", ["GET", "HEAD", "POST", "PATCH", "DELETE"], [...tableQuery, "id", "type"]);
 add(PORTAL, "/data/tutor_invites", ["GET", "HEAD", "POST"], [...tableQuery, "id", "status", "branch_id"]);
+for (const [table, columns] of portalBusinessColumns) fixed.set(`${PORTAL}/data/${table}`, {
+  methods: ["GET", "HEAD", "POST", "PATCH", "DELETE"],
+  query: [...tableQuery, "on_conflict", ...columns],
+  agent: false,
+  bodyLimit: 24 * 1024 * 1024,
+  businessData: true
+});
 add(ACCESS, "/session", ["POST"]);
 add(ACCESS, "/keys", ["GET", "HEAD", "POST"]);
 add(AGENT, "/me", ["GET", "HEAD"]);
@@ -295,8 +329,11 @@ async function handlePortalApiRequest(request, options = {}) {
   if (!route || url.hash || url.username || url.password) return error(404, "PORTAL_GATEWAY_NOT_FOUND");
   if (!route.methods.includes(request.method)) return error(405, "PORTAL_GATEWAY_METHOD", false, new Headers({ Allow: route.methods.join(", ") }));
   if (!write && (request.headers.has("transfer-encoding") || Number(request.headers.get("content-length") || 0) > 0)) return error(400, "PORTAL_GATEWAY_BODY");
-  for (const key of url.searchParams.keys()) if (!route.query.includes(key) || url.searchParams.getAll(key).length !== 1) return error(400, "PORTAL_GATEWAY_QUERY");
-  if (url.search.length > 8192 || write && !url.pathname.includes("/data/") && url.search) return error(400, "PORTAL_GATEWAY_QUERY");
+  for (const key of url.searchParams.keys()) {
+    const repeatedFilter = route.businessData && !["select", "columns", "order", "limit", "offset", "on_conflict"].includes(key);
+    if (!route.query.includes(key) || !repeatedFilter && url.searchParams.getAll(key).length !== 1) return error(400, "PORTAL_GATEWAY_QUERY");
+  }
+  if (url.search.length > (route.businessData ? 32768 : 8192) || write && !url.pathname.includes("/data/") && url.search) return error(400, "PORTAL_GATEWAY_QUERY");
   const outgoing = new Headers({ Accept: "application/json" });
   for (const name of PORTAL_GATEWAY_REQUEST_HEADERS) {
     if ((name === "authorization" || name === "idempotency-key") && !route.agent) continue;
@@ -350,11 +387,14 @@ async function handlePortalApiRequest(request, options = {}) {
       discard(upstream);
       return new Response(null, { status: upstream.status, headers: output });
     }
-    const text = await boundedText(upstream, MAX_RESPONSE), parsed = JSON.parse(text);
+    const text = await boundedText(upstream, route.businessData || route.largeResponse ? 64 * 1024 * 1024 : MAX_RESPONSE), parsed = JSON.parse(text);
     if (!parsed || typeof parsed !== "object") return error(502, "PORTAL_GATEWAY_INVALID_RESPONSE", write);
     if (!upstream.ok) {
       const candidate = parsed.code ?? parsed.error?.code;
-      const code = typeof candidate === "string" && /^[A-Z][A-Z0-9_]{0,79}$/.test(candidate) ? candidate : "PORTAL_UPSTREAM_ERROR";
+      const code = typeof candidate === "string" && /^(?:[A-Z][A-Z0-9_]{0,79}|[0-9A-Z]{5})$/.test(candidate) ? candidate : "PORTAL_UPSTREAM_ERROR";
+      if (upstream.status === 406 && code === "PGRST116" && /^The result contains \d{1,6} rows$/.test(parsed.details ?? "")) {
+        return new Response(JSON.stringify({ code, message: "Expected exactly one row", details: parsed.details }), { status: 406, headers: output });
+      }
       const result = error(upstream.status >= 400 && upstream.status <= 599 ? upstream.status : 502, code, write);
       for (const name of ["retry-after", "www-authenticate", "x-request-id"]) if (output.has(name)) result.headers.set(name, output.get(name));
       for (const cookie of output.getSetCookie()) result.headers.append("Set-Cookie", cookie);
@@ -399,7 +439,8 @@ function railwayPublicConfigScript(config) {
 }
 
 // scripts/railway-preview-server.mjs
-var MAX_BODY_BYTES = 5 * 1024 * 1024;
+var MAX_BODY_BYTES = 24 * 1024 * 1024;
+var LEGACY_BODY_BYTES = 5 * 1024 * 1024;
 var MIME = /* @__PURE__ */ new Map([
   [".html", "text/html; charset=utf-8"],
   [".js", "text/javascript; charset=utf-8"],
@@ -543,7 +584,7 @@ function createRailwayPreviewServer({
         json2(response, 405, "METHOD_NOT_ALLOWED", "\u6B64 API \u4E0D\u63A5\u53D7\u9019\u500B\u65B9\u6CD5\u3002", true);
         return;
       }
-      const bodyMaximum = Math.min(bodyLimit, portalRoute?.bodyLimit ?? MAX_BODY_BYTES);
+      const bodyMaximum = Math.min(bodyLimit, portalRoute?.bodyLimit ?? LEGACY_BODY_BYTES);
       const controller = new AbortController();
       const abort = () => controller.abort();
       request.once("aborted", abort);
