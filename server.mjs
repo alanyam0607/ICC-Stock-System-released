@@ -204,11 +204,25 @@ add(AGENT, "/attendance", ["GET", "HEAD"], ["limit", "offset", "logId", "userId"
 add(AGENT, "/shifts", ["GET", "HEAD", "POST"], ["limit", "offset", "shiftId", "userId", "branchId", "fromDate", "toDate", "status"]);
 add(AGENT, "/requests", ["GET", "HEAD"], ["limit", "offset", "requestId", "branchId", "fromDate", "toDate", "status", "type"]);
 add(AGENT, "/material-requests", ["POST"]);
+add(AGENT, "/me/course-sessions", ["GET", "HEAD"], ["limit", "offset", "sessionId", "courseId", "fromDate", "toDate"]);
+add(AGENT, "/me/shifts", ["GET", "HEAD", "POST"], ["limit", "offset", "shiftId", "fromDate", "toDate", "status"]);
+add(AGENT, "/me/expenses", ["GET", "HEAD", "POST"], ["limit", "offset", "claimId", "branchId", "fromDate", "toDate", "status"]);
+for (const path2 of ["/account-catalog", "/certificate-catalog", "/part-catalog", "/exams/catalog"]) {
+  add(AGENT, path2, ["GET", "HEAD"], ["branchId", "itemId", "limit", "offset"]);
+}
+for (const path2 of ["/account-requests", "/certificate-applications", "/exams/applications"]) {
+  add(AGENT, path2, ["GET", "HEAD", "POST"], ["branchId", "requestId", "fromDate", "toDate", "status", "type", "limit", "offset"]);
+}
+add(AGENT, "/part-requests", ["POST"]);
+add(AGENT, "/exams/tquk-courses", ["GET", "HEAD"], ["branchId"]);
+add(AGENT, "/exams/dates", ["GET", "HEAD"], ["branchId", "fromDate", "toDate", "limit", "offset"]);
 function portalGatewayRoute(pathname) {
   if (pathname.includes("%") || pathname.includes("\\") || /[\u0000-\u0020\u007f]/.test(pathname)) return null;
   if (fixed.has(pathname)) return fixed.get(pathname);
   if (/^\/api\/agent-access\/v1\/keys\/[A-Za-z0-9_-]{1,128}$/.test(pathname)) return { methods: ["DELETE"], query: [], agent: true, bodyLimit: 64 * 1024 };
   if (/^\/api\/agent\/v1\/course-sessions\/[A-Za-z0-9_-]{1,128}\/progress$/.test(pathname)) return { methods: ["PUT"], query: [], agent: true, bodyLimit: 64 * 1024 };
+  if (/^\/api\/agent\/v1\/me\/course-sessions\/[A-Za-z0-9_-]{1,128}\/check-in$/.test(pathname)) return { methods: ["PUT"], query: [], agent: true, bodyLimit: 64 * 1024 };
+  if (/^\/api\/agent\/v1\/exams\/applications\/[A-Za-z0-9_-]{1,128}\/exam-date$/.test(pathname)) return { methods: ["PUT"], query: [], agent: true, bodyLimit: 64 * 1024 };
   return null;
 }
 var PORTAL_GATEWAY_REQUEST_HEADERS = ["cookie", "origin", "accept", "prefer", "range", "range-unit", "content-type", "authorization", "idempotency-key"];
