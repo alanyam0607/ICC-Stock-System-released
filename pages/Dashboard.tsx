@@ -35,6 +35,7 @@ import {
   Area
 } from 'recharts';
 import { Stock, Branch, User, StocktakeRecord, StockMovement, InventoryItem, UserRole, ApplicationRequest, DistributionRecord } from '../types';
+import { canViewStockMovements } from '../lib/stockMovementAccess';
 import { supabase, handleSupabaseError } from '../supabase';
 
 interface DashboardProps {
@@ -257,7 +258,7 @@ const Dashboard: React.FC<DashboardProps> = ({
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
         <StatsCard title="核心物資總庫存" value={totalQuantity.toLocaleString()} icon={Package} color="text-brand-blue" bgColor="bg-brand-blue" description="排除零件、考試、帳號等" trend="+5.4%" large />
         <StatsCard title="物資低庫存預警" value={lowStockItems.length.toString()} icon={AlertCircle} color={lowStockItems.length > 5 ? "text-brand-pink" : "text-brand-yellow"} bgColor={lowStockItems.length > 5 ? "bg-brand-pink" : "bg-brand-yellow text-gray-900"} description={lowStockItems.length > 0 ? "部分核心物資急需補貨" : "核心存量充足"} trend={lowStockItems.length > 5 ? "警告" : "正常"} large />
-        <StatsCard title="今日異動次數" value={totalMovements24h.toString()} icon={Zap} color="text-brand-teal" bgColor="bg-brand-teal" description="24小時內物資流轉次數" trend="熱絡" large />
+        {canViewStockMovements(user) && <StatsCard title="今日異動次數" value={totalMovements24h.toString()} icon={Zap} color="text-brand-teal" bgColor="bg-brand-teal" description="24小時內物資流轉次數" trend="熱絡" large />}
         <StatsCard title="待處理中事項" value={pendingItemsCount.toString()} icon={ClipboardList} color={pendingItemsCount > 0 ? "text-brand-pink" : "text-green-500"} bgColor={pendingItemsCount > 0 ? "bg-brand-pink" : "bg-green-500"} description="包含申請單、考試與派發任務" trend={pendingItemsCount > 0 ? "待辦中" : "無待辦"} large />
       </div>
 

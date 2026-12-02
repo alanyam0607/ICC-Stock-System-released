@@ -1,4 +1,5 @@
 import { BranchType, UserRole } from '../types';
+import { canViewStockMovements } from './stockMovementAccess';
 
 /** Complete App-owned tables. Page-owned reads keep their existing schema. */
 export const PORTAL_DATA_TABLES = [
@@ -70,5 +71,6 @@ export function getPortalDataPlan(request: PortalDataPlanRequest): PortalDataTab
   if (!request.role) return ['branches', 'announcements'];
   const needed = new Set<PortalDataTable>([...BASE, ...(PAGE_DATA[request.activeTab] ?? DASHBOARD)]);
   if (request.includeBadges) getPortalBadgeDataPlan(request).forEach(table => needed.add(table));
+  if (!canViewStockMovements({ role: request.role })) needed.delete('stock_movements');
   return PORTAL_DATA_TABLES.filter(table => needed.has(table));
 }

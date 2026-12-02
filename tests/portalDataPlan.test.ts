@@ -12,9 +12,9 @@ test('public, invite and login scopes do not load unrelated business tables', ()
   assert.deepEqual(getPortalDataPlan({ role: null, activeTab: 'dashboard', tutorInvite: true }), ['branches']);
 });
 
-test('the original tutor dashboard still needs inventory analytics and attendance still needs App-owned logs', () => {
+test('dashboard keeps analytics but only managers load the raw ledger; attendance keeps App-owned logs', () => {
   for (const role of [UserRole.TUTOR, UserRole.TERMINAL, UserRole.ADMIN, UserRole.MASTER]) {
-    assert.deepEqual(plan('dashboard', role), ['branches', 'users', 'announcements', 'inventory_items', 'stocks', 'applications', 'distribution_records', 'stock_movements']);
+    assert.deepEqual(plan('dashboard', role), ['branches', 'users', 'announcements', 'inventory_items', 'stocks', 'applications', 'distribution_records', ...([UserRole.MASTER, UserRole.ADMIN].includes(role) ? ['stock_movements'] : [])]);
     assert.deepEqual(plan('attendance', role), ['branches', 'users', 'attendance_logs']);
   }
 });

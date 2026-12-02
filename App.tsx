@@ -3,6 +3,7 @@ import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react'
 import { createPortalLoadCoordinator } from './lib/portalLoadCoordinator';
 import { runRequestBatch } from './lib/requestBatch';
 import { readCompleteTable } from './lib/completeTableRead';
+import { scopeStockMovementQuery, type StockMovementViewer } from './lib/stockMovementAccess';
 import { getPortalDataPlan, type PortalDataTable } from './lib/portalDataPlan';
 import { 
   LayoutDashboard, 
@@ -741,9 +742,9 @@ const App: React.FC = () => {
   const [readyScopeKey, setReadyScopeKey] = useState<string | null>(null);
   const readyScopeRef = useRef<string | null>(null);
   const dataScopeKey = JSON.stringify([currentUser?.id ?? null, currentUser?.role ?? null,
-    viewingBranchId, activeTab, publicCourseId, Boolean(tutorInviteParams), authReady, Boolean(currentUser?.requiresPasswordChange)]);
-  const dataScopeRef = useRef<{ key: string; tables: PortalDataTable[] }>({ key: '', tables: [] });
-  dataScopeRef.current = { key: dataScopeKey, tables: !authReady || currentUser?.requiresPasswordChange ? [] : getPortalDataPlan({
+    currentUser?.branchId, viewingBranchId, activeTab, publicCourseId, Boolean(tutorInviteParams), authReady, Boolean(currentUser?.requiresPasswordChange)]);
+  const dataScopeRef = useRef<{ key: string; tables: PortalDataTable[]; movementViewer: StockMovementViewer }>({ key: '', tables: [], movementViewer: null });
+  dataScopeRef.current = { key: dataScopeKey, movementViewer: currentUser, tables: !authReady || currentUser?.requiresPasswordChange ? [] : getPortalDataPlan({
     role: currentUser?.role, activeTab, publicCourse: Boolean(publicCourseId),
     tutorInvite: Boolean(tutorInviteParams), branchType: currentBranch?.type,
   }) };
@@ -770,7 +771,8 @@ const App: React.FC = () => {
       const results = await runRequestBatch(scope.tables.map(table => (batchSignal: AbortSignal) => read(
           table === 'announcements'
             ? supabase.from(table).select('content').eq('id', 'latest').abortSignal(batchSignal).maybeSingle()
-            : readCompleteTable(supabase, table, '*', undefined, batchSignal)
+            : readCompleteTable(supabase, table, table === 'stock_movements'
+              ? query => scopeStockMovementQuery(query, scope.movementViewer) : '*', undefined, batchSignal)
         )), { signal });
       const byTable = Object.fromEntries(scope.tables.map((table, index) => [table, results[index]]));
       const { branches: bRes, users: uRes, inventory_items: iRes, applications: appsRes,

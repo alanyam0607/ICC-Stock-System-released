@@ -210,7 +210,7 @@ export async function readStockLedger(
       catalogue.set(item.id, {
         id: item.id,
         name: item.name ?? null,
-        sku: item.sku ?? null,
+        sku: item.sku?.split(':::')[0] ?? null,
         category: item.category ?? null,
       });
     }

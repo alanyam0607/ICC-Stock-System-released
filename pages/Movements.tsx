@@ -9,6 +9,7 @@ import { CustomSelect, CustomDatePicker } from '../components/UI';
 import { supabase, handleSupabaseError } from '../supabase';
 import { StockReconciliationModal } from '../components/StockReconciliationModal';
 import { verifyPassword } from '../authSecurity';
+import { canViewStockMovements } from '../lib/stockMovementAccess';
 
 interface MovementsProps {
   movements: StockMovement[];
@@ -119,7 +120,7 @@ const isIdMatchHelper = (id1: any, id2: any): boolean => {
   return s1 === s2;
 };
 
-const Movements: React.FC<MovementsProps> = ({ 
+const MovementsWorkspace: React.FC<MovementsProps> = ({
   movements, setMovements, items, user, notify, showModal, branches, stocks = [], setStocks, branch 
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
@@ -502,6 +503,11 @@ const Movements: React.FC<MovementsProps> = ({
       />
     </div>
   );
+};
+
+const Movements: React.FC<MovementsProps> = (props) => {
+  if (!canViewStockMovements(props.user)) return <div role="alert">只有校長及分校管理員可查看庫存流水帳。</div>;
+  return <MovementsWorkspace {...props} />;
 };
 
 export default Movements;

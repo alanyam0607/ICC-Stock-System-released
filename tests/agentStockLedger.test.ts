@@ -46,7 +46,7 @@ function fixture(ledger: Row[] = [record('MOV-1')], options: Options = {}) {
       {
         id: 'item-1',
         name: 'Book',
-        sku: 'BOOK-1',
+        sku: 'BOOK-1:::private catalogue metadata',
         category: 'Textbook',
         unit_price: 999,
         internalSecret: 'private-price',

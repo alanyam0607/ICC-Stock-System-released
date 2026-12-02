@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import { transformSync } from 'esbuild';
 import { createPortalLoadCoordinator } from '../lib/portalLoadCoordinator';
+import { scopeStockMovementQuery } from '../lib/stockMovementAccess';
 import { readCompleteTable } from '../lib/completeTableRead';
 import { runRequestBatch } from '../lib/requestBatch';
 import { getPortalDataPlan, type PortalDataTable } from '../lib/portalDataPlan';
@@ -31,7 +32,7 @@ const tableNames = ['branches', 'users', 'inventory_items', 'applications', 'dis
   'stock_movements', 'competitions', 'competition_registrations', 'attendance_logs', 'announcements', 'stocks'];
 function makeRows() {
   const data: Record<string, any[]> = Object.fromEntries(tableNames.map(table => [table, [{ id: `${table}-1` }]]));
-  data.users = [{ id: 'user-1', username: 'Tutor', role: UserRole.TUTOR, branchId: 'main' }];
+  data.users = [{ id: 'user-1', username: 'Master', role: UserRole.MASTER, branchId: 'main' }];
   data.branches = [{ id: 'main', name: 'Main' }, { id: 'other', name: 'Other' }];
   data.inventory_items = [{ id: 'book', name: 'Book', sort_order: 0 }];
   data.applications = ['Material', 'Account', 'TQUK', 'Part'].map((type, index) => ({ id: `app-${index}`, type, createdAt: '2026-12-01' }));
@@ -46,7 +47,7 @@ function fixture(options: { cap?: number; tables?: PortalDataTable[] } = {}) {
   const held: Array<() => void> = [];
   const published: string[] = [], notices: Array<{ message: string; type: string }> = [];
   const dispatched: string[] = [];
-  const state: Record<string, any> = { currentUser: { id: 'user-1', username: 'Tutor', role: UserRole.TUTOR, branchId: 'main' }, isLoading: true, isSyncing: false };
+  const state: Record<string, any> = { currentUser: { id: 'user-1', username: 'Master', role: UserRole.MASTER, branchId: 'main' }, isLoading: true, isSyncing: false };
   const coordinator = createPortalLoadCoordinator({ now: () => now, random: () => 0 });
   let fail: ((table: string, from: number) => unknown) | null = null;
   let mount!: () => () => void;
@@ -89,8 +90,8 @@ function fixture(options: { cap?: number; tables?: PortalDataTable[] } = {}) {
     useCallback: (callback: any) => callback,
     useEffect: (effect: () => () => void) => { mount = effect; },
     loadCoordinator: { current: coordinator }, readyScopeRef: { current: null }, dataScopeKey: 'full',
-    dataScopeRef: { current: { key: 'full', tables: options.tables ?? tableNames } },
-    readCompleteTable, runRequestBatch, mapPortalUser, supabase: database,
+    dataScopeRef: { current: { key: 'full', movementViewer: state.currentUser, tables: options.tables ?? tableNames } },
+    scopeStockMovementQuery, readCompleteTable, runRequestBatch, mapPortalUser, supabase: database,
     AbortController, authVersionRef: { current: 1 }, authRequestRef: { current: null },
     clearLegacyPortalIdentity() {}, logoutPortalSession: async () => {},
     Date: { now: () => now }, console: { error() {} },
@@ -116,7 +117,7 @@ function fixture(options: { cap?: number; tables?: PortalDataTable[] } = {}) {
     refresh: (manual = false, followUp = false): Promise<boolean> => sandbox.refresh(manual, followUp),
     mount: () => mount(), logout: () => sandbox.logout(),
     navigate: (key: string, tables: PortalDataTable[]) => {
-      sandbox.dataScopeKey = key; sandbox.dataScopeRef.current = { key, tables }; return mount();
+      sandbox.dataScopeKey = key; sandbox.dataScopeRef.current = { key, tables, movementViewer: state.currentUser }; return mount();
     },
     advance: (milliseconds: number) => { now += milliseconds; },
     setFailure: (callback: typeof fail) => { fail = callback; },
