@@ -210,12 +210,20 @@ function scrcDocumentUrl(value) {
   }
 }
 
+// lib/agentImageUrl.ts
+function validImgBBUrl(value) {
+  return typeof value === "string" && value.length <= 2048 && /^https:\/\/i\.ibb\.co(?:\.com)?\/[a-zA-Z0-9_-]+\/[a-zA-Z0-9._%~-]+\.(?:jpe?g|png|webp)$/i.test(value) && !/%(?:00|0[ad]|2f|5c)/i.test(value);
+}
+
 // lib/portalApiGateway.ts
 var UPSTREAM = "https://portal.icancode.app";
 var PORTAL = "/api/portal/v1";
 var ACCESS = "/api/agent-access/v1";
 var AGENT = "/api/agent/v1";
 var MAX_RESPONSE = 5 * 1024 * 1024;
+var PORTAL_UPLOAD_LIMIT = 5 * 1024 * 1024;
+var PORTAL_UPLOAD_CONCURRENCY = 2;
+var PORTAL_UPLOAD_TIMEOUT_MS = 35e3;
 var queryNone = [];
 var fixed = /* @__PURE__ */ new Map();
 function add(prefix, suffix, methods, query = queryNone) {
@@ -255,6 +263,7 @@ add(AGENT, "/me/stock-ledger", ["GET", "HEAD"], ["limit", "offset", "branchId", 
 add(AGENT, "/me/course-sessions", ["GET", "HEAD"], ["limit", "offset", "sessionId", "courseId", "fromDate", "toDate"]);
 add(AGENT, "/me/shifts", ["GET", "HEAD", "POST"], ["limit", "offset", "shiftId", "fromDate", "toDate", "status"]);
 add(AGENT, "/me/expenses", ["GET", "HEAD", "POST"], ["limit", "offset", "claimId", "branchId", "fromDate", "toDate", "status"]);
+fixed.set(AGENT + "/me/expenses/receipt-upload", { methods: ["POST"], query: [], agent: true, bodyLimit: PORTAL_UPLOAD_LIMIT, rawUpload: true });
 for (const path2 of ["/account-catalog", "/certificate-catalog", "/part-catalog", "/exams/catalog"]) {
   add(AGENT, path2, ["GET", "HEAD"], ["branchId", "itemId", "limit", "offset"]);
 }
@@ -284,11 +293,12 @@ function portalGatewayRoute(pathname) {
     return { methods: ["PUT"], query: [], agent: true, bodyLimit: 8 * 1024 };
   if (/^\/api\/agent-access\/v1\/keys\/[A-Za-z0-9_-]{1,128}$/.test(pathname)) return { methods: ["DELETE"], query: [], agent: true, bodyLimit: 64 * 1024 };
   if (/^\/api\/agent\/v1\/course-sessions\/[A-Za-z0-9_-]{1,128}\/progress$/.test(pathname)) return { methods: ["PUT"], query: [], agent: true, bodyLimit: 64 * 1024 };
+  if (/^\/api\/agent\/v1\/course-sessions\/[A-Za-z0-9_-]{1,128}\/photo-upload$/.test(pathname)) return { methods: ["POST"], query: ["tutorId"], agent: true, bodyLimit: PORTAL_UPLOAD_LIMIT, rawUpload: true };
   if (/^\/api\/agent\/v1\/me\/course-sessions\/[A-Za-z0-9_-]{1,128}\/check-in$/.test(pathname)) return { methods: ["PUT"], query: [], agent: true, bodyLimit: 64 * 1024 };
   if (/^\/api\/agent\/v1\/exams\/applications\/[A-Za-z0-9_-]{1,128}\/exam-date$/.test(pathname)) return { methods: ["PUT"], query: [], agent: true, bodyLimit: 64 * 1024 };
   return null;
 }
-var PORTAL_GATEWAY_REQUEST_HEADERS = ["cookie", "origin", "accept", "prefer", "range", "range-unit", "content-type", "authorization", "idempotency-key"];
+var PORTAL_GATEWAY_REQUEST_HEADERS = ["cookie", "origin", "accept", "prefer", "range", "range-unit", "content-type", "authorization", "idempotency-key", "x-confirm-imgbb", "content-encoding"];
 var readMethods = /* @__PURE__ */ new Set(["GET", "HEAD"]);
 var jsonType = (value) => /^(?:application\/json|application\/vnd\.pgrst\.object\+json)(?:\s*;|$)/i.test(value || "");
 var discard = (response) => {
@@ -337,11 +347,140 @@ function responseHeaders(upstream) {
   for (const cookie of upstream.headers.getSetCookie()) output.append("Set-Cookie", cookie);
   return output;
 }
+function portalUploadProblem(url, input) {
+  const receipt = url.pathname === AGENT + "/me/expenses/receipt-upload";
+  const query = [...url.searchParams.keys()];
+  if (url.search.length > 512 || (receipt ? query.length !== 0 : query.length !== 1 || query[0] !== "tutorId" || !/^[A-Za-z0-9_-]{1,100}$/.test(url.searchParams.get("tutorId") ?? "")))
+    return { status: 400, code: "PORTAL_GATEWAY_QUERY" };
+  const authorization = input.get("authorization") ?? "";
+  if (authorization.length > 2048 || !/^Bearer [A-Za-z0-9._~-]+$/i.test(authorization))
+    return { status: 401, code: "AGENT_UNAUTHORIZED" };
+  if (!/^[A-Za-z0-9_-]{16,128}$/.test(input.get("idempotency-key") ?? ""))
+    return { status: 400, code: "IDEMPOTENCY_KEY_REQUIRED" };
+  if (input.get("x-confirm-imgbb") !== "public") return { status: 400, code: "IMGBB_CONSENT_REQUIRED" };
+  if (!["image/jpeg", "image/png", "image/webp"].includes(input.get("content-type") ?? "") || input.has("content-encoding"))
+    return { status: 415, code: "INVALID_IMAGE_TYPE" };
+  return null;
+}
+async function abortable(work, signal) {
+  if (signal.aborted) {
+    void work.catch(() => {
+    });
+    throw new Error("aborted");
+  }
+  let abort;
+  const cancelled = new Promise((_, reject) => {
+    abort = () => reject(new Error("aborted"));
+    signal.addEventListener("abort", abort, { once: true });
+  });
+  try {
+    return await Promise.race([work, cancelled]);
+  } finally {
+    signal.removeEventListener("abort", abort);
+  }
+}
+async function boundedBytes(message, limit, signal) {
+  const declared = message.headers.get("content-length");
+  if (declared !== null && (!/^\d+$/.test(declared) || Number(declared) > limit)) throw new Error("size");
+  const reader = message.body?.getReader();
+  if (!reader) return new Uint8Array(0);
+  const chunks = [];
+  let size = 0;
+  try {
+    for (; ; ) {
+      const part = await abortable(reader.read(), signal);
+      if (part.done) break;
+      size += part.value.byteLength;
+      if (size > limit) throw new Error("size");
+      chunks.push(part.value);
+    }
+    const bytes = new Uint8Array(size);
+    let offset = 0;
+    for (const part of chunks) {
+      bytes.set(part, offset);
+      offset += part.byteLength;
+    }
+    return bytes;
+  } catch (problem) {
+    void reader.cancel().catch(() => {
+    });
+    throw problem;
+  } finally {
+    reader.releaseLock();
+  }
+}
+var activeUploads = 0;
+async function handleRawUpload(request, url, options) {
+  const problem = portalUploadProblem(url, request.headers);
+  if (problem) return error(problem.status, problem.code);
+  if (activeUploads >= PORTAL_UPLOAD_CONCURRENCY) return error(429, "UPLOAD_BUSY", false, new Headers({ "Retry-After": "5" }));
+  activeUploads++;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), Math.min(options.timeoutMs ?? PORTAL_UPLOAD_TIMEOUT_MS, PORTAL_UPLOAD_TIMEOUT_MS));
+  const abort = () => controller.abort();
+  request.signal.addEventListener("abort", abort, { once: true });
+  if (request.signal.aborted) controller.abort();
+  let sent = false;
+  try {
+    const body = await boundedBytes(request, PORTAL_UPLOAD_LIMIT, controller.signal);
+    if (!body.byteLength) return error(400, "INVALID_IMAGE_BODY");
+    if (controller.signal.aborted) throw new Error("aborted");
+    const outgoing = new Headers({ Accept: "application/json" });
+    for (const name of ["authorization", "idempotency-key", "x-confirm-imgbb", "content-type"]) outgoing.set(name, request.headers.get(name));
+    sent = true;
+    const pending = (options.fetcher ?? fetch)(UPSTREAM + url.pathname + url.search, {
+      method: "POST",
+      headers: outgoing,
+      body,
+      signal: controller.signal,
+      redirect: "manual",
+      cache: "no-store"
+    });
+    void pending.then((response) => {
+      if (controller.signal.aborted) discard(response);
+    }, () => {
+    });
+    const upstream = await abortable(pending, controller.signal);
+    if (upstream.status >= 300 && upstream.status < 400) {
+      discard(upstream);
+      return error(502, "PORTAL_GATEWAY_REDIRECT", true);
+    }
+    if (!jsonType(upstream.headers.get("content-type"))) {
+      discard(upstream);
+      return error(502, "PORTAL_GATEWAY_INVALID_RESPONSE", true);
+    }
+    const bytes = await boundedBytes(upstream, 32 * 1024, controller.signal);
+    const parsed = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return error(502, "PORTAL_GATEWAY_INVALID_RESPONSE", true);
+    if (!upstream.ok) {
+      const candidate = parsed.code ?? parsed.error?.code;
+      const code = typeof candidate === "string" && /^[A-Z][A-Z0-9_]{0,79}$/.test(candidate) ? candidate : "PORTAL_UPSTREAM_ERROR";
+      const output2 = error(upstream.status >= 400 && upstream.status <= 599 ? upstream.status : 502, code, true);
+      const retry = upstream.headers.get("retry-after");
+      if (retry && /^\d{1,5}$/.test(retry)) output2.headers.set("Retry-After", retry);
+      return output2;
+    }
+    const imageUrl = validImgBBUrl(parsed.url) ? parsed.url : null;
+    if (![200, 201].includes(upstream.status) || typeof parsed.requestId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(parsed.requestId) || parsed.uploaded !== true || parsed.submitted !== false || typeof parsed.replayed !== "boolean" || !imageUrl)
+      return error(502, "PORTAL_GATEWAY_INVALID_RESPONSE", true);
+    const output = headers();
+    output.set("Referrer-Policy", "no-referrer");
+    return new Response(JSON.stringify({ requestId: parsed.requestId, uploaded: true, url: imageUrl, replayed: parsed.replayed, submitted: false }), { status: upstream.status, headers: output });
+  } catch (problem2) {
+    if (!sent && problem2 instanceof Error && problem2.message === "size") return error(413, "INVALID_IMAGE_BODY");
+    return error(controller.signal.aborted ? 504 : 502, controller.signal.aborted ? "PORTAL_GATEWAY_TIMEOUT" : "PORTAL_GATEWAY_UNAVAILABLE", sent);
+  } finally {
+    activeUploads--;
+    clearTimeout(timer);
+    request.signal.removeEventListener("abort", abort);
+  }
+}
 async function handlePortalApiRequest(request, options = {}) {
   const url = new URL(request.url), route = portalGatewayRoute(url.pathname), write = !readMethods.has(request.method);
   const publicScrc = url.pathname === PORTAL + "/public-course-scrc";
   if (!route || url.hash || url.username || url.password) return error(404, "PORTAL_GATEWAY_NOT_FOUND");
   if (!route.methods.includes(request.method)) return error(405, "PORTAL_GATEWAY_METHOD", false, new Headers({ Allow: route.methods.join(", ") }));
+  if (route.rawUpload) return handleRawUpload(request, url, options);
   if (!write && (request.headers.has("transfer-encoding") || Number(request.headers.get("content-length") || 0) > 0)) return error(400, "PORTAL_GATEWAY_BODY");
   for (const key of url.searchParams.keys()) {
     const repeatedFilter = route.businessData && !["select", "columns", "order", "limit", "offset", "on_conflict"].includes(key);
@@ -351,6 +490,7 @@ async function handlePortalApiRequest(request, options = {}) {
   if (publicScrc && (!["courseId", "sessionId"].every((key) => /^[A-Za-z0-9_-]{1,128}$/.test(url.searchParams.get(key) ?? "")) || !/^[a-f0-9]{64}$/.test(url.searchParams.get("ref") ?? ""))) return error(400, "PORTAL_GATEWAY_QUERY");
   const outgoing = new Headers({ Accept: "application/json" });
   for (const name of PORTAL_GATEWAY_REQUEST_HEADERS) {
+    if (name === "x-confirm-imgbb" || name === "content-encoding") continue;
     if ((name === "authorization" || name === "idempotency-key") && !route.agent) continue;
     const value = request.headers.get(name);
     if (value) {
@@ -483,17 +623,22 @@ var MIME = /* @__PURE__ */ new Map([
   [".pdf", "application/pdf"],
   [".webmanifest", "application/manifest+json"]
 ]);
-function json2(response, status, code, message, close = false) {
+function json2(response, status, code, message, close = false, outcomeUnknown = false) {
   if (response.destroyed || response.writableEnded) return;
   response.writeHead(status, {
     "Content-Type": "application/json; charset=utf-8",
     "Cache-Control": "no-store",
     ...close ? { Connection: "close" } : {}
   });
-  response.end(JSON.stringify({ code, error: message }));
+  response.end(JSON.stringify({ code, error: message, ...outcomeUnknown ? { outcomeUnknown: true } : {} }));
 }
-function readBody(request, limit, timeoutMs) {
+function readBody(request, limit, timeoutMs, signal) {
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      request.pause();
+      reject(Object.assign(new Error("Request cancelled"), { status: 408 }));
+      return;
+    }
     const declared = request.headers["content-length"];
     if (declared !== void 0 && (!/^\d+$/.test(declared) || Number(declared) > limit)) {
       request.pause();
@@ -508,6 +653,7 @@ function readBody(request, limit, timeoutMs) {
       request.off("end", end);
       request.off("error", error2);
       request.off("aborted", aborted);
+      signal?.removeEventListener("abort", cancelled);
     };
     const fail = (status) => {
       cleanup();
@@ -525,12 +671,32 @@ function readBody(request, limit, timeoutMs) {
     };
     const error2 = () => fail(400);
     const aborted = () => fail(400);
+    const cancelled = () => fail(408);
     const timer = setTimeout(() => fail(408), timeoutMs);
     request.on("data", data);
     request.once("end", end);
     request.once("error", error2);
     request.once("aborted", aborted);
+    signal?.addEventListener("abort", cancelled, { once: true });
   });
+}
+async function uploadResult(pending, signal) {
+  void pending.then((result) => {
+    if (signal.aborted) void result.body?.cancel().catch(() => {
+    });
+  }, () => {
+  });
+  if (signal.aborted) throw Object.assign(new Error("Upload cancelled"), { status: 504 });
+  let abort;
+  const cancelled = new Promise((_, reject) => {
+    abort = () => reject(Object.assign(new Error("Upload cancelled"), { status: 504 }));
+    signal.addEventListener("abort", abort, { once: true });
+  });
+  try {
+    return await Promise.race([pending, cancelled]);
+  } finally {
+    signal.removeEventListener("abort", abort);
+  }
 }
 function safePath(rawUrl) {
   if (!rawUrl?.startsWith("/") || rawUrl.startsWith("//")) return null;
@@ -556,10 +722,12 @@ function createRailwayPreviewServer({
   portalApiHandler = handlePortalApiRequest,
   bodyLimit = MAX_BODY_BYTES,
   bodyTimeoutMs = 1e4,
+  uploadTimeoutMs = PORTAL_UPLOAD_TIMEOUT_MS,
   env = process.env
 } = {}) {
   const runtimeScript = railwayPublicConfigScript(readRailwayPublicConfig(env));
   const root = realpath(staticDir).then(async (directory) => (await stat(path.join(directory, "index.html"))).isFile() ? directory : null).catch(() => null);
+  let activeUploads2 = 0;
   const server = http.createServer({ maxHeaderSize: 16 * 1024 }, async (request, response) => {
     response.setHeader("X-Content-Type-Options", "nosniff");
     response.setHeader("X-Robots-Tag", "noindex, nofollow");
@@ -610,6 +778,7 @@ function createRailwayPreviewServer({
       const abort = () => controller.abort();
       request.once("aborted", abort);
       response.once("close", abort);
+      let uploadLease = false, uploadSent = false, uploadTimer;
       try {
         if (["GET", "HEAD"].includes(request.method || "") && (request.headers["transfer-encoding"] || Number(request.headers["content-length"] || 0) > 0)) {
           throw Object.assign(new Error("Read requests cannot contain a body"), { status: 400 });
@@ -618,20 +787,37 @@ function createRailwayPreviewServer({
           const count = request.rawHeaders.filter((_, index) => index % 2 === 0).filter((value) => value.toLowerCase() === name).length;
           if (count > 1) throw Object.assign(new Error("Duplicate request header"), { status: 400 });
         }
-        const body = ["GET", "HEAD"].includes(request.method || "") ? void 0 : await readBody(request, bodyMaximum, bodyTimeoutMs);
         const headers2 = new Headers();
         for (const name of PORTAL_GATEWAY_REQUEST_HEADERS) {
           if (["authorization", "idempotency-key"].includes(name) && !portalRoute?.agent) continue;
           const value = request.headers[name];
           if (typeof value === "string") headers2.set(name, value);
         }
+        if (portalRoute?.rawUpload) {
+          const problem = portalUploadProblem(new URL(`http://railway-preview.local${rawUrl}`), headers2);
+          if (problem) {
+            json2(response, problem.status, problem.code, "\u8ACB\u6838\u5C0D\u5716\u7247\u4E0A\u8F09\u683C\u5F0F\u3001\u6388\u6B0A\u53CA\u516C\u958B\u5BC4\u5B58\u78BA\u8A8D\u3002", true);
+            return;
+          }
+          if (activeUploads2 >= PORTAL_UPLOAD_CONCURRENCY) {
+            response.setHeader("Retry-After", "5");
+            json2(response, 429, "UPLOAD_BUSY", "\u5716\u7247\u4E0A\u8F09\u7E41\u5FD9\uFF0C\u8ACB\u7A0D\u5F8C\u518D\u8A66\u3002", true);
+            return;
+          }
+          activeUploads2++;
+          uploadLease = true;
+          uploadTimer = setTimeout(abort, Math.min(uploadTimeoutMs, PORTAL_UPLOAD_TIMEOUT_MS));
+        }
+        const body = ["GET", "HEAD"].includes(request.method || "") ? void 0 : await readBody(request, bodyMaximum, bodyTimeoutMs, controller.signal);
         const apiRequest = new Request(`http://railway-preview.local${rawUrl}`, {
           method: request.method,
           headers: headers2,
           signal: controller.signal,
           ...body === void 0 ? {} : { body }
         });
-        const result = await (portalPath ? portalApiHandler : apiHandler)(apiRequest);
+        uploadSent = !!portalRoute?.rawUpload;
+        const pending = (portalPath ? portalApiHandler : apiHandler)(apiRequest);
+        const result = portalRoute?.rawUpload ? await uploadResult(Promise.resolve(pending), controller.signal) : await pending;
         if (response.destroyed) return;
         result.headers.forEach((value, key) => {
           if (key !== "set-cookie") response.setHeader(key, value);
@@ -642,21 +828,24 @@ function createRailwayPreviewServer({
         if (request.method === "HEAD" || !result.body) {
           await result.body?.cancel();
           response.end();
-        } else await pipeline(Readable.fromWeb(result.body), response);
+        } else await pipeline(Readable.fromWeb(result.body), response, ...portalRoute?.rawUpload ? [{ signal: controller.signal }] : []);
       } catch (error2) {
         if (response.headersSent) {
           response.destroy();
           return;
         }
-        const status = [400, 408, 413].includes(error2?.status) ? error2.status : 502;
+        const status = [400, 408, 413, 504].includes(error2?.status) ? error2.status : 502;
         json2(
           response,
           status,
           status === 413 ? "REQUEST_TOO_LARGE" : status === 408 ? "REQUEST_BODY_TIMEOUT" : "REQUEST_UNAVAILABLE",
           status === 413 ? `\u8ACB\u6C42\u5167\u5BB9\u4E0D\u53EF\u8D85\u904E ${bodyMaximum} bytes\u3002` : "\u8ACB\u6C42\u672A\u80FD\u5B8C\u6210\uFF0C\u8ACB\u4FDD\u7559\u8F38\u5165\u4E26\u6838\u5C0D\u64CD\u4F5C\u7D50\u679C\u3002",
-          true
+          true,
+          uploadSent && status >= 500
         );
       } finally {
+        if (uploadLease) activeUploads2--;
+        clearTimeout(uploadTimer);
         request.off("aborted", abort);
         response.off("close", abort);
       }
