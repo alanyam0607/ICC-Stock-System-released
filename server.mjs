@@ -219,6 +219,10 @@ for (const kind of ["applications", "expenses", "shifts"]) {
   add(AGENT, "/master/" + kind, ["GET", "HEAD"], filters);
   add(AGENT, "/master/" + kind + "/decision", ["PUT"]);
 }
+add(AGENT, "/master/courses", ["GET", "HEAD"], ["courseId", "search", "fromDate", "toDate", "limit", "offset"]);
+add(AGENT, "/master/course-tutors", ["GET", "HEAD"], ["search", "limit", "offset"]);
+add(AGENT, "/master/courses/plan", ["POST"]);
+add(AGENT, "/master/courses/apply", ["PUT"]);
 add(AGENT, "/part-requests", ["POST"]);
 add(AGENT, "/exams/tquk-courses", ["GET", "HEAD"], ["branchId"]);
 add(AGENT, "/exams/dates", ["GET", "HEAD"], ["branchId", "fromDate", "toDate", "limit", "offset"]);
