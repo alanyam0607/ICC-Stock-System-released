@@ -198,6 +198,18 @@ var portalBusinessColumns = /* @__PURE__ */ new Map([
   ["tutor_training_submissions", "id,user_id,module_id,status,answers,score,submitted_at,notes".split(",")]
 ]);
 
+// lib/publicCourseProjection.ts
+function scrcDocumentUrl(value) {
+  if (typeof value !== "string" || value.length > 2048 || !value.startsWith("https://") || /[\u0000-\u0020\u007f\\]/.test(value))
+    return null;
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" && url.hostname && !url.username && !url.password ? url.href : null;
+  } catch {
+    return null;
+  }
+}
+
 // lib/portalApiGateway.ts
 var UPSTREAM = "https://portal.icancode.app";
 var PORTAL = "/api/portal/v1";
@@ -214,6 +226,7 @@ add(PORTAL, "/auth/session", ["GET", "HEAD"]);
 add(PORTAL, "/invite", ["GET", "HEAD"], ["token"]);
 add(PORTAL, "/public-course-users", ["GET", "HEAD"], ["courseId"]);
 add(PORTAL, "/public-course", ["GET", "HEAD"], ["courseId"]);
+add(PORTAL, "/public-course-scrc", ["GET"], ["courseId", "sessionId", "ref"]);
 fixed.get(PORTAL + "/public-course").largeResponse = true;
 var tableQuery = ["select", "columns", "order", "limit", "offset"];
 add(PORTAL, "/data/users", ["GET", "HEAD", "POST", "PATCH", "DELETE"], [...tableQuery, "id", "username", "branchId", "role", "tutor_id"]);
@@ -326,6 +339,7 @@ function responseHeaders(upstream) {
 }
 async function handlePortalApiRequest(request, options = {}) {
   const url = new URL(request.url), route = portalGatewayRoute(url.pathname), write = !readMethods.has(request.method);
+  const publicScrc = url.pathname === PORTAL + "/public-course-scrc";
   if (!route || url.hash || url.username || url.password) return error(404, "PORTAL_GATEWAY_NOT_FOUND");
   if (!route.methods.includes(request.method)) return error(405, "PORTAL_GATEWAY_METHOD", false, new Headers({ Allow: route.methods.join(", ") }));
   if (!write && (request.headers.has("transfer-encoding") || Number(request.headers.get("content-length") || 0) > 0)) return error(400, "PORTAL_GATEWAY_BODY");
@@ -334,6 +348,7 @@ async function handlePortalApiRequest(request, options = {}) {
     if (!route.query.includes(key) || !repeatedFilter && url.searchParams.getAll(key).length !== 1) return error(400, "PORTAL_GATEWAY_QUERY");
   }
   if (url.search.length > (route.businessData ? 32768 : 8192) || write && !url.pathname.includes("/data/") && url.search) return error(400, "PORTAL_GATEWAY_QUERY");
+  if (publicScrc && (!["courseId", "sessionId"].every((key) => /^[A-Za-z0-9_-]{1,128}$/.test(url.searchParams.get(key) ?? "")) || !/^[a-f0-9]{64}$/.test(url.searchParams.get("ref") ?? ""))) return error(400, "PORTAL_GATEWAY_QUERY");
   const outgoing = new Headers({ Accept: "application/json" });
   for (const name of PORTAL_GATEWAY_REQUEST_HEADERS) {
     if ((name === "authorization" || name === "idempotency-key") && !route.agent) continue;
@@ -377,7 +392,7 @@ async function handlePortalApiRequest(request, options = {}) {
     const output = responseHeaders(upstream);
     if (upstream.status === 204) {
       discard(upstream);
-      return new Response(null, { status: upstream.status, headers: output });
+      return publicScrc ? error(502, "PORTAL_GATEWAY_INVALID_RESPONSE") : new Response(null, { status: upstream.status, headers: output });
     }
     if (!jsonType(upstream.headers.get("content-type"))) {
       discard(upstream);
@@ -387,7 +402,7 @@ async function handlePortalApiRequest(request, options = {}) {
       discard(upstream);
       return new Response(null, { status: upstream.status, headers: output });
     }
-    const text = await boundedText(upstream, route.businessData || route.largeResponse ? 64 * 1024 * 1024 : MAX_RESPONSE), parsed = JSON.parse(text);
+    const text = await boundedText(upstream, publicScrc ? 8192 : route.businessData || route.largeResponse ? 64 * 1024 * 1024 : MAX_RESPONSE), parsed = JSON.parse(text);
     if (!parsed || typeof parsed !== "object") return error(502, "PORTAL_GATEWAY_INVALID_RESPONSE", write);
     if (!upstream.ok) {
       const candidate = parsed.code ?? parsed.error?.code;
@@ -399,6 +414,12 @@ async function handlePortalApiRequest(request, options = {}) {
       for (const name of ["retry-after", "www-authenticate", "x-request-id"]) if (output.has(name)) result.headers.set(name, output.get(name));
       for (const cookie of output.getSetCookie()) result.headers.append("Set-Cookie", cookie);
       return result;
+    }
+    if (publicScrc) {
+      const documentUrl = scrcDocumentUrl(parsed.url);
+      if (upstream.status !== 200 || Array.isArray(parsed) || Object.keys(parsed).length !== 1 || !documentUrl) return error(502, "PORTAL_GATEWAY_INVALID_RESPONSE");
+      output.set("Referrer-Policy", "no-referrer");
+      return new Response(JSON.stringify({ url: documentUrl }), { status: 200, headers: output });
     }
     return new Response(text, { status: upstream.status, headers: output });
   } catch {
