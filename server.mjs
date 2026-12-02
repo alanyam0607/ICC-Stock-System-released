@@ -294,6 +294,7 @@ function portalGatewayRoute(pathname) {
   if (/^\/api\/agent-access\/v1\/keys\/[A-Za-z0-9_-]{1,128}$/.test(pathname)) return { methods: ["DELETE"], query: [], agent: true, bodyLimit: 64 * 1024 };
   if (/^\/api\/agent\/v1\/course-sessions\/[A-Za-z0-9_-]{1,128}\/progress$/.test(pathname)) return { methods: ["PUT"], query: [], agent: true, bodyLimit: 64 * 1024 };
   if (/^\/api\/agent\/v1\/course-sessions\/[A-Za-z0-9_-]{1,128}\/photo-upload$/.test(pathname)) return { methods: ["POST"], query: ["tutorId"], agent: true, bodyLimit: PORTAL_UPLOAD_LIMIT, rawUpload: true };
+  if (/^\/api\/agent\/v1\/me\/expenses\/AGENT-EXPENSE-[a-f0-9]{64}\/pdf$/.test(pathname)) return { methods: ["GET"], query: [], agent: true, bodyLimit: 0, expensePdf: true };
   if (/^\/api\/agent\/v1\/me\/course-sessions\/[A-Za-z0-9_-]{1,128}\/check-in$/.test(pathname)) return { methods: ["PUT"], query: [], agent: true, bodyLimit: 64 * 1024 };
   if (/^\/api\/agent\/v1\/exams\/applications\/[A-Za-z0-9_-]{1,128}\/exam-date$/.test(pathname)) return { methods: ["PUT"], query: [], agent: true, bodyLimit: 64 * 1024 };
   return null;
@@ -381,7 +382,11 @@ async function abortable(work, signal) {
 }
 async function boundedBytes(message, limit, signal) {
   const declared = message.headers.get("content-length");
-  if (declared !== null && (!/^\d+$/.test(declared) || Number(declared) > limit)) throw new Error("size");
+  if (declared !== null && (!/^\d+$/.test(declared) || Number(declared) > limit)) {
+    void message.body?.cancel().catch(() => {
+    });
+    throw new Error("size");
+  }
   const reader = message.body?.getReader();
   if (!reader) return new Uint8Array(0);
   const chunks = [];
@@ -475,12 +480,83 @@ async function handleRawUpload(request, url, options) {
     request.signal.removeEventListener("abort", abort);
   }
 }
+async function handleExpensePdf(request, url, options) {
+  if (url.search) return error(400, "PORTAL_GATEWAY_QUERY");
+  const length = request.headers.get("content-length");
+  if (request.headers.has("transfer-encoding") || length !== null && !/^0+$/.test(length)) return error(400, "PORTAL_GATEWAY_BODY");
+  const authorization = request.headers.get("authorization") ?? "";
+  if (authorization.length > 2048 || !/^Bearer [A-Za-z0-9._~-]+$/i.test(authorization)) return error(401, "AGENT_UNAUTHORIZED");
+  const operationKey = request.headers.get("idempotency-key") ?? "";
+  if (!/^[A-Za-z0-9_-]{16,128}$/.test(operationKey)) return error(400, "IDEMPOTENCY_KEY_REQUIRED");
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), Math.min(options.timeoutMs ?? 28e3, 28e3));
+  const abort = () => controller.abort();
+  request.signal.addEventListener("abort", abort, { once: true });
+  if (request.signal.aborted) controller.abort();
+  try {
+    if (controller.signal.aborted) throw new Error("aborted");
+    const pending = (options.fetcher ?? fetch)(UPSTREAM + url.pathname, {
+      method: "GET",
+      headers: { Accept: "application/pdf", Authorization: authorization, "Idempotency-Key": operationKey },
+      signal: controller.signal,
+      redirect: "manual",
+      cache: "no-store"
+    });
+    void pending.then((response) => {
+      if (controller.signal.aborted) discard(response);
+    }, () => {
+    });
+    const upstream = await abortable(pending, controller.signal);
+    if (upstream.status >= 300 && upstream.status < 400) {
+      discard(upstream);
+      return error(502, "PORTAL_GATEWAY_REDIRECT");
+    }
+    if (!upstream.ok) {
+      if (!jsonType(upstream.headers.get("content-type"))) {
+        discard(upstream);
+        return error(502, "PORTAL_GATEWAY_INVALID_RESPONSE");
+      }
+      const bytes2 = await boundedBytes(upstream, 32 * 1024, controller.signal);
+      const parsed = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes2));
+      const candidate = parsed?.code ?? parsed?.error?.code;
+      const code = typeof candidate === "string" && /^(?:[A-Z][A-Z0-9_]{0,79}|[0-9A-Z]{5})$/.test(candidate) ? candidate : "PORTAL_UPSTREAM_ERROR";
+      const output2 = error(upstream.status >= 400 && upstream.status <= 599 ? upstream.status : 502, code);
+      const retry = upstream.headers.get("retry-after");
+      if (retry && /^\d{1,5}$/.test(retry)) output2.headers.set("Retry-After", retry);
+      return output2;
+    }
+    const disposition = upstream.headers.get("content-disposition") ?? "";
+    const filename = /^attachment;\s*filename="(ICanCode_CLM-(?:\d{2}(?:0[1-9]|1[0-2])-[A-Z0-9]{4}|AG-[A-F0-9]{16})\.pdf)"$/.exec(disposition)?.[1];
+    const image = upstream.headers.get("x-receipt-image");
+    if (upstream.status !== 200 || upstream.headers.get("content-type")?.toLowerCase() !== "application/pdf" || !filename || !["embedded", "unavailable"].includes(image ?? "")) {
+      discard(upstream);
+      return error(502, "PORTAL_GATEWAY_INVALID_RESPONSE");
+    }
+    const bytes = await boundedBytes(upstream, 8 * 1024 * 1024, controller.signal);
+    const decoder = new TextDecoder();
+    if (!/^%PDF-(?:1\.[0-7]|2\.0)(?:\r\n|\r|\n)/.test(decoder.decode(bytes.subarray(0, 10))) || !/%%EOF[\t\n\f\r ]*$/.test(decoder.decode(bytes.subarray(Math.max(0, bytes.length - 1024)))))
+      return error(502, "PORTAL_GATEWAY_INVALID_RESPONSE");
+    const output = headers();
+    output.set("Content-Type", "application/pdf");
+    output.set("Content-Disposition", `attachment; filename="${filename}"`);
+    output.set("Content-Length", String(bytes.byteLength));
+    output.set("X-Receipt-Image", image);
+    output.set("Referrer-Policy", "no-referrer");
+    return new Response(bytes, { status: 200, headers: output });
+  } catch {
+    return error(controller.signal.aborted ? 504 : 502, controller.signal.aborted ? "PORTAL_GATEWAY_TIMEOUT" : "PORTAL_GATEWAY_UNAVAILABLE");
+  } finally {
+    clearTimeout(timer);
+    request.signal.removeEventListener("abort", abort);
+  }
+}
 async function handlePortalApiRequest(request, options = {}) {
   const url = new URL(request.url), route = portalGatewayRoute(url.pathname), write = !readMethods.has(request.method);
   const publicScrc = url.pathname === PORTAL + "/public-course-scrc";
   if (!route || url.hash || url.username || url.password) return error(404, "PORTAL_GATEWAY_NOT_FOUND");
   if (!route.methods.includes(request.method)) return error(405, "PORTAL_GATEWAY_METHOD", false, new Headers({ Allow: route.methods.join(", ") }));
   if (route.rawUpload) return handleRawUpload(request, url, options);
+  if (route.expensePdf) return handleExpensePdf(request, url, options);
   if (!write && (request.headers.has("transfer-encoding") || Number(request.headers.get("content-length") || 0) > 0)) return error(400, "PORTAL_GATEWAY_BODY");
   for (const key of url.searchParams.keys()) {
     const repeatedFilter = route.businessData && !["select", "columns", "order", "limit", "offset", "on_conflict"].includes(key);
