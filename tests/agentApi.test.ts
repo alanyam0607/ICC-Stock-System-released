@@ -36,7 +36,7 @@ function database(handler: (call: Call) => any = () => ({ data: [], error: null 
   } };
 }
 
-function appWith(db = database(), options: { credentials?: string; clock?: () => number; audit?: (event: any) => void; authenticate?: Parameters<typeof createAgentRouter>[0]['authenticate'] } = {}) {
+function appWith(db = database(), options: { imgBBKey?:string; imageFetcher?:typeof fetch; credentials?: string; clock?: () => number; audit?: (event: any) => void; authenticate?: Parameters<typeof createAgentRouter>[0]['authenticate'] } = {}) {
   const app = express(); const events: any[] = [];
   app.use(basePath, createAgentRouter({ database: db, credentials: JSON.stringify([makeCredential()]), clock: () => now,
     audit: event => events.push(event), ...options }));
@@ -44,7 +44,7 @@ function appWith(db = database(), options: { credentials?: string; clock?: () =>
   return { app, db, events };
 }
 
-interface RequestOptions { method?: string; path?: string; body?: string; auth?: string | null; headers?: [string, string][] }
+interface RequestOptions { method?: string; path?: string; body?: string | Buffer; mime?: string; auth?: string | null; headers?: [string, string][] }
 /** Real Express and Node HTTP message streams, no bound port, scheduler, or live database. */
 async function send(app: express.Express, options: RequestOptions = {}) {
   const { method = 'GET', path = '/me', body, auth = token, headers = [] } = options;
@@ -53,14 +53,14 @@ async function send(app: express.Express, options: RequestOptions = {}) {
   Object.defineProperty(socket, 'remoteAddress', { value: '127.0.0.1' });
   const req = new IncomingMessage(socket as Socket); req.method = method; req.url = `${basePath}${path}`;
   const pairs: [string, string][] = [...(auth === null ? [] : [['Authorization', `Bearer ${auth}`] as [string, string]]),
-    ...(body === undefined ? [] : [['Content-Type', 'application/json'], ['Content-Length', String(Buffer.byteLength(body))]] as [string, string][]), ...headers];
+    ...(body === undefined ? [] : [['Content-Type', options.mime ?? 'application/json'], ['Content-Length', String(Buffer.byteLength(body))]] as [string, string][]), ...headers];
   req.rawHeaders = pairs.flat(); req.headers = {};
   for (const [key, value] of pairs) if (!Object.hasOwn(req.headers, key.toLowerCase())) req.headers[key.toLowerCase()] = value;
   const res = new ServerResponse(req); res.assignSocket(socket as Socket);
   const done = once(res, 'finish');
   try {
     (app as any).handle(req, res);
-    if (body !== undefined) req.push(Buffer.from(body));
+    if (body !== undefined) req.push(Buffer.isBuffer(body) ? body : Buffer.from(body));
     req.complete = true; req.push(null); await done;
     const raw = Buffer.concat(chunks).toString().split('\r\n\r\n').slice(1).join('\r\n\r\n');
     return { status: res.statusCode, headers: res.getHeaders(), text: raw, json: raw ? JSON.parse(raw) : null };
@@ -432,4 +432,147 @@ test('stock API reconciles lost responses and never returns success or database 
     assert.ok(response.json.requestId); assert.doesNotMatch(response.text, /private|credentials|SQL statement/);
     assert.deepEqual(calls.map(call => call.mode), ['apply', 'reconcile']);
   }
+});
+
+test('receipt upload requires user consent, strips metadata and returns no expense or provider credentials', async () => {
+  const { default: sharp } = await import('sharp');
+  const bytes = await sharp({ create: { width: 4, height: 2, channels: 3, background: 'blue' } })
+    .withMetadata({ orientation: 6 })
+    .jpeg()
+    .toBuffer();
+  const owner = { id: 't1', role: 'tutor', username: 'fixture', branchId: 'local' };
+  const db = database(() => ({ data: [owner], error: null }));
+  let sent = 0;
+  const { app, events } = appWith(db, {
+    authenticate: () => ({
+      id: 'key',
+      ownerId: owner.id,
+      ownerRole: owner.role,
+      userIds: [owner.id],
+      branchIds: ['local'],
+      scopes: ['expenses:write'],
+    }),
+    imgBBKey: 'fixture-secret',
+    imageFetcher: async (url, init) => {
+      sent++;
+      assert.equal(String(url), 'https://api.imgbb.com/1/upload');
+      const form = init!.body as FormData;
+      assert.equal(form.get('key'), 'fixture-secret');
+      const file = form.get('image') as File;
+      const meta = await sharp(Buffer.from(await file.arrayBuffer())).metadata();
+      assert.equal(meta.width, 2);
+      assert.equal(meta.height, 4);
+      assert.equal(meta.exif, undefined);
+      return Response.json({
+        success: true,
+        data: { url: 'https://i.ibb.co/demo/photo.jpg', delete_url: 'private-delete-link' },
+      });
+    },
+  });
+  const req: RequestOptions = {
+    path: '/me/expenses/receipt-upload',
+    method: 'POST',
+    body: bytes,
+    mime: 'image/jpeg',
+    headers: [['Idempotency-Key', 'synthetic-request-001']],
+  };
+  assert.equal((await send(app, req)).status, 400);
+  req.headers!.push(['X-Confirm-ImgBB', 'public']);
+  assert.equal(
+    (await send(app, { ...req, path: '/course-sessions/s1/photo-upload?tutorId=t1' })).status,
+    403,
+  );
+  assert.equal((await send(app, { ...req, mime: 'image/png' })).status, 422);
+  assert.equal(sent, 0);
+  const first = await send(app, req);
+  assert.equal(first.status, 201, first.text);
+  assert.equal(first.json.uploaded, true);
+  assert.equal(first.json.submitted, false);
+  assert.equal(first.json.url, 'https://i.ibb.co/demo/photo.jpg');
+  assert.ok((await send(app, req)).json.replayed);
+  assert.equal((await send(app, { ...req, body: bytes.subarray(1) })).status, 409);
+  owner.branchId = 'other';
+  assert.equal((await send(app, req)).status, 403);
+  assert.equal(sent, 1);
+  assert.ok(db.calls.every((call) => call.method === 'read' && call.table === 'users'));
+  assert.doesNotMatch(first.text + JSON.stringify(events), /fixture-secret|private-delete-link/);
+  assert.doesNotMatch(JSON.stringify(events), /photo.jpg/);
+});
+
+test('lesson uploads need live assignment and a separate confirmed update to publish the photo', async () => {
+  const { default: sharp } = await import('sharp');
+  const bytes = await sharp({ create: { width: 2, height: 2, channels: 3, background: 'blue' } })
+    .webp()
+    .toBuffer();
+  const owner = { id: 't1', role: 'tutor', username: 'fixture', branchId: 'local' };
+  const session = {
+    id: 's1',
+    course_id: 'c1',
+    main_tutor_id: 't2',
+    main_tutor_status: 'assigned',
+    assistant_tutor_id: null,
+    assistant_tutor_status: null,
+    assistant_tutors: [],
+    progress_note: 'old',
+    progress_photos: ['https://example.test/existing.jpg'],
+    is_checked_in: false,
+  };
+  const db = database((call) => {
+    if (call.table === 'users') return { data: [owner], error: null };
+    assert.equal(call.table, 'school_course_sessions');
+    if (call.method === 'update') Object.assign(session, call.payload);
+    return { data: [structuredClone(session)], error: null };
+  });
+  let sent = 0;
+  const { app } = appWith(db, {
+    authenticate: () => ({
+      id: 'key',
+      ownerId: 't1',
+      ownerRole: 'tutor',
+      userIds: ['t1'],
+      branchIds: ['local'],
+      scopes: ['progress:write'],
+    }),
+    imgBBKey: 'fixture',
+    imageFetcher: async () => {
+      sent++;
+      return Response.json({ success: true, data: { url: 'https://i.ibb.co/demo/photo.webp' } });
+    },
+  });
+  const req: RequestOptions = {
+    path: '/course-sessions/s1/photo-upload?tutorId=t1',
+    method: 'POST',
+    body: bytes,
+    mime: 'image/webp',
+    headers: [
+      ['Idempotency-Key', 'synthetic-request-002'],
+      ['X-Confirm-ImgBB', 'public'],
+    ],
+  };
+  assert.equal((await send(app, req)).status, 403);
+  assert.equal(sent, 0);
+  session.main_tutor_id = 't1';
+  const first = await send(app, req);
+  assert.equal(first.status, 201, first.text);
+  assert.equal(session.progress_photos.length, 1);
+  const put = (confirmPublicSharing: boolean) =>
+    send(app, {
+      method: 'PUT',
+      path: '/course-sessions/s1/progress',
+      body: JSON.stringify({
+        tutorId: 't1',
+        expectedProgressNote: 'old',
+        progressNote: 'new',
+        appendPhotos: [first.json.url],
+        confirmPublicSharing,
+      }),
+    });
+  assert.equal((await put(false)).status, 400);
+  const result = await put(true);
+  assert.equal(result.status, 200, result.text);
+  assert.equal(result.json.confirmed, true);
+  assert.equal((await put(true)).json.replayed, true);
+  assert.deepEqual(session.progress_photos, ['https://example.test/existing.jpg', first.json.url]);
+  assert.equal(session.is_checked_in, false);
+  assert.equal(sent, 1);
 });

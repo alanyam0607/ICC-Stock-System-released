@@ -394,5 +394,8 @@ export function createAgentExpenses(db: AgentDatabase, principal: AgentPrincipal
       'The reimbursement has not been confirmed. Reconcile with the same Idempotency-Key.',
     );
   }
-  return { expenses, submitExpense };
+  async function authorizeReceiptUpload() {
+    await owner('expenses:write', AbortSignal.timeout(6000));
+  }
+  return { expenses, submitExpense, authorizeReceiptUpload };
 }

@@ -784,6 +784,9 @@ test('download includes safe Agent comment and last confirmed scopes without iss
   fixture.invoke();
   const payload = JSON.parse(await captured!.text());
   assert.equal(payload.comment, AGENT_COMMENT);
+  assert.match(payload.comment, /X-Confirm-ImgBB: public/);
+  assert.match(payload.comment, /submitted:false/);
+  assert.match(payload.comment, /唔好自動重試/);
   assert.equal(payload.token, 'one-time-test-token');
   assert.deepEqual(payload.scopes, ['courses:read']);
   assert.equal(payload.discovery.identity, 'https://fixture.invalid/api/agent/v1/me');
@@ -807,4 +810,22 @@ test('initial tutorial covers Muse/custom setup, safe prompt, live discovery and
   assert.equal(html.includes('one-time-test-token'), false);
   assert.equal(html.includes('agent-created-token'), false);
   assert.throws(() => readAgentKey({ ...scopeKey, version: 'malformed-version' }), AgentAccessRequestError);
+});
+
+test('upload-related permissions remain explicit opt-in and explain public sharing before key creation', () => {
+  const available: AgentScope[] = ['expenses:read', 'expenses:write', 'courses:read', 'progress:write'];
+  const options = { available, selected: [] as AgentScope[], disabled: false, onChange() {} };
+  const html = renderToStaticMarkup(React.createElement(PermissionChoices, options));
+  assert.ok(html.includes('提交本人待批報銷及上傳單據圖片'));
+  assert.ok(html.includes('更新教學進度及上傳課堂圖片'));
+  for (const text of ['公開第三方 ImgBB', '遮蓋單據敏感資料', '不代表已提交報銷', '公開課程連結', '不會自動簽到'])
+    assert.ok(html.includes(text), text);
+  assert.doesNotMatch(html, /checked=""/);
+  const readOnly = renderToStaticMarkup(
+    React.createElement(PermissionChoices, { ...options, includeWrites: false }),
+  );
+  assert.ok(!readOnly.includes('上傳單據圖片'));
+  assert.ok(!readOnly.includes('上傳課堂圖片'));
+  assert.deepEqual(toggleAgentPermission([], 'expenses:write', true, available), ['expenses:write']);
+  assert.deepEqual(toggleAgentPermission([], 'progress:write', true, available), ['progress:write']);
 });

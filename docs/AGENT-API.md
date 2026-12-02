@@ -75,6 +75,14 @@ Master 和 Admin 可單獨授予 `stock-ledger:read`。舊 Key 和 `inventory:re
 
 查未來七日行程時，以香港今日至第六日後為日期範圍，合併本人課堂和 status=approved 的更，後者使用 approved_start_time／approved_end_time。提交報更只需 date、startTime、endTime、workType 及可選 note。
 
+## 單據及課堂圖片上傳
+
+個人 Key 可使用 `POST /me/expenses/receipt-upload`（`expenses:write`）及 `POST /course-sessions/{id}/photo-upload?tutorId=...`（`progress:write`）。上傳前必須取得公開第三方 ImgBB 儲存的明確同意，課堂照片亦可經公開課程連結查看。先遮蓋不必要的敏感資料。
+
+只收原始 JPEG／PNG／WebP 靜態圖片，每張最多 5 MiB、2500 萬像素。帶單一 Authorization、16–128 字元 `Idempotency-Key` 及 `X-Confirm-ImgBB: public`。伺服器移除 EXIF。上傳回傳 `uploaded: true`、`submitted: false`，另需正式提交報銷或進度。只提供 10 分鐘、同 instance 的臨時 replay cache，不能保證跨重啟防重，禁止自動重試上傳。
+
+保留上傳 URL，提交失敗時重用，不要重傳圖片。完整請求格式、同意步驟及多節課堂附相規則見 [Agent 圖片接口](AGENT-MEDIA.md)。本節新增接口需由即時 OpenAPI 確認可用，不代表已部署。
+
 ## Master 審批
 
 在「我的 AI Agent」建立或修改個人連線，按需要分別開啟全校申請、報銷或報更的讀取和批核。每類預設關閉，批核需要相應讀取權限。只有目前仍為 Master 的帳戶可使用這些接口。
@@ -124,7 +132,7 @@ Agent 不提供批薪、發貨、直接庫存調整、刪除或任意 SQL 接口
 
 ## 報更與教材申請：安全重試
 
-所有 POST 都必須提供 `Idempotency-Key`，例如新產生的 UUID。每個新意圖產生一個 key；遇到網路中斷時保留相同 key 及相同 body 再查核／重試，勿重新產生 key。
+本節報更與教材提交必須提供 `Idempotency-Key`，例如新產生的 UUID。每個新意圖產生一個 key，遇到網絡中斷時保留相同 key 及相同 body 再核對，勿重新產生 key。圖片上傳有獨立限制，不能套用自動重試。
 
 ```json
 {
@@ -165,7 +173,7 @@ Agent 不提供批薪、發貨、直接庫存調整、刪除或任意 SQL 接口
 }
 ```
 
-expectedProgressNote 必須等於剛讀到的內容，null 不等於空字串。伺服器同時檢查現有導師指派及進度，遇到別人修改便回傳衝突；重新 GET 後由 Agent／人員核對，不能盲目覆蓋。若目前內容已等於欲儲存內容，會確認成功而不再寫入。此操作替換整個 progress_note；多節課堂只接受各節 note 文字變更，須完整保留節次、照片及其他欄位。
+expectedProgressNote 必須等於剛讀到的內容，null 不等於空字串。伺服器同時檢查現有導師指派及進度，遇到別人修改便回傳衝突；重新 GET 後由 Agent／人員核對，不能盲目覆蓋。若目前內容已等於欲儲存內容，會確認成功而不再寫入。文字更新保留完整 progress_note 結構，多節課堂只改各節 note 文字。另可用 appendPhotos 追加照片，須明確確認公開分享，且保留所有原有照片及 metadata。多節課堂附相另需 sectionIndex，完整規則見 [Agent 圖片接口](AGENT-MEDIA.md)。
 
 ## 限額、停用與紀錄
 

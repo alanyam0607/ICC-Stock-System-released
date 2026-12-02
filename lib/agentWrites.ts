@@ -2,13 +2,15 @@ import { agentSessionAssignments } from './agentData';
 import { createHash } from 'node:crypto';
 import { AgentApiError, agentAllows, agentScopePrincipal, requireAgentScope, type AgentDatabase, type AgentPrincipal } from './agentTypes';
 import { decodeShiftTutorNote, encodeShiftTutorNote } from './tutorShiftNotes';
+import { validImgBBUrl } from './agentImageUrl';
 
 type Row = Record<string, any>;
 const USER_COLUMNS = 'id,username,full_name,role,branchId';
 const SHIFT_COLUMNS = 'id,tutor_id,branch_id,shift_date,available_start_time,available_end_time,tutor_note,status';
 const REQUEST_COLUMNS = 'id,type,status,fromBranchId,toBranchId,items,referenceId,delivery_method,recipient_name,recipient_phone,delivery_contact,delivery_phone';
 const ASSIGNMENT_FIELDS = ['course_id', 'main_tutor_id', 'main_tutor_status', 'assistant_tutor_id', 'assistant_tutor_status', 'assistant_tutors'] as const;
-const SESSION_COLUMNS = `id,progress_note,${ASSIGNMENT_FIELDS.join(',')}`;
+const ASSIGNMENT_COLUMNS = `id,${ASSIGNMENT_FIELDS.join(',')}`;
+const SESSION_COLUMNS = `${ASSIGNMENT_COLUMNS},progress_note,progress_photos`;
 const fail = (status: number, code: string, message: string): never => { throw new AgentApiError(status, code, message); };
 
 export function object(value: unknown, fields: string[], name = 'body'): Row {
@@ -93,6 +95,36 @@ export async function requireCatalogueItems(db: AgentDatabase, itemIds: string[]
 }
 function returnedOne(data: any, expectedId: string): Row | null {
   return Array.isArray(data) && data.length === 1 && data[0]?.id === expectedId ? data[0] : null;
+}
+
+function progressPhotos(value: unknown): string[] | null {
+  if (value === null) return null;
+  if (!Array.isArray(value) || value.some(photo => typeof photo !== 'string' || !photo || photo.includes('\0'))) {
+    return fail(422, 'INVALID_PROGRESS', 'Existing lesson photos are malformed. Review the lesson in the Portal.');
+  }
+  return value;
+}
+function progressSections(raw: string | null): Row | null {
+  let value: any;
+  try { value = JSON.parse(raw ?? 'null'); } catch { return null; }
+  if (value?.version !== 'multi_session_v1') return null;
+  if (!Array.isArray(value.sessions) || value.sessions.length === 0 || value.sessions.length > 200) {
+    return fail(422, 'INVALID_PROGRESS', 'Invalid lesson sections.');
+  }
+  for (const section of value.sessions) {
+    if (!section || typeof section !== 'object' || Array.isArray(section)
+      || (section.note != null && typeof section.note !== 'string')) return fail(422, 'INVALID_PROGRESS', 'Invalid lesson section.');
+    if (Object.hasOwn(section, 'photos')) progressPhotos(section.photos);
+  }
+  return value;
+}
+function progressMetadata(value: Row | null): Row | null {
+  return value && { ...value, sessions: value.sessions.map(({ note: _note, ...metadata }: Row) => metadata) };
+}
+function appendUnique(existing: string[], added: string[]): string[] {
+  const result = [...existing], seen = new Set(existing);
+  for (const photo of added) if (!seen.has(photo)) { seen.add(photo); result.push(photo); }
+  return result;
 }
 
 export async function insertOnce(db: AgentDatabase, table: string, columns: string, payload: Row, matches: (row: Row) => boolean, beforeInsert?: (id: string) => Promise<void>) {
@@ -201,57 +233,102 @@ function createAgentWritesCore(db: AgentDatabase, principal: AgentPrincipal) {
       && (row.delivery_contact ?? '') === recipientName && (row.delivery_phone ?? '') === recipientPhone);
   }
 
-  async function updateProgress(sessionId: unknown, body: unknown) {
+  async function assignedLesson(sessionId: unknown, tutorId: unknown, columns: string) {
     requireAgentScope(principal, 'progress:write');
     if (!principal.branchIds.includes('*') && principal.userIds.includes('*')) return fail(403, 'EXPLICIT_USER_SCOPE_REQUIRED', 'School progress requires explicit staff scope when branch scope is restricted.');
-    const rowId = id(sessionId, 'sessionId');
-    const input = object(body, ['tutorId', 'expectedProgressNote', 'progressNote']);
-    const tutorId = id(input.tutorId, 'tutorId');
-    const expected = input.expectedProgressNote === null ? null : text(input.expectedProgressNote, 'expectedProgressNote', 20_000, true);
-    const desired = text(input.progressNote, 'progressNote', 20_000, true);
-    const tutor = await staff(tutorId);
+    const rowId = id(sessionId, 'sessionId'), staffId = id(tutorId, 'tutorId');
+    const tutor = await staff(staffId);
     if (!agentAllows(principal.branchIds, tutor.branchId)) return fail(403, 'STAFF_BRANCH_MISMATCH', 'The staff account is outside the current branch grant.');
-    const before = await readOne(db, 'school_course_sessions', SESSION_COLUMNS, rowId);
+    const before = await readOne(db, 'school_course_sessions', columns, rowId);
     if (!before) return fail(404, 'SESSION_NOT_FOUND', 'The lesson session does not exist.');
-    const assigned = (row: Row) => agentSessionAssignments(row).some(entry => entry.userId === tutorId);
+    if (ASSIGNMENT_FIELDS.some(field => !Object.hasOwn(before, field))) return fail(503, 'DATABASE_UNAVAILABLE', 'The lesson assignment could not be confirmed.');
+    const assigned = (row: Row) => agentSessionAssignments(row).some(entry => entry.userId === staffId);
     if (!assigned(before)) return fail(403, 'NOT_ASSIGNED', 'This staff account is not currently assigned to this lesson.');
-    if (before.progress_note === desired) return { id: rowId, progressNote: desired, confirmed: true as const, replayed: true };
+    return { rowId, tutorId: staffId, before, assigned };
+  }
+
+  async function authorizePhotoUpload(sessionId: unknown, tutorId: unknown) {
+    requireAgentScope(principal, 'progress:write');
+    if (!principal.ownerId) return fail(403, 'PERSONAL_AGENT_REQUIRED', 'A personal agent key is required for photo upload.');
+    const authorized = await assignedLesson(sessionId, tutorId, ASSIGNMENT_COLUMNS);
+    return { sessionId: authorized.rowId, tutorId: authorized.tutorId, authorized: true as const };
+  }
+
+  async function updateProgress(sessionId: unknown, body: unknown) {
+    requireAgentScope(principal, 'progress:write');
+    const input = object(body, ['tutorId', 'expectedProgressNote', 'progressNote', 'appendPhotos', 'sectionIndex', 'confirmPublicSharing']);
+    const expected = input.expectedProgressNote === null ? null : text(input.expectedProgressNote, 'expectedProgressNote', 20_000, true);
+    const desired = input.progressNote === null && expected === null ? null : text(input.progressNote, 'progressNote', 20_000, true);
+    if (input.confirmPublicSharing !== undefined && typeof input.confirmPublicSharing !== 'boolean') return fail(400, 'INVALID_FIELD', 'confirmPublicSharing must be a boolean.');
+    let added: string[] = [];
+    if (input.appendPhotos !== undefined) {
+      if (!principal.ownerId) return fail(403, 'PERSONAL_AGENT_REQUIRED', 'A personal agent key is required for attaching photos.');
+      if (!Array.isArray(input.appendPhotos) || input.appendPhotos.length < 1 || input.appendPhotos.length > 8
+        || !input.appendPhotos.every(validImgBBUrl)) return fail(400, 'INVALID_PHOTOS', 'appendPhotos must contain 1–8 direct HTTPS ImgBB image links.');
+      if (input.confirmPublicSharing !== true) return fail(400, 'PUBLIC_SHARING_CONFIRMATION_REQUIRED', 'Explicitly confirm public sharing before attaching photos.');
+      added = [...new Set<string>(input.appendPhotos)];
+    }
+    const expectedSections = progressSections(expected), desiredSections = progressSections(desired);
+    if (!same(progressMetadata(expectedSections), progressMetadata(desiredSections))) {
+      return fail(422, 'PROGRESS_STRUCTURE_CHANGED', 'Keep the existing sections, photos and metadata. Edit only section notes; use appendPhotos to add photos.');
+    }
+    if (input.sectionIndex !== undefined && (!added.length || !desiredSections)) return fail(400, 'INVALID_SECTION', 'sectionIndex applies only when attaching photos to a structured lesson.');
+    let finalNote = desired;
+    if (added.length && desiredSections) {
+      if (!Number.isInteger(input.sectionIndex) || input.sectionIndex < 0 || input.sectionIndex >= desiredSections.sessions.length) {
+        return fail(400, 'INVALID_SECTION', 'Select the zero-based sectionIndex for the attached photos.');
+      }
+      const section = desiredSections.sessions[input.sectionIndex];
+      section.photos = appendUnique(progressPhotos(section.photos ?? null) ?? [], added);
+      finalNote = JSON.stringify(desiredSections);
+      if (finalNote.length > 20_000) return fail(413, 'PROGRESS_TOO_LARGE', 'The merged lesson progress exceeds the supported size.');
+    }
+    const { rowId, before, assigned } = await assignedLesson(sessionId, input.tutorId, SESSION_COLUMNS);
+    if (!Object.hasOwn(before, 'progress_note') || !Object.hasOwn(before, 'progress_photos')
+      || (before.progress_note !== null && typeof before.progress_note !== 'string')) return fail(503, 'DATABASE_UNAVAILABLE', 'The lesson progress snapshot was incomplete.');
+    const beforePhotos = progressPhotos(before.progress_photos);
+    // A repeated request may observe additional photos added later. Confirm only
+    // the exact requested note and the already-present requested attachments.
+    const receipt = (row: Row, replayed: boolean) => ({ id: rowId, progressNote: row.progress_note as string | null,
+      photoCount: new Set(progressPhotos(row.progress_photos) ?? []).size, confirmed: true as const, replayed });
+    if (before.progress_note === finalNote && added.every(photo => (beforePhotos ?? []).includes(photo))) return receipt(before, true);
     if (before.progress_note !== expected) return fail(409, 'PROGRESS_CONFLICT', 'The lesson progress changed. Read it again before replacing it.');
-    // Structured notes also hold evidence and section identities. Only edit note text.
-    const structure = (raw: string | null) => {
-      let value: any;
-      try { value = JSON.parse(raw ?? 'null'); } catch { return null; }
-      if (value?.version !== 'multi_session_v1') return null;
-      if (!Array.isArray(value.sessions)) return fail(422, 'INVALID_PROGRESS', 'Invalid lesson sections.');
-      return { ...value, sessions: value.sessions.map((section: Row) => {
-        if (!section || typeof section !== 'object' || Array.isArray(section)
-          || (section.note != null && typeof section.note !== 'string')) return fail(422, 'INVALID_PROGRESS', 'Invalid lesson section.');
-        const { note, ...metadata } = section;
-        return metadata;
-      }) };
-    };
-    if (!same(structure(expected), structure(desired))) {
-      return fail(422, 'PROGRESS_STRUCTURE_CHANGED', 'Keep the existing sections, photos and metadata. Edit only section notes.');
-    }
-    // Only progress_note changes: no attendance flags, photos, assignment or salary fields.
-    let update = db.from('school_course_sessions').update({ progress_note: desired }).eq('id', rowId);
-    for (const field of ['progress_note', ...ASSIGNMENT_FIELDS]) {
+    const sectionPhotos = desiredSections ? desiredSections.sessions.flatMap((section: Row) => progressPhotos(section.photos ?? null) ?? []) : [];
+    const finalPhotos = added.length ? appendUnique(beforePhotos ?? [], [...sectionPhotos, ...added]) : beforePhotos;
+    const patch: Row = { progress_note: finalNote };
+    if (added.length) patch.progress_photos = finalPhotos;
+    // Do not flatten structured evidence, replace null with [] on text-only edits,
+    // or overwrite a photo/assignment change made since this fresh read.
+    object(patch, ['progress_note', 'progress_photos'], 'merged progress');
+    const casFields = ['progress_note', ...(added.length ? ['progress_photos'] : []), ...ASSIGNMENT_FIELDS];
+    const casQuery = new URLSearchParams({ id: `eq.${rowId}`, select: SESSION_COLUMNS });
+    for (const field of casFields) {
       const value = before[field];
-      update = value == null ? update.is(field, null) : update.eq(field, field === 'assistant_tutors' ? JSON.stringify(value) : value);
+      casQuery.set(field, value === null ? 'is.null' : `eq.${['assistant_tutors', 'progress_photos'].includes(field) ? JSON.stringify(value) : value}`);
     }
-    const assignmentMatches = (row: Row) => ASSIGNMENT_FIELDS.every(field => same(row[field] ?? null, before[field] ?? null));
+    // Legacy inline image payloads cannot safely fit an exact PostgREST query
+    // filter. Keep them unchanged and reject before any attempted write.
+    if (casQuery.toString().length > 16_384) return fail(413, 'PROGRESS_CAS_TOO_LARGE', 'The existing progress snapshot is too large for a safe conditional update. Review it in the Portal.');
+    let update = db.from('school_course_sessions').update(patch).eq('id', rowId);
+    for (const field of casFields) {
+      const value = before[field];
+      update = value === null ? update.is(field, null)
+        : update.eq(field, ['assistant_tutors', 'progress_photos'].includes(field) ? JSON.stringify(value) : value);
+    }
+    const assignmentMatches = (row: Row) => ASSIGNMENT_FIELDS.every(field => Object.hasOwn(row, field) && same(row[field], before[field]));
+    const matches = (row: Row) => row.progress_note === finalNote && (!added.length || same(row.progress_photos, finalPhotos)) && assignmentMatches(row) && assigned(row);
     const result = await query(update.select(SESSION_COLUMNS));
     const returned = !result.error && returnedOne(result.data, rowId);
-    if (returned && returned.progress_note === desired && assignmentMatches(returned) && assigned(returned)) return { id: rowId, progressNote: desired, confirmed: true as const, replayed: false };
+    if (returned && matches(returned)) return receipt(returned, false);
     let current: Row | null;
     try { current = await readOne(db, 'school_course_sessions', SESSION_COLUMNS, rowId); }
     catch { return fail(503, 'WRITE_UNCONFIRMED', 'The progress update could not be confirmed. Read the lesson before retrying.'); }
-    if (current && current.progress_note === desired && assignmentMatches(current) && assigned(current)) return { id: rowId, progressNote: desired, confirmed: true as const, replayed: false };
-    if (!result.error || (current && (!assignmentMatches(current) || current.progress_note !== expected))) return fail(409, 'PROGRESS_CONFLICT', 'The lesson progress or tutor assignment changed. Read it again.');
+    if (current && matches(current)) return receipt(current, true);
+    if (!result.error || (current && (!assignmentMatches(current) || current.progress_note !== expected || (added.length && !same(current.progress_photos, beforePhotos))))) return fail(409, 'PROGRESS_CONFLICT', 'The lesson progress, photos or tutor assignment changed. Read it again.');
     return fail(503, 'WRITE_UNCONFIRMED', 'The progress update has not been confirmed. Read the lesson before retrying.');
   }
 
-  return { submitShift, createMaterialRequest, updateProgress };
+  return { submitShift, createMaterialRequest, updateProgress, authorizePhotoUpload };
 }
 
 /** Keep resource grants separate: staffing rights never grant stock/request access. */
@@ -259,6 +336,7 @@ export function createAgentWrites(db: AgentDatabase, principal: AgentPrincipal) 
   return {
     submitShift: (body: unknown, idempotencyKey: unknown) => createAgentWritesCore(db, agentScopePrincipal(principal, 'shifts:write')).submitShift(body, idempotencyKey),
     createMaterialRequest: (body: unknown, idempotencyKey: unknown) => createAgentWritesCore(db, agentScopePrincipal(principal, 'requests:write')).createMaterialRequest(body, idempotencyKey),
+    authorizePhotoUpload: (sessionId: unknown, tutorId: unknown) => createAgentWritesCore(db, agentScopePrincipal(principal, 'progress:write')).authorizePhotoUpload(sessionId, tutorId),
     updateProgress: (sessionId: unknown, body: unknown) => createAgentWritesCore(db, agentScopePrincipal(principal, 'progress:write')).updateProgress(sessionId, body),
   };
 }

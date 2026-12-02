@@ -154,7 +154,7 @@ test('session is 12 hours, signed and password-bound; tamper, wrong secret, expi
   const payload = JSON.parse(Buffer.from(first.token.slice('icc_portal_'.length).split('.')[0], 'base64url').toString());
   assert.equal(payload.exp - payload.iat, 43200); assert.doesNotMatch(JSON.stringify(payload), /fictional password/);
   f.state.calls.length = 0;
-  for (const token of [first.token + '=', first.token + '\n', first.token + '.extra', first.token.replace('icc_portal_', 'icc_manage_'), first.token.slice(0, -2) + 'AA']) {
+  for (const token of [first.token + '=', first.token + '\n', first.token + '.extra', first.token.replace('icc_portal_', 'icc_manage_'), first.token.slice(0, -2) + (first.token.endsWith('AA') ? 'BA' : 'AA')]) {
     await assert.rejects(f.auth.authenticate(token), assertError(401));
   }
   assert.equal(f.state.calls.length, 0);

@@ -9,7 +9,8 @@ import { randomUUID } from 'node:crypto';
 import { createAgentAuthenticator } from './agentAuth';
 import { createAgentData } from './agentData';
 import { createAgentWrites } from './agentWrites';
-import { AgentApiError, type AgentDatabase, type AgentPrincipal } from './agentTypes';
+import { createAgentImages, imageLimit, formats } from './agentImages';
+import { AgentApiError, requireAgentScope, type AgentDatabase, type AgentPrincipal } from './agentTypes';
 import { agentDiscovery } from './agentOpenApi';
 import { createAgentSelfSchedule } from './agentSelfSchedule';
 import { createAgentAttendance } from './agentAttendance';
@@ -27,6 +28,8 @@ interface Options {
   database: AgentDatabase;
   credentials?: string;
   signingSecret?: string;
+  imgBBKey?: string;
+  imageFetcher?: typeof fetch;
   authenticate?: (header: unknown) => Promise<AgentPrincipal> | AgentPrincipal;
   clock?: () => number;
   audit?: (event: AgentAuditEvent) => void;
@@ -105,7 +108,6 @@ export function createAgentRouter(options: Options) {
     res.once('close', releaseIdle);
     next();
   });
-  router.use(express.json({ limit: '64kb', strict: true }));
 
   const reply = (res: express.Response, result: unknown, status = 200) =>
     res.status(status).json({ requestId: res.locals.requestId, ...result as object });
@@ -129,6 +131,91 @@ export function createAgentRouter(options: Options) {
     }
     return value;
   };
+
+  const uploadImage = createAgentImages(options.imgBBKey, options.imageFetcher, clock);
+  const readImage = express.raw({ type: () => true, limit: imageLimit, inflate: false });
+  let uploads = 0;
+  for (const [path, receipt] of [
+    ['/me/expenses/receipt-upload', true],
+    ['/course-sessions/:id/photo-upload', false],
+  ] as const) {
+    router.post(path, async (req, res) =>
+      perform(
+        res,
+        async () => {
+          const user = principal(res);
+          requireAgentScope(user, receipt ? 'expenses:write' : 'progress:write');
+          if (!user.ownerId)
+            throw new AgentApiError(403, 'PERSONAL_KEY_REQUIRED', 'Use a personal Portal Agent key.');
+          if (req.get('X-Confirm-ImgBB') !== 'public')
+            throw new AgentApiError(
+              400,
+              'IMGBB_CONSENT_REQUIRED',
+              'Confirm public hosting with the user before uploading.',
+            );
+          const requestKey = key(req);
+          const tutorId = req.query.tutorId,
+            sessionId = 'id' in req.params ? String(req.params.id) : '';
+          if (
+            receipt
+              ? Object.keys(req.query).length !== 0
+              : Object.keys(req.query).length !== 1 || typeof tutorId !== 'string' || !tutorId
+          )
+            throw new AgentApiError(
+              400,
+              'INVALID_UPLOAD_QUERY',
+              'Specify the lesson and assigned tutor for course images only.',
+            );
+          const mime = req.get('Content-Type') ?? '';
+          if (!formats.has(mime) || req.get('Content-Encoding'))
+            throw new AgentApiError(
+              415,
+              'INVALID_IMAGE_TYPE',
+              'Send raw JPEG, PNG or WebP bytes without compression.',
+            );
+          if (uploads >= 2) throw new AgentApiError(429, 'UPLOAD_BUSY', 'Too many concurrent image uploads.');
+          uploads++;
+          try {
+            await new Promise<void>((resolve, reject) => {
+              const deadline = setTimeout(() => {
+                reject(
+                  new AgentApiError(408, 'IMAGE_READ_TIMEOUT', 'Image transfer timed out before upload.'),
+                );
+                req.destroy();
+              }, 30_000).unref();
+              readImage(req, res, (error) => {
+                clearTimeout(deadline);
+                if (!error) return resolve();
+                reject(
+                  new AgentApiError(
+                    error.status === 413 ? 413 : 400,
+                    'INVALID_IMAGE_BODY',
+                    'Send one image up to 5 MiB.',
+                  ),
+                );
+              });
+            });
+            return await uploadImage({
+              bytes: req.body,
+              mime,
+              agentId: user.id,
+              ownerId: user.ownerId,
+              key: requestKey,
+              operation: JSON.stringify([path, sessionId, tutorId]),
+              disconnected: () => req.aborted || res.destroyed,
+              authorize: receipt
+                ? () => createAgentExpenses(options.database, user).authorizeReceiptUpload()
+                : () => createAgentWrites(options.database, user).authorizePhotoUpload(sessionId, tutorId),
+            });
+          } finally {
+            uploads--;
+          }
+        },
+        true,
+      ),
+    );
+  }
+  router.use(express.json({ limit: '64kb', strict: true }));
 
   router.get('/me', (_req, res) => reply(res, { agent: principal(res), apiVersion: '1', comment: AGENT_COMMENT,
     roleSummary: agentRoleSummary(principal(res).ownerRole),

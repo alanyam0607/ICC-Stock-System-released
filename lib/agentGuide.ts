@@ -7,8 +7,12 @@ export const AGENT_COMMENT = [
   'Master 入貨 stock-restock:write 同調整庫存 stock-adjust:write 係分開權限，兩者都會開啟 inventory:read 全校庫存讀取，唔會開啟其他分校流水帳。每次要明確選 branchId（可以係分校或倉庫）、itemId 同原因。入貨 quantity 係正整數新增量，調整 quantity 係非負整數目標庫存，可以係 0。流水帳讀取仍然只限本人所屬分校。',
   '庫存先 POST /master/stock/plan，向 Master 展示分校或倉庫、貨品、變更前後數量同原因。取得明確確認後，POST /master/stock/apply，提交同一改動、預覽回傳嘅 version 同 confirm:true，並帶 Idempotency-Key。plan 唔需要 Idempotency-Key。重試同一 apply 必須沿用原 Idempotency-Key 同請求內容，唔好將入貨增量當成目標數量。',
   '提交前向持有人展示對象、日期、金額或其他改動並取得確認。到校簽到須本人確認已到場。Master 排堂先 plan，再按確認咗嘅版本 apply。Preview 同正式版共用真實資料。',
+  '上傳圖片前先向持有人說明並取得明確同意。圖片會送去公開第三方 ImgBB，課堂照片亦可經公開課程連結被查看。先遮蓋單據上嘅身份證、銀行資料、聯絡資料及其他不必要個人資料，確認相中人士嘅分享同意。移除 EXIF 唔會遮蓋圖片內容，Portal 撤銷 Key 或移除紀錄亦唔代表 ImgBB 原圖會被刪除。',
+  '只限個人 Key。報銷圖片用 POST /me/expenses/receipt-upload（expenses:write），課堂圖片用 POST /course-sessions/{id}/photo-upload?tutorId=...（progress:write），沿用本人及課堂指派權限。送出 JPEG、PNG 或 WebP 靜態原始 bytes，每張最多 5 MiB、2500 萬像素，伺服器會重編碼並移除 EXIF。唔用 multipart、JSON base64、PDF 或動畫。帶單一 Authorization header、16–128 字元英數或 _ - 嘅 Idempotency-Key，同取得同意後先設定 X-Confirm-ImgBB: public。',
+  'uploaded:true、submitted:false 只代表圖片已上傳，唔代表報銷或進度已交。保留 url，報銷另用新嘅提交 Idempotency-Key POST /me/expenses，receiptUrl 填該連結。課堂另 PUT /course-sessions/{id}/progress。提交失敗保留並重用 url，唔好再次上傳。同一伺服器只有 10 分鐘臨時 best-effort replay cache，重啟、換 instance 或 cache 失效後可能重複上傳。上傳逾時或結果不明時唔好自動重試，先核對並請持有人決定。',
+  '課堂附相前先 GET 最新進度，PUT 保留 tutorId、原樣 expectedProgressNote 同完整 progressNote，另帶 appendPhotos（1–8 個 ImgBB 原圖 URL）及 confirmPublicSharing:true。原紀錄係 multi_session_v1 時，附相必須提供由 0 開始嘅 sectionIndex，保留全部結構、metadata 同既有照片。一般文字紀錄唔帶 sectionIndex。純附相而原進度為 null，可以保持 progressNote:null。系統只追加照片，唔會自動簽到。',
   'Master 代到校導師或助教請假要另有 course-leave:write，同時需要包含課酬嘅 courses-manage:read。只提交待處理請假，唔代表已批准、取消課堂或更換導師。唔好用排堂修改代替請假操作。',
-  '只有伺服器確認先報成功。預覽唔代表已儲存，待批唔代表已批准。逾時先核對結果，只按 schema 用原請求同原 Idempotency-Key（如適用）重試。唔好當本機儲存係提交成功。',
+  '只有伺服器確認先報成功。預覽唔代表已儲存，待批唔代表已批准。一般資料提交逾時先核對結果，只按 schema 用原請求同原 Idempotency-Key（如適用）重試。圖片上傳不適用自動重試。唔好當本機儲存係提交成功。',
   '401 請持有人核對 Key。403 停止操作並重讀權限。409 重新核對版本。429 按 Retry-After 等候。報錯附上 HTTP 狀態同 requestId，唔好附密鑰。',
 ].join('\n');
 

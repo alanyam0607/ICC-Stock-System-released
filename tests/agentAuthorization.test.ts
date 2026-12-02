@@ -69,6 +69,7 @@ async function fixture(role: Role) {
       check_in_tutor_id: null,
       check_in_tutor_name: null,
       progress_note: null,
+      progress_photos: null,
     })),
     attendance_logs: [...roles, 'outside'].map((person) => ({
       id: 'log-' + person,

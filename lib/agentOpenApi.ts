@@ -7,6 +7,7 @@ import { reviewReadScope, type AgentPrincipal, type AgentScope } from './agentTy
 import { accountPaths } from './agentAccountsSpec';
 import { certificatePaths } from './agentCertificatesSpec';
 import { examPaths } from './agentExamsSpec';
+import { mediaPaths, progressBodySchema, progressResponseSchema } from './agentMediaSpec';
 
 const text = { type: 'string' };
 const id = { type: 'string', minLength: 1, maxLength: 100 };
@@ -66,7 +67,7 @@ export const agentOpenApi = {
     },
     '/me/expenses': {
       ...read('listMyExpenses', 'My home-branch claims by creation date or claim ID.', ['claimId', 'branchId', 'status', 'fromDate', 'toDate'], 'expenses:read'),
-      post: submission('submitMyExpense', 'expenses:write', 'Submit my HKD reimbursement for review. Use an existing HTTPS receipt link. Physical originals still require handover.',
+      post: submission('submitMyExpense', 'expenses:write', 'Submit my HKD reimbursement for review. Use an existing HTTPS receipt link, or first upload a redacted image with explicit consent via /me/expenses/receipt-upload. Uploading alone does not submit a claim. Use a separate submission Idempotency-Key. Physical originals still require handover.',
         object({ branchId: id, title: { ...text, minLength: 1, maxLength: 200 },
           category: { ...text, enum: ['教材雜費', '分校用品', '交通費', '活動/應酬費', '維修與保養', '其他'] },
           amount: { type: 'number', minimum: 0.01, maximum: 1000000, multipleOf: 0.01 },
@@ -74,6 +75,7 @@ export const agentOpenApi = {
           notes: { ...text, maxLength: 5000 },
         }, ['title', 'category', 'amount', 'receiptType', 'receiptUrl'])),
     },
+    ...mediaPaths,
     '/part-catalog': read('listPartCatalog', 'Shared parts catalogue for authorized branches.', ['branchId', 'itemId'], 'requests:read'),
     '/part-requests': { post: submission('submitPartRequest', 'parts:write', 'Request parts from HQ. Track with GET /requests?type=Part.',
       object({ branchId: id, items: requestedItems }, ['items'])) },
@@ -121,16 +123,15 @@ export const agentOpenApi = {
       }, ['userId', 'fromBranchId', 'toBranchId', 'items'])) },
       responses: { ...responses, '201': { description: 'Confirmed pending material request. No stock has been deducted.' } } } },
     '/course-sessions/{id}/progress': { put: { operationId: 'updateCourseProgress', 'x-required-scope': 'progress:write',
-      summary: 'Replace progress for an assigned tutor, conditional on the exact previous note (progress:write). For multi_session_v1, edit only section note fields and preserve the complete original structure.',
+      summary: 'Update an assigned lesson with the exact previous note. Optional photo append needs a personal key and explicit public-sharing consent. Preserve all existing photos and structured metadata. The server compares notes, photos and assignments before saving. No automatic check-in.',
       parameters: [{ name: 'id', in: 'path', required: true, schema: id }],
-      requestBody: { required: true, content: json(object({ tutorId: id,
-        expectedProgressNote: { type: ['string', 'null'], maxLength: 20000, description: 'Use progress_note from a fresh GET. Null and empty string are different.' },
-        progressNote: { type: 'string', maxLength: 20000 },
-      }, ['tutorId', 'expectedProgressNote', 'progressNote'])) }, responses } },
+      requestBody: { required: true, content: json(progressBodySchema) },
+      responses: { ...responses, '200': { description: 'Confirmed progress and photo result. No attendance fields were changed.', content: json(progressResponseSchema) } } } },
   },
 };
 
 type Operation = { operationId: string; 'x-required-scope'?: string;
+  'x-personal-key-only'?: boolean;
   'x-required-scopes'?: string[]; 'x-required-any-scope'?: string[]; 'x-allowed-actions'?: string[] };
 const sharedPaths = new Set(['/me', '/openapi.json', '/branches', '/users', '/inventory', '/attendance',
   '/course-sessions', '/course-sessions/{id}/progress', '/shifts', '/requests', '/material-requests']);
@@ -146,6 +147,7 @@ export function agentDiscovery(principal: AgentPrincipal) {
     if (!principal.ownerId && !sharedPaths.has(path)) continue;
     for (const [method, originalOperation] of Object.entries(methods) as [string, Operation][]) {
       let operation = originalOperation;
+      if (operation['x-personal-key-only'] && !principal.ownerId) continue;
       if (path === '/master/stock/plan' || path === '/master/stock/apply') {
         const allowed = masterStockActions(principal);
         if (!allowed.length) continue;

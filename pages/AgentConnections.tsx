@@ -59,7 +59,7 @@ const scopeNames: Record<AgentScope, string> = {
   'shifts-review:write': '批准或拒絕全校報更',
   'parts:write': '提交待批零件申請',
   'expenses:read': '本人報銷紀錄',
-  'expenses:write': '提交本人待批報銷',
+  'expenses:write': '提交本人待批報銷及上傳單據圖片',
   'course-checkin:write': '填寫本人到校課堂簽到',
   'directory:read': '帳戶及分校',
   'inventory:read': '教材及庫存',
@@ -70,7 +70,7 @@ const scopeNames: Record<AgentScope, string> = {
   'attendance:read': '打卡紀錄',
   'shifts:read': '報更紀錄',
   'requests:read': '申請紀錄',
-  'progress:write': '更新教學進度',
+  'progress:write': '更新教學進度及上傳課堂圖片',
   'shifts:write': '提交待批報更',
   'requests:write': '提交待批物料申請',
 };
@@ -266,6 +266,18 @@ export function PermissionChoices({
                     />
                     <span className="min-w-0 text-gray-800 dark:text-gray-100">
                       {scopeNames[scope]}
+                      {scope === 'expenses:write' && (
+                        <span className="mt-1 block text-xs leading-5 text-gray-600 dark:text-gray-400">
+                          只限本人及所屬分校。上傳前須逐次確認同意公開第三方 ImgBB
+                          儲存，先遮蓋單據敏感資料。上傳圖片不代表已提交報銷，實體正本仍須交回。
+                        </span>
+                      )}
+                      {scope === 'progress:write' && (
+                        <span className="mt-1 block text-xs leading-5 text-gray-600 dark:text-gray-400">
+                          沿用現有課堂指派權限。上傳與附相前須確認公開分享，圖片會存於第三方
+                          ImgBB，並可經公開課程連結查看。保留既有照片，不會自動簽到。
+                        </span>
+                      )}
                       {scope === 'stock-restock:write' && (
                         <span className="mt-1 block text-xs leading-5 text-gray-600 dark:text-gray-400">
                           只供

@@ -105,7 +105,7 @@ class FakeDatabase {
     const normal = () => {
       const rows = this.rows[query.table] ?? [];
       const matches = (row: Row) => query.filters.every(([operator, field, raw]) => {
-        const value = field === 'assistant_tutors' && operator === 'eq' ? JSON.parse(raw) : raw;
+        const value = ['assistant_tutors', 'progress_photos'].includes(field) && operator === 'eq' ? JSON.parse(raw) : raw;
         if (operator === 'in') return value.includes(row[field]);
         return JSON.stringify(row[field] ?? null) === JSON.stringify(value);
       });
@@ -120,7 +120,7 @@ class FakeDatabase {
         if (query.orderField) selected.sort((a, b) => String(a[query.orderField]).localeCompare(String(b[query.orderField])));
         selected = selected.slice(query.offset, query.offset + Math.min(query.count, this.maxRows));
       }
-      return { data: selected.map(row => Object.fromEntries(query.columns.split(',').map(column => [column, row[column] ?? null]))), error: null };
+      return { data: selected.map(row => Object.fromEntries(query.columns.split(',').map(column => [column, clone(row[column] ?? null)]))), error: null };
     };
     return this.hook ? this.hook(query, normal) : normal();
   }
@@ -320,4 +320,153 @@ test('branch-limited progress requires an explicit user in the authorized branch
   const db = new FakeDatabase(), body = { tutorId: 'tutor-1', expectedProgressNote: null, progressNote: 'new' };
   await assert.rejects(createAgentWrites(db, { ...principal, branchIds: ['ymt'] }).updateProgress('session-1', body), errorCode('EXPLICIT_USER_SCOPE_REQUIRED'));
   await assert.rejects(createAgentWrites(db, { ...principal, branchIds: ['ymt'], userIds: ['tutor-1'] }).updateProgress('session-1', body), errorCode('STAFF_BRANCH_MISMATCH'));
+});
+
+const personal: AgentPrincipal = { ...principal, ownerId: 'tutor-1', userIds: ['tutor-1'], branchIds: ['main'] };
+const photoA = 'https://i.ibb.co/fixtureA/lesson-a.jpg';
+const photoB = 'https://i.ibb.co.com/fixtureB/lesson-b.png';
+const photoC = 'https://i.ibb.co/fixtureC/lesson-c.webp';
+const photoBody = (extra: Row = {}) => ({ tutorId: 'tutor-1', expectedProgressNote: null, progressNote: null,
+  appendPhotos: [photoA], confirmPublicSharing: true, ...extra });
+
+test('photo-only append preserves null notes, deduplicates new links and confirms the final state', async () => {
+  const db = new FakeDatabase(), row = db.rows.school_course_sessions[0]; row.progress_photos = null;
+  const api = createAgentWrites(db, personal), body = photoBody({ appendPhotos: [photoA, photoA, photoB] });
+  const result = await api.updateProgress(row.id, body);
+  assert.deepEqual(result, { id: row.id, progressNote: null, photoCount: 2, confirmed: true, replayed: false });
+  assert.deepEqual(row.progress_photos, [photoA, photoB]); assert.equal(row.progress_note, null);
+  assert.deepEqual(db.writes[0].payload, { progress_note: null, progress_photos: [photoA, photoB] });
+  assert.ok(db.writes[0].filters.some(([op, field, value]) => op === 'is' && field === 'progress_photos' && value === null));
+  assert.equal((await api.updateProgress(row.id, body)).replayed, true);
+  assert.equal(db.writes.length, 1);
+});
+
+test('structured append keeps all section identities, unrelated metadata and legacy photos in one CAS write', async () => {
+  const db = new FakeDatabase(), row = db.rows.school_course_sessions[0];
+  const original = { version: 'multi_session_v1', customEvidence: 'keep', sessions: [
+    { id: 'first', title: '活動一', note: 'first note', photos: ['legacy-inline-photo'], extra: { keep: true } },
+    { id: 'second', title: '活動二', note: 'second note', photos: [photoA], attended: true },
+  ] };
+  row.progress_note = JSON.stringify(original); row.progress_photos = ['existing-global-photo'];
+  const desired = clone(original); desired.sessions[1].note = 'updated second note';
+  const body = photoBody({ expectedProgressNote: row.progress_note, progressNote: JSON.stringify(desired), sectionIndex: 1, appendPhotos: [photoA, photoB] });
+  const api = createAgentWrites(db, personal), result = await api.updateProgress(row.id, body);
+  desired.sessions[1].photos = [photoA, photoB];
+  assert.deepEqual(JSON.parse(row.progress_note), desired);
+  assert.equal(result.progressNote, JSON.stringify(desired)); assert.equal(result.photoCount, 4);
+  assert.deepEqual(row.progress_photos, ['existing-global-photo', 'legacy-inline-photo', photoA, photoB]);
+  assert.equal(row.is_checked_in, false); assert.equal(row.main_tutor_id, 'tutor-1');
+  assert.deepEqual(Object.keys(db.writes[0].payload).sort(), ['progress_note', 'progress_photos']);
+  assert.ok(db.writes[0].filters.some(([op, field, value]) => op === 'eq' && field === 'progress_photos' && value === '["existing-global-photo"]'));
+  assert.equal((await api.updateProgress(row.id, body)).replayed, true); assert.equal(db.writes.length, 1);
+});
+
+test('attachments require personal credentials, explicit public sharing and bounded direct ImgBB URLs', async () => {
+  const db = new FakeDatabase(), api = createAgentWrites(db, personal);
+  await assert.rejects(createAgentWrites(db, principal).updateProgress('session-1', photoBody()), errorCode('PERSONAL_AGENT_REQUIRED'));
+  for (const confirmPublicSharing of [undefined, false]) await assert.rejects(api.updateProgress('session-1', photoBody({ confirmPublicSharing })), errorCode('PUBLIC_SHARING_CONFIRMATION_REQUIRED'));
+  for (const appendPhotos of [[], Array(9).fill(photoA), ['https://ibb.co/viewer'], ['https://other.example/a.jpg'], ['http://i.ibb.co/a/b.jpg'], [null], ['https://i.ibb.co/fixture/image.jpg?key=secret']]) {
+    await assert.rejects(api.updateProgress('session-1', photoBody({ appendPhotos })), errorCode('INVALID_PHOTOS'));
+  }
+  await assert.rejects(api.updateProgress('session-1', photoBody({ sectionIndex: 0 })), errorCode('INVALID_SECTION'));
+  await assert.rejects(api.updateProgress('session-1', photoBody({ expectedProgressNote: 'old', progressNote: null })), errorCode('INVALID_FIELD'));
+  assert.equal(db.writes.length, 0); assert.equal(db.calls.length, 0);
+});
+
+test('structured attachment needs an exact section and cannot replace photos or metadata through progressNote', async () => {
+  const db = new FakeDatabase(), row = db.rows.school_course_sessions[0], api = createAgentWrites(db, personal);
+  const original = { version: 'multi_session_v1', sessions: [{ id: 'keep', title: 'keep title', note: '', photos: [photoA] }] };
+  row.progress_note = JSON.stringify(original);
+  const body = photoBody({ expectedProgressNote: row.progress_note, progressNote: row.progress_note });
+  for (const sectionIndex of [undefined, -1, 1, 0.5, '0']) await assert.rejects(api.updateProgress(row.id, { ...body, sectionIndex }), errorCode('INVALID_SECTION'));
+  for (const changes of [{ title: 'changed title' }, { photos: [] }, { id: 'replacement' }]) {
+    const changed = { ...original, sessions: [{ ...original.sessions[0], ...changes }] };
+    await assert.rejects(api.updateProgress(row.id, { ...body, sectionIndex: 0, progressNote: JSON.stringify(changed) }), errorCode('PROGRESS_STRUCTURE_CHANGED'));
+  }
+  assert.equal(db.writes.length, 0);
+});
+
+for (const change of ['global-photos', 'section-photos', 'assignment'] as const) {
+  test(`photo CAS rejects concurrent ${change} without overwriting or reissuing a write`, async () => {
+    const db = new FakeDatabase(), row = db.rows.school_course_sessions[0];
+    const old = JSON.stringify({ version: 'multi_session_v1', sessions: [{ id: 's', title: 'lesson', note: '', photos: [] }] });
+    row.progress_note = old;
+    db.hook = (q, normal) => {
+      if (q.op === 'update') {
+        if (change === 'global-photos') row.progress_photos.push(photoC);
+        if (change === 'section-photos') row.progress_note = old.replace('"photos":[]', `"photos":["${photoC}"]`);
+        if (change === 'assignment') row.main_tutor_status = 'vacant';
+      }
+      return normal();
+    };
+    await assert.rejects(createAgentWrites(db, personal).updateProgress(row.id, photoBody({ expectedProgressNote: old, progressNote: old, sectionIndex: 0 })), errorCode('PROGRESS_CONFLICT'));
+    assert.equal(db.writes.length, 1); assert.equal(row.progress_photos.includes(photoA), false);
+    if (change === 'global-photos') assert.equal(row.progress_photos.includes(photoC), true);
+    if (change === 'section-photos') assert.ok(row.progress_note.includes(photoC));
+  });
+}
+
+test('attachment readback confirms exact committed photos and never claims incomplete or unreadable outcomes', async () => {
+  for (const mode of ['committed', 'missing-photo', 'failed', 'unreadable'] as const) {
+    const db = new FakeDatabase(), row = db.rows.school_course_sessions[0]; let attempted = false;
+    db.hook = (q, normal) => {
+      if (q.op === 'update') {
+        attempted = true;
+        if (mode === 'committed' || mode === 'missing-photo') normal();
+        if (mode === 'missing-photo') row.progress_photos = ['other-new-photo'];
+        return { data: null, error: true };
+      }
+      if (attempted && mode === 'unreadable' && q.table === 'school_course_sessions') throw new Error('private transport details');
+      return normal();
+    };
+    const work = createAgentWrites(db, personal).updateProgress(row.id, photoBody({ progressNote: 'new note' }));
+    if (mode === 'committed') { const result = await work; assert.equal(result.confirmed, true); assert.equal(result.replayed, true); assert.equal(result.photoCount, 2); }
+    else await assert.rejects(work, errorCode(mode === 'missing-photo' ? 'PROGRESS_CONFLICT' : 'WRITE_UNCONFIRMED'));
+    assert.equal(db.writes.length, 1);
+  }
+});
+
+test('note-only edits preserve null or large inline photos and do not unnecessarily CAS unrelated photos', async () => {
+  for (const photos of [null, ['data:image/jpeg;base64,' + 'A'.repeat(70_000)]]) {
+    const db = new FakeDatabase(), row = db.rows.school_course_sessions[0]; row.progress_photos = photos;
+    const result = await createAgentWrites(db, personal).updateProgress(row.id, { tutorId: 'tutor-1', expectedProgressNote: null, progressNote: 'text edit' });
+    assert.equal(result.confirmed, true); assert.deepEqual(row.progress_photos, photos);
+    assert.equal(Object.hasOwn(db.writes[0].payload, 'progress_photos'), false);
+    assert.equal(db.writes[0].filters.some(([, field]) => field === 'progress_photos'), false);
+  }
+  const db = new FakeDatabase(), row = db.rows.school_course_sessions[0];
+  db.hook = (q, normal) => { if (q.op === 'update') row.progress_photos.push(photoC); return normal(); };
+  const result = await createAgentWrites(db, personal).updateProgress(row.id, { tutorId: 'tutor-1', expectedProgressNote: null, progressNote: 'new text' });
+  assert.equal(result.photoCount, 2); assert.equal(row.progress_photos.includes(photoC), true);
+});
+
+test('malformed stored photos and oversized conditional writes fail before mutation, never discard evidence', async () => {
+  for (const photos of [{ url: photoA }, [null], ['']]) {
+    const db = new FakeDatabase(), row = db.rows.school_course_sessions[0]; row.progress_photos = photos;
+    await assert.rejects(createAgentWrites(db, personal).updateProgress(row.id, photoBody()), errorCode('INVALID_PROGRESS'));
+    assert.equal(db.writes.length, 0); assert.deepEqual(row.progress_photos, photos);
+  }
+  for (const size of [17_000, 70_000]) {
+    const db = new FakeDatabase(), row = db.rows.school_course_sessions[0]; row.progress_photos = ['data:image/png;base64,' + 'A'.repeat(size)];
+    await assert.rejects(createAgentWrites(db, personal).updateProgress(row.id, photoBody()), errorCode(size > 65_536 ? 'BODY_TOO_LARGE' : 'PROGRESS_CAS_TOO_LARGE'));
+    assert.equal(db.writes.length, 0); assert.equal(row.progress_photos.length, 1);
+  }
+  const db = new FakeDatabase(), row = db.rows.school_course_sessions[0];
+  row.progress_note = JSON.stringify({ version: 'multi_session_v1', sessions: [{ note: 'x'.repeat(19_900), photos: [] }] });
+  await assert.rejects(createAgentWrites(db, personal).updateProgress(row.id, photoBody({ expectedProgressNote: row.progress_note, progressNote: row.progress_note, appendPhotos: [photoA, photoB], sectionIndex: 0 })), errorCode('PROGRESS_TOO_LARGE'));
+  assert.equal(db.writes.length, 0);
+});
+
+test('photo upload authorization uses exact personal assignment and scoped metadata without reading progress or photos', async () => {
+  const db = new FakeDatabase(), api = createAgentWrites(db, personal);
+  assert.deepEqual(await api.authorizePhotoUpload('session-1', 'tutor-1'), { sessionId: 'session-1', tutorId: 'tutor-1', authorized: true });
+  const sessionReads = db.calls.filter(q => q.table === 'school_course_sessions');
+  assert.equal(sessionReads.length, 1); assert.doesNotMatch(sessionReads[0].columns, /progress_note|progress_photos|rate|password/);
+  await assert.rejects(createAgentWrites(db, principal).authorizePhotoUpload('session-1', 'tutor-1'), errorCode('PERSONAL_AGENT_REQUIRED'));
+  await assert.rejects(createAgentWrites(db, { ...personal, scopes: [] }).authorizePhotoUpload('session-1', 'tutor-1'), errorCode('INSUFFICIENT_SCOPE'));
+  await assert.rejects(api.authorizePhotoUpload('session-1', 'tutor-2'), errorCode('USER_NOT_ALLOWED'));
+  await assert.rejects(createAgentWrites(db, { ...personal, branchIds: ['ymt'] }).authorizePhotoUpload('session-1', 'tutor-1'), errorCode('STAFF_BRANCH_MISMATCH'));
+  db.rows.school_course_sessions[0].main_tutor_status = 'vacant';
+  await assert.rejects(api.authorizePhotoUpload('session-1', 'tutor-1'), errorCode('NOT_ASSIGNED'));
+  assert.equal(db.writes.length, 0);
 });
