@@ -1,3 +1,4 @@
+import { agentSessionAssignments } from './agentData';
 import { createHash } from 'node:crypto';
 import { AgentApiError, agentAllows, agentScopePrincipal, requireAgentScope, type AgentDatabase, type AgentPrincipal } from './agentTypes';
 import { decodeShiftTutorNote, encodeShiftTutorNote } from './tutorShiftNotes';
@@ -10,7 +11,7 @@ const ASSIGNMENT_FIELDS = ['course_id', 'main_tutor_id', 'main_tutor_status', 'a
 const SESSION_COLUMNS = `id,progress_note,${ASSIGNMENT_FIELDS.join(',')}`;
 const fail = (status: number, code: string, message: string): never => { throw new AgentApiError(status, code, message); };
 
-function object(value: unknown, fields: string[], name = 'body'): Row {
+export function object(value: unknown, fields: string[], name = 'body'): Row {
   if (!value || typeof value !== 'object' || Array.isArray(value)
     || ![Object.prototype, null].includes(Object.getPrototypeOf(value))) return fail(400, 'INVALID_BODY', `${name} must be an object.`);
   if (Object.keys(value).some(key => !fields.includes(key))) return fail(400, 'UNKNOWN_FIELD', `${name} contains an unsupported field.`);
@@ -22,19 +23,19 @@ function text(value: unknown, name: string, max: number, empty = false): string 
   if (typeof value !== 'string' || value.length > max || (!empty && !value.trim()) || value.includes('\0')) return fail(400, 'INVALID_FIELD', `${name} is invalid.`);
   return value;
 }
-function id(value: unknown, name: string): string {
+export function id(value: unknown, name: string): string {
   const result = text(value, name, 100);
   if (/[\u0000-\u001f\u007f]/.test(result)) return fail(400, 'INVALID_FIELD', `${name} is invalid.`);
   return result; // Match directory IDs exactly; no alias, prefix, case or whitespace normalization.
 }
-function key(value: unknown): string {
+export function key(value: unknown): string {
   if (typeof value !== 'string' || !/^[A-Za-z0-9_-]{16,128}$/.test(value)) return fail(400, 'IDEMPOTENCY_KEY_REQUIRED', 'A 16–128 character Idempotency-Key is required (letters, numbers, _ or -).');
   return value;
 }
-function operationId(principal: AgentPrincipal, operation: string, requestKey: string): string {
+export function operationId(principal: AgentPrincipal, operation: string, requestKey: string): string {
   return `AGENT-${operation}-${createHash('sha256').update(JSON.stringify([principal.id, operation, requestKey])).digest('hex')}`;
 }
-function same(a: any, b: any): boolean {
+export function same(a: any, b: any): boolean {
   if (a === b) return true;
   if (Array.isArray(a)) return Array.isArray(b) && a.length === b.length && a.every((value, index) => same(value, b[index]));
   if (a && b && typeof a === 'object' && typeof b === 'object' && !Array.isArray(b)) {
@@ -43,8 +44,8 @@ function same(a: any, b: any): boolean {
   return false;
 }
 const timeKey = (value: unknown) => typeof value === 'string' && /^\d{2}:\d{2}:00$/.test(value) ? value.slice(0, 5) : value;
-function date(value: unknown): string {
-  const result = text(value, 'date', 10);
+export function date(value: unknown, name = 'date'): string {
+  const result = text(value, name, 10);
   if (!/^\d{4}-\d{2}-\d{2}$/.test(result)) return fail(400, 'INVALID_DATE', 'date must be YYYY-MM-DD.');
   const parsed = new Date(`${result}T00:00:00Z`);
   if (!Number.isFinite(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== result) return fail(400, 'INVALID_DATE', 'date is not a calendar date.');
@@ -66,23 +67,24 @@ async function readRows(builder: any, signal?: AbortSignal): Promise<Row[]> {
   if (result.error || !Array.isArray(result.data)) return fail(503, 'DATABASE_UNAVAILABLE', 'The database read could not be confirmed.');
   return result.data;
 }
-async function readOne(db: AgentDatabase, table: string, columns: string, rowId: string): Promise<Row | null> {
+export async function readOne(db: AgentDatabase, table: string, columns: string, rowId: string): Promise<Row | null> {
   const rows = await readRows(db.from(table).select(columns).eq('id', rowId).limit(2));
   if (rows.length > 1 || (rows.length === 1 && (!rows[0] || typeof rows[0] !== 'object' || Array.isArray(rows[0]) || rows[0].id !== rowId))) {
     return fail(503, 'DATABASE_UNAVAILABLE', 'The database returned an inconsistent record.');
   }
   return rows[0] ?? null;
 }
-async function requireCatalogueItems(db: AgentDatabase, itemIds: string[]): Promise<void> {
+export async function requireCatalogueItems(db: AgentDatabase, itemIds: string[], category?: string): Promise<void> {
   const wanted = new Set(itemIds), found = new Set<string>();
   const signal = AbortSignal.timeout(10_000);
   let offset = 0;
   while (found.size < wanted.size) {
-    const rows = await readRows(db.from('inventory_items').select('id').in('id', itemIds)
-      .order('id', { ascending: true }).range(offset, offset + itemIds.length - 1), signal);
+    let query = db.from('inventory_items').select(category ? 'id,category' : 'id').in('id', itemIds);
+    if (category) query = query.eq('category', category);
+    const rows = await readRows(query.order('id', { ascending: true }).range(offset, offset + itemIds.length - 1), signal);
     if (!rows.length) break;
     for (const row of rows) {
-      if (!row || typeof row.id !== 'string' || !wanted.has(row.id) || found.has(row.id)) return fail(503, 'DATABASE_UNAVAILABLE', 'The catalogue read could not be confirmed.');
+      if (!row || typeof row.id !== 'string' || !wanted.has(row.id) || found.has(row.id) || (category && row.category !== category)) return fail(503, 'DATABASE_UNAVAILABLE', 'The catalogue read could not be confirmed.');
       found.add(row.id);
     }
     offset += rows.length; // Advance by actual page size, including a low Data API row cap.
@@ -91,6 +93,27 @@ async function requireCatalogueItems(db: AgentDatabase, itemIds: string[]): Prom
 }
 function returnedOne(data: any, expectedId: string): Row | null {
   return Array.isArray(data) && data.length === 1 && data[0]?.id === expectedId ? data[0] : null;
+}
+
+export async function insertOnce(db: AgentDatabase, table: string, columns: string, payload: Row, matches: (row: Row) => boolean, beforeInsert?: (id: string) => Promise<void>) {
+  const existing = await readOne(db, table, columns, payload.id);
+  if (existing) {
+    if (!matches(existing)) return fail(409, 'IDEMPOTENCY_CONFLICT', 'This Idempotency-Key already identifies a different request.');
+    return { id: payload.id as string, status: String(existing.status), confirmed: true as const, replayed: true };
+  }
+  if (beforeInsert) await beforeInsert(payload.id);
+  // INSERT only: no upsert, automatic retry, stock mutation or approval.
+  const result = await query(db.from(table).insert(payload).select(columns));
+  const returned = !result.error && returnedOne(result.data, payload.id);
+  if (returned && matches(returned) && returned.status === payload.status) {
+    return { id: payload.id as string, status: String(returned.status), confirmed: true as const, replayed: false };
+  }
+  let observed: Row | null;
+  try { observed = await readOne(db, table, columns, payload.id); }
+  catch { return fail(503, 'WRITE_UNCONFIRMED', 'The write result is unknown. Reconcile using the same Idempotency-Key.'); }
+  if (observed && matches(observed)) return { id: payload.id as string, status: String(observed.status), confirmed: true as const, replayed: true };
+  if (observed) return fail(409, 'IDEMPOTENCY_CONFLICT', 'This Idempotency-Key identifies a different stored request.');
+  return fail(503, 'WRITE_UNCONFIRMED', 'The database has not confirmed this request. Retry only with the same Idempotency-Key.');
 }
 
 function createAgentWritesCore(db: AgentDatabase, principal: AgentPrincipal) {
@@ -104,26 +127,6 @@ function createAgentWritesCore(db: AgentDatabase, principal: AgentPrincipal) {
     if (!agentAllows(principal.branchIds, branchId)) return fail(403, 'BRANCH_NOT_ALLOWED', 'This branch is outside the agent scope.');
     if (!await readOne(db, 'branches', 'id', branchId)) return fail(422, 'UNKNOWN_BRANCH', 'The branch does not exist.');
   }
-  async function insertOnce(table: string, columns: string, payload: Row, matches: (row: Row) => boolean) {
-    const existing = await readOne(db, table, columns, payload.id);
-    if (existing) {
-      if (!matches(existing)) return fail(409, 'IDEMPOTENCY_CONFLICT', 'This Idempotency-Key already identifies a different request.');
-      return { id: payload.id as string, status: String(existing.status), confirmed: true as const, replayed: true };
-    }
-    // INSERT only: no upsert, automatic retry, stock mutation or approval.
-    const result = await query(db.from(table).insert(payload).select(columns));
-    const returned = !result.error && returnedOne(result.data, payload.id);
-    if (returned && matches(returned) && returned.status === payload.status) {
-      return { id: payload.id as string, status: String(returned.status), confirmed: true as const, replayed: false };
-    }
-    let observed: Row | null;
-    try { observed = await readOne(db, table, columns, payload.id); }
-    catch { return fail(503, 'WRITE_UNCONFIRMED', 'The write result is unknown. Reconcile using the same Idempotency-Key.'); }
-    if (observed && matches(observed)) return { id: payload.id as string, status: String(observed.status), confirmed: true as const, replayed: true };
-    if (observed) return fail(409, 'IDEMPOTENCY_CONFLICT', 'This Idempotency-Key identifies a different stored request.');
-    return fail(503, 'WRITE_UNCONFIRMED', 'The database has not confirmed this request. Retry only with the same Idempotency-Key.');
-  }
-
   async function submitShift(body: unknown, idempotencyKey: unknown) {
     requireAgentScope(principal, 'shifts:write');
     const requestKey = key(idempotencyKey);
@@ -135,13 +138,16 @@ function createAgentWritesCore(db: AgentDatabase, principal: AgentPrincipal) {
     const note = input.note === undefined ? '' : text(input.note, 'note', 5000, true);
     const workTypes: ('teaching' | 'misc')[] = input.workType === 'both' ? ['teaching', 'misc'] : [input.workType];
     const user = await staff(tutorId); await branch(branchId);
+    if ((!principal.userIds.includes('*') || !principal.branchIds.includes('*')) && user.branchId !== branchId) {
+      return fail(403, 'STAFF_BRANCH_MISMATCH', 'Scoped shift submissions must use the staff account home branch.');
+    }
     const now = new Date().toISOString();
     const payload = { id: operationId(principal, 'SHIFT', requestKey), tutor_id: tutorId,
       tutor_name: user.full_name || user.username || tutorId, branch_id: branchId, shift_date: shiftDate,
       available_start_time: start, available_end_time: end, approved_start_time: null, approved_end_time: null,
       status: 'pending', tutor_note: encodeShiftTutorNote(note, workTypes), admin_note: null,
       created_at: now, updated_at: now, updated_by: `AGENT/${principal.id}` };
-    return insertOnce('tutor_shifts', SHIFT_COLUMNS, payload, row => {
+    return insertOnce(db, 'tutor_shifts', SHIFT_COLUMNS, payload, row => {
       const decoded = decodeShiftTutorNote(row.tutor_note);
       return row.id === payload.id && row.tutor_id === tutorId && row.branch_id === branchId && row.shift_date === shiftDate
         && timeKey(row.available_start_time) === start && timeKey(row.available_end_time) === end
@@ -168,7 +174,10 @@ function createAgentWritesCore(db: AgentDatabase, principal: AgentPrincipal) {
     const recipientName = input.recipientName === undefined ? '' : text(input.recipientName, 'recipientName', 100, true).trim();
     const recipientPhone = input.recipientPhone === undefined ? '' : text(input.recipientPhone, 'recipientPhone', 50, true).trim();
     if (delivery === '順豐到付' && (!recipientName || !recipientPhone)) return fail(400, 'RECIPIENT_REQUIRED', 'Recipient name and phone are required for 順豐到付.');
-    await staff(userId); await branch(from); await branch(to);
+    const actor = await staff(userId); await branch(from); await branch(to);
+    if ((!principal.userIds.includes('*') || !principal.branchIds.includes('*') || principal.requestFromBranchIds && !principal.requestFromBranchIds.includes('*')) && actor.branchId !== from) {
+      return fail(403, 'STAFF_BRANCH_MISMATCH', 'The requesting staff account must belong to the requesting branch.');
+    }
     await requireCatalogueItems(db, items.map(item => item.itemId));
     const reference = `AGENT/${principal.id}/${userId}`;
     if (reference.length > 500) return fail(400, 'INVALID_ACTOR', 'Agent and staff identifiers are too long.');
@@ -177,7 +186,7 @@ function createAgentWritesCore(db: AgentDatabase, principal: AgentPrincipal) {
       delivery_method: delivery, recipient_name: recipientName || null, recipient_phone: recipientPhone || null,
       delivery_contact: recipientName || null, delivery_phone: recipientPhone || null };
     const requested = (rows: unknown) => Array.isArray(rows) ? rows.map(row => ({ itemId: row?.itemId, requestedQty: row?.requestedQty })).sort((a, b) => String(a.itemId).localeCompare(String(b.itemId))) : null;
-    return insertOnce('applications', REQUEST_COLUMNS, payload, row => row.id === payload.id
+    return insertOnce(db, 'applications', REQUEST_COLUMNS, payload, row => row.id === payload.id
       && row.type === 'Material' && row.fromBranchId === from && row.toBranchId === to && row.referenceId === reference
       && same(requested(row.items), requested(items)) && row.delivery_method === delivery
       && (row.recipient_name ?? '') === recipientName && (row.recipient_phone ?? '') === recipientPhone
@@ -192,21 +201,30 @@ function createAgentWritesCore(db: AgentDatabase, principal: AgentPrincipal) {
     const tutorId = id(input.tutorId, 'tutorId');
     const expected = input.expectedProgressNote === null ? null : text(input.expectedProgressNote, 'expectedProgressNote', 20_000, true);
     const desired = text(input.progressNote, 'progressNote', 20_000, true);
-    await staff(tutorId);
+    const tutor = await staff(tutorId);
+    if (!agentAllows(principal.branchIds, tutor.branchId)) return fail(403, 'STAFF_BRANCH_MISMATCH', 'The staff account is outside the current branch grant.');
     const before = await readOne(db, 'school_course_sessions', SESSION_COLUMNS, rowId);
     if (!before) return fail(404, 'SESSION_NOT_FOUND', 'The lesson session does not exist.');
-    const active = (status: unknown) => status == null || status === '' || status === 'assigned' || status === 'leave_requested';
-    const assigned = (row: Row) => {
-      if (row.main_tutor_id === tutorId && active(row.main_tutor_status)) return true;
-      let assistants = row.assistant_tutors;
-      if (typeof assistants === 'string') { try { assistants = JSON.parse(assistants); } catch { return false; } }
-      if (Array.isArray(assistants) && assistants.length) return assistants.some(assistant => assistant?.tutor_id === tutorId && active(assistant.status));
-      return row.assistant_tutor_id === tutorId && active(row.assistant_tutor_status);
-    };
+    const assigned = (row: Row) => agentSessionAssignments(row).some(entry => entry.userId === tutorId);
     if (!assigned(before)) return fail(403, 'NOT_ASSIGNED', 'This staff account is not currently assigned to this lesson.');
     if (before.progress_note === desired) return { id: rowId, progressNote: desired, confirmed: true as const, replayed: true };
     if (before.progress_note !== expected) return fail(409, 'PROGRESS_CONFLICT', 'The lesson progress changed. Read it again before replacing it.');
-    // The caller supplies the exact original text, including structured subsession JSON.
+    // Structured notes also hold evidence and section identities. Only edit note text.
+    const structure = (raw: string | null) => {
+      let value: any;
+      try { value = JSON.parse(raw ?? 'null'); } catch { return null; }
+      if (value?.version !== 'multi_session_v1') return null;
+      if (!Array.isArray(value.sessions)) return fail(422, 'INVALID_PROGRESS', 'Invalid lesson sections.');
+      return { ...value, sessions: value.sessions.map((section: Row) => {
+        if (!section || typeof section !== 'object' || Array.isArray(section)
+          || (section.note != null && typeof section.note !== 'string')) return fail(422, 'INVALID_PROGRESS', 'Invalid lesson section.');
+        const { note, ...metadata } = section;
+        return metadata;
+      }) };
+    };
+    if (!same(structure(expected), structure(desired))) {
+      return fail(422, 'PROGRESS_STRUCTURE_CHANGED', 'Keep the existing sections, photos and metadata. Edit only section notes.');
+    }
     // Only progress_note changes: no attendance flags, photos, assignment or salary fields.
     let update = db.from('school_course_sessions').update({ progress_note: desired }).eq('id', rowId);
     for (const field of ['progress_note', ...ASSIGNMENT_FIELDS]) {

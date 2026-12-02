@@ -9,6 +9,11 @@ type CreatedKey = { key: KeyRecord; token: string };
 type Props = { user: User; notify: (message: string, type: 'success' | 'error' | 'info') => void };
 const MANAGEMENT_URL = '/api/agent-access/v1';
 const scopeNames: Record<AgentScope, string> = {
+  'accounts:read': '編程帳號申請', 'accounts:write': '申請編程帳號',
+  'certificates:read': '證書申請', 'certificates:write': '申請證書',
+  'exams:read': '考試、TQUK 登記與考期', 'exams:write': '申請考試、登記 TQUK 及選考期',
+  'parts:write': '提交待批零件申請',
+  'expenses:read': '本人報銷紀錄', 'expenses:write': '提交本人待批報銷', 'course-checkin:write': '填寫本人到校課堂簽到',
   'directory:read': '帳戶及分校', 'inventory:read': '教材及庫存', 'courses:read': '課堂及進度',
   'attendance:read': '打卡紀錄', 'shifts:read': '報更紀錄', 'requests:read': '申請紀錄',
   'progress:write': '更新教學進度', 'shifts:write': '提交待批報更', 'requests:write': '提交待批物料申請',
@@ -91,6 +96,7 @@ function AgentConnectionAccount({ user, notify }: Props) {
   const [label, setLabel] = useState('');
   const [expiresInDays, setExpiresInDays] = useState<7 | 30 | 90>(30);
   const [mode, setMode] = useState<'read' | 'write'>('read');
+  const [selectedReads, setSelectedReads] = useState<AgentScope[]>([]);
   const [selectedWrites, setSelectedWrites] = useState<AgentScope[]>([]);
   const [created, setCreated] = useState<CreatedKey | null>(null);
   const [revokeId, setRevokeId] = useState<string | null>(null);
@@ -99,7 +105,7 @@ function AgentConnectionAccount({ user, notify }: Props) {
   const busy = pending !== null;
   const readScopes = access?.availableScopes.filter(scope => scope.endsWith(':read')) ?? [];
   const writeScopes = access?.availableScopes.filter(scope => scope.endsWith(':write')) ?? [];
-  const chosenScopes = [...readScopes, ...(mode === 'write' ? selectedWrites.filter(scope => writeScopes.includes(scope)) : [])];
+  const chosenScopes = [...selectedReads.filter(scope => readScopes.includes(scope)), ...(mode === 'write' ? selectedWrites.filter(scope => writeScopes.includes(scope)) : [])];
 
   useEffect(() => () => { requests.invalidate(); }, [requests]);
   useEffect(() => {
@@ -148,6 +154,8 @@ function AgentConnectionAccount({ user, notify }: Props) {
       }
       const session: AccessSession = { sessionToken: result.sessionToken, expiresAt: result.expiresAt,
         availableScopes: result.availableScopes, user: { id: result.user.id, name: String(result.user.name || user.username), role: String(result.user.role || '') } };
+      setSelectedReads(session.availableScopes.filter(scope =>
+        ['directory:read', 'inventory:read', 'courses:read', 'attendance:read', 'shifts:read', 'requests:read'].includes(scope)));
       setPassword(''); setAccess(session); setSelectedWrites([]); setMode('read'); setCreated(null); setKeys(null);
       await fetchKeys(session);
     });
@@ -192,7 +200,7 @@ function AgentConnectionAccount({ user, notify }: Props) {
     if (!created) return;
     try {
       const blob = new Blob([JSON.stringify({ baseUrl: apiBase, token: created.token, expiresAt: created.key.expiresAt,
-        scopes: created.key.scopes, keyId: created.key.id }, null, 2)], { type: 'application/json' });
+        scopes: created.key.scopes, keyId: created.key.id, discovery: { identity: apiBase + '/me', operations: apiBase + '/openapi.json' } }, null, 2)], { type: 'application/json' });
       const url = URL.createObjectURL(blob), anchor = document.createElement('a');
       anchor.href = url; anchor.download = `icancode-agent-${created.key.id.replace(/[^A-Za-z0-9_-]/g, '_')}.json`;
       try { anchor.click(); } finally { setTimeout(() => URL.revokeObjectURL(url), 1000); }
@@ -233,8 +241,31 @@ function AgentConnectionAccount({ user, notify }: Props) {
           <div className="grid gap-4 sm:grid-cols-[1fr_160px]"><label className="block text-sm font-medium" htmlFor="agent-label">連線名稱<input id="agent-label" className={`${inputClass} mt-2`} value={label} onChange={event => setLabel(event.target.value)} maxLength={60} placeholder="例如：我的教學助理" disabled={busy || Boolean(created)} required /></label>
             <label className="block text-sm font-medium" htmlFor="agent-expiry">有效期<select id="agent-expiry" className={`${inputClass} mt-2`} value={expiresInDays} onChange={event => setExpiresInDays(Number(event.target.value) as 7 | 30 | 90)} disabled={busy || Boolean(created)}><option value={7}>7 日</option><option value={30}>30 日</option><option value={90}>90 日</option></select></label></div>
           <div role="group" aria-label="連線操作權限" className="inline-flex max-w-full flex-wrap gap-1 rounded-2xl bg-gray-100 p-1 dark:bg-dark-bg"><button type="button" aria-pressed={mode === 'read'} disabled={busy || Boolean(created)} onClick={() => setMode('read')} className={`min-h-[44px] rounded-xl px-4 text-sm font-bold ${mode === 'read' ? 'bg-white text-brand-blue shadow-sm dark:bg-dark-card' : 'text-gray-500'}`}>只讀</button><button type="button" aria-pressed={mode === 'write'} disabled={busy || Boolean(created) || !writeScopes.length} onClick={() => setMode('write')} className={`min-h-[44px] rounded-xl px-4 text-sm font-bold ${mode === 'write' ? 'bg-white text-brand-blue shadow-sm dark:bg-dark-card' : 'text-gray-500'}`}>讀取與指定操作</button></div>
-          <div><p className="mb-2 text-xs font-bold text-gray-500">可讀取範圍（依目前帳戶權限）</p><div className="flex flex-wrap gap-2">{readScopes.map(scope => <span key={scope} className="rounded-lg bg-gray-100 px-2.5 py-1.5 text-xs text-gray-600 dark:bg-dark-bg dark:text-gray-300">{scopeNames[scope]}</span>)}{!readScopes.length && <span className="text-sm text-gray-500">目前沒有可授權的讀取項目。</span>}</div></div>
-          {mode === 'write' && <fieldset className="space-y-2"><legend className="mb-2 text-xs font-bold text-gray-500">允許代為提交</legend>{writeScopes.map(scope => <label key={scope} className="flex min-h-[44px] cursor-pointer items-center gap-3 rounded-xl border border-gray-200 px-3 py-2 text-sm dark:border-dark-border"><input type="checkbox" className="h-4 w-4 accent-brand-blue" checked={selectedWrites.includes(scope)} disabled={busy || Boolean(created)} onChange={event => setSelectedWrites(previous => event.target.checked ? [...previous, scope] : previous.filter(value => value !== scope))} /><span>{scopeNames[scope]}</span></label>)}<p className="text-xs leading-5 text-gray-500">報更及物料申請仍須按現有流程審批，不會授予額外帳戶權限。</p></fieldset>}
+          {[
+            { title: '允許讀取', scopes: readScopes, selected: selectedReads, update: setSelectedReads },
+            ...(mode === 'write' ? [{ title: '允許代為提交', scopes: writeScopes, selected: selectedWrites, update: setSelectedWrites }] : []),
+          ].map(group => (
+            <fieldset key={group.title} className="min-w-0">
+              <legend className="mb-2 text-sm font-semibold">{group.title}</legend>
+              <div className="grid gap-2 sm:grid-cols-2">
+                {group.scopes.map(scope => (
+                  <label key={scope} className="flex min-h-[44px] cursor-pointer items-center gap-3 rounded-xl border border-gray-200 px-3 py-2 text-sm dark:border-dark-border">
+                    <input type="checkbox" className="h-4 w-4 shrink-0 accent-brand-blue"
+                      checked={group.selected.includes(scope)} disabled={busy || Boolean(created)}
+                      onChange={event => {
+                        const checked = event.currentTarget.checked;
+                        group.update(previous => checked ? [...previous, scope] : previous.filter(value => value !== scope));
+                      }} />
+                    <span>{scopeNames[scope]}</span>
+                  </label>
+                ))}
+              </div>
+            </fieldset>
+          ))}
+          <p className="text-xs leading-5 text-gray-500">
+            {access.user.role === 'master' ? '管理查詢可涵蓋全校。' : '分校資料限所屬分校，到校課堂限本人目前獲派的課堂。'}
+            報更、報銷及申請按原有流程審批。到校簽到由本人確認到場後即時記錄。
+          </p>
           {createUnconfirmed && <p role="status" className="text-sm text-amber-700 dark:text-amber-300">建立結果未確認。請先重新讀取下方列表核對；如已有新連線但未取得 token，可撤銷後再建立。</p>}
           <button type="submit" className={primaryButton} disabled={busy || !label.trim() || !chosenScopes.length || Boolean(created) || createUnconfirmed || keys === null}>{pending === 'create' ? <Loader2 size={17} className="animate-spin" /> : <Plus size={17} />}建立個人連線</button>
         </form>

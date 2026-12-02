@@ -240,3 +240,23 @@ test('async personal-key authentication is awaited, bounded at eight and release
   }
   assert.equal(db.calls.length, 0);
 });
+
+test('discovery shows only callable methods for the effective personal key', async () => {
+  const { app, db } = appWith(database(), { authenticate: () => ({
+    id: 'personal-key', ownerId: 'tutor', scopes: ['courses:read', 'shifts:read', 'course-checkin:write'],
+    branchIds: ['home'], userIds: ['tutor'],
+  }) });
+  const me = await send(app);
+  const spec = (await send(app, { path: '/openapi.json' })).json.paths;
+  assert.equal(spec['/me/shifts'].post, undefined);
+  assert.equal(spec['/me/expenses'], undefined);
+  assert.equal(spec['/account-requests'], undefined);
+  assert.equal(spec['/exams/applications'], undefined);
+  assert.equal(spec['/me/course-sessions/{id}/check-in'].put.operationId, 'checkInMyLesson');
+  for (const operation of me.json.operations) {
+    assert.equal(spec[operation.path][operation.method.toLowerCase()].operationId, operation.operationId);
+  }
+  assert.equal((await send(app, { path: '/me/expenses?claimId=1' })).status, 403);
+  assert.equal((await send(app, { path: '/certificate-catalog' })).status, 403);
+  assert.equal(db.calls.length, 0);
+});

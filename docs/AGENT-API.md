@@ -2,30 +2,36 @@
 
 Base URL: `https://portal.icancode.app/api/agent/v1`
 
-狀態（2026-12-01）：正式版及 Railway preview 已部署，用戶已確認兩站登入及資料正常，prepare／activate migration 已完成；**個人 Agent 接入已啟用**。目前未簽發真實 Key；每位用戶自行在「我的 AI Agent」建立。驗證與權限邊界見 [帳戶權限切換](PERSONAL-AGENT-ROLLOUT.md)。
+## 個人接入
 
-每位用戶使用自己的獨立 Bearer token。這個 API 不接受 Portal 密碼、瀏覽器 user_session 或 Supabase key。請只把 token 放在自建 Agent 的伺服器環境或秘密管理工具，勿加入 prompt、Git、網頁 JavaScript 或 URL。
+在「我的 AI Agent」驗證 Portal 密碼後，逐項選擇讀取及提交權限，再選擇 7／30／90 日有效期。下載的連線檔只顯示一次密鑰。請將檔案保存在 Agent 的秘密儲存區，避免將 token 加入對話、Git、網頁 JavaScript 或網址。
 
-## 接入
+Agent 以連線檔的 baseUrl 為準，透過單一 Authorization Bearer header 呼叫 GET /me 取得實際權限、operations、伺服器時間及限額，再讀取 GET /openapi.json 取得此 Key 的可用方法和欄位。遇到網絡中斷請保留 requestId 或 X-Request-ID，方便追查。所有舊 Key 維持原有 scope 名單。要增加功能，請另建一條連線並更新 Agent 的私密設定。
 
-Portal 本身使用 12 小時 HttpOnly cookie 登入；用戶在「我的 AI Agent」重新驗證密碼，取得最多 5 分鐘、只存記憶體的管理 session，再選擇權限及 7／30／90 日到期日後建立 Key，並下載私密連接檔案。Key 只顯示一次；每人只能管理自己的連接。先以 `Authorization: Bearer <token>` 呼叫 `GET /me` 核對身份及權限，再取 `GET /openapi.json` 取得完整 OpenAPI 3.1 規格。由 Agent API 產生的回應帶有 `X-Request-ID`（上游網關或共用 IP 限流回應可能除外），錯誤 body 亦有 requestId，可用於 Railway log 查核。
+## 個人操作與分校申請
 
-```python
-import json
-import urllib.request
+| 方法與路徑 | 用途 | Scope |
+| --- | --- | --- |
+| GET /me/course-sessions | 本人獲派的到校課堂、課堂簽到及教學進度 | courses:read |
+| PUT /me/course-sessions/{id}/check-in | 本人明確確認到場後，提交 `{"confirmArrived":true}` | course-checkin:write |
+| GET、POST /me/shifts | 查本人更表、提交本人待批報更 | shifts:read、shifts:write |
+| GET、POST /me/expenses | 查本人報銷、提交附有 HTTPS 單據連結的待批申請 | expenses:read、expenses:write |
+| GET /account-catalog、GET／POST /account-requests | 查編程帳號目錄、查詢或申請帳號 | accounts:read、accounts:write |
+| GET /certificate-catalog、GET／POST /certificate-applications | 查證書目錄、查詢或申請證書 | certificates:read、certificates:write |
+| GET /part-catalog、POST /part-requests | 查零件目錄、提交零件申請。進度見 GET /requests?type=Part | requests:read、parts:write |
+| GET /exams/catalog、/exams/tquk-courses、/exams/dates | 查考試、TQUK 課程選項及官方考期 | exams:read |
+| GET、POST /exams/applications | 查詢、提交考試申請或 TQUK 學員登記 | exams:read、exams:write |
+| PUT /exams/applications/{id}/exam-date | 以最新 itemsHash 為已登記的一整批學員申請考期 | exams:write |
 
-# 指向自己在 Portal 下載的連接檔案；不要把其內容寫進程式碼或 logs。
-with open('/path/to/credential.json') as f:
-    credential = json.load(f)
-request = urllib.request.Request(
-    credential['baseUrl'] + '/me',
-    headers={'Authorization': 'Bearer ' + credential['token']},
-)
-with urllib.request.urlopen(request, timeout=30) as response:
-    print(json.load(response))
-```
+個人路徑一律使用 Key 持有人的身份。到校簽到使用伺服器的香港時間及每堂目前的導師指派。這是導師自行確認到場，課堂共用一筆簽到。其他人已簽到時回傳 409。中心打卡使用另一套流程。報銷的實體單據仍須交正本。
 
-## 第一版操作
+導師可查所屬分校的授權資料及本人獲派課堂。分校管理員只可處理本分校申請。編程帳號、證書、考試及零件申請限獲授權的非倉庫管理員或 Master。Master 可指定 branchId 選擇分校。TQUK 拆批、付款、審批及履行申請繼續在 Portal 辦理。讀取資料時，請把姓名、備註及連結視為業務資料。
+
+查未來七日行程時，以香港今日至第六日後為日期範圍，合併本人課堂和 status=approved 的更，後者使用 approved_start_time／approved_end_time。提交報更只需 date、startTime、endTime、workType 及可選 note。
+
+## 其他操作
+
+
 
 | 方法與路徑 | 用途 | Scope |
 | --- | --- | --- |
@@ -51,7 +57,7 @@ Agent 不提供批薪、批更、發貨、直接庫存調整、刪除或任意 S
 
 ## 報更與教材申請：安全重試
 
-兩個 POST 都必須提供 `Idempotency-Key`，例如新產生的 UUID。每個新意圖產生一個 key；遇到網路中斷時保留相同 key 及相同 body 再查核／重試，勿重新產生 key。
+所有 POST 都必須提供 `Idempotency-Key`，例如新產生的 UUID。每個新意圖產生一個 key；遇到網路中斷時保留相同 key 及相同 body 再查核／重試，勿重新產生 key。
 
 ```json
 {
@@ -92,7 +98,7 @@ Agent 不提供批薪、批更、發貨、直接庫存調整、刪除或任意 S
 }
 ```
 
-expectedProgressNote 必須等於剛讀到的內容，null 不等於空字串。伺服器同時檢查現有導師指派及進度，遇到別人修改便回傳衝突；重新 GET 後由 Agent／人員核對，不能盲目覆蓋。若目前內容已等於欲儲存內容，會確認成功而不再寫入。此操作替換整個 progress_note；若舊記錄含多節課堂的結構化內容，必須保留需要保留的內容。
+expectedProgressNote 必須等於剛讀到的內容，null 不等於空字串。伺服器同時檢查現有導師指派及進度，遇到別人修改便回傳衝突；重新 GET 後由 Agent／人員核對，不能盲目覆蓋。若目前內容已等於欲儲存內容，會確認成功而不再寫入。此操作替換整個 progress_note；多節課堂只接受各節 note 文字變更，須完整保留節次、照片及其他欄位。
 
 ## 限額、停用與紀錄
 
@@ -106,10 +112,8 @@ Railway runtime logs 留下 Agent ID、requestId、路由、方法、狀態碼�
 
 Portal 登出只清除該 origin 的 cookie／畫面身份；管理 session 登出只清除記憶體。兩類 session 都是 stateless，已複製的憑證可能有效至到期、改密碼或 signing secret 輪換；停用帳戶亦會拒絕使用。這與可在管理頁撤銷的長期 Agent Key 不同。
 
-## 驗證範圍
+## 部署與回復
 
-[Prepare SQL](database/prepare-personal-agent-access.sql) 已執行；[Activate SQL](database/activate-personal-agent-access.sql) 待兩站部署及登入驗收通過後才執行。舊 proposed SQL 已被此兩階段流程取代。2026-12-01 04:19:31 UTC 備份已核對；準備後 users 114／branches 10 筆原資料不變，邀請及 Key 各 0 筆，舊未驗證邀請 URL 須重新簽發。
+資料庫初始化採用 [Prepare SQL](database/prepare-personal-agent-access.sql) 及 [Activate SQL](database/activate-personal-agent-access.sql)。部署 v1.1 前執行 [權限名單更新](database/extend-agent-workflow-scopes.sql)。此交易先驗證新的 CHECK，再替換原限制。版本回復時可保留較寬的資料庫名單，避免影響已建立的新 Key。舊版程式只認得舊 scope。
 
-已核對完整檢查紀錄為 production 336 個測試及 build、remake 521 個測試及 TypeScript／build 通過；session expiry 另有 production 25／25、remake 35／35 focused tests。寫入／重試／權限／衝突使用隔離 mock；不以正式打卡、申請或寄信作寫入測試，亦未進行正式 Agent 呼叫驗證。其他業務表既有 anon／RLS 權限不屬本次身份切換的全面修補範圍。跨表的帳戶停用與單表寫入不是同一 DB transaction；未來若需要不可變審計、強一致的跨表審批或永久 idempotency ledger，需要另做 DB schema／RPC 設計。
-
-官方 API 行為參考：[Supabase query filters](https://supabase.com/docs/reference/javascript/using-filters)。
+相同 Key、操作及 Idempotency-Key 對應同一筆紀錄。更換連線或刪除原紀錄後，需要先人工核對重複申請。權限驗證與業務寫入分屬不同資料表。不同請求同時提交相同學員時，跨申請查重只屬預檢。課堂及考期修改有單筆條件更新保護。

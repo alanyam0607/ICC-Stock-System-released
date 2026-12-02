@@ -142,7 +142,7 @@ test('each management request freshly verifies password fingerprint, active role
   state.user.branchId = 'branch-2'; state.branch = { id: 'branch-2', name: 'Demo 2', type: 'branch' };
   const moved = await access.authenticateSession(sessionToken);
   assert.deepEqual(moved.policy.branchIds, ['branch-2']);
-  assert.equal(moved.policy.scopes.includes('courses:read'), false);
+  assert.equal(moved.policy.scopes.includes('courses:read'), true);
   state.user.role = 'resigned';
   await rejects(access.authenticateSession(sessionToken), 403);
   state.user.role = 'tutor'; state.user.password = 'a changed password';
@@ -165,19 +165,19 @@ test('database errors, inconsistent rows and unknown branches fail closed withou
   await rejects(access.login({ userId: baseOwner.id, password: baseOwner.password }), 503);
 });
 
-test('domain policies follow Portal roles without spilling cross-branch scheduling authority into inventory or school progress', () => {
+test('domain policies follow Portal roles and restrict branch-visible data to the home branch', () => {
   assert.deepEqual(deriveAgentUserPolicy(profile('master'), policyBranch()).scopes, [...AGENT_SCOPES]);
   const admin = deriveAgentUserPolicy(profile('admin'), policyBranch());
   assert.deepEqual(admin.branchIds, ['main']); assert.deepEqual(admin.userIds, [baseOwner.id]);
-  assert.deepEqual(admin.scopeGrants['courses:read'], { branchIds: ['*'], userIds: [baseOwner.id] });
-  assert.deepEqual(admin.scopeGrants['progress:write'], { branchIds: ['*'], userIds: [baseOwner.id] });
-  assert.deepEqual(admin.scopeGrants['attendance:read'], { branchIds: ['main', 'fortress-hill'], userIds: ['*'] });
-  assert.deepEqual(admin.scopeGrants['shifts:read'], { branchIds: ['*'], userIds: ['*'] });
-  assert.deepEqual(admin.scopeGrants['directory:read'], { branchIds: ['*'], userIds: ['*'] });
-  assert.deepEqual(admin.scopeGrants['requests:read'], { branchIds: ['*'], userIds: ['*'], fromBranchIds: ['*'] });
+  assert.deepEqual(admin.scopeGrants['courses:read'], { branchIds: ['main'], userIds: [baseOwner.id] });
+  assert.deepEqual(admin.scopeGrants['progress:write'], { branchIds: ['main'], userIds: [baseOwner.id] });
+  assert.deepEqual(admin.scopeGrants['attendance:read'], { branchIds: ['main'], userIds: ['*'] });
+  assert.deepEqual(admin.scopeGrants['shifts:read'], { branchIds: ['main'], userIds: ['*'] });
+  assert.deepEqual(admin.scopeGrants['directory:read'], { branchIds: ['main'], userIds: ['*'] });
+  assert.deepEqual(admin.scopeGrants['requests:read'], { branchIds: ['main'], userIds: ['*'], fromBranchIds: ['main'] });
   assert.deepEqual(admin.scopeGrants['requests:write'], { branchIds: ['*'], userIds: [baseOwner.id], fromBranchIds: ['main'] });
   const normalAdmin = deriveAgentUserPolicy(profile('admin', 'branch-2'), policyBranch('branch-2', 'branch'));
-  assert.equal(normalAdmin.scopes.includes('courses:read'), false);
+  assert.equal(normalAdmin.scopes.includes('courses:read'), true);
   assert.equal(normalAdmin.scopes.includes('requests:write'), true);
   assert.deepEqual(normalAdmin.scopeGrants['requests:read']?.fromBranchIds, ['branch-2']);
   assert.deepEqual(normalAdmin.scopeGrants['attendance:read']?.branchIds, ['branch-2']);
@@ -185,14 +185,21 @@ test('domain policies follow Portal roles without spilling cross-branch scheduli
   assert.deepEqual(customHQ.scopeGrants['requests:read']?.fromBranchIds, ['other-hq']);
   const warehouseAdmin = deriveAgentUserPolicy(profile('admin', 'store'), policyBranch('store', 'warehouse'));
   assert.equal(warehouseAdmin.scopes.includes('requests:read'), false);
+  for (const scope of ['accounts:write', 'certificates:write', 'exams:write', 'parts:write'] as const) {
+    assert.equal(warehouseAdmin.scopes.includes(scope), false);
+    assert.deepEqual(normalAdmin.scopeGrants[scope], { branchIds: ['branch-2'], userIds: [baseOwner.id] });
+  }
   for (const role of ['tutor', 'trainee'] as const) {
     const own = deriveAgentUserPolicy(profile(role), policyBranch());
     assert.deepEqual(own.userIds, [baseOwner.id]); assert.deepEqual(own.branchIds, ['main']);
-    assert.equal(own.scopes.some(scope => scope.startsWith('requests:')), false);
+    assert.equal(own.scopes.some(scope => /^(requests|parts|accounts|exams|certificates):/.test(scope)), false);
+    for (const scope of ['course-checkin:write', 'expenses:read', 'expenses:write'] as const) {
+      assert.deepEqual(own.scopeGrants[scope], { branchIds: ['main'], userIds: [baseOwner.id] });
+    }
     assert.equal(own.scopes.includes('inventory:read'), role === 'tutor');
-    assert.deepEqual(own.scopeGrants['attendance:read'], { branchIds: ['*'], userIds: [baseOwner.id] });
-    assert.deepEqual(own.scopeGrants['shifts:write'], { branchIds: ['*'], userIds: [baseOwner.id] });
-    assert.deepEqual(own.scopeGrants['directory:read'], { branchIds: ['*'], userIds: [baseOwner.id] });
+    assert.deepEqual(own.scopeGrants['attendance:read'], { branchIds: ['main'], userIds: [baseOwner.id] });
+    assert.deepEqual(own.scopeGrants['shifts:write'], { branchIds: ['main'], userIds: [baseOwner.id] });
+    assert.deepEqual(own.scopeGrants['directory:read'], { branchIds: ['main'], userIds: [baseOwner.id] });
   }
   for (const id of ['fortress-hill', 'fortress_hill', 'fh']) {
     assert.equal(deriveAgentUserPolicy(profile('tutor', id), policyBranch(id, 'branch')).scopes.includes('courses:read'), true);
@@ -217,12 +224,7 @@ test('each agent request intersects saved issuance grants with fresh current rol
   assert.deepEqual(promoted.scopeGrants['courses:read']?.userIds, [baseOwner.id]); assert.deepEqual(promoted.branchIds, ['main']);
   assert.deepEqual(promoted.scopeGrants['requests:write']?.fromBranchIds, ['main']);
   state.user.role = 'tutor'; state.user.branchId = 'branch-2'; state.branch = { id: 'branch-2', type: 'branch', name: 'Demo 2' };
-  const moved = await access.resolvePrincipal(priorAdmin);
-  assert.equal(moved.scopes.includes('inventory:read'), false);
-  assert.equal(moved.scopes.includes('courses:read'), false);
-  assert.equal(moved.scopes.includes('requests:read'), false);
-  assert.deepEqual(moved.scopeGrants['shifts:read'], { branchIds: ['*'], userIds: [baseOwner.id] });
-  assert.deepEqual(moved.branchIds, []);
+  await rejects(access.resolvePrincipal(priorAdmin), 403);
   state.user = null;
   await rejects(access.resolvePrincipal(grant()), 401);
 });
@@ -243,20 +245,20 @@ test('stored malformed grants, empty intersections and a newly default password 
   await rejects(access.resolvePrincipal(grant({ passwordFingerprint: fingerprint('icancode') })), 403, 'PASSWORD_CHANGE_REQUIRED');
 });
 
-test('an admin branch move removes old request and inventory authority while retaining separately permitted cross-branch scheduling', async () => {
+test('branch transfer invalidates a previously issued key even with old wildcard grants', async () => {
   const { access, state } = fixture();
-  const old = grant(deriveAgentUserPolicy(profile('admin', 'old-branch'), policyBranch('old-branch', 'branch')));
+  const old = grant();
   state.user.role = 'admin'; state.user.branchId = 'new-branch'; state.branch = { id: 'new-branch', type: 'branch', name: 'Demo new branch' };
-  const current = await access.resolvePrincipal(old);
-  assert.equal(current.scopes.includes('requests:read'), false);
-  assert.equal(current.scopes.includes('requests:write'), false);
-  assert.equal(current.scopes.includes('inventory:read'), false);
-  assert.equal(current.scopes.includes('attendance:read'), false);
-  assert.deepEqual(current.scopeGrants['shifts:read'], { branchIds: ['*'], userIds: ['*'] });
-  assert.deepEqual(current.scopeGrants['shifts:write'], { branchIds: ['*'], userIds: ['*'] });
-  const limited = grant({ scopes: ['shifts:read'], scopeGrants: { 'shifts:read': { branchIds: ['old-branch'], userIds: [baseOwner.id] } } });
-  const retained = await access.resolvePrincipal(limited);
-  assert.deepEqual(retained.scopeGrants['shifts:read'], { branchIds: ['old-branch'], userIds: [baseOwner.id] });
+  await rejects(access.resolvePrincipal(old), 403);
+});
+
+test('an existing wildcard grant is narrowed to the current branch and never gains new scopes', async () => {
+  const { access, state } = fixture();
+  state.user.role = 'tutor';
+  const prior = grant({ scopes: ['shifts:read','attendance:read','directory:read'] });
+  const current = await access.resolvePrincipal(prior);
+  assert.deepEqual(current.scopes, prior.scopes);
+  for (const scope of current.scopes) assert.deepEqual(current.scopeGrants[scope], { branchIds:['main'], userIds:[baseOwner.id] });
 });
 
 test('bad injected clock is sanitized and password fingerprints cannot be reused under another signing secret', async () => {

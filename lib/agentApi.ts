@@ -4,7 +4,14 @@ import { createAgentAuthenticator } from './agentAuth';
 import { createAgentData } from './agentData';
 import { createAgentWrites } from './agentWrites';
 import { AgentApiError, type AgentDatabase, type AgentPrincipal } from './agentTypes';
-import { agentOpenApi } from './agentOpenApi';
+import { agentDiscovery } from './agentOpenApi';
+import { createAgentSelfSchedule } from './agentSelfSchedule';
+import { createAgentAttendance } from './agentAttendance';
+import { createAgentExpenses } from './agentExpenses';
+import { createAgentAccounts } from './agentAccounts';
+import { createAgentCertificates } from './agentCertificates';
+import { createAgentExams } from './agentExams';
+import { listCatalogue, submitPartRequest } from './agentApplications';
 
 interface AgentAuditEvent {
   event: 'agent_api'; requestId: string; agentId: string | null;
@@ -117,8 +124,9 @@ export function createAgentRouter(options: Options) {
   };
 
   router.get('/me', (_req, res) => reply(res, { agent: principal(res), apiVersion: '1',
+    operations: agentDiscovery(principal(res)).operations,
     limits: { readsPerMinute: 60, writesPerMinute: 10, concurrentRequests: 2 }, serverTime: new Date(clock()).toISOString() }));
-  router.get('/openapi.json', (_req, res) => res.json(agentOpenApi));
+  router.get('/openapi.json', (_req, res) => res.json(agentDiscovery(principal(res)).schema));
   for (const [path, method] of Object.entries({
     '/branches': 'branches', '/users': 'users', '/inventory': 'inventory',
     '/course-sessions': 'courseSessions', '/attendance': 'attendance',
@@ -129,6 +137,41 @@ export function createAgentRouter(options: Options) {
       await perform(res, () => data[method](req.query));
     });
   }
+  const db = options.database;
+  const personalReads = {
+    '/me/course-sessions': (owner: AgentPrincipal) => createAgentSelfSchedule(db, owner).lessons,
+    '/me/shifts': (owner: AgentPrincipal) => createAgentSelfSchedule(db, owner).shifts,
+    '/me/expenses': (owner: AgentPrincipal) => createAgentExpenses(db, owner).expenses,
+    '/part-catalog': (owner: AgentPrincipal) => (query: express.Request['query']) => listCatalogue(db, owner, 'requests:read', query, 'Part'),
+    '/account-catalog': (owner: AgentPrincipal) => createAgentAccounts(db, owner).catalog,
+    '/account-requests': (owner: AgentPrincipal) => createAgentAccounts(db, owner).accounts,
+    '/certificate-catalog': (owner: AgentPrincipal) => createAgentCertificates(db, owner).catalog,
+    '/certificate-applications': (owner: AgentPrincipal) => createAgentCertificates(db, owner).list,
+    '/exams/catalog': (owner: AgentPrincipal) => createAgentExams(db, owner).catalog,
+    '/exams/tquk-courses': (owner: AgentPrincipal) => createAgentExams(db, owner).tqukCourses,
+    '/exams/dates': (owner: AgentPrincipal) => createAgentExams(db, owner).dates,
+    '/exams/applications': (owner: AgentPrincipal) => createAgentExams(db, owner).applications,
+  };
+  for (const [path, read] of Object.entries(personalReads)) {
+    router.get(path, async (req, res) => perform(res, () => read(principal(res))(req.query)));
+  }
+  const submissions = {
+    '/me/shifts': (owner: AgentPrincipal) => createAgentSelfSchedule(db, owner).submitShift,
+    '/me/expenses': (owner: AgentPrincipal) => createAgentExpenses(db, owner).submitExpense,
+    '/part-requests': (owner: AgentPrincipal) => (body: unknown, key: string) => submitPartRequest(db, owner, body, key),
+    '/account-requests': (owner: AgentPrincipal) => createAgentAccounts(db, owner).submitAccountRequest,
+    '/certificate-applications': (owner: AgentPrincipal) => createAgentCertificates(db, owner).submit,
+    '/exams/applications': (owner: AgentPrincipal) => createAgentExams(db, owner).submit,
+  };
+  for (const [path, submit] of Object.entries(submissions)) {
+    router.post(path, async (req, res) => perform(res, () => submit(principal(res))(req.body, key(req)), true));
+  }
+  router.put('/me/course-sessions/:id/check-in', async (req, res) => {
+    await perform(res, () => createAgentAttendance(db, principal(res)).checkInLesson(String(req.params.id), req.body));
+  });
+  router.put('/exams/applications/:id/exam-date', async (req, res) => {
+    await perform(res, () => createAgentExams(db, principal(res)).signup(String(req.params.id), req.body));
+  });
   router.post('/shifts', async (req, res) => {
     await perform(res, () => createAgentWrites(options.database, principal(res)).submitShift(req.body, key(req)), true);
   });

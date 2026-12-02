@@ -18,7 +18,7 @@ const fields = {
 const invalid = (message: string): never => { throw new AgentApiError(400, 'INVALID_QUERY', message); };
 const denied = (): never => { throw new AgentApiError(403, 'RESOURCE_FORBIDDEN', 'The requested resource is outside this agent permission.'); };
 const unavailable = (): never => { throw new AgentApiError(503, 'DATA_UNAVAILABLE', 'The requested data could not be confirmed. Try again later.'); };
-function params(input: Query, allowed: readonly string[]) {
+export function params(input: Query, allowed: readonly string[]) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) invalid('Query must be an object.');
   for (const key of Object.keys(input)) if (!['limit', 'offset', ...allowed].includes(key)) invalid(`Unknown query parameter: ${key}`);
   const integer = (key: string, fallback: number, maximum: number, minimum: number) => {
@@ -31,18 +31,18 @@ function params(input: Query, allowed: readonly string[]) {
   };
   return { limit: integer('limit', 25, 100, 1), offset: integer('offset', 0, 10_000, 0) };
 }
-function text(input: Query, key: string): string | undefined {
+export function text(input: Query, key: string): string | undefined {
   const value = input[key];
   if (value === undefined) return undefined;
   if (typeof value !== 'string' || !value || value.length > 200 || /[\u0000-\u001f\u007f]/.test(value)) invalid(`${key} must be a nonempty string of at most 200 characters.`);
   return value as string; // IDs are exact; never normalize prefixes, case, or spaces.
 }
-function choices(input: Query, key: string, allowed: readonly string[]) {
+export function choices(input: Query, key: string, allowed: readonly string[]) {
   const value = text(input, key);
   if (value !== undefined && !allowed.includes(value)) invalid(`Invalid ${key}.`);
   return value;
 }
-function dates(input: Query, singleId?: string) {
+export function dates(input: Query, singleId?: string) {
   const from = text(input, 'fromDate'), to = text(input, 'toDate');
   if (!from && !to && singleId) return null;
   if (!from || !to) invalid('fromDate and toDate are required together (inclusive Hong Kong dates).');
@@ -69,12 +69,12 @@ function ids(allowed: readonly string[], requested?: string): string[] | null {
 function constrain(query: any, column: string, values: string[] | null) {
   return values === null ? query : values.length === 1 ? query.eq(column, values[0]) : query.in(column, values);
 }
-function pick(row: any, columns: string) {
+export function pick(row: any, columns: string) {
   const out: Record<string, unknown> = {};
   for (const key of columns.split(',')) if (Object.hasOwn(row, key)) out[key] = row[key];
   return out;
 }
-async function rows(query: any, signal = AbortSignal.timeout(10_000)): Promise<any[]> {
+export async function rows(query: any, signal = AbortSignal.timeout(10_000)): Promise<any[]> {
   try {
     const result = await query.abortSignal(signal);
     if (result.error || !Array.isArray(result.data)) return unavailable();
@@ -84,24 +84,130 @@ async function rows(query: any, signal = AbortSignal.timeout(10_000)): Promise<a
     return unavailable();
   }
 }
-function page(data: any[], offset: number, asOf: string): AgentPage {
+export function page(data: any[], offset: number, asOf: string): AgentPage {
   // A short Data API page may be a server row cap. Only a confirmed empty page
   // ends traversal. This also avoids expensive exact-count queries on every GET.
   const next = data.length ? offset + data.length : null;
   if (next !== null && next > 10_000) invalid('Read window exceeded. Narrow the requested date or identifier range.');
   return { data, nextOffset: next, asOf };
 }
-const quote = (value: string) => JSON.stringify(value);
-function branchOr(values: string[] | null) {
-  if (values === null) return null;
-  const list = values.map(quote).join(',');
-  return `fromBranchId.in.(${list}),toBranchId.in.(${list})`;
+/** applications.createdAt is legacy TEXT: UTC ISO, HK YYYY-MM-DD HH:mm,
+ * and HK DD/MM/YYYY HH:mm coexist. Never let Date.parse guess a slash date. */
+export function applicationCreatedAt(value: unknown): number {
+  if (typeof value !== 'string') return NaN;
+  const iso = /^(\d{4})-(\d{2})-(\d{2})T([01]\d|2[0-3]):([0-5]\d):([0-5]\d)(?:\.\d{1,6})?(Z|[+-](?:0\d|1[0-4]):[0-5]\d)$/i.exec(value);
+  const local = /^(\d{4})-(\d{2})-(\d{2}) ([01]\d|2[0-3]):([0-5]\d)(?::([0-5]\d))?$/.exec(value);
+  const slash = /^(\d{2})\/(\d{2})\/(\d{4}) ([01]\d|2[0-3]):([0-5]\d)(?::([0-5]\d))?$/.exec(value);
+  const match = iso ?? local ?? slash;
+  if (!match) return NaN;
+  const day = slash ? `${match[3]}-${match[2]}-${match[1]}` : `${match[1]}-${match[2]}-${match[3]}`;
+  const midnight = new Date(`${day}T00:00:00Z`);
+  if (!Number.isFinite(midnight.getTime()) || midnight.toISOString().slice(0, 10) !== day) return NaN;
+  return Date.parse(iso ? value : `${day}T${match[4]}:${match[5]}:${match[6] ?? '00'}+08:00`);
 }
-function assistantIds(value: unknown): string[] {
-  if (typeof value === 'string') {
-    try { value = JSON.parse(value); } catch { return []; }
+function applicationDateFilter(range: NonNullable<ReturnType<typeof dates>>): string {
+  const months = new Set<string>();
+  for (let stamp = Date.parse(`${range.from}T00:00:00Z`); stamp <= Date.parse(`${range.to}T00:00:00Z`); stamp += DAY) {
+    const date = new Date(stamp).toISOString(); months.add(`${date.slice(5,7)}/${date.slice(0,4)}`);
   }
-  return Array.isArray(value) ? value.filter(row => row && typeof row === 'object' && typeof row.tutor_id === 'string').map(row => row.tutor_id) : [];
+  // Bound ISO candidates by calendar dates, then check their actual instants.
+  // Broad boundary days also cover ISO offset/fraction representations safely.
+  const isoFrom = new Date(Date.parse(`${range.from}T00:00:00Z`) - DAY).toISOString().slice(0,10);
+  const isoTo = new Date(Date.parse(`${range.to}T00:00:00Z`) + 2*DAY).toISOString().slice(0,10);
+  const localEnd = new Date(Date.parse(`${range.to}T00:00:00Z`) + DAY).toISOString().slice(0,10);
+  return [`and(createdAt.gte.${isoFrom}T00:00:00,createdAt.lt.${isoTo}T00:00:00)`,
+    `and(createdAt.gte.${JSON.stringify(`${range.from} 00:00`)},createdAt.lt.${JSON.stringify(`${localEnd} 00:00`)})`,
+    ...[...months].map(month => `createdAt.like.${JSON.stringify(`*/${month} *`)}`)].join(',');
+}
+/** Cursor counts SQL candidates, not just returned matches. Keeps all three date
+ * formats under one bounded request budget without publishing a partial page. */
+export async function applicationDatePage(makeQuery: () => any, range: ReturnType<typeof dates>, limit: number, offset: number,
+  valid: (row: any) => boolean): Promise<{ data: any[]; nextOffset: number | null }> {
+  const signal = AbortSignal.timeout(10_000), selected: any[] = [], seen = new Set<string>();
+  const filter = range ? applicationDateFilter(range) : null;
+  let cursor = offset;
+  while (selected.length < limit) {
+    if (cursor >= 10_000) invalid('Read window exceeded. Narrow the application date range.');
+    let query = makeQuery();
+    if (filter) query = query.or(filter);
+    const count = range ? Math.min(100, 10_000-cursor) : limit;
+    if (signal.aborted) return unavailable();
+    const batch = await rows(query.order('createdAt', {ascending:true}).order('id', {ascending:true}).range(cursor,cursor+count-1),signal);
+    if (signal.aborted || batch.length > count) return unavailable();
+    if (!batch.length) return {data:selected,nextOffset:null};
+    for (const row of batch) {
+      if (!row || typeof row.id !== 'string' || seen.has(row.id) || !valid(row)) return unavailable();
+      seen.add(row.id); cursor++;
+      if (range) {
+        const time = applicationCreatedAt(row.createdAt);
+        if (!Number.isFinite(time)) return unavailable();
+        if (time < Date.parse(range.start) || time >= Date.parse(range.end)) continue;
+      }
+      selected.push(row);
+      if (selected.length === limit) break;
+    }
+    if (!range) return {data:selected,nextOffset:cursor};
+  }
+  return {data:selected,nextOffset:cursor};
+}
+
+/** Session overrides are authoritative. Do not restore an obsolete legacy assistant or historical submitter. */
+export function agentSessionAssignments(row: Record<string, any>): { userId: string; role: 'main' | 'assistant'; status: 'assigned' | 'leave_requested' }[] {
+  const active = (value: unknown) => value == null || value === '' || value === 'assigned' || value === 'leave_requested';
+  const result: { userId: string; role: 'main' | 'assistant'; status: 'assigned' | 'leave_requested' }[] = [];
+  const add = (userId: unknown, role: 'main' | 'assistant', status: unknown) => {
+    if (typeof userId === 'string' && userId && active(status)) result.push({ userId, role, status: status === 'leave_requested' ? status : 'assigned' });
+  };
+  add(row.main_tutor_id, 'main', row.main_tutor_status);
+  let assistants = row.assistant_tutors;
+  if (typeof assistants === 'string') { try { assistants = JSON.parse(assistants); } catch { return result; } }
+  if (Array.isArray(assistants) && assistants.length) {
+    for (const assistant of assistants) if (assistant && typeof assistant === 'object') add(assistant.tutor_id, 'assistant', assistant.status);
+  } else if (assistants == null || Array.isArray(assistants)) add(row.assistant_tutor_id, 'assistant', row.assistant_tutor_status);
+  return result;
+}
+
+const assignmentColumns = 'id,course_id,session_date,start_time,end_time,main_tutor_id,main_tutor_status,assistant_tutor_id,assistant_tutor_status,assistant_tutors';
+async function assignedSessionPage(db: AgentDatabase, allowed: string[], input: Query, limit: number, offset: number, range: ReturnType<typeof dates>): Promise<{ data: any[]; nextOffset: number | null }> {
+  const signal = AbortSignal.timeout(10_000), selected: string[] = [], seen = new Set<string>();
+  const sessionId = text(input, 'sessionId'), courseId = text(input, 'courseId');
+  const inRange = (row: any) => (!sessionId || row.id === sessionId) && (!courseId || row.course_id === courseId)
+    && (!range || typeof row.session_date === 'string' && row.session_date >= range.from && row.session_date <= range.to);
+  const isAssigned = (row: any) => agentSessionAssignments(row).some(assignment => allowed.includes(assignment.userId));
+  let cursor = offset, ended = false;
+  // Metadata only: legacy JSON-string assistants cannot be reliably matched by JSONB containment.
+  // The cursor advances across candidate rows, including those that are not assigned to this user.
+  while (selected.length < limit) {
+    if (cursor >= 10_000) invalid('Read window exceeded. Narrow the requested date or identifier range.');
+    let query = db.from('school_course_sessions').select(assignmentColumns);
+    if (sessionId) query = query.eq('id', sessionId);
+    if (courseId) query = query.eq('course_id', courseId);
+    if (range) query = query.gte('session_date', range.from).lte('session_date', range.to);
+    const batch = await rows(query.order('session_date', { ascending: true }).order('start_time', { ascending: true }).order('id', { ascending: true }).range(cursor, Math.min(cursor + 99, 9999)), signal);
+    if (!batch.length) { ended = true; break; }
+    if (batch.length > 100) return unavailable();
+    for (const row of batch) {
+      if (!row || typeof row.id !== 'string' || seen.has(row.id) || !inRange(row)) return unavailable();
+      seen.add(row.id); cursor++;
+      if (isAssigned(row)) selected.push(row.id);
+      if (selected.length === limit) break;
+    }
+  }
+  const found = new Map<string, any>();
+  let readOffset = 0;
+  while (readOffset < selected.length) {
+    const batch = await rows(db.from('school_course_sessions').select(fields.sessions).in('id', selected)
+      .order('id', { ascending: true }).range(readOffset, selected.length - 1), signal);
+    if (!batch.length) break;
+    for (const row of batch) {
+      if (!row || !selected.includes(row.id) || found.has(row.id)) return unavailable();
+      if (row.progress_note != null && typeof row.progress_note !== 'string') return unavailable();
+      found.set(row.id, row);
+    }
+    readOffset += batch.length;
+  }
+  // Recheck after the second read: reassignment/date edits during loading cannot publish another tutor's progress.
+  return { data: selected.map(id => found.get(id)).filter(row => row && inRange(row) && isAssigned(row)), nextOffset: ended ? null : cursor };
 }
 function safeAssistants(value: unknown) {
   if (typeof value === 'string') { try { value = JSON.parse(value); } catch { return []; } }
@@ -168,17 +274,16 @@ function createAgentDataCore(db: AgentDatabase, principal: AgentPrincipal) {
       // unrestricted teaching management; explicit user scope means assignments.
       if (principal.userIds.includes('*') && !principal.branchIds.includes('*')) denied();
       const allowed = ids(principal.userIds, text(input, 'userId'));
+      if (allowed) {
+        const result = await assignedSessionPage(db, allowed, input, limit, offset, range);
+        return { ...result, asOf, data: result.data.map(row => ({ ...pick(row, fields.sessions), assistant_tutors: safeAssistants(row.assistant_tutors), progress_note: row.progress_note ?? null })) };
+      }
       let query = db.from('school_course_sessions').select(fields.sessions);
       if (sessionId !== undefined) query = query.eq('id', sessionId);
       if (courseId !== undefined) query = query.eq('course_id', courseId);
       if (range) query = query.gte('session_date', range.from).lte('session_date', range.to);
-      if (allowed) {
-        const list = allowed.map(quote).join(',');
-        query = query.or([`main_tutor_id.in.(${list})`, `assistant_tutor_id.in.(${list})`,
-          ...allowed.map(id => `assistant_tutors.cs.${quote(JSON.stringify([{ tutor_id: id }]))}`)].join(','));
-      }
       const data = await rows(query.order('session_date', { ascending: true }).order('start_time', { ascending: true }).order('id', { ascending: true }).range(offset, offset + limit - 1));
-      if (data.some(row => !row || typeof row.id !== 'string' || (allowed && ![row.main_tutor_id, row.assistant_tutor_id, ...assistantIds(row.assistant_tutors)].some(id => allowed.includes(id))))) return unavailable();
+      if (data.some(row => !row || typeof row.id !== 'string')) return unavailable();
       if (data.some(row => row.progress_note != null && typeof row.progress_note !== 'string')) return unavailable();
       return page(data.map(row => ({ ...pick(row, fields.sessions), assistant_tutors: safeAssistants(row.assistant_tutors), progress_note: row.progress_note ?? null })), offset, asOf);
     },
@@ -222,21 +327,22 @@ function createAgentDataCore(db: AgentDatabase, principal: AgentPrincipal) {
       // pretend a user-limited token can be enforced by matching free-text names.
       if (!principal.userIds.includes('*')) denied();
       const requestId = text(input, 'requestId'), range = dates(input, requestId), allowed = ids(principal.branchIds, text(input, 'branchId'));
-      const allowedOrigins = principal.requestFromBranchIds === undefined ? null : ids(principal.requestFromBranchIds);
+      const configuredOrigins = principal.requestFromBranchIds === undefined ? null : ids(principal.requestFromBranchIds);
+      const allowedOrigins = allowed === null ? configuredOrigins : configuredOrigins === null ? allowed : allowed.filter(id => configuredOrigins.includes(id));
+      if (allowedOrigins?.length === 0) denied();
       const type = choices(input, 'type', ['Material', 'Account', 'TQUK', 'Exam', 'Part', 'Certificate']);
       const status = choices(input, 'status', ['Pending', 'Pending Payment', 'Partially Confirmed', 'Confirmed', 'Shipped', 'Completed']);
-      let query = db.from('applications').select(fields.requests);
-      query = constrain(query, 'fromBranchId', allowedOrigins);
-      if (requestId !== undefined) query = query.eq('id', requestId);
-      const filter = branchOr(allowed); if (filter) query = query.or(filter);
-      if (type !== undefined) query = query.eq('type', type);
-      if (status !== undefined) query = query.eq('status', status);
-      if (range) query = query.gte('createdAt', range.start).lt('createdAt', range.end);
-      const data = await rows(query.order('createdAt', { ascending: true }).order('id', { ascending: true }).range(offset, offset + limit - 1));
-      if (data.some(row => !row || typeof row.id !== 'string' || (allowedOrigins && !allowedOrigins.includes(row.fromBranchId)) || (allowed && !allowed.includes(row.fromBranchId) && !allowed.includes(row.toBranchId)))) return unavailable();
-      if (data.some(row => !Array.isArray(row.items) || row.items.some(item => !item || typeof item !== 'object' || Array.isArray(item)))) return unavailable();
-      return page(data.map(row => ({ ...pick(row, fields.requests), items: row.items.map(item =>
-        safeScalars(item, 'itemId,requestedQty,confirmedQty,customName,isNonStock,courseName,expectedDate')) })), offset, asOf);
+      const result = await applicationDatePage(() => {
+        let query = constrain(db.from('applications').select(fields.requests), 'fromBranchId', allowedOrigins);
+        if (requestId !== undefined) query = query.eq('id', requestId);
+        if (type !== undefined) query = query.eq('type', type);
+        if (status !== undefined) query = query.eq('status', status);
+        return query;
+      }, range, limit, offset, row => (!allowedOrigins || allowedOrigins.includes(row.fromBranchId))
+        && (!requestId || row.id === requestId) && (!type || row.type === type) && (!status || row.status === status)
+        && Array.isArray(row.items) && row.items.every(item => item && typeof item === 'object' && !Array.isArray(item)));
+      return { ...result, asOf, data: result.data.map(row => ({ ...pick(row, fields.requests), items: row.items.map(item =>
+        safeScalars(item, 'itemId,requestedQty,confirmedQty,customName,isNonStock,courseName,expectedDate')) })) };
     },
   };
 }

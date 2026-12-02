@@ -70,31 +70,40 @@ export function deriveAgentUserPolicy(user: AgentOwnerProfile, branch: AgentOwne
   };
   if (user.role === 'master') {
     for (const scope of AGENT_SCOPES) set(scope, ['*'], ['*'], scope.startsWith('requests:') ? ['*'] : undefined);
+    for (const scope of ['expenses:read', 'expenses:write', 'course-checkin:write'] as const) set(scope, [user.branchId], [user.id]);
     return { scopes: [...AGENT_SCOPES], branchIds: [user.branchId], userIds: [user.id], scopeGrants };
   }
-  const scopes: AgentScope[] = ['directory:read', 'attendance:read', 'shifts:read', 'shifts:write'];
+  const home = [user.branchId], self = [user.id];
   const isAdmin = user.role === 'admin';
-  set('directory:read', ['*'], isAdmin ? ['*'] : [user.id]);
-  const attendanceBranches = ['main', 'fortress-hill'].includes(user.branchId) ? ['main', 'fortress-hill'] : [user.branchId];
-  set('attendance:read', isAdmin ? attendanceBranches : ['*'], isAdmin ? ['*'] : [user.id]);
-  set('shifts:read', ['*'], isAdmin ? ['*'] : [user.id]);
-  set('shifts:write', ['*'], isAdmin ? ['*'] : [user.id]);
-  if (user.role !== 'trainee') scopes.push('inventory:read');
-  if (user.role !== 'trainee') set('inventory:read', [user.branchId], [user.id]);
+  const visiblePeople = isAdmin ? ['*'] : self;
+  const scopes: AgentScope[] = ['directory:read', 'attendance:read', 'shifts:read', 'shifts:write',
+    'courses:read', 'expenses:read', 'expenses:write', 'course-checkin:write'];
+  for (const scope of ['directory:read', 'attendance:read', 'shifts:read', 'shifts:write'] as const) {
+    set(scope, home, visiblePeople);
+  }
+  for (const scope of ['courses:read', 'expenses:read', 'expenses:write', 'course-checkin:write'] as const) {
+    set(scope, home, self);
+  }
+  if (user.role !== 'trainee') {
+    scopes.push('inventory:read');
+    set('inventory:read', home, self);
+  }
   if (isAdmin && branch.type !== 'warehouse') {
+    for (const scope of ['accounts:read', 'accounts:write', 'certificates:read', 'certificates:write', 'exams:read', 'exams:write', 'parts:write'] as const) {
+      scopes.push(scope);
+      set(scope, home, self);
+    }
     scopes.push('requests:read', 'requests:write');
-    set('requests:read', ['*'], ['*'], user.branchId === 'main' ? ['*'] : [user.branchId]);
-    set('requests:write', ['*'], [user.id], [user.branchId]);
+    set('requests:read', home, ['*'], home);
+    // Supplies can come from another branch. Only the owner's branch can originate a request.
+    set('requests:write', ['*'], self, home);
   }
   const branchId = user.branchId.toLowerCase();
-  // Match App's server-verifiable navigation gate, never a caller-selected/viewing branch.
   const schoolAccess = branch.type === 'main' || ['main', 'fortress-hill', 'fortress_hill', 'fh'].includes(branchId)
     || branch.name.includes('炮台山');
   if (schoolAccess) {
-    scopes.push('courses:read', 'progress:write');
-    // An HQ administrator is still only the assigned tutor for school progress.
-    set('courses:read', ['*'], [user.id]);
-    set('progress:write', ['*'], [user.id]);
+    scopes.push('progress:write');
+    set('progress:write', home, self);
   }
   return {
     scopes: AGENT_SCOPES.filter(scope => scopes.includes(scope)),
@@ -209,6 +218,7 @@ export function createAgentUserAccess(options: { database: AgentDatabase; signin
       const { policy } = await ownerAccess(row);
       const eligibleScopes = grant.scopes.filter(scope => policy.scopes.includes(scope));
       const branchIds = intersectIds(grant.branchIds, policy.branchIds), userIds = intersectIds(grant.userIds, policy.userIds);
+      if (!branchIds.length || !userIds.length) return forbidden();
       const scopes: AgentScope[] = [], scopeGrants: Partial<Record<AgentScope, AgentScopeGrant>> = {};
       for (const scope of eligibleScopes) {
         // Missing per-scope issuance grants fall back only to the narrow saved baseline.

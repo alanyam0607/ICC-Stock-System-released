@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { matchesPostgrestTerm } from './postgrestLogic';
 import assert from 'node:assert/strict';
 import { createClient } from '@supabase/supabase-js';
 import { createAgentData } from '../lib/agentData';
@@ -64,7 +65,7 @@ function fixture(data: Record<string, any[]>, options: { cap?: number; fail?: st
         if (['select', 'order', 'offset', 'limit'].includes(key)) continue;
         if (key === 'or') {
           const terms = splitLogic(expression.slice(1, -1));
-          result = result.filter(row => terms.some(term => { const dot = term.indexOf('.'); return matches(row[term.slice(0, dot)], term.slice(dot + 1)); }));
+          result = result.filter(row => terms.some(term => matchesPostgrestTerm(row, term)));
         } else result = result.filter(row => matches(row[key], expression));
       }
       const orders = (url.searchParams.get('order') ?? '').split(',').filter(Boolean).map(value => value.split('.'));
@@ -144,9 +145,9 @@ test('course sessions deny branch-only ownership and apply exact assistant assig
   assert.equal(result.data[0].id, 's1'); assert.equal(result.data[0].progress_note, '');
   assert.deepEqual(result.data[0].assistant_tutors, [{ id: 'a1', tutor_id: id, status: 'assigned' }]);
   assert.equal('progress_photos' in result.data[0], false); assert.equal('main_tutor_rate' in result.data[0], false);
-  const or = f.calls[0].url.searchParams.get('or')!;
-  assert.equal(splitLogic(or.slice(1, -1)).length, 3, 'punctuation stays inside quoted operand');
-  assert.equal(f.calls.length, 1);
+  assert.equal(f.calls[0].url.searchParams.get('select')!.includes('progress_note'), false);
+  assert.equal(f.calls[1].url.searchParams.get('id'), 'in.(s1)', 'only the confirmed assigned session gets a progress read');
+  assert.equal(f.calls.length, 2);
 });
 
 test('a single session read exposes nullable progress_note and never leaks out-of-scope fallback rows', async () => {
@@ -154,7 +155,8 @@ test('a single session read exposes nullable progress_note and never leaks out-o
   const result = await createAgentData(f.db, principal({ userIds: ['u1'], branchIds: ['A'] })).courseSessions({ sessionId: 's1' });
   assert.equal(result.data[0].progress_note, null);
   const escaped = fixture({ school_course_sessions: [{ id: 's1', main_tutor_id: 'u2', assistant_tutors: [] }] }, { ignoreFilters: true });
-  await rejectsCode(createAgentData(escaped.db, principal({ userIds: ['u1'] })).courseSessions({ sessionId: 's1' }), 'DATA_UNAVAILABLE');
+  assert.deepEqual((await createAgentData(escaped.db, principal({ userIds: ['u1'] })).courseSessions({ sessionId: 's1' })).data, []);
+  assert.equal(escaped.calls.some(call => call.url.searchParams.get('select')!.includes('progress_note')), false);
 });
 
 test('attendance uses inclusive HK dates with a strict upper boundary and no nonexistent created_at', async () => {
@@ -178,12 +180,13 @@ test('shifts use existing columns and decode work types without assuming a missi
   await rejectsCode(createAgentData(f.db, principal()).shifts({ ...november, status: 'rejected' }), 'INVALID_QUERY');
 });
 
-test('requests enforce branch OR scope and redact student details, credentials and arbitrary nested payloads', async () => {
+test('requests require home origin and redact student details, credentials and arbitrary nested payloads', async () => {
   const f = fixture({ applications: [{ id: 'r1', fromBranchId: 'A', toBranchId: 'B', type: 'Material', status: 'Pending', createdAt: '2026-11-04T02:00:00.000Z', referenceId: 'stable-reference', recipient_phone: 'private', items: [{ itemId: 'i1', requestedQty: 2, confirmedQty: 0, studentName: 'private student', accountUser: 'secret user', accountPass: 'secret pass', dob: 'private', parentPhone: 'private', customName: 'Book', isNonStock: false }] }, { id: 'r2', fromBranchId: 'C', toBranchId: 'D', items: [] }] }, { rawRows: true });
-  const result = await createAgentData(f.db, principal({ branchIds: ['B'] })).requests({ requestId: 'r1' });
+  assert.deepEqual((await createAgentData(f.db, principal({ branchIds: ['B'] })).requests({ requestId: 'r1' })).data, []);
+  const result = await createAgentData(f.db, principal({ branchIds: ['A'] })).requests({ requestId: 'r1' });
   assert.deepEqual(result.data[0].items, [{ itemId: 'i1', requestedQty: 2, confirmedQty: 0, customName: 'Book', isNonStock: false }]);
   assert.equal(result.data[0].referenceId, 'stable-reference'); assert.equal('recipient_phone' in result.data[0], false);
-  assert.match(f.calls[0].url.searchParams.get('or')!, /fromBranchId/); assert.match(f.calls[0].url.searchParams.get('or')!, /toBranchId/);
+  assert.equal(f.calls[1].url.searchParams.get('fromBranchId'), 'eq.A');
   await rejectsCode(createAgentData(f.db, principal({ userIds: ['u1'] })).requests({ requestId: 'r1' }), 'RESOURCE_FORBIDDEN');
   const malformed = fixture({ applications: [{ id: 'r3', items: [{ itemId: { accountPass: 'secret' } }] }] });
   await rejectsCode(createAgentData(malformed.db, principal()).requests({ requestId: 'r3' }), 'DATA_UNAVAILABLE');

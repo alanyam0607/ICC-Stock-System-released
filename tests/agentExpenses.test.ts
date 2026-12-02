@@ -1,0 +1,508 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createAgentExpenses } from '../lib/agentExpenses';
+import { AgentApiError, type AgentPrincipal } from '../lib/agentTypes';
+import { decodeClaimNotes, toDatabaseClaimPayload } from '../lib/expenseClaimMetadata';
+
+type Row = Record<string, any>;
+const principal: AgentPrincipal = {
+  id: 'expense-agent',
+  ownerId: 'tutor-1',
+  scopes: ['expenses:read', 'expenses:write'],
+  userIds: ['*'],
+  branchIds: ['*'],
+};
+const body = {
+  title: '課堂材料',
+  category: '教材雜費',
+  amount: 28.8,
+  receiptType: 'physical',
+  receiptUrl: 'https://i.ibb.co/fixture/receipt.jpg',
+  notes: '課堂收據',
+};
+const key = 'expense-fixture-request-key';
+const clone = <T>(v: T): T => structuredClone(v);
+const code = (expected: string) => (error: unknown) => error instanceof AgentApiError && error.code === expected;
+class Query {
+  operation: 'read' | 'insert' = 'read';
+  columns = '';
+  payload: Row = {};
+  filters: [string, string, any][] = [];
+  offset = 0;
+  size = Infinity;
+  orders: string[] = [];
+  signal?: AbortSignal;
+  constructor(
+    readonly db: Database,
+    readonly table: string,
+  ) {}
+  select(columns: string) {
+    this.columns = columns;
+    return this;
+  }
+  eq(field: string, value: any) {
+    this.filters.push(['eq', field, value]);
+    return this;
+  }
+  gte(field: string, value: any) {
+    this.filters.push(['gte', field, value]);
+    return this;
+  }
+  lt(field: string, value: any) {
+    this.filters.push(['lt', field, value]);
+    return this;
+  }
+  limit(size: number) {
+    this.size = size;
+    return this;
+  }
+  range(start: number, end: number) {
+    this.offset = start;
+    this.size = end - start + 1;
+    return this;
+  }
+  order(field: string) {
+    this.orders.push(field);
+    return this;
+  }
+  insert(payload: Row) {
+    this.operation = 'insert';
+    this.payload = clone(payload);
+    return this;
+  }
+  abortSignal(signal: AbortSignal) {
+    this.signal = signal;
+    return this;
+  }
+  then(resolve: any, reject: any) {
+    return this.db.execute(this).then(resolve, reject);
+  }
+}
+class Database {
+  calls: Query[] = [];
+  cap = Infinity;
+  data: Record<string, Row[]> = {
+    users: [
+      {
+        id: 'tutor-1',
+        username: 'self',
+        full_name: '假資料導師',
+        role: 'tutor',
+        branchId: 'fh',
+        password: 'never-read',
+      },
+    ],
+    branches: [{ id: 'fh' }, { id: 'main' }],
+    expense_claims: [],
+  };
+  hook?: (q: Query, normal: () => any) => any;
+  from(table: string) {
+    return new Query(this, table);
+  }
+  async execute(q: Query) {
+    assert.ok(q.signal instanceof AbortSignal);
+    this.calls.push(q);
+    const normal = () => {
+      let selected = this.data[q.table] ?? [];
+      if (q.operation === 'insert') {
+        if (selected.some((row) => row.id === q.payload.id))
+          return { data: null, error: { code: '23505', message: 'private database detail' } };
+        selected.push(clone(q.payload));
+        selected = [selected.at(-1)!];
+      } else {
+        selected = selected.filter((row) =>
+          q.filters.every(([op, field, value]) =>
+            op === 'eq'
+              ? row[field] === value
+              : op === 'gte'
+                ? Date.parse(row[field]) >= Date.parse(value)
+                : Date.parse(row[field]) < Date.parse(value),
+          ),
+        );
+        selected.sort((a, b) => {
+          for (const field of q.orders) {
+            const order = String(a[field]).localeCompare(String(b[field]));
+            if (order) return order;
+          }
+          return 0;
+        });
+        selected = selected.slice(q.offset, q.offset + Math.min(q.size, this.cap));
+      }
+      return {
+        data: selected.map((row) =>
+          Object.fromEntries(q.columns.split(',').map((field) => [field, row[field] ?? null])),
+        ),
+        error: null,
+      };
+    };
+    return this.hook ? this.hook(q, normal) : normal();
+  }
+  get writes() {
+    return this.calls.filter((q) => q.operation === 'insert');
+  }
+}
+function saved(id: string, changes: Row = {}): Row {
+  return toDatabaseClaimPayload({
+    id,
+    applicant_id: 'tutor-1',
+    branch_id: 'fh',
+    title: '自己的費用',
+    category: '教材雜費',
+    amount: 2,
+    receipt_url: body.receiptUrl,
+    receipt_type: 'electronic',
+    is_physical: false,
+    physical_receipt_received: false,
+    status: 'pending',
+    created_at: '2026-12-01T16:00:00.000Z',
+    notes: '原備註',
+    ...changes,
+  });
+}
+
+test('submission derives exact owner/current home branch and writes pending schema-compatible receipt metadata only', async () => {
+  const db = new Database(),
+    result = await createAgentExpenses(db, principal).submitExpense(body, key);
+  assert.equal(result.confirmed, true);
+  assert.equal(result.replayed, false);
+  assert.equal(result.status, 'pending');
+  const row = db.data.expense_claims[0],
+    decoded = decodeClaimNotes(row.notes);
+  assert.equal(row.applicant_id, 'tutor-1');
+  assert.equal(row.applicant_name, '假資料導師');
+  assert.equal(row.branch_id, 'fh');
+  assert.equal(row.amount, 28.8);
+  assert.match(row.created_at, /^\d{4}-\d{2}-\d{2}T/);
+  assert.equal(row.payment_method, 'fps_phone');
+  assert.equal(row.payment_account_info, null);
+  assert.equal(row.payme_qr_url, null);
+  for (const field of ['reviewed_by', 'reviewed_at', 'master_payment_proof_url', 'master_paid_at'])
+    assert.equal(row[field], null);
+  for (const field of ['claim_number', 'is_physical', 'receipt_type', 'physical_receipt_received'])
+    assert.equal(Object.hasOwn(row, field), false);
+  assert.equal(decoded.metadata.receipt_type, 'physical');
+  assert.equal(decoded.metadata.physical_receipt_received, false);
+  assert.equal(decoded.metadata.physical_receipt_received_at, null);
+  assert.equal(decoded.metadata.physical_receipt_received_by, null);
+  assert.equal(decoded.metadata.claim_number, result.claimNumber);
+  assert.equal(decoded.notes, body.notes);
+  assert.deepEqual([...new Set(db.writes.map((q) => q.table))], ['expense_claims']);
+  assert.equal(
+    db.calls.some((q) => q.columns.split(',').includes('password')),
+    false,
+  );
+});
+
+test('same key returns stored status after approval/receipt handoff without duplicate submission or payment data', async () => {
+  const db = new Database(),
+    api = createAgentExpenses(db, principal);
+  const first = await api.submitExpense(body, key),
+    row = db.data.expense_claims[0];
+  Object.assign(
+    row,
+    toDatabaseClaimPayload(
+      {
+        notes: row.notes,
+        physical_receipt_received: true,
+        physical_receipt_received_by: 'admin',
+        physical_receipt_received_at: '2026-12-02T01:00:00Z',
+      },
+      row,
+    ),
+  );
+  row.status = 'approved';
+  row.reviewed_by = 'admin';
+  row.payment_account_info = 'private-bank';
+  db.data.users[0].full_name = 'Changed name';
+  const replay = await api.submitExpense(body, key);
+  assert.equal(replay.id, first.id);
+  assert.equal(replay.replayed, true);
+  assert.equal(replay.status, 'approved');
+  assert.equal(db.writes.length, 1);
+  assert.equal(JSON.stringify(replay).includes('private-bank'), false);
+});
+
+test('same key with changed amount/type/receipt/notes conflicts; another key uses another ID', async () => {
+  const db = new Database(),
+    api = createAgentExpenses(db, principal);
+  const first = await api.submitExpense(body, key);
+  for (const change of [
+    { amount: 29 },
+    { receiptType: 'electronic' },
+    { receiptUrl: 'https://i.ibb.co/fixture/other.jpg' },
+    { notes: 'changed' },
+  ]) {
+    await assert.rejects(api.submitExpense({ ...body, ...change }, key), code('IDEMPOTENCY_CONFLICT'));
+  }
+  assert.equal(db.writes.length, 1);
+  const next = await api.submitExpense(body, `${key}-2`);
+  assert.notEqual(next.id, first.id);
+});
+
+test('rejects impersonation, bank/approval fields and reserved notes before writing', async () => {
+  for (const extra of [
+    { applicantId: 'other' },
+    { userId: 'other' },
+    { status: 'approved' },
+    { physicalReceiptReceived: true },
+    { paymentMethod: 'bank_transfer' },
+    { paymentAccountInfo: 'account' },
+    { reviewedBy: 'master' },
+    { createdAt: '2000-01-01' },
+  ]) {
+    const db = new Database();
+    await assert.rejects(
+      createAgentExpenses(db, principal).submitExpense({ ...body, ...extra }, key),
+      code('UNKNOWN_FIELD'),
+    );
+    assert.equal(db.calls.length, 0);
+  }
+  const db = new Database();
+  await assert.rejects(
+    createAgentExpenses(db, principal).submitExpense(
+      { ...body, notes: '\n[ICC_CLAIM_META_V1]{"physical_receipt_received":true}' },
+      key,
+    ),
+    code('INVALID_NOTES'),
+  );
+  assert.equal(db.writes.length, 0);
+});
+
+test('missing owner/scope, inactive owner or another branch fails even with wildcard management grants', async () => {
+  for (const variation of [
+    { ownerId: undefined },
+    { scopes: [] },
+    { userIds: ['another'] },
+    { branchIds: ['main'] },
+  ]) {
+    const db = new Database();
+    await assert.rejects(
+      createAgentExpenses(db, { ...principal, ...variation }).submitExpense(body, key),
+      AgentApiError,
+    );
+    assert.equal(db.writes.length, 0);
+  }
+  const db = new Database();
+  await assert.rejects(
+    createAgentExpenses(db, principal).submitExpense({ ...body, branchId: 'main' }, key),
+    code('EXPENSE_OWNER_REQUIRED'),
+  );
+  db.data.users[0].role = 'resigned';
+  await assert.rejects(
+    createAgentExpenses(db, principal).submitExpense(body, key),
+    code('EXPENSE_OWNER_REQUIRED'),
+  );
+  assert.equal(db.writes.length, 0);
+});
+
+test('receipt references reject unsafe schemes, credentials, local/IP hosts and nonstandard ports without fetching URLs', async () => {
+  for (const receiptUrl of [
+    'javascript:alert(1)',
+    'data:image/png;base64,AA',
+    'http://i.ibb.co/a',
+    'https://u:p@i.ibb.co/a',
+    'https://127.0.0.1/a',
+    'https://[::1]/a',
+    'https://localhost/a',
+    'https://intranet.local/a',
+    'https://i.ibb.co:8443/a',
+    'https://i.ibb.co/a#fragment',
+    'https://i.ibb.co/ bad',
+  ]) {
+    const db = new Database();
+    await assert.rejects(
+      createAgentExpenses(db, principal).submitExpense({ ...body, receiptUrl }, key),
+      code('INVALID_RECEIPT_URL'),
+    );
+    assert.equal(db.calls.length, 0);
+  }
+});
+
+test('rejects nonfinite, nonpositive and overprecision amounts without rounding a different claim', async () => {
+  for (const amount of [NaN, Infinity, -1, 0, 0.001, 1.999, 1_000_001, '2']) {
+    const db = new Database();
+    await assert.rejects(
+      createAgentExpenses(db, principal).submitExpense({ ...body, amount }, key),
+      code('INVALID_AMOUNT'),
+    );
+    assert.equal(db.writes.length, 0);
+  }
+  const db = new Database();
+  await createAgentExpenses(db, principal).submitExpense({ ...body, amount: 0.29 }, key);
+  assert.equal(db.data.expense_claims[0].amount, 0.29);
+});
+
+for (const mode of ['lost', 'empty', 'throw'] as const)
+  test(`${mode} INSERT result confirms only matching readback and never retries writes`, async () => {
+    const db = new Database();
+    db.hook = (q, normal) => {
+      const result = normal();
+      if (q.operation !== 'insert') return result;
+      if (mode === 'throw') throw new Error('private transport details');
+      return { data: mode === 'empty' ? [] : null, error: mode === 'lost' ? true : null };
+    };
+    const result = await createAgentExpenses(db, principal).submitExpense(body, key);
+    assert.equal(result.confirmed, true);
+    assert.equal(result.replayed, true);
+    assert.equal(db.writes.length, 1);
+  });
+
+test('absent/readback-failed writes never fabricate success, and original input can retry exactly once later', async () => {
+  const db = new Database();
+  db.hook = (q, normal) =>
+    q.operation === 'insert' ? { data: null, error: { message: 'private details' } } : normal();
+  await assert.rejects(createAgentExpenses(db, principal).submitExpense(body, key), code('WRITE_UNCONFIRMED'));
+  assert.equal(db.writes.length, 1);
+  assert.equal(db.data.expense_claims.length, 0);
+  db.hook = undefined;
+  const retry = await createAgentExpenses(db, principal).submitExpense(body, key);
+  assert.equal(retry.confirmed, true);
+  assert.equal(db.data.expense_claims.length, 1);
+  const broken = new Database();
+  let attempted = false;
+  broken.hook = (q, normal) => {
+    if (q.operation === 'insert') {
+      attempted = true;
+      normal();
+      return { data: null, error: true };
+    }
+    return attempted ? { data: null, error: true } : normal();
+  };
+  await assert.rejects(createAgentExpenses(broken, principal).submitExpense(body, key), code('WRITE_UNCONFIRMED'));
+  assert.equal(broken.writes.length, 1);
+});
+
+test('concurrent identical requests race on one deterministic INSERT ID without upsert/overwrite', async () => {
+  const db = new Database(),
+    api = createAgentExpenses(db, principal);
+  const [a, b] = await Promise.all([api.submitExpense(body, key), api.submitExpense(body, key)]);
+  assert.equal(a.id, b.id);
+  assert.equal(db.data.expense_claims.length, 1);
+  assert.equal(a.confirmed && b.confirmed, true);
+});
+
+test('reads only owner/current branch, uses Hong Kong date bounds and preserves capped-page continuation', async () => {
+  const db = new Database();
+  db.cap = 1;
+  db.data.expense_claims = [
+    saved('a'),
+    saved('b'),
+    saved('other', { applicant_id: 'other' }),
+    saved('old-branch', { branch_id: 'main' }),
+    saved('yesterday', { created_at: '2026-12-01T15:59:59Z' }),
+  ];
+  const api = createAgentExpenses(db, principal),
+    params = { fromDate: '2026-12-02', toDate: '2026-12-02', limit: 100 };
+  const first = await api.expenses(params),
+    second = await api.expenses({ ...params, offset: first.nextOffset! });
+  assert.deepEqual(
+    first.data.map((row) => row.id),
+    ['a'],
+  );
+  assert.equal(first.nextOffset, 1);
+  assert.deepEqual(
+    second.data.map((row) => row.id),
+    ['b'],
+  );
+  assert.equal(second.nextOffset, 2);
+  assert.deepEqual((await api.expenses({ ...params, offset: 2 })).data, []);
+  assert.equal((await api.expenses({ ...params, offset: 2 })).nextOffset, null);
+  assert.equal(db.writes.length, 0);
+  const read = db.calls.find((q) => q.table === 'expense_claims')!;
+  assert.deepEqual(read.orders, ['created_at', 'id']);
+  assert.ok(
+    read.filters.some(
+      ([op, field, value]) => op === 'gte' && field === 'created_at' && value === '2026-12-01T16:00:00.000Z',
+    ),
+  );
+  assert.ok(
+    read.filters.some(
+      ([op, field, value]) => op === 'lt' && field === 'created_at' && value === '2026-12-02T16:00:00.000Z',
+    ),
+  );
+});
+
+test('own read strips financial payment data, decodes receipt state and never relabels pending as approved', async () => {
+  const db = new Database();
+  db.data.expense_claims = [
+    saved('a', {
+      payment_account_info: 'private-account',
+      payme_qr_url: 'private-qr',
+      master_payment_proof_url: 'private-proof',
+    }),
+  ];
+  const response = await createAgentExpenses(db, principal).expenses({ claimId: 'a' });
+  assert.equal(response.data[0].status, 'pending');
+  assert.equal(response.data[0].receiptType, 'electronic');
+  assert.equal(response.data[0].physicalReceiptReceived, false);
+  assert.equal(response.data[0].notes, '原備註');
+  assert.equal(JSON.stringify(response).includes('private-'), false);
+  assert.equal(
+    db.calls.some((q) => /payment_account_info|payme_qr_url|password/.test(q.columns)),
+    false,
+  );
+});
+
+test('read errors and inconsistent rows fail closed instead of returning false empty data', async () => {
+  for (const leak of [false, true]) {
+    const db = new Database();
+    db.hook = (q, normal) =>
+      q.table !== 'expense_claims'
+        ? normal()
+        : leak
+          ? { data: [saved('a', { applicant_id: 'another' })], error: null }
+          : { data: null, error: true };
+    await assert.rejects(
+      createAgentExpenses(db, principal).expenses({ claimId: 'a' }),
+      code('EXPENSE_DATA_UNAVAILABLE'),
+    );
+  }
+  const db = new Database();
+  db.hook = (q, normal) =>
+    q.table === 'users' ? { data: [{ ...db.data.users[0], id: 'wrong-id' }], error: null } : normal();
+  await assert.rejects(
+    createAgentExpenses(db, principal).submitExpense(body, key),
+    code('EXPENSE_DATA_UNAVAILABLE'),
+  );
+  assert.equal(db.writes.length, 0);
+});
+
+test('fresh owner branch is authoritative and independent expense grants cannot borrow another scope wildcard', async () => {
+  const db = new Database(),
+    api = createAgentExpenses(db, principal);
+  db.data.users[0].branchId = 'main';
+  const saved = await api.submitExpense(body, key);
+  assert.equal(db.data.expense_claims[0].branch_id, 'main');
+  assert.equal((await api.expenses({ claimId: saved.id })).data.length, 1);
+  await assert.rejects(api.expenses({ claimId: saved.id, branchId: 'fh' }), code('EXPENSE_OWNER_REQUIRED'));
+  const restricted = {
+    ...principal,
+    scopeGrants: { 'expenses:write': { branchIds: ['fh'], userIds: ['tutor-1'] } },
+  };
+  await assert.rejects(
+    createAgentExpenses(db, restricted).submitExpense(body, `${key}-new`),
+    code('EXPENSE_OWNER_REQUIRED'),
+  );
+  assert.equal(db.writes.length, 1);
+});
+
+test('invalid date/page queries and malformed successful reads never masquerade as an empty or zero claim', async () => {
+  const db = new Database(),
+    api = createAgentExpenses(db, principal);
+  for (const params of [
+    {},
+    { fromDate: '2026-02-30', toDate: '2026-03-01' },
+    { fromDate: '2026-01-01', toDate: '2026-04-04' },
+    { claimId: 'a', offset: -1 },
+    { claimId: 'a', limit: 101 },
+    { claimId: 'a', applicantId: 'another' },
+  ]) {
+    await assert.rejects(api.expenses(params), AgentApiError);
+  }
+  assert.equal(db.calls.length, 0);
+  db.hook = (q, normal) => (q.table === 'expense_claims' ? undefined : normal());
+  await assert.rejects(api.expenses({ claimId: 'a' }), code('EXPENSE_DATA_UNAVAILABLE'));
+  db.hook = undefined;
+  db.data.expense_claims = [saved('a', { amount: '' })];
+  await assert.rejects(api.expenses({ claimId: 'a' }), code('EXPENSE_DATA_UNAVAILABLE'));
+});

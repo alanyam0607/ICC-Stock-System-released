@@ -11,13 +11,14 @@ const clone = <T>(value: T): T => structuredClone(value);
 const requestKey = (label: string) => `fixture-${label}-request-key`;
 const errorCode = (code: string) => (error: unknown) => error instanceof AgentApiError && error.code === code;
 
-test('personal shift grants allow own cross-branch submission but reject another actor', async () => {
+test('personal shift grants require the actual home branch and reject another actor', async () => {
   const db = new FakeDatabase();
   const scoped: AgentPrincipal = { ...principal, ownerId: 'tutor-1', branchIds: ['main'], userIds: ['tutor-1'], scopeGrants: {
     'shifts:write': { branchIds: ['*'], userIds: ['tutor-1'] },
   } };
   const api = createAgentWrites(db, scoped);
-  assert.equal((await api.submitShift({ ...shift, branchId: 'ymt' }, requestKey('own-cross-branch'))).confirmed, true);
+  await assert.rejects(api.submitShift({ ...shift, branchId: 'ymt' }, requestKey('own-cross-branch')), errorCode('STAFF_BRANCH_MISMATCH'));
+  assert.equal((await api.submitShift(shift, requestKey('own-home-branch'))).confirmed, true);
   const count = db.calls.length;
   await assert.rejects(api.submitShift({ ...shift, tutorId: 'tutor-2' }, requestKey('other-actor')), errorCode('USER_NOT_ALLOWED'));
   assert.equal(db.calls.length, count, 'unauthorized actor rejected before database access');
@@ -243,12 +244,14 @@ test('progress replaces exact structured note with CAS and never changes check-i
   const db = new FakeDatabase(), row = db.rows.school_course_sessions[0];
   const old = JSON.stringify({ version: 'multi_session_v1', sessions: [{ title: 'Session 1', note: 'original' }] }); row.progress_note = old;
   const api = createAgentWrites(db, principal);
-  const result = await api.updateProgress(row.id, { tutorId: 'tutor-1', expectedProgressNote: old, progressNote: 'explicit replacement' });
-  assert.equal(result.confirmed, true); assert.equal(row.progress_note, 'explicit replacement'); assert.equal(row.is_checked_in, false);
+  await assert.rejects(api.updateProgress(row.id, { tutorId: 'tutor-1', expectedProgressNote: old, progressNote: 'flattened' }), errorCode('PROGRESS_STRUCTURE_CHANGED'));
+  const updated = old.replace('original', 'updated');
+  const result = await api.updateProgress(row.id, { tutorId: 'tutor-1', expectedProgressNote: old, progressNote: updated });
+  assert.equal(result.confirmed, true); assert.equal(row.progress_note, updated); assert.equal(row.is_checked_in, false);
   assert.deepEqual(row.progress_photos, ['existing-photo']); assert.equal(row.main_tutor_id, 'tutor-1');
-  assert.deepEqual(db.writes[0].payload, { progress_note: 'explicit replacement' });
+  assert.deepEqual(db.writes[0].payload, { progress_note: updated });
   for (const field of ['progress_note', 'main_tutor_id', 'main_tutor_status', 'assistant_tutor_id', 'assistant_tutor_status', 'assistant_tutors', 'course_id']) assert.ok(db.writes[0].filters.some(filter => filter[1] === field), field);
-  assert.equal((await api.updateProgress(row.id, { tutorId: 'tutor-1', expectedProgressNote: old, progressNote: 'explicit replacement' })).replayed, true);
+  assert.equal((await api.updateProgress(row.id, { tutorId: 'tutor-1', expectedProgressNote: old, progressNote: updated })).replayed, true);
   assert.equal(db.writes.length, 1);
 });
 
@@ -297,8 +300,8 @@ test('progress requires canonical assigned staff; assistant JSON takes precedenc
   assert.equal(db.writes.length, 1);
 });
 
-test('branch-limited global-school write requires explicit user scope; users are independent of home branch', async () => {
+test('branch-limited progress requires an explicit user in the authorized branch', async () => {
   const db = new FakeDatabase(), body = { tutorId: 'tutor-1', expectedProgressNote: null, progressNote: 'new' };
   await assert.rejects(createAgentWrites(db, { ...principal, branchIds: ['ymt'] }).updateProgress('session-1', body), errorCode('EXPLICIT_USER_SCOPE_REQUIRED'));
-  assert.equal((await createAgentWrites(db, { ...principal, branchIds: ['ymt'], userIds: ['tutor-1'] }).updateProgress('session-1', body)).confirmed, true);
+  await assert.rejects(createAgentWrites(db, { ...principal, branchIds: ['ymt'], userIds: ['tutor-1'] }).updateProgress('session-1', body), errorCode('STAFF_BRANCH_MISMATCH'));
 });

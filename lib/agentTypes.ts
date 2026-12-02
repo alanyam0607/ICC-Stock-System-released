@@ -1,6 +1,8 @@
 export const AGENT_SCOPES = [
   'directory:read', 'inventory:read', 'courses:read', 'attendance:read',
   'shifts:read', 'requests:read', 'progress:write', 'shifts:write', 'requests:write',
+  'accounts:read', 'accounts:write', 'certificates:read', 'certificates:write', 'exams:read', 'exams:write', 'parts:write',
+  'expenses:read', 'expenses:write', 'course-checkin:write',
 ] as const;
 export type AgentScope = typeof AGENT_SCOPES[number];
 
