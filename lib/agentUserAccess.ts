@@ -230,7 +230,7 @@ export function createAgentUserAccess(options: { database: AgentDatabase; signin
         scopes.push(scope); scopeGrants[scope] = scoped;
       }
       if (!scopes.length) return forbidden();
-      return { id: grant.id, ownerId: grant.ownerId, scopes, branchIds, userIds, scopeGrants };
+      return { id: grant.id, ownerId: grant.ownerId, ownerRole: row.role, scopes, branchIds, userIds, scopeGrants };
     },
   });
 }

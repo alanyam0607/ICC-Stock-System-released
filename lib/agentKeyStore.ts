@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
-import { AgentApiError, type AgentDatabase, type AgentPrincipal, type AgentScope } from './agentTypes';
+import { reviewReadScope, AgentApiError, type AgentDatabase, type AgentPrincipal, type AgentScope } from './agentTypes';
 import { createAgentUserAccess, type AgentUserSession } from './agentUserAccess';
 
 const TABLE = 'agent_access_keys';
@@ -74,6 +74,9 @@ export function createAgentKeyStore(options: {
       || !Array.isArray(scopes) || !scopes.length || new Set(scopes).size !== scopes.length
       || scopes.some(scope => !session.policy.scopes.includes(scope)) || ![7, 30, 90].includes(expiresInDays)) {
       return problem(400, 'INVALID_KEY_REQUEST', 'Select permitted scopes and an expiry of 7, 30 or 90 days.');
+    }
+    if (scopes.some((scope: AgentScope) => reviewReadScope(scope) && !scopes.includes(reviewReadScope(scope)))) {
+      return problem(400, 'INVALID_KEY_REQUEST', 'Review access requires the matching read permission.');
     }
     const current = await list(session);
     if (current.keys.filter(key => !key.revokedAt && Date.parse(key.expiresAt) > clock()).length >= 20) {

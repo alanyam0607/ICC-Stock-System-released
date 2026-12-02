@@ -3,6 +3,8 @@ export const AGENT_SCOPES = [
   'shifts:read', 'requests:read', 'progress:write', 'shifts:write', 'requests:write',
   'accounts:read', 'accounts:write', 'certificates:read', 'certificates:write', 'exams:read', 'exams:write', 'parts:write',
   'expenses:read', 'expenses:write', 'course-checkin:write',
+  'applications-review:read', 'applications-review:write', 'expenses-review:read', 'expenses-review:write',
+  'shifts-review:read', 'shifts-review:write',
 ] as const;
 export type AgentScope = typeof AGENT_SCOPES[number];
 
@@ -18,6 +20,7 @@ export interface AgentPrincipal {
   branchIds: string[];
   userIds: string[];
   ownerId?: string;
+  ownerRole?: string;
   scopeGrants?: Partial<Record<AgentScope, AgentScopeGrant>>;
   requestFromBranchIds?: string[];
 }
@@ -30,7 +33,14 @@ export function agentScopePrincipal(principal: AgentPrincipal, scope: AgentScope
     requestFromBranchIds: grant.fromBranchIds ?? principal.requestFromBranchIds };
 }
 
-export interface AgentDatabase { from(table: string): any }
+export interface AgentDatabase {
+  from(table: string): any;
+  rpc?(name: string, args: Record<string, unknown>): any;
+}
+
+export function reviewReadScope(scope: AgentScope): AgentScope | undefined {
+  return scope.endsWith('-review:write') ? scope.replace(':write', ':read') as AgentScope : undefined;
+}
 
 export class AgentApiError extends Error {
   constructor(public status: number, public code: string, message: string) {

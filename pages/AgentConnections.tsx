@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Bot, KeyRound, ShieldCheck, RefreshCw, Plus, Copy, Download, X, AlertCircle, Check, Loader2 } from 'lucide-react';
-import { AGENT_SCOPES, type AgentScope } from '../lib/agentTypes';
+import { AGENT_SCOPES, reviewReadScope, type AgentScope } from '../lib/agentTypes';
 import type { User } from '../types';
 
 type KeyRecord = { id: string; label: string; scopes: AgentScope[]; createdAt: string; expiresAt: string; revokedAt?: string | null; revoked?: boolean; status?: string };
@@ -12,6 +12,9 @@ const scopeNames: Record<AgentScope, string> = {
   'accounts:read': '編程帳號申請', 'accounts:write': '申請編程帳號',
   'certificates:read': '證書申請', 'certificates:write': '申請證書',
   'exams:read': '考試、TQUK 登記與考期', 'exams:write': '申請考試、登記 TQUK 及選考期',
+  'applications-review:read': '全校分校申請及待批清單', 'applications-review:write': '批核全校分校申請及 TQUK 訂單',
+  'expenses-review:read': '全校報銷及單據', 'expenses-review:write': '批准或拒絕全校報銷（影響薪資）',
+  'shifts-review:read': '全校報更及更表', 'shifts-review:write': '批准或拒絕全校報更',
   'parts:write': '提交待批零件申請',
   'expenses:read': '本人報銷紀錄', 'expenses:write': '提交本人待批報銷', 'course-checkin:write': '填寫本人到校課堂簽到',
   'directory:read': '帳戶及分校', 'inventory:read': '教材及庫存', 'courses:read': '課堂及進度',
@@ -243,7 +246,7 @@ function AgentConnectionAccount({ user, notify }: Props) {
           <div role="group" aria-label="連線操作權限" className="inline-flex max-w-full flex-wrap gap-1 rounded-2xl bg-gray-100 p-1 dark:bg-dark-bg"><button type="button" aria-pressed={mode === 'read'} disabled={busy || Boolean(created)} onClick={() => setMode('read')} className={`min-h-[44px] rounded-xl px-4 text-sm font-bold ${mode === 'read' ? 'bg-white text-brand-blue shadow-sm dark:bg-dark-card' : 'text-gray-500'}`}>只讀</button><button type="button" aria-pressed={mode === 'write'} disabled={busy || Boolean(created) || !writeScopes.length} onClick={() => setMode('write')} className={`min-h-[44px] rounded-xl px-4 text-sm font-bold ${mode === 'write' ? 'bg-white text-brand-blue shadow-sm dark:bg-dark-card' : 'text-gray-500'}`}>讀取與指定操作</button></div>
           {[
             { title: '允許讀取', scopes: readScopes, selected: selectedReads, update: setSelectedReads },
-            ...(mode === 'write' ? [{ title: '允許代為提交', scopes: writeScopes, selected: selectedWrites, update: setSelectedWrites }] : []),
+            ...(mode === 'write' ? [{ title: '允許寫入或批核', scopes: writeScopes, selected: selectedWrites, update: setSelectedWrites }] : []),
           ].map(group => (
             <fieldset key={group.title} className="min-w-0">
               <legend className="mb-2 text-sm font-semibold">{group.title}</legend>
@@ -254,6 +257,11 @@ function AgentConnectionAccount({ user, notify }: Props) {
                       checked={group.selected.includes(scope)} disabled={busy || Boolean(created)}
                       onChange={event => {
                         const checked = event.currentTarget.checked;
+                        const required = reviewReadScope(scope);
+                        if (checked && required) setSelectedReads(previous => previous.includes(required) ? previous : [...previous, required]);
+                        if (!checked && scope.endsWith('-review:read')) {
+                          setSelectedWrites(previous => previous.filter(write => reviewReadScope(write) !== scope));
+                        }
                         group.update(previous => checked ? [...previous, scope] : previous.filter(value => value !== scope));
                       }} />
                     <span>{scopeNames[scope]}</span>
@@ -263,7 +271,7 @@ function AgentConnectionAccount({ user, notify }: Props) {
             </fieldset>
           ))}
           <p className="text-xs leading-5 text-gray-500">
-            {access.user.role === 'master' ? '管理查詢可涵蓋全校。' : '分校資料限所屬分校，到校課堂限本人目前獲派的課堂。'}
+            {access.user.role === 'master' ? 'Master 批核涵蓋全校。勾選批核會同時開啟相應讀取權限。請逐筆確認分校、內容及結果。' : '分校資料限所屬分校，到校課堂限本人目前獲派的課堂。'}
             報更、報銷及申請按原有流程審批。到校簽到由本人確認到場後即時記錄。
           </p>
           {createUnconfirmed && <p role="status" className="text-sm text-amber-700 dark:text-amber-300">建立結果未確認。請先重新讀取下方列表核對；如已有新連線但未取得 token，可撤銷後再建立。</p>}

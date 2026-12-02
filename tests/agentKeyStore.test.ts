@@ -246,3 +246,17 @@ test('authentication database errors fail closed and do not return upstream SQL 
   f.db.hook = () => { throw new Error('private database credential detail'); };
   await assert.rejects(f.store.authenticate(`Bearer ${created.token}`), code('AGENT_STORE_UNAVAILABLE'));
 });
+
+test('only a Master can grant review rights with matching read access; demotion removes them', async () => {
+  const f = await fixture();
+  const request = { ...body, scopes: ['directory:read','expenses-review:read','expenses-review:write'] };
+  await assert.rejects(f.store.create(f.a,request),code('INVALID_KEY_REQUEST'));
+  f.db.data.users[0].role = 'master';
+  const session = await f.access.login({ userId:'owner-a', password:'fixture-owner-password-a' });
+  await assert.rejects(f.store.create(session,{...request,scopes:['expenses-review:write']}),code('INVALID_KEY_REQUEST'));
+  const created = await f.store.create(session,request);
+  const header = 'Bearer ' + created.token;
+  assert.equal((await f.store.authenticate(header)).ownerRole, 'master');
+  f.db.data.users[0].role = 'admin';
+  assert.deepEqual((await f.store.authenticate(header)).scopes,['directory:read']);
+});

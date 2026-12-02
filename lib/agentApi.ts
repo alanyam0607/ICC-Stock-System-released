@@ -1,3 +1,4 @@
+import { createMasterReview, reviewKinds } from './agentMasterReview';
 import express from 'express';
 import { randomUUID } from 'node:crypto';
 import { createAgentAuthenticator } from './agentAuth';
@@ -138,6 +139,15 @@ export function createAgentRouter(options: Options) {
     });
   }
   const db = options.database;
+  for (const kind of reviewKinds) {
+    router.get('/master/' + kind, async (req, res) => {
+      await perform(res, () => createMasterReview(db, principal(res), kind).list(req.query));
+    });
+    router.put('/master/' + kind + '/decision', async (req, res) => {
+      if (Object.keys(req.query).length) throw new AgentApiError(400, 'INVALID_QUERY', 'Specify the exact decision in the request body.');
+      await perform(res, () => createMasterReview(db, principal(res), kind).decide(req.body));
+    });
+  }
   const personalReads = {
     '/me/course-sessions': (owner: AgentPrincipal) => createAgentSelfSchedule(db, owner).lessons,
     '/me/shifts': (owner: AgentPrincipal) => createAgentSelfSchedule(db, owner).shifts,

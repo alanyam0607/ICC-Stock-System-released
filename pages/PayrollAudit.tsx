@@ -528,29 +528,18 @@ export default function PayrollAudit({
 
     const expenseClaimsByUser: Record<string, ExpenseClaimDetail[]> = {};
 
-    // Helper to match expense claim to a user
-    const findUserForClaim = (claim: any, usersList: User[]): User | null => {
+    // Canonical applicant ID wins over display names; unresolved/ambiguous IDs
+    // remain attached to their historical account instead of guessing another user.
+    const findUserForClaim = (claim: any): User | null => {
       if (!claim) return null;
-      const targetId = String(claim.applicant_id || claim.applicantId || '').trim().toLowerCase();
-      const targetName = String(claim.applicant_name || claim.applicantName || '').trim().toLowerCase();
-      if (!targetId && !targetName) return null;
-
-      return usersList.find(u => {
-        const uid = (u.id || '').trim().toLowerCase();
-        const uUsername = (u.username || '').trim().toLowerCase();
-        const uTutorId = (u.tutorId || '').trim().toLowerCase();
-        const uFullName = (u.fullName || '').trim().toLowerCase();
-
-        return (
-          (targetId && (uid === targetId || uUsername === targetId || uTutorId === targetId || uFullName === targetId)) ||
-          (targetName && (uid === targetName || uUsername === targetName || uTutorId === targetName || uFullName === targetName))
-        );
-      }) || null;
+      const reference = claim.applicant_id ?? claim.applicantId;
+      if (isPayrollIdentityReference(reference)) return payrollTutorResolver.resolve(reference);
+      return payrollTutorResolver.resolve(claim.applicant_name ?? claim.applicantName);
     };
 
     // Group expense claims by matched user ID
     monthExpenseClaims.forEach(claim => {
-      const matched = findUserForClaim(claim, users);
+      const matched = findUserForClaim(claim);
       const key = matched ? matched.id : (claim.applicant_id || claim.applicantId);
       if (key) {
         if (!expenseClaimsByUser[key]) expenseClaimsByUser[key] = [];
@@ -660,7 +649,7 @@ export default function PayrollAudit({
         monthExpenseClaims.forEach(c => {
           const claimBranch = c.branch_id || c.branchId || 'main';
           if (filterBranchId === 'all' || isBranchMatch(claimBranch, filterBranchId)) {
-            const matched = findUserForClaim(c, users);
+            const matched = findUserForClaim(c);
             if (matched) {
               if (!candidateUserMap.has(matched.id)) candidateUserMap.set(matched.id, matched);
             } else {
