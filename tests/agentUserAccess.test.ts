@@ -233,6 +233,10 @@ test('each agent request intersects saved issuance grants with fresh current rol
   const all = await access.resolvePrincipal(grant());
   assert.deepEqual(all.branchIds, ['main']); assert.equal(all.ownerId, baseOwner.id);
   assert.deepEqual(all.scopeGrants['courses:read'], { branchIds: ['*'], userIds: ['*'] });
+  const homeLedger = { branchIds: ['main'], userIds: [baseOwner.id] };
+  assert.deepEqual(all.scopeGrants['stock-ledger:read'], homeLedger);
+  const inventoryOnly = await access.resolvePrincipal(grant({ scopes: ['inventory:read'], scopeGrants: {} }));
+  assert.equal(inventoryOnly.scopes.includes('stock-ledger:read'), false);
   state.user.role = 'tutor';
   const downgraded = await access.resolvePrincipal(grant());
   assert.deepEqual(downgraded.userIds, [baseOwner.id]); assert.deepEqual(downgraded.branchIds, ['main']);
@@ -240,6 +244,8 @@ test('each agent request intersects saved issuance grants with fresh current rol
   const priorAdmin = grant(deriveAgentUserPolicy(profile('admin'), policyBranch()));
   state.user.role = 'master';
   const promoted = await access.resolvePrincipal(priorAdmin);
+  assert.equal(downgraded.scopes.includes('stock-ledger:read'), false);
+  assert.deepEqual(promoted.scopeGrants['stock-ledger:read'], homeLedger);
   assert.deepEqual(promoted.scopeGrants['courses:read']?.userIds, [baseOwner.id]); assert.deepEqual(promoted.branchIds, ['main']);
   assert.deepEqual(promoted.scopeGrants['requests:write']?.fromBranchIds, ['main']);
   state.user.role = 'tutor'; state.user.branchId = 'branch-2'; state.branch = { id: 'branch-2', type: 'branch', name: 'Demo 2' };

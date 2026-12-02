@@ -302,3 +302,24 @@ test('delegated leave is discoverable only with an explicit personal Master leav
     }
   }
 });
+
+test('only opted-in personal Master/Admin keys discover a GET-only home ledger', async () => {
+  const path = '/me/stock-ledger', grant = {branchIds:['home'], userIds:['owner']};
+  for (const role of ['master','admin','tutor','trainee','inventory-only','legacy'] as const) {
+    const ownerRole = role === 'inventory-only' || role === 'legacy' ? 'master' : role;
+    const scope = role === 'inventory-only' ? 'inventory:read' : 'stock-ledger:read';
+    const db = database(({table}) => ({ data: table === 'users' ? [{id:'owner',role:ownerRole,branchId:'home'}] : [] }));
+    const { app } = appWith(db, {authenticate: () => ({
+      id:'test', ownerId:role === 'legacy' ? undefined : 'owner', ownerRole,
+      scopes:[scope], ...grant, scopeGrants:{[scope]:grant},
+    })});
+    const operation = (await send(app,{path:'/openapi.json'})).json.paths[path];
+    const eligible = role === 'master' || role === 'admin';
+    if (eligible) assert.deepEqual(Object.keys(operation), ['get']);
+    else assert.equal(operation,undefined);
+    assert.equal((await send(app,{path:path+'?movementId=demo'})).status, eligible ? 200 : 403);
+    assert.equal((await send(app,{path:path+'?movementId=demo&branchId=other'})).status,403);
+    assert.ok((await send(app,{path,method:'POST',body:'{}'})).status >= 400);
+    assert.ok(db.calls.every(call => call.method === 'read'));
+  }
+});

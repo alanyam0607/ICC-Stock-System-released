@@ -70,7 +70,7 @@ export function deriveAgentUserPolicy(user: AgentOwnerProfile, branch: AgentOwne
   };
   if (user.role === 'master') {
     for (const scope of AGENT_SCOPES) set(scope, ['*'], ['*'], scope.startsWith('requests:') ? ['*'] : undefined);
-    for (const scope of ['expenses:read', 'expenses:write', 'course-checkin:write'] as const) set(scope, [user.branchId], [user.id]);
+    for (const scope of ['expenses:read', 'expenses:write', 'course-checkin:write', 'stock-ledger:read'] as const) set(scope, [user.branchId], [user.id]);
     return { scopes: [...AGENT_SCOPES], branchIds: [user.branchId], userIds: [user.id], scopeGrants };
   }
   const home = [user.branchId], self = [user.id];
@@ -83,6 +83,10 @@ export function deriveAgentUserPolicy(user: AgentOwnerProfile, branch: AgentOwne
   }
   for (const scope of ['courses:read', 'expenses:read', 'expenses:write', 'course-checkin:write'] as const) {
     set(scope, home, self);
+  }
+  if (isAdmin) {
+    scopes.push('stock-ledger:read');
+    set('stock-ledger:read', home, self);
   }
   if (user.role !== 'trainee') {
     scopes.push('inventory:read');

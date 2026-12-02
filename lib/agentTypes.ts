@@ -1,6 +1,7 @@
 export const AGENT_SCOPES = [
   'directory:read',
   'inventory:read',
+  'stock-ledger:read',
   'courses:read',
   'attendance:read',
   'shifts:read',

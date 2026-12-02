@@ -63,6 +63,7 @@ const scopeNames: Record<AgentScope, string> = {
   'course-checkin:write': '填寫本人到校課堂簽到',
   'directory:read': '帳戶及分校',
   'inventory:read': '教材及庫存',
+  'stock-ledger:read': '本分校庫存流水帳',
   'courses:read': '課堂及進度',
   'attendance:read': '打卡紀錄',
   'shifts:read': '報更紀錄',
@@ -263,6 +264,12 @@ export function PermissionChoices({
                     />
                     <span className="min-w-0 text-gray-800 dark:text-gray-100">
                       {scopeNames[scope]}
+                      {scope === 'stock-ledger:read' && (
+                        <span className="mt-1 block text-xs leading-5 text-gray-600 dark:text-gray-400">
+                          只供 Master／Admin，獨立讀取本人所屬分校的庫存變動紀錄。Master
+                          亦只限本分校，不會調整庫存或新增流水。
+                        </span>
+                      )}
                       {scope === 'course-leave:write' && (
                         <span className="mt-1 block text-xs leading-5 text-gray-600 dark:text-gray-400">
                           只提交待處理請假，不代表已批准、取消課堂或更換導師。勾選時會同時開啟包含課酬的全校課程讀取權限。

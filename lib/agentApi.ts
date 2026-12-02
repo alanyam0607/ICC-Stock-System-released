@@ -1,3 +1,4 @@
+import { readStockLedger } from './agentStockLedger';
 import { requestCourseLeave } from './agentCourseLeave';
 import { AGENT_COMMENT, agentRoleSummary } from './agentGuide';
 import { createAgentCourseManagement } from './agentCourseManagement';
@@ -144,6 +145,7 @@ export function createAgentRouter(options: Options) {
     });
   }
   const db = options.database;
+  router.get('/me/stock-ledger', (req, res) => perform(res, () => readStockLedger(db, principal(res), req.query)));
   const courseManagement = (res: express.Response) =>
     createAgentCourseManagement(db, principal(res), options.signingSecret, clock);
   router.get('/master/courses', (req, res) => perform(res, () => courseManagement(res).courses(req.query)));

@@ -418,6 +418,90 @@ test('leave and schedule writes are independent opt-ins sharing a read that clea
   assert.deepEqual(toggleAgentPermission([], 'course-leave:write', true, ['course-leave:write']), []);
 });
 
+test('stock ledger is an independent read opt-in and never implicitly grants inventory or write access', () => {
+  const available: AgentScope[] = ['inventory:read', 'stock-ledger:read'];
+  assert.equal(reviewReadScope('stock-ledger:read'), undefined);
+  assert.deepEqual(toggleAgentPermission([], 'inventory:read', true, available), ['inventory:read']);
+  assert.deepEqual(toggleAgentPermission([], 'stock-ledger:read', true, available), ['stock-ledger:read']);
+  assert.deepEqual(
+    toggleAgentPermission(['inventory:read', 'stock-ledger:read'], 'stock-ledger:read', false, available),
+    ['inventory:read'],
+  );
+  assert.deepEqual(toggleAgentPermission(['inventory:read'], 'stock-ledger:read', true, ['inventory:read']), [
+    'inventory:read',
+  ]);
+});
+
+test('actual Master and Admin sign-in never preselects available stock ledger access', async () => {
+  for (const role of ['master', 'admin']) {
+    const fixture = formFixture();
+    let reads: AgentScope[] = [],
+      writes: AgentScope[] = [],
+      mode = '';
+    Object.assign(fixture.ctx, {
+      password: 'fixture-password',
+      validScopes: (value: unknown) =>
+        Array.isArray(value) && value.every((scope) => AGENT_SCOPES.includes(scope)),
+      setPassword() {},
+      setAccess() {},
+      setSelectedReads(value: AgentScope[]) {
+        reads = value;
+      },
+      setSelectedWrites(value: AgentScope[]) {
+        writes = value;
+      },
+      setMode(value: string) {
+        mode = value;
+      },
+      fetchKeys: async () => {},
+    });
+    fixture.ctx.requests.call = async () => ({
+      ...session,
+      availableScopes: ['inventory:read', 'stock-ledger:read'],
+      user: { ...session.user, role },
+    });
+    handler('signIn', fixture.ctx).invoke({ preventDefault() {} });
+    await fixture.work();
+    assert.equal(mode, 'read', role);
+    assert.deepEqual(Array.from(reads), ['inventory:read'], role);
+    assert.deepEqual(Array.from(writes), [], role);
+  }
+});
+
+test('ledger checkbox explains Master/Admin home-branch read-only access and is absent for tutors and trainees', () => {
+  const html = renderToStaticMarkup(
+    React.createElement(PermissionChoices, {
+      available: ['inventory:read', 'stock-ledger:read'],
+      selected: ['inventory:read'],
+      disabled: false,
+      onChange() {},
+    }),
+  );
+  assert.match(html, /本分校庫存流水帳/);
+  assert.match(html, /只供 Master／Admin/);
+  assert.match(html, /Master 亦只限本分校/);
+  assert.match(html, /不會調整庫存或新增流水/);
+  assert.equal((html.match(/checked=""/g) || []).length, 1, 'Only inventory is selected');
+  const trainee = renderToStaticMarkup(
+    React.createElement(PermissionChoices, {
+      available: ['courses:read'],
+      selected: [],
+      disabled: false,
+      onChange() {},
+    }),
+  );
+  assert.equal(trainee.includes('本分校庫存流水帳'), false);
+  const tutor = renderToStaticMarkup(
+    React.createElement(PermissionChoices, {
+      available: ['inventory:read', 'courses:read'],
+      selected: ['inventory:read'],
+      disabled: false,
+      onChange() {},
+    }),
+  );
+  assert.equal(tutor.includes('本分校庫存流水帳'), false);
+});
+
 test('actual Master sign-in still defaults to basic reads and no write scope, including new leave capability', async () => {
   const fixture = formFixture();
   const selected: { reads: AgentScope[]; writes: AgentScope[]; mode: string } = {
