@@ -1,7 +1,7 @@
-import { previewMcp } from "./preview-mcp.mjs";
 // lib/portalMcpGateway.ts
 var PORTAL_MCP_PATH = "/api/agent/v1/mcp";
 var PORTAL_MCP_BODY_LIMIT = 7 * 1024 * 1024;
+var PORTAL_MCP_RESPONSE_LIMIT = 12 * 1024 * 1024;
 var PORTAL_MCP_TIMEOUT_MS = 65e3;
 var PORTAL_MCP_REQUEST_HEADERS = [
   "authorization",
@@ -58,12 +58,130 @@ function portalMcpError(status, code) {
     data: { code }
   } }), { status, headers: headers2 });
 }
+async function mcpAwait(work, signal) {
+  if (signal.aborted) {
+    void work.catch(() => {
+    });
+    throw Error("aborted");
+  }
+  let abort;
+  const cancelled = new Promise((_, reject) => {
+    abort = () => reject(Error("aborted"));
+    signal.addEventListener("abort", abort, { once: true });
+  });
+  try {
+    return await Promise.race([work, cancelled]);
+  } finally {
+    signal.removeEventListener("abort", abort);
+  }
+}
+async function mcpReadText(input, limit, signal) {
+  const declared = input.headers.get("content-length");
+  if (declared !== null && (!/^\d+$/.test(declared) || Number(declared) > limit)) {
+    void input.body?.cancel().catch(() => {
+    });
+    throw Error("size");
+  }
+  const reader = input.body?.getReader();
+  if (!reader) return "";
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  let size = 0, text = "";
+  try {
+    for (; ; ) {
+      const next = await mcpAwait(reader.read(), signal);
+      if (next.done) break;
+      size += next.value.byteLength;
+      if (size > limit) throw Error("size");
+      text += decoder.decode(next.value, { stream: true });
+    }
+    return text + decoder.decode();
+  } catch (error2) {
+    void reader.cancel().catch(() => {
+    });
+    throw error2;
+  } finally {
+    reader.releaseLock();
+  }
+}
 async function handlePortalMcpRequest(request, options = {}) {
   if (request.method !== "POST") return portalMcpError(405, "MCP_POST_REQUIRED");
   const problem = portalMcpProblem(new URL(request.url), request.headers);
   if (problem) return portalMcpError(problem.status, problem.code);
-  return previewMcp(request, options);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), Math.min(options.timeoutMs ?? PORTAL_MCP_TIMEOUT_MS, PORTAL_MCP_TIMEOUT_MS));
+  const abort = () => controller.abort();
+  request.signal.addEventListener("abort", abort, { once: true });
+  if (request.signal.aborted) controller.abort();
+  let sent = false;
+  try {
+    const body = await mcpReadText(request, PORTAL_MCP_BODY_LIMIT, controller.signal);
+    try {
+      JSON.parse(body);
+    } catch {
+      return portalMcpError(400, "MCP_JSON_INVALID");
+    }
+    if (controller.signal.aborted) throw Error("aborted");
+    const outgoing = new Headers({ Accept: "application/json, text/event-stream", "Content-Type": "application/json" });
+    for (const name of PORTAL_MCP_REQUEST_HEADERS) {
+      if (["content-encoding", "idempotency-key", "x-confirm-imgbb"].includes(name)) continue;
+      const value = request.headers.get(name);
+      if (value !== null) outgoing.set(name, value);
+    }
+    sent = true;
+    const pending = (options.fetcher ?? fetch).call(globalThis, MCP_UPSTREAM + PORTAL_MCP_PATH, {
+      method: "POST",
+      headers: outgoing,
+      body,
+      signal: controller.signal,
+      redirect: "manual",
+      cache: "no-store",
+      credentials: "omit",
+      referrerPolicy: "no-referrer"
+    });
+    void pending.then((value) => {
+      if (controller.signal.aborted) void value.body?.cancel().catch(() => {
+      });
+    }, () => {
+    });
+    const upstream = await mcpAwait(pending, controller.signal);
+    if (upstream.status >= 300 && upstream.status < 400) {
+      void upstream.body?.cancel().catch(() => {
+      });
+      return portalMcpError(502, "MCP_REDIRECT_REJECTED");
+    }
+    if (upstream.status !== 202 && !mcpJsonType(upstream.headers.get("content-type"))) {
+      void upstream.body?.cancel().catch(() => {
+      });
+      return portalMcpError(502, "MCP_RESPONSE_INVALID");
+    }
+    const text = await mcpReadText(upstream, PORTAL_MCP_RESPONSE_LIMIT, controller.signal);
+    const output = outputHeaders();
+    for (const name of ["retry-after", "www-authenticate", "x-request-id", "mcp-protocol-version", "mcp-method", "mcp-name"]) {
+      const value = upstream.headers.get(name);
+      if (value !== null && value.length <= 2048 && !/[\u0000-\u001f\u007f]/.test(value)) output.set(name, value);
+    }
+    if (upstream.status === 202) {
+      if (text !== "") return portalMcpError(502, "MCP_RESPONSE_INVALID");
+      output.delete("Content-Type");
+      return new Response(null, { status: 202, headers: output });
+    }
+    try {
+      JSON.parse(text);
+    } catch {
+      return portalMcpError(502, "MCP_RESPONSE_INVALID");
+    }
+    return new Response(text, { status: upstream.status, headers: output });
+  } catch (error2) {
+    return portalMcpError(
+      controller.signal.aborted ? 504 : !sent && error2 instanceof Error && error2.message === "size" ? 413 : sent ? 502 : 400,
+      controller.signal.aborted ? "MCP_GATEWAY_TIMEOUT" : !sent ? "MCP_BODY_INVALID" : "MCP_GATEWAY_UNAVAILABLE"
+    );
+  } finally {
+    clearTimeout(timer);
+    request.signal.removeEventListener("abort", abort);
+  }
 }
+
 async function sendHostMcpError(response, status, code) {
   if (response.destroyed || response.writableEnded) return;
   const result = portalMcpError(status, code);
@@ -377,6 +495,9 @@ add(AGENT, "/master/courses/leave", ["PUT"]);
 add(AGENT, "/part-requests", ["POST"]);
 add(AGENT, "/exams/tquk-courses", ["GET", "HEAD"], ["branchId"]);
 add(AGENT, "/exams/dates", ["GET", "HEAD"], ["branchId", "fromDate", "toDate", "limit", "offset"]);
+function retiredAgentPath(pathname) {
+  return (pathname === "/api/agent/v1" || pathname.startsWith("/api/agent/v1/")) && pathname !== PORTAL_MCP_PATH;
+}
 function portalGatewayRoute(pathname) {
   if (pathname.includes("%") || pathname.includes("\\") || /[\u0000-\u0020\u007f]/.test(pathname)) return null;
   if (fixed.has(pathname)) return fixed.get(pathname);
@@ -664,6 +785,7 @@ async function handleExpensePdf(request, url, options) {
 }
 async function handlePortalApiRequest(request, options = {}) {
   const url = new URL(request.url), route = portalGatewayRoute(url.pathname), write = !readMethods.has(request.method);
+  if (retiredAgentPath(url.pathname)) return error(410, "AGENT_REST_RETIRED");
   const publicScrc = url.pathname === PORTAL + "/public-course-scrc";
   if (!route || url.hash || url.username || url.password) return error(404, "PORTAL_GATEWAY_NOT_FOUND");
   if (!route.methods.includes(request.method)) return error(405, "PORTAL_GATEWAY_METHOD", false, new Headers({ Allow: route.methods.join(", ") }));
@@ -949,6 +1071,10 @@ function createRailwayPreviewServer({
       }
       response.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
       response.end(request.method === "HEAD" ? void 0 : '{"ok":true}');
+      return;
+    }
+    if (retiredAgentPath(pathname)) {
+      json2(response, 410, "AGENT_REST_RETIRED", "This Agent REST endpoint has retired. Use /api/agent/v1/mcp.", true);
       return;
     }
     if (pathname === "/api" || pathname.startsWith("/api/")) {

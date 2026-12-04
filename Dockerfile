@@ -5,7 +5,6 @@ WORKDIR /app
 ENV NODE_ENV=production
 ENV PORT=8080
 COPY --chown=node:node server.mjs ./server.mjs
-COPY --chown=node:node preview-mcp.mjs ./preview-mcp.mjs
 COPY --chown=node:node public ./public
 USER node
 EXPOSE 8080
