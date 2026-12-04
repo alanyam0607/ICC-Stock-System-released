@@ -1,3 +1,4 @@
+import { formatLocalDate, parseLocalDate, todayInHongKong, shiftMonthDays, moveShiftDate } from '../lib/shiftCalendar';
 import { registeredEmail } from '../lib/scheduleEmailAddress';
 import { encodeShiftTutorNote, decodeShiftTutorNote, encodeAdminNoteWithWorkType, decodeAdminNoteAndWorkType } from '../lib/tutorShiftNotes';
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
@@ -56,21 +57,6 @@ const scheduleEmailRangeDays = (start: string, end: string): number | null => {
     return Number.isFinite(stamp) && new Date(stamp).toISOString().slice(0, 10) === value ? stamp : NaN;
   });
   return values.every(Number.isFinite) && values[1] >= values[0] ? (values[1] - values[0]) / 86400000 + 1 : null;
-};
-
-// Format Date object to local YYYY-MM-DD
-const formatLocalDate = (d: Date): string => {
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  return `${y}-${m}-${day}`;
-};
-
-// Parse local YYYY-MM-DD to Date object at local noon
-const parseLocalDate = (dateStr: string): Date => {
-  if (!dateStr) return new Date();
-  const [y, m, d] = dateStr.split('-').map(Number);
-  return new Date(y, (m || 1) - 1, d || 1, 12, 0, 0);
 };
 
 // Helper: generate array of date items from range cleanly without timezone offsets
@@ -216,17 +202,14 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
 
   // Calendar View Mode: 'month' | 'week' | 'day'
   const [calendarViewMode, setCalendarViewMode] = useState<'month' | 'week' | 'day'>('month');
-  const [focusedDate, setFocusedDate] = useState<string>(() => new Date().toISOString().split('T')[0]);
+  const today = todayInHongKong();
+  const [focusedDate, setFocusedDate] = useState(today);
 
   // Filters
   const [selectedBranchId, setSelectedBranchId] = useState<string>(
     user.role === UserRole.MASTER ? 'ALL' : user.branchId
   );
-  const [selectedMonth, setSelectedMonth] = useState<string>(() => {
-    const d = new Date();
-    const m = (d.getMonth() + 1).toString().padStart(2, '0');
-    return `${d.getFullYear()}-${m}`;
-  });
+  const selectedMonth = focusedDate.slice(0, 7);
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'pending' | 'approved' | 'declined'>('ALL');
   const [searchTerm, setSearchTerm] = useState<string>('');
 
@@ -234,16 +217,16 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
   const [isSubmitModalOpen, setIsSubmitModalOpen] = useState<boolean>(false);
   const [submitDateMode, setSubmitDateMode] = useState<'single' | 'range'>('range');
   const [submitDateItems, setSubmitDateItems] = useState<Array<{ date: string; startTime: string; endTime: string }>>([
-    { date: new Date().toISOString().split('T')[0], startTime: '09:00', endTime: '18:00' }
+    { date: today, startTime: '09:00', endTime: '18:00' }
   ]);
-  const [dateInputVal, setDateInputVal] = useState<string>(new Date().toISOString().split('T')[0]);
+  const [dateInputVal, setDateInputVal] = useState<string>(today);
   
   // Date Range batch controls
-  const [rangeStartDate, setRangeStartDate] = useState<string>(() => new Date().toISOString().split('T')[0]);
+  const [rangeStartDate, setRangeStartDate] = useState<string>(() => today);
   const [rangeEndDate, setRangeEndDate] = useState<string>(() => {
-    const d = new Date();
+    const d = parseLocalDate(today);
     d.setDate(d.getDate() + 14);
-    return d.toISOString().split('T')[0];
+    return formatLocalDate(d);
   });
   // 0=Sun, 1=Mon, 2=Tue, 3=Wed, 4=Thu, 5=Fri, 6=Sat
   const [selectedDaysOfWeek, setSelectedDaysOfWeek] = useState<number[]>([1, 2, 3, 4, 5, 6, 0]);
@@ -625,7 +608,7 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
   // Direct Schedule Modal (Admin / Master creates approved shift)
   const [isDirectModalOpen, setIsDirectModalOpen] = useState<boolean>(false);
   const [directTutorId, setDirectTutorId] = useState<string>('');
-  const [directDate, setDirectDate] = useState<string>(new Date().toISOString().split('T')[0]);
+  const [directDate, setDirectDate] = useState<string>(today);
   const [directBranchId, setDirectBranchId] = useState<string>(branches[0]?.id || 'main');
   const [directStartTime, setDirectStartTime] = useState<string>('10:00');
   const [directEndTime, setDirectEndTime] = useState<string>('17:00');
@@ -935,95 +918,15 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
     return { total, pending, approved, totalApprovedHours: totalApprovedHours.toFixed(1) };
   }, [filteredShifts]);
 
-  // Calendar Date Navigation Handlers
-  const handlePrevDateUnit = () => {
-    if (calendarViewMode === 'month') {
-      const [y, m] = selectedMonth.split('-').map(Number);
-      const prevM = m === 1 ? 12 : m - 1;
-      const prevY = m === 1 ? y - 1 : y;
-      const mStr = `${prevY}-${prevM.toString().padStart(2, '0')}`;
-      setSelectedMonth(mStr);
-      setFocusedDate(`${mStr}-01`);
-    } else if (calendarViewMode === 'week') {
-      const d = new Date(focusedDate);
-      d.setDate(d.getDate() - 7);
-      const dStr = d.toISOString().split('T')[0];
-      setFocusedDate(dStr);
-      setSelectedMonth(`${d.getFullYear()}-${(d.getMonth() + 1).toString().padStart(2, '0')}`);
-    } else {
-      const d = new Date(focusedDate);
-      d.setDate(d.getDate() - 1);
-      const dStr = d.toISOString().split('T')[0];
-      setFocusedDate(dStr);
-      setSelectedMonth(`${d.getFullYear()}-${(d.getMonth() + 1).toString().padStart(2, '0')}`);
-    }
-  };
+  const handlePrevDateUnit = () => setFocusedDate(date => moveShiftDate(date, calendarViewMode, -1));
+  const handleNextDateUnit = () => setFocusedDate(date => moveShiftDate(date, calendarViewMode, 1));
+  const handleToday = () => setFocusedDate(todayInHongKong());
 
-  const handleNextDateUnit = () => {
-    if (calendarViewMode === 'month') {
-      const [y, m] = selectedMonth.split('-').map(Number);
-      const nextM = m === 12 ? 1 : m + 1;
-      const nextY = m === 12 ? y + 1 : y;
-      const mStr = `${nextY}-${nextM.toString().padStart(2, '0')}`;
-      setSelectedMonth(mStr);
-      setFocusedDate(`${mStr}-01`);
-    } else if (calendarViewMode === 'week') {
-      const d = new Date(focusedDate);
-      d.setDate(d.getDate() + 7);
-      const dStr = d.toISOString().split('T')[0];
-      setFocusedDate(dStr);
-      setSelectedMonth(`${d.getFullYear()}-${(d.getMonth() + 1).toString().padStart(2, '0')}`);
-    } else {
-      const d = new Date(focusedDate);
-      d.setDate(d.getDate() + 1);
-      const dStr = d.toISOString().split('T')[0];
-      setFocusedDate(dStr);
-      setSelectedMonth(`${d.getFullYear()}-${(d.getMonth() + 1).toString().padStart(2, '0')}`);
-    }
-  };
-
-  const handleToday = () => {
-    const todayStr = new Date().toISOString().split('T')[0];
-    setFocusedDate(todayStr);
-    const [y, m] = todayStr.split('-');
-    setSelectedMonth(`${y}-${m}`);
-  };
-
-  // Calendar Computation for Month
-  const calendarMonthDays = useMemo(() => {
-    const [yearStr, monthStr] = selectedMonth.split('-');
-    const year = parseInt(yearStr, 10) || new Date().getFullYear();
-    const month = parseInt(monthStr, 10) - 1 || new Date().getMonth();
-
-    const firstDay = new Date(year, month, 1);
-    const lastDay = new Date(year, month + 1, 0);
-
-    const startWeekDay = firstDay.getDay(); // 0 = Sun
-    const totalDays = lastDay.getDate();
-
-    const days: Array<{ dateStr: string; dayNum: number; isCurrentMonth: boolean }> = [];
-
-    // Padding previous month
-    for (let i = 0; i < startWeekDay; i++) {
-      const prevDate = new Date(year, month, -startWeekDay + i + 1);
-      const dStr = prevDate.toISOString().split('T')[0];
-      days.push({ dateStr: dStr, dayNum: prevDate.getDate(), isCurrentMonth: false });
-    }
-
-    // Current month days
-    for (let i = 1; i <= totalDays; i++) {
-      const mPad = (month + 1).toString().padStart(2, '0');
-      const dPad = i.toString().padStart(2, '0');
-      const dStr = `${year}-${mPad}-${dPad}`;
-      days.push({ dateStr: dStr, dayNum: i, isCurrentMonth: true });
-    }
-
-    return days;
-  }, [selectedMonth]);
+  const calendarMonthDays = useMemo(() => shiftMonthDays(selectedMonth), [selectedMonth]);
 
   // Calendar Computation for Week View
   const calendarWeekDays = useMemo(() => {
-    const d = new Date(focusedDate || new Date().toISOString().split('T')[0]);
+    const d = parseLocalDate(focusedDate);
     const day = d.getDay(); // 0 = Sun
     const sunday = new Date(d);
     sunday.setDate(d.getDate() - day);
@@ -1034,19 +937,17 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
     for (let i = 0; i < 7; i++) {
       const curr = new Date(sunday);
       curr.setDate(sunday.getDate() + i);
-      const mPad = (curr.getMonth() + 1).toString().padStart(2, '0');
-      const dPad = curr.getDate().toString().padStart(2, '0');
-      const dateStr = `${curr.getFullYear()}-${mPad}-${dPad}`;
+      const dateStr = formatLocalDate(curr);
       days.push({
         dateStr,
         dayNum: curr.getDate(),
         monthNum: curr.getMonth() + 1,
         dayName: dayNames[i],
-        isToday: dateStr === new Date().toISOString().split('T')[0]
+        isToday: dateStr === today
       });
     }
     return days;
-  }, [focusedDate]);
+  }, [focusedDate, today]);
 
   // Submit Availability Handlers (Support single & batch date range with per-date times)
   const handleAddSubmitDate = () => {
@@ -1474,9 +1375,8 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
         <div className="flex items-center gap-2.5 shrink-0 z-10 w-full md:w-auto">
           <button
             onClick={() => {
-              const today = new Date();
-              const todayStr = formatLocalDate(today);
-              const d2 = new Date();
+              const todayStr = todayInHongKong();
+              const d2 = parseLocalDate(todayStr);
               d2.setDate(d2.getDate() + 14);
               const d2Str = formatLocalDate(d2);
 
@@ -1603,7 +1503,7 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
                 type="month"
                 value={selectedMonth}
                 onChange={(e) => {
-                  setSelectedMonth(e.target.value);
+                  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(e.target.value)) return;
                   setFocusedDate(`${e.target.value}-01`);
                 }}
                 className="bg-transparent focus:outline-none font-black text-gray-800 dark:text-gray-200 cursor-pointer"
@@ -1775,7 +1675,7 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
 
               {calendarMonthDays.map((cd, idx) => {
                 const dayShifts = filteredShifts.filter(s => s.shiftDate === cd.dateStr);
-                const isToday = cd.dateStr === new Date().toISOString().split('T')[0];
+                const isToday = cd.dateStr === today;
 
                 return (
                   <div
@@ -2007,8 +1907,6 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
                     onChange={(e) => {
                       if (e.target.value) {
                         setFocusedDate(e.target.value);
-                        const [y, m] = e.target.value.split('-');
-                        setSelectedMonth(`${y}-${m}`);
                       }
                     }}
                     className="p-1.5 bg-white dark:bg-dark-card border border-gray-200 dark:border-dark-border rounded-xl text-xs font-bold"
