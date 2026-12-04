@@ -103,7 +103,9 @@ async function mcpReadText(input, limit, signal) {
     reader.releaseLock();
   }
 }
-async function handlePortalMcpRequest(request, options = {}) {
+import { previewTools, mcpReceipt } from "./preview-tools.mjs";
+
+async function handlePortalMcpRequest(request, options = {}, internalRead = false) {
   if (request.method !== "POST") return portalMcpError(405, "MCP_POST_REQUIRED");
   const problem = portalMcpProblem(new URL(request.url), request.headers);
   if (problem) return portalMcpError(problem.status, problem.code);
@@ -115,12 +117,18 @@ async function handlePortalMcpRequest(request, options = {}) {
   let sent = false;
   try {
     const body = await mcpReadText(request, PORTAL_MCP_BODY_LIMIT, controller.signal);
+    let message;
     try {
-      JSON.parse(body);
+      message = JSON.parse(body);
     } catch {
       return portalMcpError(400, "MCP_JSON_INVALID");
     }
     if (controller.signal.aborted) throw Error("aborted");
+    if (!internalRead) {
+      const result = await previewTools(message, Buffer.byteLength(body), request, controller.signal,
+        read => handlePortalMcpRequest(read, options, true));
+      if (result) return result;
+    }
     const outgoing = new Headers({ Accept: "application/json, text/event-stream", "Content-Type": "application/json" });
     for (const name of PORTAL_MCP_REQUEST_HEADERS) {
       if (["content-encoding", "idempotency-key", "x-confirm-imgbb"].includes(name)) continue;
@@ -165,12 +173,13 @@ async function handlePortalMcpRequest(request, options = {}) {
       output.delete("Content-Type");
       return new Response(null, { status: 202, headers: output });
     }
+    let receipt;
     try {
-      JSON.parse(text);
+      receipt = mcpReceipt(message, JSON.parse(text));
     } catch {
       return portalMcpError(502, "MCP_RESPONSE_INVALID");
     }
-    return new Response(text, { status: upstream.status, headers: output });
+    return new Response(receipt ?? text, { status: upstream.status, headers: output });
   } catch (error2) {
     return portalMcpError(
       controller.signal.aborted ? 504 : !sent && error2 instanceof Error && error2.message === "size" ? 413 : sent ? 502 : 400,
