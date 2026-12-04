@@ -1,5 +1,4 @@
 import { renderAgentVoucher } from './agentVoucher';
-import { checkMcpTransport, readMcp, dispatchMcp, mcpResult, mcpVoucher } from './agentMcp';
 import { readStockLedger } from './agentStockLedger';
 import { createAgentMasterStock } from './agentMasterStock';
 import { requestCourseLeave } from './agentCourseLeave';
@@ -46,11 +45,11 @@ export function createAgentRouter(options: Options) {
   const auth = createAgentAuthenticator(options.credentials, clock);
   const authenticate = options.authenticate ?? auth.authenticate;
   let authenticating = 0;
-  const buckets = new Map<string, { start: number; reads: number; writes: number; active: number; mcp: number }>();
+  const buckets = new Map<string, { start: number; reads: number; writes: number; active: number }>();
   let active = 0;
   const audit = options.audit ?? (event => console.info(JSON.stringify(event)));
 
-  router.use((req, res, next) => {
+  router.use(async (req, res, next) => {
     const started = clock();
     const requestId = randomUUID();
     res.locals.requestId = requestId;
@@ -60,14 +59,10 @@ export function createAgentRouter(options: Options) {
     res.once('finish', () => {
       try {
         audit({ event: 'agent_api', requestId, agentId: res.locals.principal?.id ?? null,
-          method: req.method, operation: req.route?.path ?? 'unmatched', status: res.locals.toolStatus ?? res.statusCode,
+          method: req.method, operation: req.route?.path ?? 'unmatched', status: res.statusCode,
           durationMs: Math.max(0, clock() - started) });
       } catch { /* Logging failures must not change a confirmed database result. */ }
     });
-    next();
-  });
-  router.all('/mcp', checkMcpTransport);
-  router.use(async (req, res, next) => {
     try {
       const headers = req.rawHeaders.filter((_, index) => index % 2 === 0);
       if (headers.filter(name => name.toLowerCase() === 'authorization').length !== 1) {
@@ -92,33 +87,20 @@ export function createAgentRouter(options: Options) {
     const now = clock();
     let bucket = buckets.get(id);
     if (!bucket) {
-      bucket = { start: now, reads: 0, writes: 0, active: 0, mcp: 0 };
+      bucket = { start: now, reads: 0, writes: 0, active: 0 };
       buckets.set(id, bucket);
     }
     if (now - bucket.start >= 60_000) {
-      bucket.start = now; bucket.reads = 0; bucket.writes = 0; bucket.mcp = 0;
+      bucket.start = now; bucket.reads = 0; bucket.writes = 0;
     }
-    const limited = () => {
+    const read = ['GET', 'HEAD'].includes(req.method);
+    const kind = read ? 'reads' : 'writes';
+    if (bucket[kind] >= (read ? 60 : 10) || bucket.active >= 2 || active >= 8) {
       res.setHeader('Retry-After', '60');
-      throw new AgentApiError(429, 'AGENT_RATE_LIMITED', 'Agent request budget exceeded. Retry after 60 seconds.');
-    };
-    const charge = (method: string) => {
-      const read = method === 'GET' || method === 'HEAD';
-      const kind = read ? 'reads' : 'writes';
-      if (bucket![kind] >= (read ? 60 : 10)) limited();
-      bucket![kind]++;
-    };
-    if (bucket.active >= 2 || active >= 8) limited();
-    if (res.locals.mcpTransport) {
-      // Bound even malformed envelopes before parsing. Charge valid calls by
-      // their actual operation, since every MCP request arrives as a POST.
-      if (bucket.mcp >= 70) limited();
-      bucket.mcp++;
-      res.locals.chargeMcp = charge;
-    } else {
-      charge(req.method);
+      next(new AgentApiError(429, 'AGENT_RATE_LIMITED', 'Agent request budget exceeded. Retry after 60 seconds.'));
+      return;
     }
-    bucket.active++; active++;
+    bucket[kind]++; bucket.active++; active++;
     let released = false;
     res.locals.release = () => {
       if (released) return;
@@ -130,12 +112,8 @@ export function createAgentRouter(options: Options) {
     next();
   });
 
-  router.post('/mcp', readMcp, dispatchMcp);
-  const reply = (res: express.Response, result: unknown, status = 200) => {
-    const payload = { requestId: res.locals.requestId, ...result as object };
-    if (res.locals.mcp) return mcpResult(res, payload);
-    res.status(status).json(payload);
-  };
+  const reply = (res: express.Response, result: unknown, status = 200) =>
+    res.status(status).json({ requestId: res.locals.requestId, ...result as object });
   const principal = (res: express.Response) => res.locals.principal as AgentPrincipal;
   const perform = async (res: express.Response, action: () => Promise<any>, created = false) => {
     res.locals.inFlight = true;
@@ -201,7 +179,7 @@ export function createAgentRouter(options: Options) {
           if (uploads >= 2) throw new AgentApiError(429, 'UPLOAD_BUSY', 'Too many concurrent image uploads.');
           uploads++;
           try {
-            if (!res.locals.mcp) await new Promise<void>((resolve, reject) => {
+            await new Promise<void>((resolve, reject) => {
               const deadline = setTimeout(() => {
                 reject(
                   new AgentApiError(408, 'IMAGE_READ_TIMEOUT', 'Image transfer timed out before upload.'),
@@ -246,11 +224,7 @@ export function createAgentRouter(options: Options) {
     roleSummary: agentRoleSummary(principal(res).ownerRole),
     operations: agentDiscovery(principal(res)).operations,
     limits: { readsPerMinute: 60, writesPerMinute: 10, concurrentRequests: 2 }, serverTime: new Date(clock()).toISOString() }));
-  router.get('/openapi.json', (_req, res) => {
-    const schema = agentDiscovery(principal(res)).schema;
-    if (res.locals.mcp) return mcpResult(res, schema);
-    res.json(schema);
-  });
+  router.get('/openapi.json', (_req, res) => res.json(agentDiscovery(principal(res)).schema));
   for (const [path, method] of Object.entries({
     '/branches': 'branches', '/users': 'users', '/inventory': 'inventory',
     '/course-sessions': 'courseSessions', '/attendance': 'attendance',
@@ -322,7 +296,6 @@ export function createAgentRouter(options: Options) {
     try {
       const expense=await createAgentExpenses(db,principal(res)).printExpense(req.params.id,key(req));
       const result=await (options.renderVoucher ?? renderAgentVoucher)(expense);
-      if (res.locals.mcp) return mcpVoucher(res, expense.claimNumber, result.bytes, result.embedded);
       res.setHeader('Content-Disposition',`attachment; filename="ICanCode_${expense.claimNumber}.pdf"`);
       res.setHeader('X-Receipt-Image',result.embedded?'embedded':'unavailable');
       res.setHeader('Referrer-Policy','no-referrer');
@@ -367,20 +340,8 @@ export function createAgentRouter(options: Options) {
     const status = known ? error.status : error.type === 'entity.too.large' ? 413 : error instanceof SyntaxError ? 400 : 503;
     const code = known ? error.code : status === 413 ? 'BODY_TOO_LARGE' : status === 400 ? 'INVALID_JSON' : 'AGENT_UNAVAILABLE';
     if (status === 401) res.setHeader('WWW-Authenticate', 'Bearer realm="ICC Agent API"');
-    const payload = { requestId: res.locals.requestId, error: { code,
-      message: known ? error.message : status === 413 ? 'Request body exceeds 64 KB.' : status === 400 ? 'Invalid JSON body.' : 'Request could not be confirmed. Retry reads later; reconcile writes before retrying.' } };
-    if (res.locals.mcp?.tool && code !== 'AGENT_RATE_LIMITED') {
-      res.locals.toolStatus = status;
-      return mcpResult(res, { status, ...payload }, true);
-    }
-    if (res.locals.mcpTransport) {
-      res.status(status).json({
-        jsonrpc: '2.0', id: res.locals.mcp?.id ?? null,
-        error: { code: -32000, message: payload.error.message, data: { code, requestId: payload.requestId } },
-      });
-      return;
-    }
-    res.status(status).json(payload);
+    res.status(status).json({ requestId: res.locals.requestId, error: { code,
+      message: known ? error.message : status === 413 ? 'Request body exceeds 64 KB.' : status === 400 ? 'Invalid JSON body.' : 'Request could not be confirmed. Retry reads later; reconcile writes before retrying.' } });
   });
   return router;
 }

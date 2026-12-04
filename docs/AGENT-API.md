@@ -2,14 +2,6 @@
 
 Base URL: `https://portal.icancode.app/api/agent/v1`
 
-## MCP 連線
-
-在支援 Streamable HTTP 及自訂驗證標頭的客戶端，填入 `https://portal.icancode.app/api/agent/v1/mcp`。從「我的 AI Agent」取得個人 Key，在客戶端的私密設定填入單一 `Authorization: Bearer <Key>`。Preview 與正式站共用真實資料。
-
-先列出工具（`tools/list`）及呼叫 `getAgentIdentity`。工具名稱與 REST operationId 一致，每次依最新授權及紀錄狀態檢查。依工具 schema 填入 path、query、body 和 idempotencyKey。先展示改動、取得本人同意，再填確認欄位。檢查 isError 及結果中的錯誤碼和 requestId。逾時先核對紀錄，再按原操作的重試規則處理。
-
-經本人同意公開託管後，圖片工具接受 base64、mimeType 和 confirmPublicHosting。另行提交報銷或課堂進度。報銷獲確認後，使用同一提交識別碼呼叫 `downloadMySubmittedExpensePdf`，解碼回應內的 resource.blob，私下交付原版 PDF。
-
 ## 個人接入
 
 在「我的 AI Agent」驗證 Portal 密碼後，逐項選擇讀取及提交權限，再選擇 7／30／90 日有效期。下載的連線檔只顯示一次密鑰。請將檔案保存在 Agent 的秘密儲存區，避免將 token 加入對話、Git、網頁 JavaScript 或網址。

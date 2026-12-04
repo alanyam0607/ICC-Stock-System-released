@@ -793,10 +793,6 @@ test('download includes safe Agent comment and last confirmed scopes without iss
 
   assert.match(payload.comment, /唔好自動重試/);
   assert.equal(payload.token, 'one-time-test-token');
-  assert.equal(payload.mcp.url, 'https://fixture.invalid/api/agent/v1/mcp');
-  assert.equal(payload.mcp.transport, 'streamable-http');
-  assert.equal(payload.mcp.auth.header, 'Authorization');
-  assert.equal(JSON.stringify(payload).split(payload.token).length, 2);
   assert.deepEqual(payload.scopes, ['courses:read']);
   assert.equal(payload.discovery.identity, 'https://fixture.invalid/api/agent/v1/me');
   assert.equal(clicked, true);
@@ -809,8 +805,6 @@ test('initial tutorial covers Muse/custom setup, safe prompt, live discovery and
   const html = renderToStaticMarkup(React.createElement(AgentConnections, { user, notify() {} }));
   for (const label of [
     '連接 Muse 或自建 Agent',
-    '複製 MCP 網址',
-    'tools/list',
     '複製操作指引',
     '/me',
     '/openapi.json',
