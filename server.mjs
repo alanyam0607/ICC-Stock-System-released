@@ -1,3 +1,182 @@
+// lib/portalMcpGateway.ts
+var PORTAL_MCP_PATH = "/api/agent/v1/mcp";
+var PORTAL_MCP_BODY_LIMIT = 7 * 1024 * 1024;
+var PORTAL_MCP_RESPONSE_LIMIT = 12 * 1024 * 1024;
+var PORTAL_MCP_TIMEOUT_MS = 65e3;
+var PORTAL_MCP_REQUEST_HEADERS = [
+  "authorization",
+  "origin",
+  "accept",
+  "content-type",
+  "content-encoding",
+  "mcp-protocol-version",
+  "mcp-method",
+  "mcp-name"
+];
+var MCP_UPSTREAM = "https://portal.icancode.app";
+var MCP_ORIGINS = /* @__PURE__ */ new Set([
+  MCP_UPSTREAM,
+  "https://icc-stock-system-production.up.railway.app",
+  "https://portal-icancode-preview.up.railway.app"
+]);
+var MCP_VERSIONS = /* @__PURE__ */ new Set(["2025-03-26", "2025-06-18", "2025-11-25", "2026-07-28"]);
+var mcpJsonType = (value) => /^application\/json(?:\s*;|$)/i.test(value ?? "");
+function portalMcpProblem(url, input) {
+  if (url.pathname !== PORTAL_MCP_PATH || url.search || url.hash) return { status: 400, code: "MCP_QUERY_INVALID" };
+  const origin = input.get("origin");
+  if (origin !== null && !MCP_ORIGINS.has(origin)) return { status: 403, code: "MCP_ORIGIN_DENIED" };
+  const auth = input.get("authorization") ?? "";
+  if (auth.length > 2048 || !/^Bearer [A-Za-z0-9._~-]+$/i.test(auth)) return { status: 401, code: "AGENT_UNAUTHORIZED" };
+  if (!mcpJsonType(input.get("content-type")) || input.has("content-encoding")) return { status: 415, code: "MCP_JSON_REQUIRED" };
+  const version = input.get("mcp-protocol-version");
+  if (version !== null && !MCP_VERSIONS.has(version)) return { status: 400, code: "MCP_VERSION_UNSUPPORTED" };
+  for (const name of PORTAL_MCP_REQUEST_HEADERS) {
+    const value = input.get(name);
+    if (value !== null && (value.length > 2048 || /[\u0000-\u001f\u007f]/.test(value)))
+      return { status: 400, code: "MCP_HEADERS_INVALID" };
+  }
+  return null;
+}
+function outputHeaders() {
+  return new Headers({
+    "Content-Type": "application/json; charset=utf-8",
+    "Cache-Control": "private, no-store, max-age=0",
+    "CDN-Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff"
+  });
+}
+function portalMcpError(status, code) {
+  const headers2 = outputHeaders();
+  if (status === 405) headers2.set("Allow", "POST");
+  if (status === 401) headers2.set("WWW-Authenticate", "Bearer");
+  return new Response(JSON.stringify({ jsonrpc: "2.0", id: null, error: {
+    code: status >= 500 ? -32603 : -32600,
+    message: status >= 500 ? "MCP result unavailable. Reconcile any write before retrying." : "MCP request not accepted.",
+    data: { code }
+  } }), { status, headers: headers2 });
+}
+async function mcpAwait(work, signal) {
+  if (signal.aborted) {
+    void work.catch(() => {
+    });
+    throw Error("aborted");
+  }
+  let abort;
+  const cancelled = new Promise((_, reject) => {
+    abort = () => reject(Error("aborted"));
+    signal.addEventListener("abort", abort, { once: true });
+  });
+  try {
+    return await Promise.race([work, cancelled]);
+  } finally {
+    signal.removeEventListener("abort", abort);
+  }
+}
+async function mcpReadText(input, limit, signal) {
+  const declared = input.headers.get("content-length");
+  if (declared !== null && (!/^\d+$/.test(declared) || Number(declared) > limit)) {
+    void input.body?.cancel().catch(() => {
+    });
+    throw Error("size");
+  }
+  const reader = input.body?.getReader();
+  if (!reader) return "";
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  let size = 0, text = "";
+  try {
+    for (; ; ) {
+      const next = await mcpAwait(reader.read(), signal);
+      if (next.done) break;
+      size += next.value.byteLength;
+      if (size > limit) throw Error("size");
+      text += decoder.decode(next.value, { stream: true });
+    }
+    return text + decoder.decode();
+  } catch (error2) {
+    void reader.cancel().catch(() => {
+    });
+    throw error2;
+  } finally {
+    reader.releaseLock();
+  }
+}
+async function handlePortalMcpRequest(request, options = {}) {
+  if (request.method !== "POST") return portalMcpError(405, "MCP_POST_REQUIRED");
+  const problem = portalMcpProblem(new URL(request.url), request.headers);
+  if (problem) return portalMcpError(problem.status, problem.code);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), Math.min(options.timeoutMs ?? PORTAL_MCP_TIMEOUT_MS, PORTAL_MCP_TIMEOUT_MS));
+  const abort = () => controller.abort();
+  request.signal.addEventListener("abort", abort, { once: true });
+  if (request.signal.aborted) controller.abort();
+  let sent = false;
+  try {
+    const body = await mcpReadText(request, PORTAL_MCP_BODY_LIMIT, controller.signal);
+    try {
+      JSON.parse(body);
+    } catch {
+      return portalMcpError(400, "MCP_JSON_INVALID");
+    }
+    if (controller.signal.aborted) throw Error("aborted");
+    const outgoing = new Headers({ Accept: "application/json, text/event-stream", "Content-Type": "application/json" });
+    for (const name of PORTAL_MCP_REQUEST_HEADERS) {
+      if (name === "content-encoding") continue;
+      const value = request.headers.get(name);
+      if (value !== null) outgoing.set(name, value);
+    }
+    sent = true;
+    const pending = (options.fetcher ?? fetch)(MCP_UPSTREAM + PORTAL_MCP_PATH, {
+      method: "POST",
+      headers: outgoing,
+      body,
+      signal: controller.signal,
+      redirect: "manual",
+      cache: "no-store"
+    });
+    void pending.then((value) => {
+      if (controller.signal.aborted) void value.body?.cancel().catch(() => {
+      });
+    }, () => {
+    });
+    const upstream = await mcpAwait(pending, controller.signal);
+    if (upstream.status >= 300 && upstream.status < 400) {
+      void upstream.body?.cancel().catch(() => {
+      });
+      return portalMcpError(502, "MCP_REDIRECT_REJECTED");
+    }
+    if (upstream.status !== 202 && !mcpJsonType(upstream.headers.get("content-type"))) {
+      void upstream.body?.cancel().catch(() => {
+      });
+      return portalMcpError(502, "MCP_RESPONSE_INVALID");
+    }
+    const text = await mcpReadText(upstream, PORTAL_MCP_RESPONSE_LIMIT, controller.signal);
+    const output = outputHeaders();
+    for (const name of ["retry-after", "www-authenticate", "x-request-id", "mcp-protocol-version", "mcp-method", "mcp-name"]) {
+      const value = upstream.headers.get(name);
+      if (value !== null && value.length <= 2048 && !/[\u0000-\u001f\u007f]/.test(value)) output.set(name, value);
+    }
+    if (upstream.status === 202) {
+      if (text !== "") return portalMcpError(502, "MCP_RESPONSE_INVALID");
+      output.delete("Content-Type");
+      return new Response(null, { status: 202, headers: output });
+    }
+    try {
+      JSON.parse(text);
+    } catch {
+      return portalMcpError(502, "MCP_RESPONSE_INVALID");
+    }
+    return new Response(text, { status: upstream.status, headers: output });
+  } catch (error2) {
+    return portalMcpError(
+      controller.signal.aborted ? 504 : !sent && error2 instanceof Error && error2.message === "size" ? 413 : sent ? 502 : 400,
+      controller.signal.aborted ? "MCP_GATEWAY_TIMEOUT" : !sent ? "MCP_BODY_INVALID" : "MCP_GATEWAY_UNAVAILABLE"
+    );
+  } finally {
+    clearTimeout(timer);
+    request.signal.removeEventListener("abort", abort);
+  }
+}
+
 // scripts/railway-preview-server.mjs
 import http from "node:http";
 import { createReadStream } from "node:fs";
@@ -226,6 +405,7 @@ var PORTAL_UPLOAD_CONCURRENCY = 6;
 var PORTAL_UPLOAD_TIMEOUT_MS = 6e4;
 var queryNone = [];
 var fixed = /* @__PURE__ */ new Map();
+fixed.set(PORTAL_MCP_PATH, { methods: ["POST"], query: [], agent: true, bodyLimit: PORTAL_MCP_BODY_LIMIT, mcp: true });
 function add(prefix, suffix, methods, query = queryNone) {
   fixed.set(prefix + suffix, { methods, query, agent: prefix !== PORTAL, bodyLimit: prefix === PORTAL ? 32 * 1024 : 64 * 1024 });
 }
@@ -576,6 +756,7 @@ async function handlePortalApiRequest(request, options = {}) {
   const publicScrc = url.pathname === PORTAL + "/public-course-scrc";
   if (!route || url.hash || url.username || url.password) return error(404, "PORTAL_GATEWAY_NOT_FOUND");
   if (!route.methods.includes(request.method)) return error(405, "PORTAL_GATEWAY_METHOD", false, new Headers({ Allow: route.methods.join(", ") }));
+  if (route.mcp) return handlePortalMcpRequest(request, options);
   if (route.rawUpload) return handleRawUpload(request, url, options);
   if (route.expensePdf) return handleExpensePdf(request, url, options);
   if (!write && (request.headers.has("transfer-encoding") || Number(request.headers.get("content-length") || 0) > 0)) return error(400, "PORTAL_GATEWAY_BODY");
@@ -880,15 +1061,23 @@ function createRailwayPreviewServer({
         if (["GET", "HEAD"].includes(request.method || "") && (request.headers["transfer-encoding"] || Number(request.headers["content-length"] || 0) > 0)) {
           throw Object.assign(new Error("Read requests cannot contain a body"), { status: 400 });
         }
-        for (const name of PORTAL_GATEWAY_REQUEST_HEADERS) {
+        const acceptedHeaders = portalRoute?.mcp ? PORTAL_MCP_REQUEST_HEADERS : PORTAL_GATEWAY_REQUEST_HEADERS;
+        for (const name of acceptedHeaders) {
           const count = request.rawHeaders.filter((_, index) => index % 2 === 0).filter((value) => value.toLowerCase() === name).length;
           if (count > 1) throw Object.assign(new Error("Duplicate request header"), { status: 400 });
         }
         const headers2 = new Headers();
-        for (const name of PORTAL_GATEWAY_REQUEST_HEADERS) {
+        for (const name of acceptedHeaders) {
           if (["authorization", "idempotency-key"].includes(name) && !portalRoute?.agent) continue;
           const value = request.headers[name];
           if (typeof value === "string") headers2.set(name, value);
+        }
+        if (portalRoute?.mcp) {
+          const problem = portalMcpProblem(new URL(`http://railway-preview.local${rawUrl}`), headers2);
+          if (problem) {
+            json2(response, problem.status, problem.code, "MCP request not accepted.", true);
+            return;
+          }
         }
         if (portalRoute?.rawUpload) {
           const problem = portalUploadProblem(new URL(`http://railway-preview.local${rawUrl}`), headers2);
