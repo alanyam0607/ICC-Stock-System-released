@@ -15,6 +15,9 @@ import {
   ArrowRight,
   BookOpen,
   LockKeyhole,
+  Plug,
+  AlertTriangle,
+  Wrench,
 } from 'lucide-react';
 import { AGENT_SCOPES, reviewReadScope, type AgentScope } from '../lib/agentTypes';
 import { AGENT_COMMENT, agentRoleSummary } from '../lib/agentGuide';
@@ -74,13 +77,13 @@ const scopeNames: Record<AgentScope, string> = {
   'shifts:write': '提交待批報更',
   'requests:write': '提交待批物料申請',
 };
-const panel = 'rounded-3xl border border-white/70 dark:border-dark-border bg-white/90 dark:bg-dark-card shadow-sm';
+const panel = 'liquid-glass rounded-3xl border border-white/70 bg-white/85 shadow-sm backdrop-blur-xl dark:border-dark-border dark:bg-dark-card/90';
 const inputClass =
-  'min-h-[44px] w-full rounded-xl border border-gray-200 dark:border-dark-border bg-white dark:bg-dark-bg px-3 py-2 text-sm text-gray-900 dark:text-gray-100 focus:outline-none focus:ring-2 focus:ring-brand-blue/40 disabled:opacity-60';
+  'min-h-[44px] w-full rounded-xl border border-gray-200 dark:border-dark-border bg-white/95 dark:bg-dark-bg px-3.5 py-2 text-sm text-gray-900 dark:text-gray-100 focus:outline-none focus:ring-2 focus:ring-brand-blue/40 focus:border-brand-blue disabled:opacity-60 transition-colors';
 const secondaryButton =
-  'inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl border border-gray-200 dark:border-dark-border bg-white/80 dark:bg-dark-bg px-3 py-2 text-sm font-bold text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand-blue disabled:opacity-50';
+  'inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl border border-gray-200 dark:border-dark-border bg-white/90 dark:bg-dark-bg px-3.5 py-2 text-sm font-bold text-gray-700 dark:text-gray-200 hover:bg-gray-50 hover:border-brand-blue/40 dark:hover:bg-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-blue focus-visible:ring-offset-2 dark:focus-visible:ring-offset-dark-card disabled:opacity-50 transition-all';
 const primaryButton =
-  'inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl bg-brand-blue px-4 py-2 text-sm font-bold text-white shadow-sm hover:brightness-95 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-blue disabled:opacity-50';
+  'inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl bg-brand-blue px-4 py-2 text-sm font-bold text-white shadow-sm shadow-brand-blue/20 hover:brightness-95 active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-blue focus-visible:ring-offset-2 dark:focus-visible:ring-offset-dark-card disabled:opacity-50 transition-all';
 
 export class AgentAccessRequestError extends Error {
   constructor(
@@ -369,7 +372,10 @@ function AgentConnectionAccount({ user, notify }: Props) {
   const [revokeId, setRevokeId] = useState<string | null>(null);
   const [createUnconfirmed, setCreateUnconfirmed] = useState(false);
   const [permissionDraft, setPermissionDraft] = useState<PermissionDraft | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const apiBase = typeof window === 'undefined' ? '/api/agent/v1' : `${window.location.origin}/api/agent/v1`;
+  const mcpUrl = `${apiBase}/mcp`;
   const busy = pending !== null;
   const readScopes = access?.availableScopes.filter((scope) => scope.endsWith(':read')) ?? [];
   const writeScopes = access?.availableScopes.filter((scope) => scope.endsWith(':write')) ?? [];
@@ -381,6 +387,7 @@ function AgentConnectionAccount({ user, notify }: Props) {
   useEffect(
     () => () => {
       requests.invalidate();
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
     },
     [requests],
   );
@@ -613,7 +620,7 @@ function AgentConnectionAccount({ user, notify }: Props) {
         setKeys((previous) => previous?.map((key) => (key.id === confirmed.id ? confirmed : key)) ?? null);
         setCreated((previous) => (previous?.key.id === confirmed.id ? { ...previous, key: confirmed } : previous));
         setPermissionDraft(null);
-        notify('權限已更新。請讓 Agent 重新讀取 /me 及 /openapi.json。原 token 不變。', 'success');
+        notify('權限已更新。請讓 Agent 重新讀取 tools/list（或 /me 及 /openapi.json）。原 token 不變。', 'success');
       } catch (cause) {
         if (
           cause instanceof AgentAccessRequestError &&
@@ -630,10 +637,12 @@ function AgentConnectionAccount({ user, notify }: Props) {
       }
     });
   }
-  async function copy(value: string, description: string) {
+  async function copy(value: string, keyTag: string) {
     try {
       await navigator.clipboard.writeText(value);
-      notify(`已複製${description}。`, 'success');
+      setCopiedKey(keyTag);
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = setTimeout(() => setCopiedKey(null), 2000);
     } catch {
       notify('未能使用剪貼簿，請選取畫面文字手動複製。', 'error');
     }
@@ -654,6 +663,18 @@ function AgentConnectionAccount({ user, notify }: Props) {
               scopes: current.scopes,
               keyId: current.id,
               discovery: { identity: apiBase + '/me', operations: apiBase + '/openapi.json' },
+              mcp: {
+                url: apiBase + '/mcp',
+                transport: 'streamable-http',
+                method: 'POST',
+                auth: {
+                  type: 'bearer',
+                  header: 'Authorization',
+                  format: 'Bearer <YOUR_PERSONAL_AGENT_TOKEN>',
+                  requiresCustomHeaders: true,
+                  note: '請使用此檔上方 token 填入支援自訂 HTTP Header 的 MCP 平台私密設定（mcp 區塊不重複 token，亦不含 Portal 密碼）。切勿貼到對話、公開程式或網址。連線後以 tools/list 讀取目前獲授權工具。正式站與 Preview 共用真實資料，每筆寫入須經本人明確確認。',
+                },
+              },
             },
             null,
             2,
@@ -681,77 +702,124 @@ function AgentConnectionAccount({ user, notify }: Props) {
       aria-labelledby="agent-connections-title"
     >
       <header className="flex flex-wrap items-start justify-between gap-4">
-        <div className="flex items-center gap-3">
-          <div className="rounded-2xl bg-brand-blue/10 p-3 text-brand-blue">
+        <div className="flex items-center gap-3.5 min-w-0">
+          <div className="rounded-2xl bg-brand-blue/15 p-3 text-brand-blue shadow-xs shrink-0">
             <Bot size={24} aria-hidden="true" />
           </div>
-          <div>
-            <h1 id="agent-connections-title" className="text-2xl font-bold text-gray-900 dark:text-white">
-              我的 AI Agent（Beta）
-            </h1>
-            <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">
-              把日常工作交給自己的助手，權限由你逐項決定。
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <h1 id="agent-connections-title" className="text-xl sm:text-2xl font-black text-gray-900 dark:text-white tracking-tight">
+                我的 AI Agent（Beta）
+              </h1>
+            </div>
+            <p className="mt-1 text-sm text-gray-600 dark:text-gray-300">
+              把日常工作交給自己的助手，權限由你逐項決定。支援 Remote MCP 與 REST API。
             </p>
           </div>
         </div>
-        <span className="max-w-full break-all rounded-full border border-brand-blue/20 bg-brand-blue/5 px-3 py-2 text-xs font-bold text-brand-blue">
-          {user.fullName || user.username}
-        </span>
+        <div className="flex flex-wrap items-center gap-2 max-w-full">
+          <span className="max-w-full break-all rounded-full border border-brand-blue/25 bg-brand-blue/10 px-3 py-1.5 text-xs font-black text-brand-blue">
+            {user.fullName || user.username}
+          </span>
+        </div>
       </header>
 
       <section className={`${panel} overflow-hidden`} aria-labelledby="agent-guide-title">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-brand-blue/10 bg-brand-blue/5 px-5 py-4 sm:px-6">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-brand-blue/10 bg-gradient-to-r from-brand-blue/10 via-brand-teal/10 to-transparent px-4 py-4 sm:px-6">
           <div>
             <h2 id="agent-guide-title" className="flex items-center gap-2 text-base font-bold">
               <BookOpen size={19} className="text-brand-blue" />
               連接 Muse 或自建 Agent
             </h2>
             <p className="mt-1 text-xs leading-5 text-gray-600 dark:text-gray-400">
-              先設定連線，再讓 Agent 讀取最新可用操作。
+              已有 Key 可直接沿用。新增 Remote MCP 時，平台需支援自訂 Authorization 標頭。
             </p>
           </div>
           <button
             type="button"
             className={secondaryButton}
             onClick={() =>
-              void copy(`ICC Portal API: ${apiBase}\n\n${AGENT_COMMENT}`, 'Agent 操作指引（不含密鑰）')
+              void copy(
+                `ICC Portal MCP (Streamable HTTP): ${mcpUrl}\nICC Portal REST API: ${apiBase}\n\n${AGENT_COMMENT}`,
+                'guide-prompt',
+              )
             }
           >
-            <Copy size={15} />
-            複製操作指引
+            {copiedKey === 'guide-prompt' ? <Check size={15} /> : <Copy size={15} />}
+            <span aria-live="polite">{copiedKey === 'guide-prompt' ? '已複製操作指引' : '複製操作指引'}</span>
           </button>
         </div>
-        <ol className="grid gap-5 p-5 sm:grid-cols-3 sm:p-6">
-          {[
-            {
-              title: '建立自己的連線',
-              text: '驗證 Portal 密碼，為助手命名。先選必要讀取，再按需要開啟提交或管理操作。',
-            },
-            {
-              title: '安全交付設定',
-              text: '下載連線設定，將 token 存入 Agent 的私密設定或 secrets。不要貼到對話、公開程式或網址。',
-            },
-            {
-              title: '先核對，再開始',
-              text: '讓 Agent 先讀 /me 和 /openapi.json。提交前展示改動，收到伺服器確認後才報告成功。',
-            },
-          ].map((step, index) => (
-            <li key={step.title} className="flex gap-3">
-              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-brand-blue/10 text-xs font-bold text-brand-blue">
-                {index + 1}
+        <div className="space-y-3 p-4 sm:px-6">
+          {/* MCP URL 一按複製區 */}
+          <div className="rounded-2xl border border-brand-blue/25 bg-white/80 dark:bg-dark-bg/70 p-3.5 sm:p-4 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-black text-gray-700 dark:text-gray-200">
+                MCP 伺服器（Streamable HTTP · POST）
               </span>
-              <div className="min-w-0">
-                <h3 className="text-sm font-bold">{step.title}</h3>
-                <p className="mt-2 text-xs leading-5 text-gray-600 dark:text-gray-400">{step.text}</p>
-              </div>
-            </li>
-          ))}
-        </ol>
-        <details className="border-t border-gray-100 px-5 dark:border-dark-border sm:px-6">
+              <span className="text-[11px] font-bold text-gray-500 dark:text-gray-400">
+                <code className="font-mono text-brand-blue">Authorization: Bearer &lt;token&gt;</code>
+              </span>
+            </div>
+            <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
+              <code
+                data-testid="agent-mcp-url"
+                className="flex-1 min-w-0 break-all rounded-xl border border-gray-200/90 dark:border-dark-border bg-gray-50/90 dark:bg-dark-card px-3.5 py-2.5 font-mono text-xs sm:text-sm font-semibold text-gray-900 dark:text-gray-100 select-all"
+              >
+                {mcpUrl}
+              </code>
+              <button
+                type="button"
+                className={`${primaryButton} shrink-0 w-full sm:w-auto`}
+                onClick={() => void copy(mcpUrl, 'mcp-top')}
+              >
+                {copiedKey === 'mcp-top' ? <Check size={16} aria-hidden="true" /> : <Copy size={16} aria-hidden="true" />}
+                <span aria-live="polite">{copiedKey === 'mcp-top' ? '已複製 MCP 網址' : '複製 MCP 網址'}</span>
+              </button>
+            </div>
+          </div>
+
+          <p className="flex items-start gap-2 text-sm leading-6 text-amber-900 dark:text-amber-200">
+            <AlertTriangle size={16} className="mt-1 shrink-0" aria-hidden="true" />
+            正式站同 Preview 共用真實資料。請設定 Agent 每次寫入前先向你確認，並將 Key 存喺平台嘅私密設定。
+          </p>
+        </div>
+        <details className="border-t border-gray-100 px-4 dark:border-dark-border sm:px-6">
           <summary className="min-h-[44px] cursor-pointer py-3 text-sm font-semibold">
-            查看連線方法與安全設定
+            逐步連線教學與安全設定（MCP 及 REST）
           </summary>
+          <ol className="grid gap-4 pb-5 sm:grid-cols-3 sm:gap-5">
+            {[
+              {
+                title: '建立自己的連線',
+                text: '驗證 Portal 密碼，為助手命名。先選必要讀取，再按需要開啟提交或管理操作。',
+              },
+              {
+                title: '安全交付設定',
+                text: '下載連線設定（同時附 REST 及 MCP 資訊），只將 token 存入 Agent 的私密設定或 secrets。不要貼到對話、公開程式或網址。',
+              },
+              {
+                title: '先核對，再開始',
+                text: 'MCP 先讀 tools/list，再用 getAgentIdentity 核對身份。REST 先讀 /me 和 /openapi.json。提交前展示改動，收到伺服器確認後才報告成功。',
+              },
+            ].map((step, index) => (
+              <li key={step.title} className="flex gap-3">
+                <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-brand-blue/10 text-xs font-bold text-brand-blue">
+                  {index + 1}
+                </span>
+                <div className="min-w-0">
+                  <h3 className="text-sm font-bold">{step.title}</h3>
+                  <p className="mt-1.5 text-xs leading-5 text-gray-600 dark:text-gray-400">{step.text}</p>
+                </div>
+              </li>
+            ))}
+          </ol>
           <div className="space-y-4 pb-5 text-sm leading-6 text-gray-600 dark:text-gray-300">
+            <p>
+              <strong className="text-gray-900 dark:text-white">Remote MCP 平台 </strong>
+              新增 Streamable HTTP 伺服器網址並設定單一{' '}
+              <code className="rounded bg-gray-100 px-1.5 py-0.5 font-mono text-xs dark:bg-dark-bg">Authorization: Bearer &lt;token&gt;</code>
+              ，連線後透過 <code className="rounded bg-gray-100 px-1.5 py-0.5 font-mono text-xs dark:bg-dark-bg">tools/list</code> 取得你目前獲授權的工具。
+            </p>
             <p>
               <strong className="text-gray-900 dark:text-white">Muse／其他現成 Agent </strong>使用支援 HTTP
               工具及秘密儲存的設定位置，填入 API 位址和 Bearer
@@ -762,19 +830,25 @@ function AgentConnectionAccount({ user, notify }: Props) {
               分開保存。請求使用單一 Authorization: Bearer header，停用轉址。由即時 /openapi.json
               設定允許呼叫的方法及欄位。
             </p>
-            <div className="rounded-xl bg-gray-50 p-3 dark:bg-dark-bg">
-              <span className="block text-xs font-semibold">API 位址</span>
-              <code className="mt-1 block break-all text-xs">{apiBase}</code>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="rounded-xl border border-gray-200/80 dark:border-dark-border bg-gray-50 p-3 dark:bg-dark-bg">
+                <span className="block text-xs font-bold text-brand-teal">MCP 網址（Streamable HTTP）</span>
+                <code className="mt-1 block break-all text-xs">{mcpUrl}</code>
+              </div>
+              <div className="rounded-xl border border-gray-200/80 dark:border-dark-border bg-gray-50 p-3 dark:bg-dark-bg">
+                <span className="block text-xs font-bold text-brand-blue">REST API 位址</span>
+                <code className="mt-1 block break-all text-xs">{apiBase}</code>
+              </div>
             </div>
             <p className="flex items-start gap-2">
               <LockKeyhole size={17} className="mt-1 shrink-0 text-brand-blue" />
               <span>
-                操作指引不含密鑰，可以複製給 Agent。連線設定檔含 token，請只放在你信任的私密設定。任何人取得 token
+                操作指引不含密鑰，可以複製給 Agent。連線設定檔含 token（mcp 區塊不重複 token，亦不含 Portal 密碼），請只放在你信任的私密設定。任何人取得 token
                 都可能使用該連線權限。
               </span>
             </p>
             <p>
-              權限可在下方獨立編輯。舊下載檔的 scopes 只是當時快照。每次連線及權限變更後，Agent 都要重新讀取 /me 與
+              權限可在下方獨立編輯。舊下載檔的 scopes 只是當時快照。每次連線及權限變更後，Agent 都要重新讀取 tools/list 或 /me 與
               /openapi.json。Preview 與正式版共用真實資料。
             </p>
             <details>
@@ -836,43 +910,70 @@ function AgentConnectionAccount({ user, notify }: Props) {
         <>
           {created && (
             <div
-              className="rounded-3xl border border-brand-blue/30 bg-blue-50/90 p-5 dark:bg-blue-950/30 sm:p-6"
+              className="liquid-glass rounded-3xl border border-brand-blue/35 bg-blue-50/85 p-4 dark:bg-blue-950/35 sm:p-6 space-y-4"
               role="region"
               aria-labelledby="agent-token-title"
             >
               <div className="flex items-start justify-between gap-3">
                 <div>
-                  <h2 id="agent-token-title" className="flex items-center gap-2 text-lg font-bold">
+                  <h2 id="agent-token-title" className="flex items-center gap-2 text-lg font-black text-gray-900 dark:text-white">
                     <Check size={20} className="shrink-0 text-brand-blue" />
                     連線已建立 {created.key.label}
                   </h2>
-                  <p className="mt-2 text-sm text-gray-600 dark:text-gray-300">
-                    Token 只在這次顯示。先下載設定到私密位置。關閉後無法再次查看。設定檔已附 Agent 操作指引。
+                  <p className="mt-1.5 text-sm leading-6 text-gray-700 dark:text-gray-200">
+                    Token 只在這次顯示，關閉後無法再次查看。請先複製或下載設定到私密位置（下載檔已附 REST 與 MCP 連線設定，MCP 區塊不重複 token，亦不含 Portal 密碼）。
                   </p>
                 </div>
               </div>
-              <label
-                htmlFor="agent-created-token"
-                className="mt-4 block text-xs font-bold text-gray-600 dark:text-gray-300"
-              >
-                個人 Agent token
-              </label>
-              <textarea
-                id="agent-created-token"
-                className={`${inputClass} mt-2 min-h-[88px] resize-y break-all font-mono text-xs`}
-                value={created.token}
-                readOnly
-                spellCheck={false}
-                autoComplete="off"
-              />
-              <div className="mt-4 flex flex-wrap gap-2">
-                <button className={primaryButton} type="button" onClick={() => void copy(created.token, 'token')}>
-                  <Copy size={16} />
-                  複製 token
+              <div>
+                <label
+                  htmlFor="agent-created-token"
+                  className="block text-xs font-black text-gray-700 dark:text-gray-200"
+                >
+                  個人 Agent token（只限填入平台私密設定）
+                </label>
+                <textarea
+                  id="agent-created-token"
+                  className={`${inputClass} mt-2 min-h-[84px] resize-y break-all font-mono text-xs`}
+                  value={created.token}
+                  readOnly
+                  spellCheck={false}
+                  autoComplete="off"
+                />
+              </div>
+              <div className="rounded-2xl border border-brand-teal/25 bg-white/80 dark:bg-dark-bg/70 p-3 space-y-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-black text-brand-teal">MCP Streamable HTTP 網址</span>
+                  <span className="text-[11px] font-bold text-gray-500 dark:text-gray-400">
+                    需支援自訂 Authorization: Bearer Header
+                  </span>
+                </div>
+                <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                  <code className="flex-1 min-w-0 break-all font-mono text-xs text-gray-800 dark:text-gray-200">
+                    {mcpUrl}
+                  </code>
+                  <button
+                    className={`${secondaryButton} shrink-0`}
+                    type="button"
+                    onClick={() => void copy(mcpUrl, 'mcp-created')}
+                  >
+                    {copiedKey === 'mcp-created' ? <Check size={15} /> : <Copy size={15} />}
+                    <span aria-live="polite">{copiedKey === 'mcp-created' ? '已複製' : '複製 MCP 網址'}</span>
+                  </button>
+                </div>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  className={primaryButton}
+                  type="button"
+                  onClick={() => void copy(created.token, 'created-token')}
+                >
+                  {copiedKey === 'created-token' ? <Check size={16} /> : <Copy size={16} />}
+                  <span aria-live="polite">{copiedKey === 'created-token' ? '已複製 token' : '複製 token'}</span>
                 </button>
                 <button className={secondaryButton} type="button" onClick={downloadCredential}>
                   <Download size={16} />
-                  下載連線設定
+                  下載連線設定（含 REST + MCP）
                 </button>
                 <button className={secondaryButton} type="button" onClick={() => setCreated(null)}>
                   <X size={16} />
@@ -1264,18 +1365,57 @@ function AgentConnectionAccount({ user, notify }: Props) {
               </ul>
             )}
           </div>
-          <div className="rounded-2xl border border-gray-200/70 bg-white/40 p-4 text-sm dark:border-dark-border dark:bg-dark-card/50">
-            <p className="font-bold">Agent API 位址</p>
-            <div className="mt-2 flex flex-wrap items-center gap-2">
-              <code className="min-w-0 break-all text-xs text-gray-600 dark:text-gray-300">{apiBase}</code>
-              <button type="button" className={secondaryButton} onClick={() => void copy(apiBase, 'API 位址')}>
-                <Copy size={14} />
-                複製位址
-              </button>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div className={`${panel} p-4 sm:p-5 text-sm space-y-2.5`}>
+              <div className="flex items-center justify-between gap-2">
+                <p className="font-black text-gray-900 dark:text-white flex items-center gap-2">
+                  <Plug size={16} className="text-brand-teal shrink-0" aria-hidden="true" />
+                  <span>MCP Streamable HTTP 網址</span>
+                </p>
+                <span className="rounded-full bg-brand-teal/10 px-2 py-0.5 text-[10px] font-black text-brand-teal">
+                  需自訂 Header
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <code className="flex-1 min-w-0 break-all rounded-xl bg-gray-50 dark:bg-dark-bg px-3 py-2 text-xs text-gray-700 dark:text-gray-200 border border-gray-200/70 dark:border-dark-border">
+                  {mcpUrl}
+                </code>
+                <button
+                  type="button"
+                  className={secondaryButton}
+                  onClick={() => void copy(mcpUrl, 'mcp-bottom')}
+                >
+                  {copiedKey === 'mcp-bottom' ? <Check size={14} /> : <Copy size={14} />}
+                  <span aria-live="polite">{copiedKey === 'mcp-bottom' ? '已複製' : '複製 MCP'}</span>
+                </button>
+              </div>
+              <p className="text-xs leading-5 text-gray-500 dark:text-gray-400">
+                以單一 Authorization: Bearer Header 連線，由 tools/list 讀取目前授權工具。
+              </p>
             </div>
-            <p className="mt-2 text-xs leading-5 text-gray-500">
-              使用 Bearer token 連線。先讀取 /me 核對自己的權限，再從 /openapi.json 取得操作說明。
-            </p>
+
+            <div className={`${panel} p-4 sm:p-5 text-sm space-y-2.5`}>
+              <p className="font-black text-gray-900 dark:text-white flex items-center gap-2">
+                <Wrench size={16} className="text-brand-blue shrink-0" aria-hidden="true" />
+                <span>REST Agent API 位址</span>
+              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                <code className="flex-1 min-w-0 break-all rounded-xl bg-gray-50 dark:bg-dark-bg px-3 py-2 text-xs text-gray-700 dark:text-gray-200 border border-gray-200/70 dark:border-dark-border">
+                  {apiBase}
+                </code>
+                <button
+                  type="button"
+                  className={secondaryButton}
+                  onClick={() => void copy(apiBase, 'rest-bottom')}
+                >
+                  {copiedKey === 'rest-bottom' ? <Check size={14} /> : <Copy size={14} />}
+                  <span aria-live="polite">{copiedKey === 'rest-bottom' ? '已複製' : '複製位址'}</span>
+                </button>
+              </div>
+              <p className="text-xs leading-5 text-gray-500 dark:text-gray-400">
+                使用 Bearer token 連線。先讀取 /me 核對自己的權限，再從 /openapi.json 取得操作說明。
+              </p>
+            </div>
           </div>
         </>
       )}
