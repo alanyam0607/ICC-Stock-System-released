@@ -99,15 +99,7 @@ test('never split, drop or reorder students/non-stock rows, and preserve zero/de
 });
 
 test('non-pending states, unsupported types, malformed quantities and mixed partial rows have no automatic action', () => {
-  for (const status of [
-    'Pending Payment',
-    'Partially Confirmed',
-    'Confirmed',
-    'Shipped',
-    'Completed',
-    'pending',
-    null,
-  ]) {
+  for (const status of ['Partially Confirmed', 'Confirmed', 'Shipped', 'Completed', 'pending', null]) {
     const source = row('Material', { status });
     assert.deepEqual(branchActions(source), []);
     assert.throws(
@@ -189,8 +181,8 @@ test('queue projection includes only type-specific safe scalars and never creden
   );
 });
 
-test('OpenAPI decisions describe a strict full-approve body without payment or shipment operations', () => {
-  assert.equal(branchDecisions.length, 1);
+test('OpenAPI initial approve remains strict and separate from the payment and credential actions', () => {
+  assert.equal(branchDecisions.length, 3);
   const spec = branchDecisions[0];
   assert.equal(spec.additionalProperties, false);
   assert.deepEqual(spec.required, ['action']);

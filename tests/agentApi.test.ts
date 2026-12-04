@@ -66,6 +66,40 @@ async function send(app: express.Express, options: RequestOptions = {}) {
     return { status: res.statusCode, headers: res.getHeaders(), text: raw, json: raw && !raw.startsWith('%PDF-') ? JSON.parse(raw) : null };
   } finally { socket.destroy(); }
 }
+test('Master discovery describes payment and write-only Account decisions; both require a single retry key', async () => {
+  const grant = { userIds: ['*'], branchIds: ['*'] };
+  const { app, events } = appWith(database(), { authenticate: () => ({
+    id: 'fixture-key', ownerId: 'owner', ownerRole: 'master', branchIds: ['hq'], userIds: ['owner'],
+    scopes: ['applications-review:read', 'applications-review:write'],
+    scopeGrants: { 'applications-review:read': grant, 'applications-review:write': grant },
+  }) });
+  const path = '/master/applications/decision';
+  const { json: schema } = await send(app, { path: '/openapi.json' });
+  const put = schema.paths[path].put;
+  assert.equal(put['x-required-scope'], 'applications-review:write');
+  assert.ok(put.parameters.some((p: any) => p.name === 'Idempotency-Key' && p.in === 'header'));
+  for (const status of [400, 403, 409, 422, 503]) assert.ok(put.responses[status]);
+  const single: [string, string] = ['Idempotency-Key', 'fixture-review-01'];
+  for (const decision of [
+    { action: 'confirm_payment' },
+    { action: 'fill_credentials', items: [{ index: 0, username: 'fixture-student', password: 'fixture-secret' }] },
+  ]) {
+    const input = { branchId: 'b', recordId: 'acc', version: 'a'.repeat(64), confirm: true, decision };
+    for (const headers of [[], [single, single]]) {
+      const result = await send(app, { method: 'PUT', path, headers, body: JSON.stringify(input) });
+      assert.equal(result.status, 400);
+      assert.equal(result.json.error.code, 'IDEMPOTENCY_KEY_REQUIRED');
+      assert.doesNotMatch(result.text, /fixture-secret|fixture-student/);
+    }
+    const result = await send(app, { method: 'PUT', path, headers: [single],
+      body: JSON.stringify({ ...input, confirm: false }) });
+    assert.equal(result.status, 400);
+    assert.equal(result.json.error.code, 'REVIEW_CONFIRMATION_REQUIRED');
+    assert.doesNotMatch(result.text, /fixture-secret|fixture-student/);
+  }
+  assert.doesNotMatch(JSON.stringify(events), /fixture-secret|fixture-student/);
+});
+
 const tick = () => new Promise<void>(resolve => setImmediate(resolve));
 async function untilCalls(db: ReturnType<typeof database>, count: number) {
   for (let i = 0; i < 30 && db.calls.length < count; i++) await tick();
@@ -390,7 +424,7 @@ test('stock discovery exposes only the selected action and requires both invento
   for (const action of ['restock', 'adjust']) {
     const { app, calls } = stockApp(['inventory:read', `stock-${action}:write`]);
     const schema = (await send(app, { path: '/openapi.json' })).json;
-    assert.equal(schema.info.version, '1.7.0');
+    assert.equal(schema.info.version, '1.8.0');
     for (const path of ['/master/stock/plan', '/master/stock/apply']) {
       assert.deepEqual(Object.keys(schema.paths[path]), ['post']);
       const operation = schema.paths[path].post;

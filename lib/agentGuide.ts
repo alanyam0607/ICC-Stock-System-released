@@ -14,6 +14,7 @@ export const AGENT_COMMENT = [
   '收到 application/pdf 後，用回應 pdf.fileName 將實際 PDF 檔案私下交回同一位用戶，唔好上傳公開圖床或只回文字連結。使用伺服器已清理嘅 pdf.fileName，例如 ICanCode_實體單交收表_CLM-YYMM-XXXX_Name_Title.pdf 或電子單會計憑證。只當安全檔名放喺私人儲存位置，唔好直接拼入 shell 指令或當路徑。HTTP 下載標頭可能用 ICanCode_CLM-YYMM-XXXX.pdf 英文後備檔名。若 GET 失敗，只重試領取 PDF，唔好再 POST 報銷或重傳單據，並如實告知報銷已交但 PDF 暫未取得。',
   '核對 PDF 回應 X-Receipt-Image。embedded 代表已包含單據圖片，unavailable 代表未嵌入，可能係非 ImgBB 連結或讀圖失敗。unavailable 時提醒用戶並將原單據副本另作私人附件交回，手上冇副本就說明仍需補交，唔好宣稱文件齊備。實體報銷要列印 Portal 交收表，連同單據正本交回，唔好聲稱申請人已簽署。PDF 反映目前儲存狀態，唔代表已批核或已付款。',
   '課堂附相前先 GET 最新進度，PUT 保留 tutorId、原樣 expectedProgressNote 同完整 progressNote，另帶 appendPhotos（1–8 個 ImgBB 原圖 URL）及 confirmPublicSharing:true。原紀錄係 multi_session_v1 時，附相必須提供由 0 開始嘅 sectionIndex，保留全部結構、metadata 同既有照片。一般文字紀錄唔帶 sectionIndex。純附相而原進度為 null，可以保持 progressNote:null。系統只追加照片，唔會自動簽到。',
+  '總校 Master 確認收款或填編程帳號前，先 GET /master/applications?recordId=單號，核對 branchId、version 同 allowedActions。逐筆取得 Master 確認後，PUT /master/applications/decision，帶 confirm:true 同獨立 Idempotency-Key。confirm_payment 要先核對發票同實際收款。fill_credentials 只補學員欠缺嘅帳密，按最新 items 嘅 index 對應學員。只用供應商已建立嘅帳密，透過安全渠道輸入，唔好喺對話、預覽、網址或日誌顯示。派發另喺 Portal 處理。',
   'Master 代到校導師或助教請假要另有 course-leave:write，同時需要包含課酬嘅 courses-manage:read。只提交待處理請假，唔代表已批准、取消課堂或更換導師。唔好用排堂修改代替請假操作。',
   '只有伺服器確認先報成功。預覽唔代表已儲存，待批唔代表已批准。一般資料提交逾時先核對結果，只按 schema 用原請求同原 Idempotency-Key（如適用）重試。圖片上傳不適用自動重試。唔好當本機儲存係提交成功。',
   '401 請持有人核對 Key。403 停止操作並重讀權限。409 重新核對版本。429 按 Retry-After 等候。報錯附上 HTTP 狀態同 requestId，唔好附密鑰。',

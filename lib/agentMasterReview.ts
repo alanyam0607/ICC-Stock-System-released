@@ -1,8 +1,20 @@
 import { createHash } from 'node:crypto';
-import { AgentApiError, requireAgentScope, type AgentDatabase, type AgentPrincipal, type AgentScope } from './agentTypes';
+import {
+  AgentApiError,
+  requireAgentScope,
+  type AgentDatabase,
+  type AgentPrincipal,
+  type AgentScope,
+} from './agentTypes';
 import { params, choices, text } from './agentData';
 import { object } from './agentWrites';
-import { branchActions, branchPatch, projectBranchItems, branchDecisions } from './agentBranchApproval';
+import {
+  branchActions,
+  branchPatch,
+  projectBranchItems,
+  branchDecisions,
+  isApplicationCompletionAction,
+} from './agentBranchApproval';
 import { tqukActions, tqukPatch, projectTqukItems, tqukDecisions } from './agentTqukApproval';
 import {
   expenseActions,
@@ -41,10 +53,11 @@ const domains = {
     }),
     patch: (row: Row, decision: Row) => {
       const changes = row.type === 'TQUK' ? tqukPatch(row, decision) : branchPatch(row, decision);
-      // PostgreSQL updates fields on the original items. Never echo account credentials to the RPC.
+      // PostgreSQL preserves the original items. Only explicitly supplied NEW credentials may cross this boundary.
       return {
         status: changes.status,
-        referenceId: changes.referenceId,
+        ...(changes.referenceId === undefined ? {} : { referenceId: changes.referenceId }),
+        ...(decision.action === 'fill_credentials' ? { items: changes.items } : {}),
         ...(decision.action === 'complete_registration'
           ? {
               items: changes.items.map((item: Row) => ({
@@ -57,7 +70,7 @@ const domains = {
     },
     decisions: [...branchDecisions, ...tqukDecisions],
     effect:
-      'Full batches only. Initial approval moves to Pending Payment. TQUK registration completion and exam order confirmation are separate actions.',
+      'Initial approval covers the full batch and moves to Pending Payment. Head-office Master may confirm payment only for requests addressed to their head office. This moves TQUK to Confirmed and other types to Partially Confirmed. Account credentials may then fill selected missing fields without overwriting existing values or changing status. No stock, shipment or distribution side effects. TQUK registration completion and exam order confirmation remain separate actions.',
   },
   expenses: {
     statuses: ['pending', 'approved', 'rejected', 'claimed'],
@@ -112,14 +125,17 @@ const validVersion = (value: unknown) => typeof value === 'string' && /^[a-f0-9]
 
 export function assertMasterScope(principal: AgentPrincipal, scope: AgentScope) {
   requireAgentScope(principal, scope);
+  if (!hasMasterScope(principal, scope)) forbidden();
+}
+function hasMasterScope(principal: AgentPrincipal, scope: AgentScope): boolean {
   const grant = principal.scopeGrants?.[scope];
-  if (
-    !principal.ownerId ||
-    principal.ownerRole !== 'master' ||
-    !grant?.branchIds.includes('*') ||
-    !grant.userIds.includes('*')
-  )
-    forbidden();
+  return Boolean(
+    principal.scopes.includes(scope) &&
+      principal.ownerId &&
+      principal.ownerRole === 'master' &&
+      grant?.branchIds.includes('*') &&
+      grant.userIds.includes('*'),
+  );
 }
 
 export function createMasterReview(db: AgentDatabase, principal: AgentPrincipal, kind: ReviewKind) {
@@ -127,11 +143,18 @@ export function createMasterReview(db: AgentDatabase, principal: AgentPrincipal,
   const read = `${kind}-review:read` as const;
   const write = `${kind}-review:write` as const;
   const branchOf = (row: Row) => (kind === 'applications' ? row.fromBranchId : row.branch_id);
+  const isCompletion = (action: unknown) => kind === 'applications' && isApplicationCompletionAction(action);
+  const completionAllowed = (result: Row, record: Row) =>
+    result.isHeadOfficeMaster === true &&
+    typeof result.reviewerBranchId === 'string' &&
+    Boolean(result.reviewerBranchId) &&
+    record.toBranchId === result.reviewerBranchId;
   async function call(query: Row, args: Row = {}) {
     if (!db.rpc) return unavailable();
+    const completionRpc = kind === 'applications' && (!args.p_version || isCompletion(args.p_action));
     const { data, error } = await db
-      .rpc('agent_master_review', {
-        p_kind: kind,
+      .rpc(completionRpc ? 'agent_master_application_action' : 'agent_master_review', {
+        ...(completionRpc ? {} : { p_kind: kind }),
         p_key: principal.id,
         p_owner: principal.ownerId,
         p_query: query,
@@ -142,7 +165,10 @@ export function createMasterReview(db: AgentDatabase, principal: AgentPrincipal,
     if (data.error === 'forbidden') return forbidden();
     if (data.error === 'shift_overlap')
       throw new AgentApiError(409, 'SHIFT_OVERLAP', 'An approved shift overlaps these hours. Review the roster.');
-    if (data.error === 'conflict') return conflict();
+    if (data.error === 'conflict' || (completionRpc && data.error === 'missing')) return conflict();
+    if (completionRpc && data.error === 'busy') return unavailable();
+    if (completionRpc && data.error === 'invalid')
+      throw new AgentApiError(400, 'INVALID_REVIEW', 'The application decision contains invalid fields.');
     if (data.error) throw new AgentApiError(422, 'INVALID_REVIEW', 'The review is not available for this record.');
     return data;
   }
@@ -187,14 +213,17 @@ export function createMasterReview(db: AgentDatabase, principal: AgentPrincipal,
         branchId: branchOf(record),
         branchName,
         version,
-        allowedActions: branchName && principal.scopes.includes(write) ? domain.actions(record) : [],
+        allowedActions:
+          branchName && hasMasterScope(principal, write)
+            ? domain.actions(record).filter((action) => !isCompletion(action) || completionAllowed(result, record))
+            : [],
       }));
       const nextOffset = result.rows.length > limit ? offset + limit : null;
       if (nextOffset && nextOffset > 10000)
         throw new AgentApiError(400, 'INVALID_QUERY', 'Narrow by branch or status.');
       return { data, nextOffset, asOf: result.asOf };
     },
-    async decide(body: unknown) {
+    async decide(body: unknown, idempotencyKey?: string) {
       assertMasterScope(principal, read);
       assertMasterScope(principal, write);
       const input = object(body, ['recordId', 'branchId', 'version', 'decision', 'confirm']);
@@ -216,11 +245,25 @@ export function createMasterReview(db: AgentDatabase, principal: AgentPrincipal,
           'Confirm the exact record, branch, version and decision with the Master.',
         );
       }
+      const completion = isCompletion(decision.action);
+      if (completion && (typeof idempotencyKey !== 'string' || !/^[A-Za-z0-9_-]{16,128}$/.test(idempotencyKey)))
+        throw new AgentApiError(
+          400,
+          'IDEMPOTENCY_KEY_REQUIRED',
+          'Use one Idempotency-Key with 16 to 128 letters, digits, underscores or hyphens.',
+        );
       const query = { recordId, branchId, limit: 2 };
       const result = await load(query);
       if (result.rows.length !== 1) return conflict();
       const current = result.rows[0];
-      const args = { p_version: version, p_hash: digest(decision), p_action: decision.action };
+      if (completion && !completionAllowed(result, current.record)) return forbidden();
+      const args = {
+        p_version: version,
+        p_hash: digest(completion ? { idempotencyKey, decision } : decision),
+        p_action: decision.action,
+        ...(completion ? { p_idempotency_key: idempotencyKey } : {}),
+      };
+      const writeQuery = completion ? { recordId, branchId } : query;
       // A stale version may be a lost reply. With no patch SQL can only return a previous receipt.
       let patch: Row | null = null;
       if (current.version === version) {
@@ -235,6 +278,7 @@ export function createMasterReview(db: AgentDatabase, principal: AgentPrincipal,
           value.branchId !== branchId ||
           value.version !== version ||
           value.action !== decision.action ||
+          (completion && (value.idempotencyKey !== idempotencyKey || value.hash !== args.p_hash)) ||
           typeof value.decidedAt !== 'string' ||
           !domain.statuses.includes(value.status) ||
           (patch && value.status !== patch.status) ||
@@ -250,14 +294,15 @@ export function createMasterReview(db: AgentDatabase, principal: AgentPrincipal,
           status: value.status,
           decidedAt: value.decidedAt,
           version,
+          ...(completion ? { idempotencyKey } : {}),
         };
       };
       try {
-        return receipt(await call(query, { ...args, p_patch: patch }));
+        return receipt(await call(writeQuery, { ...args, p_patch: patch }));
       } catch (error) {
         if (!patch || (error instanceof AgentApiError && error.status < 500)) throw error;
         try {
-          const prior = await call(query, args);
+          const prior = await call(writeQuery, args);
           if (prior.replayed === true) return receipt(prior);
         } catch {
           /* No second write. Never infer success from status alone. */
@@ -279,8 +324,120 @@ export const reviewPaths = Object.fromEntries(
       '403': { description: 'Master permission required.' },
       '409': { description: 'Conflict. Read the latest state and confirm again.' },
       '503': { description: 'Unconfirmed. Repeat only the identical confirmed intent.' },
+      ...(kind === 'applications'
+        ? {
+            '200': {
+              description:
+                'Confirmed receipt with requestId, confirmed=true, replayed, branchId, recordId, action, status, decidedAt and the submitted version. Payment and credential receipts also include idempotencyKey. Replays refer to the original decision. GET the record again for its current version and allowedActions before a new decision.',
+            },
+            '401': { description: 'AGENT_UNAUTHORIZED. A valid personal Bearer key is required.' },
+            '413': { description: 'The JSON request exceeds 64 KiB.' },
+            '429': { description: 'Request limit reached. Respect Retry-After and retain the original intent.' },
+            '400': {
+              description:
+                'IDEMPOTENCY_KEY_REQUIRED for missing/duplicate/invalid key. REVIEW_CONFIRMATION_REQUIRED, INVALID_DECISION, INVALID_CREDENTIALS, INCOMPLETE_CREDENTIALS or INVALID_REVIEW for unsupported or incomplete input.',
+            },
+            '403': {
+              description:
+                'MASTER_REQUIRED or INSUFFICIENT_SCOPE. New actions additionally require the current head-office Master and a request addressed to that head office.',
+            },
+            '409': {
+              description:
+                'REVIEW_CONFLICT for stale version or a reused key with different intent. CREDENTIALS_ALREADY_SET rejects supplied existing fields without comparison. APPROVAL_NOT_AVAILABLE or TQUK_STATE_CONFLICT for an unavailable stage. Read the latest state and obtain fresh confirmation.',
+            },
+            '422': {
+              description: 'INVALID_REVIEW. The selected action cannot be applied to the confirmed record.',
+            },
+            '503': {
+              description:
+                'REVIEW_UNCONFIRMED. Reconcile only the identical record, branch, version, decision and original Idempotency-Key. Never assume payment or account delivery from this response.',
+            },
+          }
+        : {}),
     };
     const id = { type: 'string', minLength: 1, maxLength: 200 };
+    const versionSchema = { type: 'string', pattern: '^[a-f0-9]{64}$' };
+    const applicationActions = [
+      'approve',
+      'complete_registration',
+      'confirm_exam_order',
+      'confirm_payment',
+      'fill_credentials',
+    ];
+    const listResponses =
+      kind !== 'applications'
+        ? responses
+        : {
+            ...responses,
+            '200': {
+              description:
+                'Server-confirmed page. Credentials are never returned. New actions appear only for the currently verified head-office Master and requests addressed to that head office.',
+              content: {
+                'application/json': {
+                  schema: {
+                    type: 'object',
+                    required: ['requestId', 'data', 'nextOffset', 'asOf'],
+                    properties: {
+                      requestId: { type: 'string' },
+                      asOf: { type: 'string', format: 'date-time' },
+                      nextOffset: { type: ['integer', 'null'], minimum: 0 },
+                      data: {
+                        type: 'array',
+                        maxItems: 100,
+                        items: {
+                          type: 'object',
+                          required: [
+                            'recordId',
+                            'branchId',
+                            'version',
+                            'status',
+                            'type',
+                            'items',
+                            'allowedActions',
+                          ],
+                          properties: {
+                            recordId: id,
+                            branchId: id,
+                            toBranchId: id,
+                            branchName: { type: ['string', 'null'] },
+                            version: versionSchema,
+                            type: { type: 'string', enum: applicationTypes },
+                            status: { type: 'string', enum: domain.statuses },
+                            referenceId: { type: ['string', 'null'] },
+                            createdAt: { type: ['string', 'null'] },
+                            allowedActions: {
+                              type: 'array',
+                              uniqueItems: true,
+                              items: { type: 'string', enum: applicationActions },
+                            },
+                            items: {
+                              type: 'array',
+                              items: {
+                                type: 'object',
+                                description:
+                                  'Type-specific safe item fields. Account rows include index and credential-presence booleans only. Never contain usernames or passwords.',
+                                properties: {
+                                  index: { type: 'integer', minimum: 0 },
+                                  itemId: id,
+                                  studentName: { type: ['string', 'null'] },
+                                  catalogName: { type: ['string', 'null'] },
+                                  requestedQty: { type: 'number' },
+                                  confirmedQty: { type: 'number' },
+                                  hasAccountUser: { type: 'boolean' },
+                                  hasAccountPass: { type: 'boolean' },
+                                  credentialsComplete: { type: 'boolean' },
+                                },
+                              },
+                            },
+                          },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          };
     const fields = {
       recordId: id,
       branchId: id,
@@ -300,7 +457,7 @@ export const reviewPaths = Object.fromEntries(
               'Pending across all schools by default. Filter by branch or request a recordId in any state. Follow nextOffset to null. ' +
               domain.effect,
             parameters: Object.entries(fields).map(([name, schema]) => ({ in: 'query', name, schema })),
-            responses,
+            responses: listResponses,
           },
         },
       ],
@@ -312,7 +469,29 @@ export const reviewPaths = Object.fromEntries(
             'x-required-scope': kind + '-review:write',
             description:
               'Requires matching read scope. Show the Master the branch, record, items, amounts or times and intended effect. Obtain explicit confirmation for this record and version. Use allowedActions. ' +
-              domain.effect,
+              domain.effect +
+              (kind === 'applications'
+                ? ' confirm_payment and fill_credentials require a single Idempotency-Key header, retained with the exact intent and original version for reconciliation. Other actions retain their existing version-bound receipt behavior. Credentials must never be quoted into messages, logs or downloaded audit records.'
+                : ''),
+            ...(kind === 'applications'
+              ? {
+                  parameters: [
+                    {
+                      in: 'header',
+                      name: 'Idempotency-Key',
+                      required: false,
+                      description:
+                        'Required for confirm_payment and fill_credentials only. A new random key for each confirmed intent. Preserve it for reconciliation after an unknown result.',
+                      schema: {
+                        type: 'string',
+                        minLength: 16,
+                        maxLength: 128,
+                        pattern: '^[A-Za-z0-9_-]{16,128}$',
+                      },
+                    },
+                  ],
+                }
+              : {}),
             requestBody: {
               required: true,
               content: {
@@ -324,7 +503,7 @@ export const reviewPaths = Object.fromEntries(
                     properties: {
                       branchId: id,
                       recordId: id,
-                      version: { type: 'string', pattern: '^[a-f0-9]{64}$' },
+                      version: versionSchema,
                       confirm: { type: 'boolean', const: true },
                       decision: { oneOf: domain.decisions },
                     },

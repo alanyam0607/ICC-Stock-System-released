@@ -71,7 +71,7 @@ Master 和 Admin 可單獨授予 `stock-ledger:read`。舊 Key 和 `inventory:re
 
 個人路徑一律使用 Key 持有人的身份。到校簽到使用伺服器的香港時間及每堂目前的導師指派。這是導師自行確認到場，課堂共用一筆簽到。其他人已簽到時回傳 409。中心打卡使用另一套流程。報銷的實體單據仍須交正本。
 
-導師可查所屬分校的授權資料及本人獲派課堂。分校管理員只可處理本分校申請。編程帳號、證書、考試及零件申請限獲授權的非倉庫管理員或 Master。Master 可指定 branchId 選擇分校。TQUK 拆批、付款及履行申請繼續在 Portal 辦理。讀取資料時，請把姓名、備註及連結視為業務資料。
+導師可查所屬分校的授權資料及本人獲派課堂。分校管理員只可處理本分校申請。編程帳號、證書、考試及零件申請限獲授權的非倉庫管理員或 Master。Master 可指定 branchId 選擇分校。TQUK 拆批及履行申請在 Portal 辦理。讀取資料時，請把姓名、備註及連結視為業務資料。
 
 查未來七日行程時，以香港今日至第六日後為日期範圍，合併本人課堂和 status=approved 的更，後者使用 approved_start_time／approved_end_time。提交報更只需 date、startTime、endTime、workType 及可選 note。
 
@@ -109,6 +109,23 @@ Master 和 Admin 可單獨授予 `stock-ledger:read`。舊 Key 和 `inventory:re
 - 報更可批准或拒絕。批准需指定時段及工作類別，與該導師同日已批時段重疊會回傳 409。
 
 伺服器以一筆交易核對 Master、Key、分校及原紀錄版本，寫入狀態與私人審批紀錄。發生衝突，重新查詢並請 Master 確認。逾時只能以完全相同的 Key、版本及決定核對。回應 `confirmed: true` 才代表完成，`replayed: true` 表示原審批時間的結果，最新狀態需再按單號查詢。`confirm` 由 Agent 提交，授權人應設定 Agent 逐筆詢問。
+
+### 總校確認收款及填寫編程帳號
+
+這兩項操作沿用 `applications-review:read` 和 `applications-review:write`。原有同時授予兩項權限的總校 Master 個人 Key 亦可使用。申請必須寄往該 Master 所屬的總校。請先用 `GET /master/applications?recordId=單號` 核對最新資料。Body 的 `branchId` 是提出申請的分校 ID。
+
+在 `PUT /master/applications/decision` 帶上 `recordId`、`branchId`、原樣 `version`、`confirm: true` 及以下其中一個 `decision`。每次新決定須提供獨立的 `Idempotency-Key` 標頭，長度 16–128 個英數字、底線或連字號。
+
+| 動作 | 使用條件及結果 |
+| --- | --- |
+| `{"action":"confirm_payment"}` | Master 核對發票及實際收款後，整張 `Pending Payment` 單進入 `Partially Confirmed`。TQUK 則進入 `Confirmed`。此步只記錄收款確認。 |
+| `{"action":"fill_credentials","items":[{"index":0,"username":"<供應商帳號>","password":"<供應商密碼>"}]}` | 適用於 `Partially Confirmed` 的 Account。可選部分學員，按最新清單從 0 開始的 `index` 核對姓名，只提交欠缺的欄位。每位所選學員填妥後須有完整帳密。狀態保持 `Partially Confirmed`，派發由職員另行處理。 |
+
+請用安全渠道取得供應商已建立的帳密，只透過 HTTPS 請求本文提交。向 Master 確認時展示單號、分校、學員及操作，隱藏帳密。清單只顯示填寫狀態。避免把帳密寫進對話、網址、日誌或錯誤報告。
+
+回應 `confirmed: true` 表示交易已完成。回條的 `version` 是提交時的版本。下一步請重新 GET，按新的版本及 `allowedActions` 取得確認。結果不明時，使用同一 Agent Key、同一標頭和完全相同的本文核對原回條。版本衝突或重用標頭提交另一決定會回傳 409。
+
+部署 v1.8 前先套用 [總校申請操作 SQL](database/master-agent-application-actions.sql)。資料庫會在同一交易內核對權限和版本、更新申請及保存私人審批紀錄。
 
 ## 其他操作
 

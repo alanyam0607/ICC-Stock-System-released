@@ -35,7 +35,8 @@ const code = (expected: string) => (error: unknown) => error instanceof AgentApi
 test('actions mirror only initial registration and submitted exam-order stages', () => {
   assert.deepEqual(tqukActions(application()), ['complete_registration']);
   assert.deepEqual(tqukActions(application({ status: 'Partially Confirmed' })), ['confirm_exam_order']);
-  for (const status of ['Completed', 'Pending Payment', 'Confirmed', 'Shipped', 'Cancelled', 'unknown'])
+  assert.deepEqual(tqukActions(application({ status: 'Pending Payment' })), ['confirm_payment']);
+  for (const status of ['Completed', 'Confirmed', 'Shipped', 'Cancelled', 'unknown'])
     assert.deepEqual(tqukActions(application({ status })), []);
   for (const row of [
     null,
@@ -114,7 +115,6 @@ test('decision rejects index confusion, absent fields, empty values and arbitrar
     { action: 'complete_registration', items: [{ index: 0, expectedCompletionDate: '2/3/27' }] },
     { action: 'complete_registration', items: [{ index: 0, studentName: 'Replacement', courseNumber: 'CN' }] },
     { action: 'complete_registration', items: [], status: 'Confirmed' },
-    { action: 'confirm_payment' },
     { action: 'ship' },
   ];
   for (const body of invalid) assert.throws(() => tqukPatch(application(), body), code('INVALID_TQUK_DECISION'));

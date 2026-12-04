@@ -5,6 +5,7 @@ import { requestCourseLeave } from './agentCourseLeave';
 import { AGENT_COMMENT, agentRoleSummary } from './agentGuide';
 import { createAgentCourseManagement } from './agentCourseManagement';
 import { createMasterReview, reviewKinds } from './agentMasterReview';
+import { isApplicationCompletionAction } from './agentBranchApproval';
 import express from 'express';
 import { randomUUID } from 'node:crypto';
 import { createAgentAuthenticator } from './agentAuth';
@@ -266,7 +267,9 @@ export function createAgentRouter(options: Options) {
     });
     router.put('/master/' + kind + '/decision', async (req, res) => {
       if (Object.keys(req.query).length) throw new AgentApiError(400, 'INVALID_QUERY', 'Specify the exact decision in the request body.');
-      await perform(res, () => createMasterReview(db, principal(res), kind).decide(req.body));
+      const idempotencyKey = kind === 'applications' && isApplicationCompletionAction(req.body?.decision?.action)
+        ? key(req) : undefined;
+      await perform(res, () => createMasterReview(db, principal(res), kind).decide(req.body, idempotencyKey));
     });
   }
   const personalReads = {

@@ -46,17 +46,23 @@ export function tqukActions(row: unknown): string[] {
   if (!validItems(row)) return [];
   if (row.status === 'Pending') return ['complete_registration'];
   if (row.status === 'Partially Confirmed') return ['confirm_exam_order'];
+  if (row.status === 'Pending Payment') return ['confirm_payment'];
   return [];
 }
 
-/** Pure minimal patches: registration completion or exam-order confirmation, never payment/shipping. */
+/** Pure minimal patches for registration completion, exam-order confirmation or
+ * explicit payment confirmation. Never ship students, certificates or stock. */
 export function tqukPatch(row: unknown, body: unknown): Row {
   if (!validItems(row)) return fail(409, 'TQUK_STATE_CONFLICT', 'A valid nonempty TQUK registration is required.');
-  if (!plain(body) || !['complete_registration', 'confirm_exam_order'].includes(body.action)) {
-    return fail(400, 'INVALID_TQUK_DECISION', 'Select complete_registration or confirm_exam_order.');
+  if (!plain(body) || !['complete_registration', 'confirm_exam_order', 'confirm_payment'].includes(body.action)) {
+    return fail(400, 'INVALID_TQUK_DECISION', 'Select an available TQUK decision.');
   }
   if (!tqukActions(row).includes(body.action))
     return fail(409, 'TQUK_STATE_CONFLICT', 'The TQUK registration is no longer at the selected approval stage.');
+  if (body.action === 'confirm_payment') {
+    input(body, ['action']);
+    return { status: 'Confirmed' };
+  }
   if (body.action === 'confirm_exam_order') {
     const decision = input(body, ['action', 'orderId']);
     const orderId = cleanText(decision.orderId, 'orderId');

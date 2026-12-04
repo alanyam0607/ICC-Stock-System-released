@@ -52,7 +52,7 @@ const scopeNames: Record<AgentScope, string> = {
   'exams:read': '考試、TQUK 登記與考期',
   'exams:write': '申請考試、登記 TQUK 及選考期',
   'applications-review:read': '全校分校申請及待批清單',
-  'applications-review:write': '批核全校分校申請及 TQUK 訂單',
+  'applications-review:write': '批核分校申請及 TQUK 訂單、確認收款、填入學員帳密',
   'expenses-review:read': '全校報銷及單據',
   'expenses-review:write': '批准或拒絕全校報銷（影響薪資）',
   'shifts-review:read': '全校報更及更表',

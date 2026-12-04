@@ -38,7 +38,7 @@ function fixture(owner = master) {
         throw Error('No direct table writes');
       },
       rpc(name, args: any) {
-        assert.equal(name, 'agent_master_review');
+        assert.equal(name, args.p_version ? 'agent_master_review' : 'agent_master_application_action');
         assert.equal(args.p_owner, user.id);
         assert.equal(args.p_key, master.id);
         calls.push(args);
