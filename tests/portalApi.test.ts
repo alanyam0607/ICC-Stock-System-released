@@ -5,7 +5,7 @@ import { IncomingMessage, ServerResponse } from 'node:http';
 import { Duplex } from 'node:stream';
 import type { Socket } from 'node:net';
 import express from 'express';
-import { createPortalRouter, portalMasterMiddleware } from '../lib/portalApi';
+import { createPortalRouter, portalMasterMiddleware, portalScheduleMiddleware } from '../lib/portalApi';
 import { AgentApiError } from '../lib/agentTypes';
 
 const origin = 'https://portal.icancode.app', base = '/api/portal/v1';
@@ -39,6 +39,8 @@ function fixture(production = true, publicCourse?: Parameters<typeof createPorta
       state.calls.push(['business', table, req.body]);res.json([{id:'confirmed'}]);
     }}, rateLimitConfig: { readPerMinute: 120, writePerMinute: 30, maxClients: 10_000, trustRailwayEdge: false } }));
   app.use('/legacy', portalMasterMiddleware(auth, production), (_req, res) => res.json({ confirmed: true }));
+  app.post('/schedule', portalScheduleMiddleware(auth, production, ['https://portal-icancode-preview.up.railway.app']),
+    (_req, res) => res.json({ branch: res.locals.scheduleUser.branchId }));
   app.use((_req, res) => res.type('html').send('<html>SPA fallback</html>'));
   return { app, state };
 }
@@ -61,6 +63,29 @@ async function send(app: express.Express, options: Request = {}) {
     return { status: res.statusCode, headers: res.getHeaders(), text, json: text ? JSON.parse(text) : null };
   } finally { socket.destroy(); }
 }
+
+test('manual schedules accept verified branch admins on both hosts without granting Master controls', async () => {
+  const { app, state } = fixture();
+  const options = { path: '/schedule', method: 'POST', absolute: true };
+  state.user.role = 'admin';
+  for (const host of [origin, 'https://portal-icancode-preview.up.railway.app']) {
+    const result = await send(app, { ...options, origin: host });
+    assert.equal(result.status, 200);
+    assert.deepEqual(result.json, { branch: 'main' });
+  }
+  assert.equal((await send(app, { ...options, path: '/legacy' })).status, 403);
+  assert.equal((await send(app, { ...options, origin: null })).status, 403);
+  assert.equal((await send(app, { ...options, cookie: null })).status, 401);
+  state.defaultPassword = true;
+  assert.equal((await send(app, options)).status, 403);
+  state.defaultPassword = false;
+  for (const role of ['tutor', 'trainee', 'terminal', 'resigned']) {
+    state.user.role = role;
+    assert.equal((await send(app, options)).status, 403);
+  }
+  state.user.role = 'master';
+  assert.equal((await send(app, options)).status, 200);
+});
 
 test('production login uses secure host-only HttpOnly SameSite cookie and never serializes token or raw password', async () => {
   const f = fixture(), reply = await send(f.app, { method: 'POST', path: '/auth/login', cookie: null, body: '{"username":"fictional","password":"input-private"}' });

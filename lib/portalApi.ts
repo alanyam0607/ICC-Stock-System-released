@@ -116,13 +116,31 @@ export function createPortalRouter(options: {
 
 /** Protect the legacy administrative email/settings endpoints with the same fresh identity. */
 export function portalMasterMiddleware(auth:ReturnType<typeof createPortalAuth>,production=true,allowedOrigins:string[]=[]):express.RequestHandler {
+  return administrativeMiddleware(auth, production, allowedOrigins, false);
+}
+
+export function portalScheduleMiddleware(auth:ReturnType<typeof createPortalAuth>,production=true,allowedOrigins:string[]=[]):express.RequestHandler {
+  return administrativeMiddleware(auth, production, allowedOrigins, true);
+}
+
+function administrativeMiddleware(auth:ReturnType<typeof createPortalAuth>,production:boolean,allowedOrigins:string[],manualSchedule:boolean):express.RequestHandler {
   const origins=new Set(['https://portal.icancode.app','https://icc-stock-system-production.up.railway.app',...allowedOrigins]);
   if(!production){origins.add('http://localhost:5173');origins.add('http://127.0.0.1:5173');}
   return async(req,res,next)=>{
     try {
       if(!['GET','HEAD'].includes(req.method)&&(!req.headers.origin||!origins.has(req.headers.origin)))throw new AgentApiError(403,'PORTAL_ORIGIN_DENIED','請從 Portal 提交。');
       const actor=await auth.authenticate(readPortalCookie(req,production));
-      if(actor.user.role!=='master'||actor.requiresPasswordChange)throw new AgentApiError(403,'MASTER_REQUIRED','需要已驗證的校長帳戶。');next();
+      if (manualSchedule) {
+        res.setHeader('Cache-Control','no-store');
+        if (actor.requiresPasswordChange) throw new AgentApiError(403,'PASSWORD_CHANGE_REQUIRED','請先更改預設密碼。');
+        if (actor.user.role !== 'master' && !(actor.user.role === 'admin' && actor.user.branchId?.trim())) {
+          throw new AgentApiError(403,'SCHEDULE_ACCESS_DENIED','只限校長或所屬分校管理員發送班表。');
+        }
+        res.locals.scheduleUser = actor.user;
+      } else if(actor.user.role!=='master'||actor.requiresPasswordChange) {
+        throw new AgentApiError(403,'MASTER_REQUIRED','需要已驗證的校長帳戶。');
+      }
+      next();
     }catch(error){const known=error instanceof AgentApiError;res.status(known?error.status:503).json({error:known?error.message:'未能驗證身份。'});}
   };
 }

@@ -145,7 +145,7 @@ function settingsCallback(file: string, name: string, endMarker: string, reply: 
   const notifications: { message: string; type: string }[] = [];
   let calls = 0;
   const context: any = { useCallback: (callback: any) => callback, localStorage: { setItem() {} },
-    autoReminderEnabled: true, autoReminderDay: '1', autoReminderTime: '20:00',
+    isMaster: true, autoReminderEnabled: true, autoReminderDay: '1', autoReminderTime: '20:00',
     autoSchoolPayrollEnabled: true, autoSchoolPayrollDay: '28', autoSchoolPayrollTime: '20:00', customResendApiKey: '',
     notify: (message: string, type: string) => notifications.push({ message, type }),
     fetch: async () => { calls++; if (reply instanceof Error) throw reply; return reply; } };

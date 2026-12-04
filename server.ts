@@ -14,9 +14,10 @@ import { createAgentAccessRouter } from "./lib/agentAccessApi";
 import { assertAgentIdentityProtected } from "./lib/agentIdentityGuard";
 import { createPortalBusiness } from './lib/portalBusiness';
 import { createPortalPublicCourse } from './lib/portalPublicCourse';
+import { createScheduleMailHandler } from "./lib/scheduleMailHandler";
 import { createPortalAuth } from "./lib/portalAuth";
 import { createPortalAccounts } from "./lib/portalAccounts";
-import { createPortalRouter, portalMasterMiddleware, readPortalCookie } from "./lib/portalApi";
+import { createPortalRouter, portalMasterMiddleware, portalScheduleMiddleware, readPortalCookie } from "./lib/portalApi";
 
 dotenv.config();
 
@@ -665,7 +666,8 @@ async function startServer() {
     business: createPortalBusiness({db: agentDatabase ?? disabledAgentDatabase, url: SUPABASE_URL, publicKey: SUPABASE_KEY, authenticate: portalAuth.authenticate}),
     publicCourse: createPortalPublicCourse(agentDatabase ?? disabledAgentDatabase, process.env.ICC_AGENT_SESSION_SECRET),
     rateLimitConfig: apiRateLimitConfig, production: securePortalCookies, allowedOrigins: allowedOrigins.length ? allowedOrigins : undefined }));
-  app.use(['/api/auto-reminder-settings', '/api/trigger-auto-reminder-now', '/api/send-schedule-emails', '/api/send-school-payroll-emails'], portalMasterMiddleware(portalAuth, securePortalCookies, allowedOrigins));
+  app.use(['/api/auto-reminder-settings', '/api/trigger-auto-reminder-now', '/api/send-school-payroll-emails'], portalMasterMiddleware(portalAuth, securePortalCookies, allowedOrigins));
+  app.use('/api/send-schedule-emails', portalScheduleMiddleware(portalAuth, securePortalCookies, allowedOrigins));
   const agentUsers = createAgentUserAccess({ database: agentDatabase ?? disabledAgentDatabase,
     signingSecret: process.env.ICC_AGENT_SESSION_SECRET });
   const agentKeys = createAgentKeyStore({ database: agentDatabase ?? disabledAgentDatabase, userAccess: agentUsers });
@@ -732,149 +734,10 @@ async function startServer() {
   });
 
   // API Route: Send Tutor Schedule Emails via Resend
-  app.post("/api/send-schedule-emails", async (req, res) => {
-    try {
-      const {
-        startDate,
-        endDate,
-        schedules, // Array of { tutorId, tutorName, email, shifts: [...] }
-        customResendApiKey,
-        fromEmail
-      } = req.body;
-
-      const apiKey = customResendApiKey || process.env.RESEND_API_KEY;
-
-      if (!apiKey) {
-        return res.status(400).json({
-          error: "未設定 Resend API Key。請在 .env 中設定 RESEND_API_KEY，或在頁面中輸入 Resend API Key。"
-        });
-      }
-
-      if (!schedules || !Array.isArray(schedules) || schedules.length === 0) {
-        return res.status(400).json({ error: "沒有可發送的導師班表數據" });
-      }
-
-      const resend = new Resend(apiKey);
-      const sender = fromEmail || "iCanCode 排班系統 <system@portal.icancode.app>";
-
-      const results: { tutorName: string; email: string; success: boolean; error?: string }[] = [];
-
-      for (const item of schedules) {
-        const { tutorName, email, shifts } = item;
-
-        if (!email || !email.includes("@")) {
-          results.push({
-            tutorName,
-            email: email || "未提供",
-            success: false,
-            error: "導師未設定有效 Email"
-          });
-          continue;
-        }
-
-        if (!shifts || shifts.length === 0) {
-          results.push({
-            tutorName,
-            email,
-            success: false,
-            error: "該日期範圍內無批准的排班"
-          });
-          continue;
-        }
-
-        // Build HTML Table for tutor's shifts
-        const rowsHtml = shifts.map((s: any) => `
-          <tr style="border-bottom: 1px solid #e5e7eb;">
-            <td style="padding: 10px 12px; font-weight: bold; color: #111827;">${s.date}</td>
-            <td style="padding: 10px 12px; font-family: monospace; color: #047857; font-weight: bold;">${s.startTime} - ${s.endTime}</td>
-            <td style="padding: 10px 12px; font-weight: bold; color: #1d4ed8;">${s.branchName}</td>
-            <td style="padding: 10px 12px; font-weight: bold; color: #6b21a8;">${s.workTypeText || s.workType}</td>
-            <td style="padding: 10px 12px; color: #4b5563; font-size: 13px;">${s.adminNote || s.tutorNote || '--'}</td>
-          </tr>
-        `).join('');
-
-        const htmlContent = `
-          <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; max-width: 600px; margin: 0 auto; background-color: #ffffff; border: 1px solid #e5e7eb; border-radius: 12px; overflow: hidden; box-shadow: 0 4px 12px rgba(0,0,0,0.05);">
-            <div style="background-color: #2563eb; padding: 20px 24px; color: #ffffff;">
-              <h2 style="margin: 0; font-size: 20px; font-weight: 800;">iCanCode 導師排班通知</h2>
-              <p style="margin: 6px 0 0 0; font-size: 14px; opacity: 0.9;">發送日期範圍：${startDate} 至 ${endDate}</p>
-            </div>
-            
-            <div style="padding: 24px;">
-              <p style="font-size: 16px; color: #1f2937; margin-top: 0;">親愛的 <strong>${tutorName}</strong> 導師，你好：</p>
-              <p style="font-size: 14px; color: #4b5563; line-height: 1.5;">以下為你在 <strong>${startDate} 至 ${endDate}</strong> 期間經 Master / Admin 審核批准的個人班表：</p>
-
-              <table style="width: 100%; border-collapse: collapse; margin: 20px 0; font-size: 14px; text-align: left; background-color: #f9fafb; border-radius: 8px; overflow: hidden;">
-                <thead>
-                  <tr style="background-color: #f3f4f6; color: #374151;">
-                    <th style="padding: 10px 12px;">日期</th>
-                    <th style="padding: 10px 12px;">時間</th>
-                    <th style="padding: 10px 12px;">分校</th>
-                    <th style="padding: 10px 12px;">工作項目</th>
-                    <th style="padding: 10px 12px;">備註</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  ${rowsHtml}
-                </tbody>
-              </table>
-
-              <div style="background-color: #eff6ff; border-left: 4px solid #2563eb; padding: 12px 16px; border-radius: 4px; margin-top: 20px;">
-                <p style="margin: 0; font-size: 13px; color: #1e40af;">💡 如對班表有任何疑問或需調整，請儘快聯絡管理員 (Master / Admin)。</p>
-              </div>
-
-              <hr style="border: none; border-top: 1px solid #f3f4f6; margin: 24px 0;" />
-              <p style="font-size: 12px; color: #9ca3af; margin: 0; text-align: center;">此郵件由 iCanCode 排班系統自動發送，請勿直接回覆。</p>
-            </div>
-          </div>
-        `;
-
-        try {
-          const sendResult = await resend.emails.send({
-            from: sender,
-            to: [email],
-            subject: `[iCanCode 排班通知] ${tutorName} 導師個人班表 (${startDate} ~ ${endDate})`,
-            html: htmlContent
-          });
-
-          if (sendResult.error) {
-            results.push({
-              tutorName,
-              email,
-              success: false,
-              error: sendResult.error.message || JSON.stringify(sendResult.error)
-            });
-          } else {
-            results.push({
-              tutorName,
-              email,
-              success: true
-            });
-          }
-        } catch (err: any) {
-          results.push({
-            tutorName,
-            email,
-            success: false,
-            error: err.message || "發送郵件時發生未知錯誤"
-          });
-        }
-      }
-
-      const sentCount = results.filter(r => r.success).length;
-      const failedCount = results.filter(r => !r.success).length;
-
-      return res.json({
-        success: true,
-        sentCount,
-        failedCount,
-        details: results
-      });
-    } catch (error: any) {
-      console.error("Error in /api/send-schedule-emails:", error);
-      return res.status(500).json({ error: error.message || "伺服器內部錯誤" });
-    }
-  });
+  app.post('/api/send-schedule-emails', createScheduleMailHandler(
+    agentDatabase ?? disabledAgentDatabase,
+    () => process.env.RESEND_API_KEY || loadAutoReminderConfig().resendApiKey,
+  ));
 
   // API Route: Send School Course Payroll Report Emails via Resend
   app.post("/api/send-school-payroll-emails", async (req, res) => {

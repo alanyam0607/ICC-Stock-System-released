@@ -1,3 +1,4 @@
+import { registeredEmail } from '../lib/scheduleEmailAddress';
 import { encodeShiftTutorNote, decodeShiftTutorNote, encodeAdminNoteWithWorkType, decodeAdminNoteAndWorkType } from '../lib/tutorShiftNotes';
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import * as XLSX from 'xlsx';
@@ -48,6 +49,14 @@ interface TutorShiftsProps {
 }
 
 const STORAGE_KEY = 'ic_tutor_shifts_updated';
+const scheduleEmailRangeDays = (start: string, end: string): number | null => {
+  const values = [start, end].map(value => {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return NaN;
+    const stamp = Date.parse(`${value}T00:00:00Z`);
+    return Number.isFinite(stamp) && new Date(stamp).toISOString().slice(0, 10) === value ? stamp : NaN;
+  });
+  return values.every(Number.isFinite) && values[1] >= values[0] ? (values[1] - values[0]) / 86400000 + 1 : null;
+};
 
 // Format Date object to local YYYY-MM-DD
 const formatLocalDate = (d: Date): string => {
@@ -194,7 +203,8 @@ const renderApprovedWorkTypeBadge = (type?: 'teaching' | 'misc' | 'both', shiftF
 };
 
 export default function TutorShifts({ user, users, branches, notify, showModal }: TutorShiftsProps) {
-  const isMasterOrAdmin = user.role === UserRole.MASTER || user.role === UserRole.ADMIN;
+  const isMaster = user.role === UserRole.MASTER;
+  const isMasterOrAdmin = isMaster || user.role === UserRole.ADMIN;
 
   // States
   const [shifts, setShifts] = useState<TutorShift[]>([]);
@@ -268,12 +278,19 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
     const lastDay = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
     return `${d.getFullYear()}-${(d.getMonth() + 1).toString().padStart(2, '0')}-${lastDay.toString().padStart(2, '0')}`;
   });
-  const [emailBranchId, setEmailBranchId] = useState<string>('ALL');
+  const [emailBranchId, setEmailBranchId] = useState<string>(isMaster ? 'ALL' : user.branchId);
+  const [excludedEmailTutorIds, setExcludedEmailTutorIds] = useState<string[]>([]);
+  const [emailSendWarning, setEmailSendWarning] = useState<string | null>(null);
+  const emailSendInFlight = useRef(false);
+  const emailOwnerScope = `${user.id}:${user.role}:${user.branchId}`;
+  const emailOwnerScopeRef = useRef(emailOwnerScope);
+  emailOwnerScopeRef.current = emailOwnerScope;
+  const [emailResultOwner, setEmailResultOwner] = useState(emailOwnerScope);
   const [customResendApiKey, setCustomResendApiKey] = useState<string>(() => {
-    return localStorage.getItem('resend_api_key') || '';
+    return isMaster ? localStorage.getItem('resend_api_key') || '' : '';
   });
   const [customFromEmail, setCustomFromEmail] = useState<string>(() => {
-    return localStorage.getItem('resend_from_email') || 'iCanCode 排班系統 <system@portal.icancode.app>';
+    return isMaster ? localStorage.getItem('resend_from_email') || 'iCanCode 排班系統 <system@portal.icancode.app>' : '';
   });
   const [tutorEmailOverrides, setTutorEmailOverrides] = useState<Record<string, string>>({});
   const [sendingEmails, setSendingEmails] = useState<boolean>(false);
@@ -285,13 +302,13 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
 
   // Auto reminder settings
   const [autoReminderEnabled, setAutoReminderEnabled] = useState<boolean>(() => {
-    return localStorage.getItem('auto_shift_reminder_enabled') === 'true';
+    return isMaster && localStorage.getItem('auto_shift_reminder_enabled') === 'true';
   });
   const [autoReminderDay, setAutoReminderDay] = useState<string>(() => {
-    return localStorage.getItem('auto_shift_reminder_day') || '0'; // 0 = Sun
+    return isMaster ? localStorage.getItem('auto_shift_reminder_day') || '0' : '0'; // 0 = Sun
   });
   const [autoReminderTime, setAutoReminderTime] = useState<string>(() => {
-    return localStorage.getItem('auto_shift_reminder_time') || '20:00';
+    return isMaster ? localStorage.getItem('auto_shift_reminder_time') || '20:00' : '20:00';
   });
 
   // Shortcut for Next Week (Mon to Sun)
@@ -337,6 +354,8 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
     setEmailStartDate(formatYMD(thisMon));
     setEmailEndDate(formatYMD(thisSun));
 
+    // Admin date shortcuts never read global reminder settings.
+    if (!isMaster) return;
     // Fetch server auto-reminder settings
     fetch('/api/auto-reminder-settings')
       .then(res => res.json())
@@ -351,11 +370,13 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
         }
       })
       .catch(err => console.warn('Failed to load auto reminder settings from server:', err));
-  }, []);
+  }, [isMaster, customResendApiKey]);
 
   const [isTestingAutoSend, setIsTestingAutoSend] = useState<boolean>(false);
 
   const handleTestAutoSendNow = useCallback(async () => {
+    if (!isMaster) return;
+    const requestOwner = emailOwnerScopeRef.current;
     setIsTestingAutoSend(true);
     try {
       const resp = await fetch('/api/trigger-auto-reminder-now', {
@@ -367,22 +388,26 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
         })
       });
       const data = await resp.json();
+      if (emailOwnerScopeRef.current !== requestOwner) return;
       if (!resp.ok || data.error) {
         notify(`測試自動發送失敗: ${data.error || '伺服器錯誤'}`, 'error');
       } else {
         notify(`測試自動觸發成功！已成功發送 ${data.sentCount || 0} 封班表提醒 Email。`, 'success');
         if (data.details) {
+          setEmailResultOwner(requestOwner);
           setEmailSendStatus(data);
         }
       }
     } catch (err: any) {
+      if (emailOwnerScopeRef.current !== requestOwner) return;
       notify(`測試發送異常: ${err.message || '連線失敗'}`, 'error');
     } finally {
       setIsTestingAutoSend(false);
     }
-  }, [customResendApiKey, notify]);
+  }, [isMaster, customResendApiKey, notify]);
 
   const handleSaveAutoReminderSetting = useCallback(async () => {
+    if (!isMaster) return;
     localStorage.setItem('auto_shift_reminder_enabled', autoReminderEnabled ? 'true' : 'false');
     localStorage.setItem('auto_shift_reminder_day', autoReminderDay);
     localStorage.setItem('auto_shift_reminder_time', autoReminderTime);
@@ -419,14 +444,19 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
     } else {
       notify('每週自動更表提醒功能已關閉。', 'info');
     }
-  }, [autoReminderEnabled, autoReminderDay, autoReminderTime, customResendApiKey, notify]);
+  }, [isMaster, autoReminderEnabled, autoReminderDay, autoReminderTime, customResendApiKey, notify]);
 
   // Helper to get grouped schedules for email
   const getGroupedSchedulesForEmail = useCallback(() => {
     const approvedShiftsInRange = shifts.filter(s => {
       if (s.status !== 'approved') return false;
       if (s.shiftDate < emailStartDate || s.shiftDate > emailEndDate) return false;
-      if (emailBranchId !== 'ALL' && s.branchId !== emailBranchId) return false;
+      if (!isMaster) {
+        if (user.role !== UserRole.ADMIN || s.branchId !== user.branchId) return false;
+        const registered = users.find(candidate => candidate.id === s.tutorId);
+        if (!registered || registered.branchId !== user.branchId ||
+          ![UserRole.TUTOR, UserRole.TRAINEE].includes(registered.role)) return false;
+      } else if (emailBranchId !== 'ALL' && s.branchId !== emailBranchId) return false;
       return true;
     });
 
@@ -449,9 +479,14 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
     approvedShiftsInRange.forEach(s => {
       const key = s.tutorId || s.tutorName;
       if (!groups[key]) {
-        let defaultEmail = tutorEmailOverrides[key] || '';
-        if (!defaultEmail) {
-          const matchedUser = users.find(u => u.id === s.tutorId || u.username === s.tutorName || u.fullName === s.tutorName);
+        const registered = !isMaster ? users.find(candidate => candidate.id === s.tutorId) : undefined;
+        let defaultEmail = !isMaster ? (typeof registered?.email === 'string' ? registered.email.trim() : '') : tutorEmailOverrides[key] || '';
+        if (isMaster && !defaultEmail) {
+          const matches = s.tutorId
+            ? users.filter(candidate => candidate.id === s.tutorId)
+            : s.tutorName?.trim() ? users.filter(candidate => candidate.username === s.tutorName || candidate.fullName === s.tutorName) : [];
+          const uniqueMatches = [...new Map(matches.map(candidate => [candidate.id, candidate])).values()];
+          const matchedUser = uniqueMatches.length === 1 ? uniqueMatches[0] : undefined;
           if (matchedUser) {
             if ((matchedUser as any).email && (matchedUser as any).email.includes('@')) {
               defaultEmail = (matchedUser as any).email;
@@ -463,7 +498,7 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
 
         groups[key] = {
           tutorId: s.tutorId || key,
-          tutorName: s.tutorName,
+          tutorName: registered ? registered.fullName || registered.username : s.tutorName,
           email: defaultEmail,
           shifts: []
         };
@@ -490,65 +525,99 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
     });
 
     return Object.values(groups);
-  }, [shifts, emailStartDate, emailEndDate, emailBranchId, tutorEmailOverrides, users, branches]);
+  }, [shifts, emailStartDate, emailEndDate, emailBranchId, tutorEmailOverrides, users, branches, isMaster, user.role, user.branchId]);
+
+  const emailSchedules = getGroupedSchedulesForEmail();
+  const selectedEmailSchedules = isMaster ? emailSchedules : emailSchedules.filter(item =>
+    registeredEmail(item.email) && !excludedEmailTutorIds.includes(item.tutorId));
 
   const handleSendScheduleEmails = async () => {
+    if (!isMasterOrAdmin || emailSendInFlight.current) return;
+    const rangeDays = scheduleEmailRangeDays(emailStartDate, emailEndDate);
+    if (rangeDays === null || (!isMaster && rangeDays > 93)) {
+      notify(isMaster ? '請選擇有效的開始及結束日期。' : '請選擇有效日期範圍，最多 93 天（包括首尾日期）。', 'warning');
+      return;
+    }
     const groupedSchedules = getGroupedSchedulesForEmail();
-    if (groupedSchedules.length === 0) {
-      notify("指定的日期範圍內無已批准的導師排班紀錄！", "warning");
+    const selectedSchedules = isMaster ? groupedSchedules : groupedSchedules.filter(item =>
+      registeredEmail(item.email) && !excludedEmailTutorIds.includes(item.tutorId));
+    if (selectedSchedules.length === 0) {
+      notify(isMaster ? '指定日期內沒有已批准的排班紀錄。' : '請選擇至少一位已登記有效電郵、且在本分校有已批准更份的導師。', 'warning');
       return;
     }
 
-    const schedulesWithEmails = groupedSchedules.map(item => {
-      const overrideVal = tutorEmailOverrides[item.tutorId] || tutorEmailOverrides[item.tutorName];
-      return {
-        ...item,
-        email: overrideVal !== undefined ? overrideVal : item.email
-      };
-    });
-
-    const missingEmails = schedulesWithEmails.filter(s => !s.email || !s.email.includes('@'));
-    if (missingEmails.length > 0) {
-      const names = missingEmails.map(m => m.tutorName).join(', ');
-      notify(`請先為下列導師填寫有效 Email: ${names}`, "warning");
+    if (!isMaster && selectedSchedules.length > 100) {
+      notify('每次最多選擇 100 位導師，請取消部分收件人後再發送。', 'warning');
       return;
     }
 
-    if (customResendApiKey) localStorage.setItem('resend_api_key', customResendApiKey);
-    if (customFromEmail) localStorage.setItem('resend_from_email', customFromEmail);
+    let payload: Record<string, unknown>;
+    if (isMaster) {
+      const schedulesWithEmails = selectedSchedules.map(item => {
+        const overrideVal = tutorEmailOverrides[item.tutorId] || tutorEmailOverrides[item.tutorName];
+        return { ...item, email: overrideVal !== undefined ? overrideVal : item.email };
+      });
+      const missingEmails = schedulesWithEmails.filter(item => !item.email || !item.email.includes('@'));
+      if (missingEmails.length) {
+        notify(`請先為下列導師填寫有效 Email ${missingEmails.map(item => item.tutorName).join(', ')}`, 'warning');
+        return;
+      }
+      if (customResendApiKey) localStorage.setItem('resend_api_key', customResendApiKey);
+      if (customFromEmail) localStorage.setItem('resend_from_email', customFromEmail);
+      payload = { startDate: emailStartDate, endDate: emailEndDate, schedules: schedulesWithEmails,
+        customResendApiKey: customResendApiKey.trim() || undefined, fromEmail: customFromEmail.trim() || undefined };
+    } else {
+      // Only registered IDs leave the browser. The server rechecks the owner,
+      // home branch, stored email and approved shifts before sending anything.
+      payload = { startDate: emailStartDate, endDate: emailEndDate,
+        tutorIds: [...new Set(selectedSchedules.map(item => item.tutorId))] };
+    }
 
+    const requestOwner = emailOwnerScopeRef.current;
+    emailSendInFlight.current = true;
     setSendingEmails(true);
     setEmailSendStatus(null);
-
+    setEmailSendWarning(null);
+    const uncertain = '未能確認郵件發送結果。請先向收件人或管理員核對，避免直接重送而重複寄出。';
     try {
       const resp = await fetch('/api/send-schedule-emails', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          startDate: emailStartDate,
-          endDate: emailEndDate,
-          schedules: schedulesWithEmails,
-          customResendApiKey: customResendApiKey.trim() || undefined,
-          fromEmail: customFromEmail.trim() || undefined
-        })
+        method: 'POST', credentials: 'same-origin', cache: 'no-store', redirect: 'error',
+        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
       });
-
       const data = await resp.json();
-
-      if (!resp.ok || data.error) {
-        notify(`郵件發送失敗: ${data.error || '伺服器錯誤'}`, "error");
+      if (emailOwnerScopeRef.current !== requestOwner) return;
+      if (!resp.ok || data?.error) {
+        const message = typeof data?.error === 'string' ? data.error : data?.error?.message;
+        const warning = resp.status >= 500 || resp.ok ? uncertain : `郵件未發送。${message || '請核對權限及收件資料後再試。'}`;
+        setEmailSendWarning(warning);
+        notify(warning, 'error');
+      } else if (!data || !Number.isInteger(data.sentCount) || data.sentCount < 0 ||
+        !Number.isInteger(data.failedCount) || data.failedCount < 0 || !Array.isArray(data.details) ||
+        data.details.length !== data.sentCount + data.failedCount ||
+        data.details.filter((detail: any) => detail?.success === true).length !== data.sentCount ||
+        data.details.some((detail: any) => !detail || typeof detail.tutorName !== 'string' ||
+          typeof detail.email !== 'string' || typeof detail.success !== 'boolean')) {
+        setEmailSendWarning(uncertain);
+        notify(uncertain, 'error');
       } else {
+        setEmailResultOwner(requestOwner);
         setEmailSendStatus(data);
-        if (data.sentCount > 0) {
-          notify(`成功發送 ${data.sentCount} 封導師班表 Email！`, "success");
+        if (data.failedCount > 0) {
+          const warning = `已確認寄出 ${data.sentCount} 封，另有 ${data.failedCount} 封未成功。請先核對下方結果，避免把已寄出的郵件一併重送。`;
+          setEmailSendWarning(warning);
+          notify(warning, 'warning');
+        } else if (data.sentCount > 0) {
+          notify(`成功發送 ${data.sentCount} 封導師班表 Email！`, 'success');
         } else {
-          notify("無郵件成功發送，請檢查 Email 地址或 Resend API Key。", "error");
+          notify('沒有郵件寄出，請核對日期範圍及導師的登記電郵。', 'info');
         }
       }
-    } catch (err: any) {
-      console.error("Failed to send schedule emails:", err);
-      notify(`發送失敗: ${err.message || '網路連線異常'}`, "error");
+    } catch {
+      if (emailOwnerScopeRef.current !== requestOwner) return;
+      setEmailSendWarning(uncertain);
+      notify(uncertain, 'error');
     } finally {
+      emailSendInFlight.current = false;
       setSendingEmails(false);
     }
   };
@@ -1581,6 +1650,7 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
                 type="button"
                 onClick={() => {
                   setEmailSendStatus(null);
+                  setExcludedEmailTutorIds([]);
                   setIsEmailModalOpen(true);
                 }}
                 className="bg-purple-600/10 text-purple-600 dark:text-purple-400 hover:bg-purple-600 hover:text-white px-3 py-1.5 rounded-xl font-bold transition-colors flex items-center gap-1.5"
@@ -3330,7 +3400,7 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
       )}
 
       {/* AUTOMATIC SEND SCHEDULE EMAIL MODAL (RESEND API) */}
-      {isEmailModalOpen && (
+      {isEmailModalOpen && isMasterOrAdmin && (
         <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
           <div className="bg-white dark:bg-dark-card border border-gray-200 dark:border-dark-border w-full max-w-2xl rounded-2xl shadow-2xl overflow-hidden my-8 p-6 space-y-5 animate-in fade-in zoom-in-95 duration-150">
             {/* Modal Header */}
@@ -3341,8 +3411,8 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
                 </div>
                 <div>
                   <h3 className="text-base font-black text-gray-900 dark:text-white flex items-center gap-1.5">
-                    自動發送導師班表 Email
-                    <span className="text-[10px] bg-purple-100 dark:bg-purple-950/60 text-purple-700 dark:text-purple-300 font-bold px-2 py-0.5 rounded-full">Resend API</span>
+                    {isMaster ? '自動發送導師班表 Email' : '發送本分校導師班表 Email'}
+                    {isMaster && <span className="text-[10px] bg-purple-100 dark:bg-purple-950/60 text-purple-700 dark:text-purple-300 font-bold px-2 py-0.5 rounded-full">Resend API</span>}
                   </h3>
                   <p className="text-xs text-gray-400">系統將按日期範圍收集各導師已獲批准的上班班表，個別點對點傳送郵件通知。</p>
                 </div>
@@ -3383,7 +3453,7 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
               </div>
 
               {/* Automatic Schedule Reminder Setting Box */}
-              <div className="bg-gradient-to-r from-blue-50/80 to-purple-50/80 dark:from-brand-blue/10 dark:to-purple-950/20 p-3.5 rounded-2xl border border-blue-100 dark:border-blue-900/40 space-y-3">
+              {isMaster && <div className="bg-gradient-to-r from-blue-50/80 to-purple-50/80 dark:from-brand-blue/10 dark:to-purple-950/20 p-3.5 rounded-2xl border border-blue-100 dark:border-blue-900/40 space-y-3">
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-2">
                     <span className="p-1.5 bg-blue-600 text-white rounded-lg shadow-xs">
@@ -3457,14 +3527,15 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
                     </div>
                   </div>
                 )}
-              </div>
+              </div>}
 
               {/* Date Range & Branch Filters */}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 bg-gray-50 dark:bg-dark-bg p-3.5 rounded-2xl border border-gray-100 dark:border-dark-border">
                 <div className="space-y-1">
-                  <label className="font-bold text-gray-700 dark:text-gray-300 block">開始日期：</label>
+                  <label htmlFor="schedule-email-start" className="font-bold text-gray-700 dark:text-gray-300 block">開始日期</label>
                   <input
                     type="date"
+                    id="schedule-email-start"
                     value={emailStartDate}
                     onChange={(e) => setEmailStartDate(e.target.value)}
                     className="w-full p-2 bg-white dark:bg-dark-card border border-gray-200 dark:border-dark-border rounded-xl font-bold focus:outline-none focus:border-purple-500"
@@ -3472,9 +3543,10 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
                 </div>
 
                 <div className="space-y-1">
-                  <label className="font-bold text-gray-700 dark:text-gray-300 block">結束日期：</label>
+                  <label htmlFor="schedule-email-end" className="font-bold text-gray-700 dark:text-gray-300 block">結束日期</label>
                   <input
                     type="date"
+                    id="schedule-email-end"
                     value={emailEndDate}
                     onChange={(e) => setEmailEndDate(e.target.value)}
                     className="w-full p-2 bg-white dark:bg-dark-card border border-gray-200 dark:border-dark-border rounded-xl font-bold focus:outline-none focus:border-purple-500"
@@ -3482,8 +3554,9 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
                 </div>
 
                 <div className="space-y-1">
-                  <label className="font-bold text-gray-700 dark:text-gray-300 block">指定分校：</label>
-                  <select
+                  <label htmlFor="schedule-email-branch" className="font-bold text-gray-700 dark:text-gray-300 block">指定分校</label>
+                  {isMaster ? <select
+                    id="schedule-email-branch"
                     value={emailBranchId}
                     onChange={(e) => setEmailBranchId(e.target.value)}
                     className="w-full p-2 bg-white dark:bg-dark-card border border-gray-200 dark:border-dark-border rounded-xl font-bold focus:outline-none focus:border-purple-500"
@@ -3492,38 +3565,50 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
                     {branches.map(b => (
                       <option key={b.id} value={b.id}>{b.name}</option>
                     ))}
-                  </select>
+                  </select> : <p id="schedule-email-branch" className="rounded-xl border border-gray-200 dark:border-dark-border bg-white dark:bg-dark-card p-2 font-bold">
+                    {branches.find(branch => branch.id === user.branchId)?.name || user.branchId}
+                  </p>}
                 </div>
               </div>
 
+              {!isMaster && <p className="rounded-xl border border-teal-200 bg-teal-50 p-3 text-xs leading-relaxed text-teal-900 dark:border-teal-900 dark:bg-teal-950/30 dark:text-teal-200">
+                只限本分校已登記的導師及實習導師，每次最多 100 人，日期範圍最多 93 天。收件電郵、已批更份及寄件設定由伺服器重新核對，不能在此更改電郵或自動寄送設定。
+              </p>}
+              {emailSendWarning && <p role="alert" className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs leading-relaxed text-amber-900 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-200">{emailSendWarning}</p>}
               {/* Tutor Schedules Preview List */}
               <div className="space-y-2">
                 <div className="flex items-center justify-between">
                   <span className="font-black text-gray-800 dark:text-gray-200 flex items-center gap-1.5">
                     <UserCheck className="w-4 h-4 text-purple-600" />
-                    <span>即將發送之導師與班表預覽 ({getGroupedSchedulesForEmail().length} 位導師)</span>
+                    <span>{isMaster ? "即將發送之導師與班表預覽" : "選擇收件導師"} ({selectedEmailSchedules.length} 位)</span>
                   </span>
                   <span className="text-[11px] text-gray-400 font-mono">
                     日期範圍: {emailStartDate} ~ {emailEndDate}
                   </span>
                 </div>
 
-                {getGroupedSchedulesForEmail().length === 0 ? (
+                {emailSchedules.length === 0 ? (
                   <div className="text-center py-8 bg-gray-50 dark:bg-dark-bg border border-dashed border-gray-200 dark:border-dark-border rounded-2xl text-gray-400">
                     <AlertCircle className="w-8 h-8 mx-auto mb-2 opacity-50 text-amber-500" />
                     <p className="font-bold">在選擇的日期範圍與分校條件下，尚無獲批准 (Approved) 的排班紀錄。</p>
                   </div>
                 ) : (
                   <div className="max-h-60 overflow-y-auto space-y-2.5 pr-1">
-                    {getGroupedSchedulesForEmail().map((item) => {
+                    {emailSchedules.map((item) => {
                       const key = item.tutorId || item.tutorName;
-                      const currentEmail = tutorEmailOverrides[key] !== undefined ? tutorEmailOverrides[key] : item.email;
-                      const hasValidEmail = currentEmail && currentEmail.includes('@');
+                      const currentEmail = isMaster && tutorEmailOverrides[key] !== undefined ? tutorEmailOverrides[key] : item.email;
+                      const hasValidEmail = isMaster ? currentEmail && currentEmail.includes('@') : Boolean(registeredEmail(currentEmail));
 
                       return (
                         <div key={key} className="bg-white dark:bg-dark-bg p-3 rounded-xl border border-gray-200 dark:border-dark-border space-y-2">
                           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-gray-100 dark:border-dark-border pb-2">
                             <div className="flex items-center gap-2">
+                              {!isMaster && <input type="checkbox" aria-label={`發送給 ${item.tutorName}`}
+                                checked={Boolean(hasValidEmail) && !excludedEmailTutorIds.includes(item.tutorId)}
+                                disabled={!hasValidEmail || sendingEmails}
+                                onChange={event => setExcludedEmailTutorIds(previous => event.target.checked
+                                  ? previous.filter(id => id !== item.tutorId) : [...new Set([...previous, item.tutorId])])}
+                                className="h-4 w-4 shrink-0 accent-purple-600" />}
                               <span className="font-black text-sm text-gray-900 dark:text-white">{item.tutorName}</span>
                               <span className="bg-purple-100 dark:bg-purple-950 text-purple-700 dark:text-purple-300 font-black px-2 py-0.5 rounded-full text-[10px]">
                                 {item.shifts.length} 個批准班次
@@ -3532,7 +3617,7 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
 
                             <div className="flex items-center gap-1.5 w-full sm:w-auto">
                               <AtSign className="w-3.5 h-3.5 text-gray-400 shrink-0" />
-                              <input
+                              {isMaster ? <input
                                 type="email"
                                 value={currentEmail}
                                 onChange={(e) => {
@@ -3547,7 +3632,9 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
                                     ? 'border-gray-200 dark:border-dark-border bg-gray-50 dark:bg-dark-card text-gray-800 dark:text-gray-200'
                                     : 'border-red-300 bg-red-50 text-red-700 dark:bg-red-950/40 dark:text-red-300'
                                 }`}
-                              />
+                              /> : <span className={`min-w-0 break-all text-xs ${hasValidEmail ? 'text-gray-600 dark:text-gray-300' : 'text-amber-700 dark:text-amber-300'}`}>
+                                {hasValidEmail ? currentEmail : '未登記有效電郵，請先更新帳戶資料'}
+                              </span>}
                             </div>
                           </div>
 
@@ -3566,7 +3653,7 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
               </div>
 
               {/* Email Send Result Status */}
-              {emailSendStatus && (
+              {emailSendStatus && emailResultOwner === emailOwnerScope && (
                 <div className="p-4 rounded-2xl border bg-gray-50 dark:bg-dark-bg border-gray-200 dark:border-dark-border space-y-3">
                   <div className="flex items-center justify-between">
                     <span className="font-black text-sm flex items-center gap-2">
@@ -3618,7 +3705,7 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
                 </button>
                 <button
                   type="button"
-                  disabled={sendingEmails || getGroupedSchedulesForEmail().length === 0}
+                  disabled={sendingEmails || selectedEmailSchedules.length === 0 || !emailStartDate || !emailEndDate || emailStartDate > emailEndDate}
                   onClick={handleSendScheduleEmails}
                   className="px-5 py-2 bg-purple-600 hover:bg-purple-700 disabled:opacity-50 text-white rounded-xl font-black text-xs shadow-md transition-all flex items-center gap-1.5"
                 >
