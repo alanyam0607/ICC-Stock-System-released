@@ -222,8 +222,8 @@ var ACCESS = "/api/agent-access/v1";
 var AGENT = "/api/agent/v1";
 var MAX_RESPONSE = 5 * 1024 * 1024;
 var PORTAL_UPLOAD_LIMIT = 5 * 1024 * 1024;
-var PORTAL_UPLOAD_CONCURRENCY = 2;
-var PORTAL_UPLOAD_TIMEOUT_MS = 35e3;
+var PORTAL_UPLOAD_CONCURRENCY = 6;
+var PORTAL_UPLOAD_TIMEOUT_MS = 6e4;
 var queryNone = [];
 var fixed = /* @__PURE__ */ new Map();
 function add(prefix, suffix, methods, query = queryNone) {
@@ -310,7 +310,7 @@ function headers() {
   return new Headers({ "Content-Type": "application/json; charset=utf-8", "Cache-Control": "private, no-store, max-age=0", "CDN-Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
 }
 function error(status, code, write = false, extra) {
-  const message = status === 401 ? "\u8ACB\u91CD\u65B0\u767B\u5165\u5F8C\u518D\u8A66\u3002" : status === 403 ? "\u672A\u7372\u6388\u6B0A\u57F7\u884C\u9019\u9805\u64CD\u4F5C\u3002" : status === 404 ? "\u627E\u4E0D\u5230\u9019\u500B API\u3002" : status === 405 ? "\u6B64 API \u4E0D\u63A5\u53D7\u9019\u500B\u64CD\u4F5C\u65B9\u6CD5\u3002" : status === 413 ? "\u8ACB\u6C42\u5167\u5BB9\u8D85\u904E\u5141\u8A31\u5927\u5C0F\u3002" : status === 429 ? "\u8ACB\u7A0D\u5F8C\u518D\u8A66\u3002" : write && status >= 500 ? "\u64CD\u4F5C\u7D50\u679C\u672A\u80FD\u78BA\u8A8D\uFF1B\u8ACB\u5148\u91CD\u65B0\u8B80\u53D6\u6838\u5C0D\uFF0C\u52FF\u76F4\u63A5\u91CD\u8907\u63D0\u4EA4\u3002" : "\u8ACB\u6C42\u672A\u80FD\u5B8C\u6210\uFF0C\u8ACB\u91CD\u65B0\u8B80\u53D6\u5F8C\u6838\u5C0D\u3002";
+  const message = status === 401 ? "\u8ACB\u91CD\u65B0\u767B\u5165\u5F8C\u518D\u8A66\u3002" : status === 403 ? "\u672A\u7372\u6388\u6B0A\u57F7\u884C\u9019\u9805\u64CD\u4F5C\u3002" : status === 404 ? "\u627E\u4E0D\u5230\u9019\u500B API\u3002" : status === 405 ? "\u6B64 API \u4E0D\u63A5\u53D7\u9019\u500B\u64CD\u4F5C\u65B9\u6CD5\u3002" : status === 413 ? "\u8ACB\u6C42\u5167\u5BB9\u8D85\u904E\u5141\u8A31\u5927\u5C0F\u3002" : status === 429 && code === "UPLOAD_BUSY" ? "\u4ECA\u6B21\u8ACB\u6C42\u672A\u9001\u5F80\u5716\u7247\u670D\u52D9\u3002\u5982\u4E4B\u524D\u6240\u6709\u5617\u8A66\u90FD\u6709\u660E\u78BA\u7D50\u679C\uFF0C\u8ACB\u6309 Retry-After \u7B49\u5019\u5F8C\uFF0C\u6CBF\u7528\u76F8\u540C\u8B58\u5225\u78BC\u91CD\u8A66\u9019\u5F35\u5716\u7247\u4E00\u6B21\u3002" : status === 429 ? "\u8ACB\u7A0D\u5F8C\u518D\u8A66\u3002" : write && status >= 500 ? "\u64CD\u4F5C\u7D50\u679C\u672A\u80FD\u78BA\u8A8D\uFF1B\u8ACB\u5148\u91CD\u65B0\u8B80\u53D6\u6838\u5C0D\uFF0C\u52FF\u76F4\u63A5\u91CD\u8907\u63D0\u4EA4\u3002" : "\u8ACB\u6C42\u672A\u80FD\u5B8C\u6210\uFF0C\u8ACB\u91CD\u65B0\u8B80\u53D6\u5F8C\u6838\u5C0D\u3002";
   const output = headers();
   extra?.forEach((value, name) => output.set(name, value));
   return new Response(JSON.stringify({ code, message, error: { code, message }, outcomeUnknown: write && status >= 500 }), { status, headers: output });
@@ -414,12 +414,30 @@ async function boundedBytes(message, limit, signal) {
     reader.releaseLock();
   }
 }
-var activeUploads = 0;
+function createPortalUploadGate() {
+  let active = 0;
+  const perBearer = /* @__PURE__ */ new Map();
+  return (authorization) => {
+    const bearer = authorization.slice(7);
+    const count = perBearer.get(bearer) ?? 0;
+    if (count >= 2) return error(429, "AGENT_RATE_LIMITED", false, new Headers({ "Retry-After": "60" }));
+    if (active >= PORTAL_UPLOAD_CONCURRENCY) return error(429, "UPLOAD_BUSY", false, new Headers({ "Retry-After": "10" }));
+    active++;
+    perBearer.set(bearer, count + 1);
+    return () => {
+      active--;
+      const remaining = perBearer.get(bearer) - 1;
+      if (remaining) perBearer.set(bearer, remaining);
+      else perBearer.delete(bearer);
+    };
+  };
+}
+var reserveGatewayUpload = createPortalUploadGate();
 async function handleRawUpload(request, url, options) {
   const problem = portalUploadProblem(url, request.headers);
   if (problem) return error(problem.status, problem.code);
-  if (activeUploads >= PORTAL_UPLOAD_CONCURRENCY) return error(429, "UPLOAD_BUSY", false, new Headers({ "Retry-After": "5" }));
-  activeUploads++;
+  const release = reserveGatewayUpload(request.headers.get("authorization"));
+  if (release instanceof Response) return release;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), Math.min(options.timeoutMs ?? PORTAL_UPLOAD_TIMEOUT_MS, PORTAL_UPLOAD_TIMEOUT_MS));
   const abort = () => controller.abort();
@@ -461,8 +479,11 @@ async function handleRawUpload(request, url, options) {
       const candidate = parsed.code ?? parsed.error?.code;
       const code = typeof candidate === "string" && /^[A-Z][A-Z0-9_]{0,79}$/.test(candidate) ? candidate : "PORTAL_UPSTREAM_ERROR";
       const output2 = error(upstream.status >= 400 && upstream.status <= 599 ? upstream.status : 502, code, true);
-      const retry = upstream.headers.get("retry-after");
-      if (retry && /^\d{1,5}$/.test(retry)) output2.headers.set("Retry-After", retry);
+      if (upstream.status === 429) {
+        const retry = upstream.headers.get("retry-after");
+        if (retry && /^\d{1,5}$/.test(retry)) output2.headers.set("Retry-After", retry);
+        else if (code === "UPLOAD_BUSY") output2.headers.set("Retry-After", "10");
+      }
       return output2;
     }
     const imageUrl = validImgBBUrl(parsed.url) ? parsed.url : null;
@@ -475,7 +496,7 @@ async function handleRawUpload(request, url, options) {
     if (!sent && problem2 instanceof Error && problem2.message === "size") return error(413, "INVALID_IMAGE_BODY");
     return error(controller.signal.aborted ? 504 : 502, controller.signal.aborted ? "PORTAL_GATEWAY_TIMEOUT" : "PORTAL_GATEWAY_UNAVAILABLE", sent);
   } finally {
-    activeUploads--;
+    release();
     clearTimeout(timer);
     request.signal.removeEventListener("abort", abort);
   }
@@ -803,7 +824,7 @@ function createRailwayPreviewServer({
 } = {}) {
   const runtimeScript = railwayPublicConfigScript(readRailwayPublicConfig(env));
   const root = realpath(staticDir).then(async (directory) => (await stat(path.join(directory, "index.html"))).isFile() ? directory : null).catch(() => null);
-  let activeUploads2 = 0;
+  const reserveHostUpload = createPortalUploadGate();
   const server = http.createServer({ maxHeaderSize: 16 * 1024 }, async (request, response) => {
     response.setHeader("X-Content-Type-Options", "nosniff");
     response.setHeader("X-Robots-Tag", "noindex, nofollow");
@@ -854,7 +875,7 @@ function createRailwayPreviewServer({
       const abort = () => controller.abort();
       request.once("aborted", abort);
       response.once("close", abort);
-      let uploadLease = false, uploadSent = false, uploadTimer;
+      let releaseUpload, uploadSent = false, uploadTimer;
       try {
         if (["GET", "HEAD"].includes(request.method || "") && (request.headers["transfer-encoding"] || Number(request.headers["content-length"] || 0) > 0)) {
           throw Object.assign(new Error("Read requests cannot contain a body"), { status: 400 });
@@ -875,13 +896,13 @@ function createRailwayPreviewServer({
             json2(response, problem.status, problem.code, "\u8ACB\u6838\u5C0D\u5716\u7247\u4E0A\u8F09\u683C\u5F0F\u3001\u6388\u6B0A\u53CA\u516C\u958B\u5BC4\u5B58\u78BA\u8A8D\u3002", true);
             return;
           }
-          if (activeUploads2 >= PORTAL_UPLOAD_CONCURRENCY) {
-            response.setHeader("Retry-After", "5");
-            json2(response, 429, "UPLOAD_BUSY", "\u5716\u7247\u4E0A\u8F09\u7E41\u5FD9\uFF0C\u8ACB\u7A0D\u5F8C\u518D\u8A66\u3002", true);
+          const lease = reserveHostUpload(headers2.get("authorization"));
+          if (lease instanceof Response) {
+            response.writeHead(lease.status, { ...Object.fromEntries(lease.headers), Connection: "close" });
+            response.end(await lease.text());
             return;
           }
-          activeUploads2++;
-          uploadLease = true;
+          releaseUpload = lease;
           uploadTimer = setTimeout(abort, Math.min(uploadTimeoutMs, PORTAL_UPLOAD_TIMEOUT_MS));
         }
         const body = ["GET", "HEAD"].includes(request.method || "") ? void 0 : await readBody(request, bodyMaximum, bodyTimeoutMs, controller.signal);
@@ -920,7 +941,7 @@ function createRailwayPreviewServer({
           uploadSent && status >= 500
         );
       } finally {
-        if (uploadLease) activeUploads2--;
+        releaseUpload?.();
         clearTimeout(uploadTimer);
         request.off("aborted", abort);
         response.off("close", abort);
