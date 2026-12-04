@@ -1,7 +1,7 @@
+import { previewMcp } from "./preview-mcp.mjs";
 // lib/portalMcpGateway.ts
 var PORTAL_MCP_PATH = "/api/agent/v1/mcp";
 var PORTAL_MCP_BODY_LIMIT = 7 * 1024 * 1024;
-var PORTAL_MCP_RESPONSE_LIMIT = 12 * 1024 * 1024;
 var PORTAL_MCP_TIMEOUT_MS = 65e3;
 var PORTAL_MCP_REQUEST_HEADERS = [
   "authorization",
@@ -11,7 +11,9 @@ var PORTAL_MCP_REQUEST_HEADERS = [
   "content-encoding",
   "mcp-protocol-version",
   "mcp-method",
-  "mcp-name"
+  "mcp-name",
+  "idempotency-key",
+  "x-confirm-imgbb"
 ];
 var MCP_UPSTREAM = "https://portal.icancode.app";
 var MCP_ORIGINS = /* @__PURE__ */ new Set([
@@ -27,6 +29,7 @@ function portalMcpProblem(url, input) {
   if (origin !== null && !MCP_ORIGINS.has(origin)) return { status: 403, code: "MCP_ORIGIN_DENIED" };
   const auth = input.get("authorization") ?? "";
   if (auth.length > 2048 || !/^Bearer [A-Za-z0-9._~-]+$/i.test(auth)) return { status: 401, code: "AGENT_UNAUTHORIZED" };
+  if (input.has("idempotency-key") || input.has("x-confirm-imgbb")) return { status: 400, code: "INVALID_MCP_HEADERS" };
   if (!mcpJsonType(input.get("content-type")) || input.has("content-encoding")) return { status: 415, code: "MCP_JSON_REQUIRED" };
   const version = input.get("mcp-protocol-version");
   if (version !== null && !MCP_VERSIONS.has(version)) return { status: 400, code: "MCP_VERSION_UNSUPPORTED" };
@@ -55,126 +58,34 @@ function portalMcpError(status, code) {
     data: { code }
   } }), { status, headers: headers2 });
 }
-async function mcpAwait(work, signal) {
-  if (signal.aborted) {
-    void work.catch(() => {
-    });
-    throw Error("aborted");
-  }
-  let abort;
-  const cancelled = new Promise((_, reject) => {
-    abort = () => reject(Error("aborted"));
-    signal.addEventListener("abort", abort, { once: true });
-  });
-  try {
-    return await Promise.race([work, cancelled]);
-  } finally {
-    signal.removeEventListener("abort", abort);
-  }
-}
-async function mcpReadText(input, limit, signal) {
-  const declared = input.headers.get("content-length");
-  if (declared !== null && (!/^\d+$/.test(declared) || Number(declared) > limit)) {
-    void input.body?.cancel().catch(() => {
-    });
-    throw Error("size");
-  }
-  const reader = input.body?.getReader();
-  if (!reader) return "";
-  const decoder = new TextDecoder("utf-8", { fatal: true });
-  let size = 0, text = "";
-  try {
-    for (; ; ) {
-      const next = await mcpAwait(reader.read(), signal);
-      if (next.done) break;
-      size += next.value.byteLength;
-      if (size > limit) throw Error("size");
-      text += decoder.decode(next.value, { stream: true });
-    }
-    return text + decoder.decode();
-  } catch (error2) {
-    void reader.cancel().catch(() => {
-    });
-    throw error2;
-  } finally {
-    reader.releaseLock();
-  }
-}
 async function handlePortalMcpRequest(request, options = {}) {
   if (request.method !== "POST") return portalMcpError(405, "MCP_POST_REQUIRED");
   const problem = portalMcpProblem(new URL(request.url), request.headers);
   if (problem) return portalMcpError(problem.status, problem.code);
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), Math.min(options.timeoutMs ?? PORTAL_MCP_TIMEOUT_MS, PORTAL_MCP_TIMEOUT_MS));
-  const abort = () => controller.abort();
-  request.signal.addEventListener("abort", abort, { once: true });
-  if (request.signal.aborted) controller.abort();
-  let sent = false;
-  try {
-    const body = await mcpReadText(request, PORTAL_MCP_BODY_LIMIT, controller.signal);
-    try {
-      JSON.parse(body);
-    } catch {
-      return portalMcpError(400, "MCP_JSON_INVALID");
-    }
-    if (controller.signal.aborted) throw Error("aborted");
-    const outgoing = new Headers({ Accept: "application/json, text/event-stream", "Content-Type": "application/json" });
-    for (const name of PORTAL_MCP_REQUEST_HEADERS) {
-      if (name === "content-encoding") continue;
-      const value = request.headers.get(name);
-      if (value !== null) outgoing.set(name, value);
-    }
-    sent = true;
-    const pending = (options.fetcher ?? fetch)(MCP_UPSTREAM + PORTAL_MCP_PATH, {
-      method: "POST",
-      headers: outgoing,
-      body,
-      signal: controller.signal,
-      redirect: "manual",
-      cache: "no-store"
-    });
-    void pending.then((value) => {
-      if (controller.signal.aborted) void value.body?.cancel().catch(() => {
-      });
-    }, () => {
-    });
-    const upstream = await mcpAwait(pending, controller.signal);
-    if (upstream.status >= 300 && upstream.status < 400) {
-      void upstream.body?.cancel().catch(() => {
-      });
-      return portalMcpError(502, "MCP_REDIRECT_REJECTED");
-    }
-    if (upstream.status !== 202 && !mcpJsonType(upstream.headers.get("content-type"))) {
-      void upstream.body?.cancel().catch(() => {
-      });
-      return portalMcpError(502, "MCP_RESPONSE_INVALID");
-    }
-    const text = await mcpReadText(upstream, PORTAL_MCP_RESPONSE_LIMIT, controller.signal);
-    const output = outputHeaders();
-    for (const name of ["retry-after", "www-authenticate", "x-request-id", "mcp-protocol-version", "mcp-method", "mcp-name"]) {
-      const value = upstream.headers.get(name);
-      if (value !== null && value.length <= 2048 && !/[\u0000-\u001f\u007f]/.test(value)) output.set(name, value);
-    }
-    if (upstream.status === 202) {
-      if (text !== "") return portalMcpError(502, "MCP_RESPONSE_INVALID");
-      output.delete("Content-Type");
-      return new Response(null, { status: 202, headers: output });
-    }
-    try {
-      JSON.parse(text);
-    } catch {
-      return portalMcpError(502, "MCP_RESPONSE_INVALID");
-    }
-    return new Response(text, { status: upstream.status, headers: output });
-  } catch (error2) {
-    return portalMcpError(
-      controller.signal.aborted ? 504 : !sent && error2 instanceof Error && error2.message === "size" ? 413 : sent ? 502 : 400,
-      controller.signal.aborted ? "MCP_GATEWAY_TIMEOUT" : !sent ? "MCP_BODY_INVALID" : "MCP_GATEWAY_UNAVAILABLE"
-    );
-  } finally {
-    clearTimeout(timer);
-    request.signal.removeEventListener("abort", abort);
-  }
+  return previewMcp(request, options);
+}
+async function sendHostMcpError(response, status, code) {
+  if (response.destroyed || response.writableEnded) return;
+  const result = portalMcpError(status, code);
+  response.writeHead(status, { ...Object.fromEntries(result.headers), Connection: "close" });
+  response.end(await result.text());
+}
+function createHostMcpGate() {
+  let active = 0;
+  const counts = new Map();
+  return (authorization) => {
+    const key = authorization.replace(/^Bearer /i, "");
+    const count = counts.get(key) || 0;
+    if (active >= 8 || count >= 2) return null;
+    active++; counts.set(key, count + 1);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true; active--;
+      const remaining = (counts.get(key) || 1) - 1;
+      if (remaining) counts.set(key, remaining); else counts.delete(key);
+    };
+  };
 }
 
 // scripts/railway-preview-server.mjs
@@ -1006,6 +917,7 @@ function createRailwayPreviewServer({
   const runtimeScript = railwayPublicConfigScript(readRailwayPublicConfig(env));
   const root = realpath(staticDir).then(async (directory) => (await stat(path.join(directory, "index.html"))).isFile() ? directory : null).catch(() => null);
   const reserveHostUpload = createPortalUploadGate();
+  const reserveHostMcp = createHostMcpGate();
   const server = http.createServer({ maxHeaderSize: 16 * 1024 }, async (request, response) => {
     response.setHeader("X-Content-Type-Options", "nosniff");
     response.setHeader("X-Robots-Tag", "noindex, nofollow");
@@ -1047,6 +959,7 @@ function createRailwayPreviewServer({
         return;
       }
       if (portalRoute && !portalRoute.methods.includes(request.method || "")) {
+        if (portalRoute.mcp) { await sendHostMcpError(response, 405, "MCP_POST_REQUIRED"); return; }
         response.setHeader("Allow", portalRoute.methods.join(", "));
         json2(response, 405, "METHOD_NOT_ALLOWED", "\u6B64 API \u4E0D\u63A5\u53D7\u9019\u500B\u65B9\u6CD5\u3002", true);
         return;
@@ -1056,7 +969,7 @@ function createRailwayPreviewServer({
       const abort = () => controller.abort();
       request.once("aborted", abort);
       response.once("close", abort);
-      let releaseUpload, uploadSent = false, uploadTimer;
+      let releaseUpload, releaseMcp, uploadSent = false, uploadTimer, mcpTimer;
       try {
         if (["GET", "HEAD"].includes(request.method || "") && (request.headers["transfer-encoding"] || Number(request.headers["content-length"] || 0) > 0)) {
           throw Object.assign(new Error("Read requests cannot contain a body"), { status: 400 });
@@ -1064,7 +977,7 @@ function createRailwayPreviewServer({
         const acceptedHeaders = portalRoute?.mcp ? PORTAL_MCP_REQUEST_HEADERS : PORTAL_GATEWAY_REQUEST_HEADERS;
         for (const name of acceptedHeaders) {
           const count = request.rawHeaders.filter((_, index) => index % 2 === 0).filter((value) => value.toLowerCase() === name).length;
-          if (count > 1) throw Object.assign(new Error("Duplicate request header"), { status: 400 });
+          if (count > 1) throw Object.assign(new Error("Duplicate request header"), { status: 400, code: "MCP_HEADERS_INVALID" });
         }
         const headers2 = new Headers();
         for (const name of acceptedHeaders) {
@@ -1075,9 +988,16 @@ function createRailwayPreviewServer({
         if (portalRoute?.mcp) {
           const problem = portalMcpProblem(new URL(`http://railway-preview.local${rawUrl}`), headers2);
           if (problem) {
-            json2(response, problem.status, problem.code, "MCP request not accepted.", true);
+            await sendHostMcpError(response, problem.status, problem.code);
             return;
           }
+          releaseMcp = reserveHostMcp(headers2.get("authorization"));
+          if (!releaseMcp) {
+            response.setHeader("Retry-After", "10");
+            await sendHostMcpError(response, 429, "MCP_BUSY");
+            return;
+          }
+          mcpTimer = setTimeout(abort, PORTAL_MCP_TIMEOUT_MS);
         }
         if (portalRoute?.rawUpload) {
           const problem = portalUploadProblem(new URL(`http://railway-preview.local${rawUrl}`), headers2);
@@ -1103,7 +1023,7 @@ function createRailwayPreviewServer({
         });
         uploadSent = !!portalRoute?.rawUpload;
         const pending = (portalPath ? portalApiHandler : apiHandler)(apiRequest);
-        const result = portalRoute?.rawUpload ? await uploadResult(Promise.resolve(pending), controller.signal) : await pending;
+        const result = portalRoute?.rawUpload || portalRoute?.mcp ? await uploadResult(Promise.resolve(pending), controller.signal) : await pending;
         if (response.destroyed) return;
         result.headers.forEach((value, key) => {
           if (key !== "set-cookie") response.setHeader(key, value);
@@ -1121,6 +1041,11 @@ function createRailwayPreviewServer({
           return;
         }
         const status = [400, 408, 413, 504].includes(error2?.status) ? error2.status : 502;
+        if (portalRoute?.mcp) {
+          await sendHostMcpError(response, status, error2?.code === "MCP_HEADERS_INVALID" ? "MCP_HEADERS_INVALID"
+            : status === 413 ? "REQUEST_TOO_LARGE" : status === 408 ? "REQUEST_BODY_TIMEOUT" : "MCP_GATEWAY_UNAVAILABLE");
+          return;
+        }
         json2(
           response,
           status,
@@ -1131,7 +1056,9 @@ function createRailwayPreviewServer({
         );
       } finally {
         releaseUpload?.();
+        releaseMcp?.();
         clearTimeout(uploadTimer);
+        clearTimeout(mcpTimer);
         request.off("aborted", abort);
         response.off("close", abort);
       }
