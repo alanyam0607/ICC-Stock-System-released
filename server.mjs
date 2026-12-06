@@ -510,6 +510,9 @@ function retiredAgentPath(pathname) {
 function portalGatewayRoute(pathname) {
   if (pathname.includes("%") || pathname.includes("\\") || /[\u0000-\u0020\u007f]/.test(pathname)) return null;
   if (fixed.has(pathname)) return fixed.get(pathname);
+  if (/^\/api\/portal\/v1\/course-sessions\/[A-Za-z0-9_-]{1,128}\/photo-upload$/.test(pathname)) {
+    return { methods: ["POST"], query: [], agent: false, portalPhoto: true, bodyLimit: PORTAL_UPLOAD_LIMIT, rawUpload: true };
+  }
   if (/^\/api\/agent-access\/v1\/keys\/[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\/scopes$/.test(pathname))
     return { methods: ["PUT"], query: [], agent: true, bodyLimit: 8 * 1024 };
   if (/^\/api\/agent-access\/v1\/keys\/[A-Za-z0-9_-]{1,128}$/.test(pathname)) return { methods: ["DELETE"], query: [], agent: true, bodyLimit: 64 * 1024 };
@@ -569,13 +572,21 @@ function responseHeaders(upstream) {
   for (const cookie of upstream.headers.getSetCookie()) output.append("Set-Cookie", cookie);
   return output;
 }
+function photoCookie(input) {
+  const values = (input.get("cookie") ?? "").split(";").map(s => s.trim()).filter(s => s.startsWith("__Host-icc_portal="));
+  return values.length === 1 && values[0].length <= 8192 ? values[0] : null;
+}
 function portalUploadProblem(url, input) {
+  const portalPhoto = url.pathname.startsWith(PORTAL + "/");
+  if (portalPhoto && input.get("origin") !== "https://portal-icancode-preview.up.railway.app")
+    return { status: 403, code: "PORTAL_ORIGIN_DENIED" };
+  if (portalPhoto && !photoCookie(input)) return { status: 401, code: "PORTAL_LOGIN_REQUIRED" };
   const receipt = url.pathname === AGENT + "/me/expenses/receipt-upload";
   const query = [...url.searchParams.keys()];
-  if (url.search.length > 512 || (receipt ? query.length !== 0 : query.length !== 1 || query[0] !== "tutorId" || !/^[A-Za-z0-9_-]{1,100}$/.test(url.searchParams.get("tutorId") ?? "")))
+  if (url.search.length > 512 || ((receipt || portalPhoto) ? query.length !== 0 : query.length !== 1 || query[0] !== "tutorId" || !/^[A-Za-z0-9_-]{1,100}$/.test(url.searchParams.get("tutorId") ?? "")))
     return { status: 400, code: "PORTAL_GATEWAY_QUERY" };
   const authorization = input.get("authorization") ?? "";
-  if (authorization.length > 2048 || !/^Bearer [A-Za-z0-9._~-]+$/i.test(authorization))
+  if (!portalPhoto && (authorization.length > 2048 || !/^Bearer [A-Za-z0-9._~-]+$/i.test(authorization)))
     return { status: 401, code: "AGENT_UNAUTHORIZED" };
   if (!/^[A-Za-z0-9_-]{16,128}$/.test(input.get("idempotency-key") ?? ""))
     return { status: 400, code: "IDEMPOTENCY_KEY_REQUIRED" };
@@ -657,7 +668,8 @@ var reserveGatewayUpload = createPortalUploadGate();
 async function handleRawUpload(request, url, options) {
   const problem = portalUploadProblem(url, request.headers);
   if (problem) return error(problem.status, problem.code);
-  const release = reserveGatewayUpload(request.headers.get("authorization"));
+  const portalPhoto = url.pathname.startsWith(PORTAL + "/");
+  const release = reserveGatewayUpload(portalPhoto ? photoCookie(request.headers) : request.headers.get("authorization"));
   if (release instanceof Response) return release;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), Math.min(options.timeoutMs ?? PORTAL_UPLOAD_TIMEOUT_MS, PORTAL_UPLOAD_TIMEOUT_MS));
@@ -670,7 +682,11 @@ async function handleRawUpload(request, url, options) {
     if (!body.byteLength) return error(400, "INVALID_IMAGE_BODY");
     if (controller.signal.aborted) throw new Error("aborted");
     const outgoing = new Headers({ Accept: "application/json" });
-    for (const name of ["authorization", "idempotency-key", "x-confirm-imgbb", "content-type"]) outgoing.set(name, request.headers.get(name));
+    for (const name of ["idempotency-key", "x-confirm-imgbb", "content-type"]) outgoing.set(name, request.headers.get(name));
+    if (portalPhoto) {
+      outgoing.set("origin", request.headers.get("origin"));
+      outgoing.set("cookie", photoCookie(request.headers));
+    } else outgoing.set("authorization", request.headers.get("authorization"));
     sent = true;
     const pending = (options.fetcher ?? fetch)(UPSTREAM + url.pathname + url.search, {
       method: "POST",
@@ -700,6 +716,7 @@ async function handleRawUpload(request, url, options) {
       const candidate = parsed.code ?? parsed.error?.code;
       const code = typeof candidate === "string" && /^[A-Z][A-Z0-9_]{0,79}$/.test(candidate) ? candidate : "PORTAL_UPSTREAM_ERROR";
       const output2 = error(upstream.status >= 400 && upstream.status <= 599 ? upstream.status : 502, code, true);
+      if (portalPhoto && /^[0-9a-f-]{36}$/i.test(parsed.requestId ?? "")) output2.headers.set("X-Request-ID", parsed.requestId);
       if (upstream.status === 429) {
         const retry = upstream.headers.get("retry-after");
         if (retry && /^\d{1,5}$/.test(retry)) output2.headers.set("Retry-After", retry);
@@ -1116,7 +1133,8 @@ function createRailwayPreviewServer({
         }
         const headers2 = new Headers();
         for (const name of acceptedHeaders) {
-          if (["authorization", "idempotency-key"].includes(name) && !portalRoute?.agent) continue;
+          if (name === "authorization" && !portalRoute?.agent) continue;
+          if (name === "idempotency-key" && !portalRoute?.agent && !portalRoute?.portalPhoto) continue;
           const value = request.headers[name];
           if (typeof value === "string") headers2.set(name, value);
         }
@@ -1140,16 +1158,16 @@ function createRailwayPreviewServer({
             json2(response, problem.status, problem.code, "\u8ACB\u6838\u5C0D\u5716\u7247\u4E0A\u8F09\u683C\u5F0F\u3001\u6388\u6B0A\u53CA\u516C\u958B\u5BC4\u5B58\u78BA\u8A8D\u3002", true);
             return;
           }
-          const lease = reserveHostUpload(headers2.get("authorization"));
+          const lease = reserveHostUpload(portalRoute.portalPhoto ? photoCookie(headers2) : headers2.get("authorization"));
           if (lease instanceof Response) {
             response.writeHead(lease.status, { ...Object.fromEntries(lease.headers), Connection: "close" });
             response.end(await lease.text());
             return;
           }
           releaseUpload = lease;
-          uploadTimer = setTimeout(abort, Math.min(uploadTimeoutMs, PORTAL_UPLOAD_TIMEOUT_MS));
+          uploadTimer = setTimeout(abort, portalRoute.portalPhoto ? 85000 : Math.min(uploadTimeoutMs, PORTAL_UPLOAD_TIMEOUT_MS));
         }
-        const body = ["GET", "HEAD"].includes(request.method || "") ? void 0 : await readBody(request, bodyMaximum, bodyTimeoutMs, controller.signal);
+        const body = ["GET", "HEAD"].includes(request.method || "") ? void 0 : await readBody(request, bodyMaximum, portalRoute?.portalPhoto ? 40000 : bodyTimeoutMs, controller.signal);
         const apiRequest = new Request(`http://railway-preview.local${rawUrl}`, {
           method: request.method,
           headers: headers2,
