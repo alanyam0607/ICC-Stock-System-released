@@ -1,4 +1,5 @@
 import express from 'express';
+import { createPortalCoursePhotos } from './portalCoursePhotos';
 import { portalBusinessColumns } from './portalBusinessColumns';
 import type { createPortalBusiness } from './portalBusiness';
 import type { createPortalPublicCourse } from './portalPublicCourse';
@@ -20,6 +21,7 @@ export function createPortalRouter(options: {
   accounts: ReturnType<typeof createPortalAccounts>;
   business?: ReturnType<typeof createPortalBusiness>;
   publicCourse?: ReturnType<typeof createPortalPublicCourse>;
+  coursePhotos?: Omit<Parameters<typeof createPortalCoursePhotos>[0], 'auth'>;
   rateLimitConfig: ApiRateLimitConfig;
   production?: boolean;
   allowedOrigins?: string[];
@@ -61,6 +63,13 @@ export function createPortalRouter(options: {
       if(error){activeData--;next(error);return;}
       options.business!.handle(req,res,table,cookie).catch(next).finally(()=>{activeData--;});
     });
+  });
+  const coursePhotos = options.coursePhotos ? createPortalCoursePhotos({...options.coursePhotos,auth:options.auth}) : null;
+  router.all('/course-sessions/:id/photo-upload',async(req,res)=>{
+    if(req.method!=='POST'){res.setHeader('Allow','POST');throw new AgentApiError(405,'METHOD_NOT_ALLOWED','圖片上傳只接受 POST。');}
+    const cookie=readPortalCookie(req,production);
+    if(!coursePhotos)throw new AgentApiError(503,'UPLOAD_DISABLED','系統尚未設定圖片上傳服務。');
+    await coursePhotos(req,res,cookie);
   });
   router.use(express.json({limit:'32kb',strict:true}));
   const run=async(res:express.Response,action:()=>Promise<unknown>)=>{if(active>=8)throw new AgentApiError(429,'PORTAL_BUSY','系統忙碌，請稍後重試。');active++;try{await action();}finally{active--;}};

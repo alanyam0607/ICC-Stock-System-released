@@ -99,6 +99,8 @@ type ImageRequest = {
   bytes: Buffer;
   authorize: () => Promise<unknown>;
   disconnected: () => boolean;
+  signal?: AbortSignal;
+  onProviderRejected?: (status: number) => void;
 };
 
 export function createAgentImages(
@@ -151,9 +153,14 @@ export function createAgentImages(
         method: 'POST',
         body: form,
         redirect: 'error',
-        signal: AbortSignal.timeout(18000),
+        signal: req.signal ? AbortSignal.any([req.signal, AbortSignal.timeout(18000)]) : AbortSignal.timeout(18000),
       });
-      entry.url = await imageResponse(response);
+      try { entry.url = await imageResponse(response); }
+      catch (error) {
+        // Diagnostics contain status only, never provider text, URLs or keys.
+        try { req.onProviderRejected?.(response.status); } catch { /* telemetry is non-authoritative */ }
+        throw error;
+      }
       return receipt(entry.url, false);
     } catch (error) {
       if (sent) throw unknown();

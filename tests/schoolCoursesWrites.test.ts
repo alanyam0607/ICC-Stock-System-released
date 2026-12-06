@@ -43,6 +43,7 @@ function fixture(realLoader = false) {
   const sandbox: any = {
     navigator: { onLine: true }, console: { error() {}, warn() {} },
     isUsingOffline: false, hasLoadedData: true, isSubmittingCheckIn: false,
+    isUploadingPhoto: false, photoBatch: { current: null }, checkInSaving: { current: false },
     user: { id: 'tutor-1', username: 'Tutor' }, tutorUsers: [{ id: 'tutor-3', fullName: 'New Tutor' }],
     sessions: [session], courses: [{ id: 'course-1', course_name: 'Course' }], selectedSession: session,
     firstCheckIn, lessonLeaveEdit, checkInSession: session, checkInSubSessions: [{ title: 'Session 1', note: 'Keep this draft', photos: ['photo'] }],

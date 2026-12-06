@@ -665,6 +665,8 @@ async function startServer() {
   app.use('/api/portal/v1', createPortalRouter({ auth: portalAuth, accounts: portalAccounts,
     business: createPortalBusiness({db: agentDatabase ?? disabledAgentDatabase, url: SUPABASE_URL, publicKey: SUPABASE_KEY, authenticate: portalAuth.authenticate}),
     publicCourse: createPortalPublicCourse(agentDatabase ?? disabledAgentDatabase, process.env.ICC_AGENT_SESSION_SECRET),
+    coursePhotos: { database: agentDatabase ?? disabledAgentDatabase, imgBBKey: process.env.IMGBB_API_KEY || process.env.VITE_IMGBB_API_KEY,
+      diagnostic: event => console.warn('[Portal photo upload]', event) },
     rateLimitConfig: apiRateLimitConfig, production: securePortalCookies, allowedOrigins: allowedOrigins.length ? allowedOrigins : undefined }));
   app.use(['/api/auto-reminder-settings', '/api/trigger-auto-reminder-now', '/api/send-school-payroll-emails'], portalMasterMiddleware(portalAuth, securePortalCookies, allowedOrigins));
   app.use('/api/send-schedule-emails', portalScheduleMiddleware(portalAuth, securePortalCookies, allowedOrigins));

@@ -42,6 +42,7 @@ import * as XLSX from 'xlsx';
 import { User, UserRole, Branch, BranchType } from '../types';
 import { supabase, handleSupabaseError, getNowTimestamp, safeSupabaseInsert, safeSupabaseUpsert, safeSupabaseUpdate, fetchAllSupabaseRows } from '../supabase';
 import { deleteSchoolRows } from '../lib/schoolCourseMutation';
+import { CoursePhotoError, uploadCoursePhoto } from '../lib/coursePhotoUpload';
 import { SubSessionBlock, parseSubSessions, SubSessionsDisplay } from '../components/SubSessions';
 
 interface SchoolCoursesProps {
@@ -1307,13 +1308,31 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
   const [checkInNote, setCheckInNote] = useState<string>('');
   const [checkInPhotos, setCheckInPhotos] = useState<string[]>([]);
   const [checkInSubSessions, setCheckInSubSessions] = useState<SubSessionBlock[]>([]);
-  const [uploadingSubIndex, setUploadingSubIndex] = useState<number | null>(null);
+  const [photoUpload, setPhotoUpload] = useState<{
+    subId: string; total: number; processed: number;
+    files: ('waiting' | 'uploading' | 'uploaded' | 'unconfirmed')[];
+  } | null>(null);
+  const [photoUploadNotice, setPhotoUploadNotice] = useState<{
+    subId: string; total: number; uploaded: number; unconfirmed: { index: number; reason: string }[];
+  } | null>(null);
+  const photoBatch = useRef<AbortController | null>(null);
+  const checkInGeneration = useRef(0);
+  const checkInSaving = useRef(false);
+  useEffect(() => () => {
+    checkInGeneration.current += 1;
+    const batch = photoBatch.current;
+    photoBatch.current = null;
+    batch?.abort();
+  }, []);
   const [checkInActiveTab, setCheckInActiveTab] = useState<'submit' | 'history'>('submit');
   const [previewPhotoUrl, setPreviewPhotoUrl] = useState<string | null>(null);
   const [isSubmittingCheckIn, setIsSubmittingCheckIn] = useState<boolean>(false);
   const [submitProgress, setSubmitProgress] = useState<number>(0);
-  const [isUploadingPhoto, setIsUploadingPhoto] = useState<boolean>(false);
-  const [photoUploadStatus, setPhotoUploadStatus] = useState<string>('');
+  const isUploadingPhoto = photoUpload !== null;
+  const photoUploadStatus = photoUpload
+    ? `正在上載第 ${Math.min(photoUpload.processed + 1, photoUpload.total)} / ${photoUpload.total} 張相片`
+    : '';
+  const photoUploadPercent = photoUpload ? Math.floor(photoUpload.processed * 100 / photoUpload.total) : 0;
 
   // 導師選單：所有非離職的導師 / 實習生 / 校長 / 管理員 (僅限總校＋炮台山分校)，按全名排序
   const tutorUsers = useMemo(() => {
@@ -2319,6 +2338,9 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
 
   // Check-In & Lesson Progress Handlers
   const openCheckInModal = (session: SchoolCourseSession, defaultTab: 'submit' | 'history' = 'submit') => {
+    if (photoBatch.current || isUploadingPhoto || checkInSaving.current) return;
+    checkInGeneration.current += 1;
+    setPhotoUploadNotice(null);
     setCheckInSession(session);
     const parsedSubs = parseSubSessions(session.progress_note, session.progress_photos);
     setCheckInSubSessions(parsedSubs);
@@ -2329,6 +2351,7 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
   };
 
   const handleAddSubSession = () => {
+    if (photoBatch.current || isUploadingPhoto || checkInSaving.current) return;
     setCheckInSubSessions(prev => [
       ...prev,
       {
@@ -2342,6 +2365,7 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
   };
 
   const handleDuplicateSubSession = (index: number) => {
+    if (photoBatch.current || isUploadingPhoto || checkInSaving.current) return;
     const target = checkInSubSessions[index];
     if (!target) return;
     const newSub: SubSessionBlock = {
@@ -2359,6 +2383,7 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
   };
 
   const handleDeleteSubSession = (index: number) => {
+    if (photoBatch.current || isUploadingPhoto || checkInSaving.current) return;
     if (checkInSubSessions.length <= 1) {
       notify("至少需保留一個 Session！", "warning");
       return;
@@ -2376,6 +2401,7 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
   };
 
   const handleRemoveSubSessionPhoto = (subIndex: number, photoIndex: number) => {
+    if (photoBatch.current || isUploadingPhoto || checkInSaving.current) return;
     setCheckInSubSessions(prev => prev.map((s, i) => {
       if (i !== subIndex) return s;
       return {
@@ -2385,76 +2411,69 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
     }));
   };
 
-  const handleSubSessionPhotoUpload = async (subIndex: number, e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = e.target.files;
-    if (!files || files.length === 0) return;
+  const closeCheckIn = () => {
+    if (photoBatch.current || isUploadingPhoto || checkInSaving.current) return;
+    checkInGeneration.current += 1;
+    setIsCheckInModalOpen(false);
+  };
 
-    const apiKey = import.meta.env.VITE_IMGBB_API_KEY;
-    if (!apiKey) {
-      notify("系統尚未設定 ImgBB API Key（請在環境變數配置 VITE_IMGBB_API_KEY）", "error");
-      e.target.value = '';
+  const handleSubSessionPhotoUpload = async (subId: string, e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from<File>(e.currentTarget.files ?? []);
+    e.currentTarget.value = '';
+    if (!files.length || !checkInSession || photoBatch.current || isUploadingPhoto || checkInSaving.current) return;
+    if (!allowSchoolWrite()) return;
+    if (checkInSubSessions.filter(sub => sub.id === subId).length !== 1) {
+      notify('未能確認目標課節，請先核對課堂草稿。', 'error');
       return;
     }
-
-    const fileList: File[] = Array.from(files);
-    setIsUploadingPhoto(true);
-    setUploadingSubIndex(subIndex);
-
-    let successCount = 0;
-    const newUploadedUrls: string[] = [];
-
-    for (let i = 0; i < fileList.length; i++) {
-      const file: File = fileList[i];
-      setPhotoUploadStatus(`上傳 ImgBB (${i + 1}/${fileList.length})...`);
-      try {
-        const formData = new FormData();
-        formData.append('image', file);
-
-        const response = await fetch(`https://api.imgbb.com/1/upload?key=${apiKey}`, {
-          method: 'POST',
-          body: formData,
-        });
-
-        if (!response.ok) {
-          throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+    const sessionId = checkInSession.id;
+    const generation = checkInGeneration.current;
+    const batch = new AbortController();
+    photoBatch.current = batch;
+    const total = files.length;
+    setPhotoUploadNotice(null);
+    setPhotoUpload({ subId, total, processed: 0, files: files.map(() => 'waiting') });
+    let uploaded = 0;
+    const unconfirmed: { index: number; reason: string }[] = [];
+    const active = () => photoBatch.current === batch && !batch.signal.aborted && checkInGeneration.current === generation;
+    try {
+      for (const [index, file] of files.entries()) {
+        if (!active()) return;
+        setPhotoUpload(prev => prev && ({ ...prev, files: prev.files.map((status, i) => i === index ? 'uploading' : status) }));
+        let status: 'uploaded' | 'unconfirmed' = 'unconfirmed';
+        try {
+          const imageUrl = await uploadCoursePhoto(file, sessionId, batch.signal);
+          if (!active()) return;
+          setCheckInSubSessions(prev => checkInGeneration.current !== generation ? prev : prev.map(sub => sub.id === subId
+            ? { ...sub, photos: [...(sub.photos || []), imageUrl] } : sub));
+          uploaded += 1;
+          status = 'uploaded';
+        } catch (error) {
+          if (!active()) return;
+          unconfirmed.push({ index: index + 1, reason: error instanceof CoursePhotoError ? error.message : '上傳結果未確認' });
         }
-
-        const resJson = await response.json();
-        if (resJson && resJson.success && resJson.data && (resJson.data.url || resJson.data.display_url)) {
-          const imageUrl = resJson.data.url || resJson.data.display_url;
-          newUploadedUrls.push(imageUrl);
-          successCount++;
-        } else {
-          throw new Error(resJson?.error?.message || "無法解析 ImgBB 回應資料");
-        }
-      } catch (err: any) {
-        console.error('ImgBB upload error:', err);
-        notify(`照片 [${file.name}] 上傳失敗: ${err?.message || err}`, "error");
+        setPhotoUpload(prev => prev && ({ ...prev, processed: index + 1,
+          files: prev.files.map((previous, i) => i === index ? status : previous) }));
+      }
+      if (!active()) return;
+      setPhotoUploadNotice({ subId, total, uploaded, unconfirmed });
+      notify(unconfirmed.length
+        ? `已加入草稿 ${uploaded} / ${total} 張相片，請核對未完成項目。`
+        : `已上載 ${uploaded} 張相片，尚未儲存課堂紀錄。`, unconfirmed.length ? 'warning' : 'info');
+    } finally {
+      if (active()) {
+        photoBatch.current = null;
+        setPhotoUpload(null);
       }
     }
-
-    if (newUploadedUrls.length > 0) {
-      setCheckInSubSessions(prev => prev.map((s, i) => {
-        if (i !== subIndex) return s;
-        return {
-          ...s,
-          photos: [...(s.photos || []), ...newUploadedUrls]
-        };
-      }));
-      notify(`已成功上傳 ${successCount} 張照片至此 Session！`, "success");
-    }
-
-    setIsUploadingPhoto(false);
-    setUploadingSubIndex(null);
-    setPhotoUploadStatus('');
-    e.target.value = '';
   };
 
   const handleSaveCheckIn = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!checkInSession || isSubmittingCheckIn) return;
+    if (!checkInSession || isSubmittingCheckIn || photoBatch.current || isUploadingPhoto || checkInSaving.current) return;
     if (!allowSchoolWrite()) return false;
 
+    checkInSaving.current = true;
     setIsSubmittingCheckIn(true);
     setSubmitProgress(20);
     readVersionRef.current += 1; // Earlier reads cannot undo this write/review state.
@@ -2507,6 +2526,7 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
         console.error('Upload check-in error:', err);
         notify(`上傳失敗：${err?.message || '伺服器寫入失敗，請檢查網絡連線或權限後重試'}`, 'error');
       } finally {
+        checkInSaving.current = false;
         setIsSubmittingCheckIn(false);
         setSubmitProgress(0);
         setLoading(false);
@@ -6461,8 +6481,10 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
                 </h3>
               </div>
               <button 
-                onClick={() => !isSubmittingCheckIn && setIsCheckInModalOpen(false)}
-                disabled={isSubmittingCheckIn}
+                type="button"
+                aria-label="關閉課堂進度視窗"
+                onClick={closeCheckIn}
+                disabled={isSubmittingCheckIn || isUploadingPhoto}
                 className="p-1.5 hover:bg-gray-100 dark:hover:bg-gray-800 rounded-lg text-gray-400 disabled:opacity-30"
               >
                 <X className="w-5 h-5" />
@@ -6472,6 +6494,8 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
             {/* Navigation Tabs (Submit Check-in vs Previous History) */}
             <div className="flex border-b border-gray-100 dark:border-dark-border gap-2 shrink-0">
               <button
+                type="button"
+                disabled={isSubmittingCheckIn || isUploadingPhoto}
                 onClick={() => setCheckInActiveTab('submit')}
                 className={`pb-2.5 text-xs font-black px-3 border-b-2 transition-all flex items-center gap-1.5 ${
                   checkInActiveTab === 'submit'
@@ -6483,6 +6507,8 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
                 <span>課堂簽到與提交進度</span>
               </button>
               <button
+                type="button"
+                disabled={isSubmittingCheckIn || isUploadingPhoto}
                 onClick={() => setCheckInActiveTab('history')}
                 className={`pb-2.5 text-xs font-black px-3 border-b-2 transition-all flex items-center gap-1.5 ${
                   checkInActiveTab === 'history'
@@ -6506,7 +6532,7 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
                       <div className="flex items-center justify-between text-xs font-black text-emerald-800 dark:text-emerald-300">
                         <span className="flex items-center gap-2">
                           <RefreshCw className="w-4 h-4 animate-spin text-emerald-600 shrink-0" />
-                          <span>正在上傳相片與寫入課堂紀錄，請稍候... ({submitProgress}%)</span>
+                          <span>正在儲存已上載相片連結與課堂紀錄，請稍候... ({submitProgress}%)</span>
                         </span>
                         <span className="font-mono">{submitProgress}%</span>
                       </div>
@@ -6551,7 +6577,7 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
                       </div>
                       <button
                         type="button"
-                        disabled={isSubmittingCheckIn}
+                        disabled={isSubmittingCheckIn || isUploadingPhoto}
                         onClick={handleAddSubSession}
                         className="flex items-center gap-1 px-3 py-1.5 bg-indigo-50 dark:bg-indigo-950/40 hover:bg-indigo-100 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 rounded-xl text-xs font-black transition-all shrink-0 cursor-pointer"
                       >
@@ -6575,7 +6601,7 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
                               </span>
                               <input
                                 type="text"
-                                disabled={isSubmittingCheckIn}
+                                disabled={isSubmittingCheckIn || isUploadingPhoto}
                                 value={sub.title}
                                 onChange={(e) => handleSubSessionTitleChange(sIdx, e.target.value)}
                                 placeholder={`Session ${sIdx + 1} 名稱 (例如: 上半堂 / 單元一)`}
@@ -6587,7 +6613,7 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
                               {/* Reuse / Duplicate Format Button */}
                               <button
                                 type="button"
-                                disabled={isSubmittingCheckIn}
+                                disabled={isSubmittingCheckIn || isUploadingPhoto}
                                 onClick={() => handleDuplicateSubSession(sIdx)}
                                 title="沿用此 Session 的內容格式，快速新增下一節"
                                 className="flex items-center gap-1 px-2.5 py-1 bg-white dark:bg-dark-card hover:bg-indigo-50 dark:hover:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 rounded-lg text-[11px] font-bold transition-all cursor-pointer shadow-2xs"
@@ -6599,7 +6625,7 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
                               {/* Delete Session Button */}
                               <button
                                 type="button"
-                                disabled={isSubmittingCheckIn || checkInSubSessions.length <= 1}
+                                disabled={isSubmittingCheckIn || isUploadingPhoto || checkInSubSessions.length <= 1}
                                 onClick={() => handleDeleteSubSession(sIdx)}
                                 title={checkInSubSessions.length <= 1 ? "至少需保留一個 Session" : "刪除此 Session"}
                                 className="flex items-center gap-1 px-2.5 py-1 bg-white dark:bg-dark-card hover:bg-red-50 dark:hover:bg-red-950/40 text-red-600 dark:text-red-400 border border-gray-200 dark:border-dark-border hover:border-red-200 rounded-lg text-[11px] font-bold transition-all disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
@@ -6617,7 +6643,7 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
                             </label>
                             <textarea
                               rows={3}
-                              disabled={isSubmittingCheckIn}
+                              disabled={isSubmittingCheckIn || isUploadingPhoto}
                               value={sub.note}
                               onChange={(e) => handleSubSessionNoteChange(sIdx, e.target.value)}
                               placeholder={`請輸入 ${sub.title || `Session ${sIdx + 1}`} 的教學進度，例如：完成了 Level 2 結構組裝，說明了齒輪傳動原理...`}
@@ -6635,6 +6661,47 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
                               <span className="font-mono text-gray-400">已上傳 {sub.photos ? sub.photos.length : 0} 張</span>
                             </div>
 
+                            <p id={`course-photo-sharing-${sIdx}`} className="text-[11px] leading-relaxed text-gray-600 dark:text-gray-300">
+                              相片會上載至公開第三方 ImgBB，儲存後可在公開課堂連結顯示。選擇前請確認已有分享同意，並移除敏感個人資料。支援瀏覽器可處理的圖片，每張原檔最多 32 MiB。
+                            </p>
+
+                            {photoUpload?.subId === sub.id && (
+                              <div role="status" aria-live="polite" className="rounded-xl border border-brand-blue/30 bg-brand-blue/10 p-3 space-y-2">
+                                <div className="flex items-center justify-between gap-2 text-[11px] font-bold text-brand-blue dark:text-sky-200">
+                                  <span className="flex items-center gap-1.5 min-w-0"><RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />{photoUploadStatus}</span>
+                                  <span className="font-mono shrink-0">{photoUploadPercent}%</span>
+                                </div>
+                                <div role="progressbar" aria-label="本批相片處理進度" aria-valuemin={0}
+                                  aria-valuemax={photoUpload.total} aria-valuenow={photoUpload.processed}
+                                  className="h-2 rounded-full bg-white/80 dark:bg-dark-bg overflow-hidden">
+                                  <div className="h-full bg-brand-blue transition-all" style={{ width: `${photoUploadPercent}%` }} />
+                                </div>
+                                <ol className="flex flex-wrap gap-1.5 text-[10px] text-gray-600 dark:text-gray-300" aria-label="逐張相片上載狀態">
+                                  {photoUpload.files.map((status, index) => (
+                                    <li key={index} className="rounded-md bg-white/80 dark:bg-dark-bg px-2 py-1">
+                                      第 {index + 1} 張 {status === 'waiting' ? '待處理' : status === 'uploading' ? '上載中' : status === 'uploaded' ? '已加入草稿' : '未完成'}
+                                    </li>
+                                  ))}
+                                </ol>
+                                <p className="text-[11px] text-gray-600 dark:text-gray-300">完成前請勿關閉或重新整理頁面。相片加入草稿後仍需儲存課堂紀錄。</p>
+                              </div>
+                            )}
+
+                            {photoUploadNotice?.subId === sub.id && (
+                              <div data-testid="course-photo-upload-notice" role={photoUploadNotice.unconfirmed.length ? 'alert' : 'status'}
+                                className={`rounded-xl border p-3 space-y-1.5 text-[11px] leading-relaxed ${photoUploadNotice.unconfirmed.length
+                                  ? 'border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200'
+                                  : 'border-teal-200 bg-teal-50 text-teal-900 dark:border-teal-800 dark:bg-teal-950/30 dark:text-teal-200'}`}>
+                                <p className="font-bold">本批已加入草稿 {photoUploadNotice.uploaded} / {photoUploadNotice.total} 張相片，尚未儲存課堂紀錄。</p>
+                                {photoUploadNotice.unconfirmed.length > 0 && <>
+                                  <ul className="space-y-1">
+                                    {photoUploadNotice.unconfirmed.map(({ index, reason }) => <li key={index}>第 {index} 張 {reason}</li>)}
+                                  </ul>
+                                  <p>成功相片已保留。請先核對未完成項目，再決定是否重新選取，系統不會自動重傳。</p>
+                                </>}
+                              </div>
+                            )}
+
                             <div className="grid grid-cols-3 sm:grid-cols-5 gap-2">
                               {sub.photos && sub.photos.map((photo, pIdx) => (
                                 <div key={pIdx} className="relative group aspect-square rounded-xl overflow-hidden border border-gray-200 dark:border-dark-border bg-gray-100">
@@ -6647,8 +6714,10 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
                                   {!isSubmittingCheckIn && (
                                     <button
                                       type="button"
+                                      disabled={isUploadingPhoto}
+                                      aria-label={`刪除 Session ${sIdx + 1} 第 ${pIdx + 1} 張相片`}
                                       onClick={() => handleRemoveSubSessionPhoto(sIdx, pIdx)}
-                                      className="absolute top-1 right-1 bg-red-600 text-white rounded-full p-1 opacity-90 hover:opacity-100 shadow-xs transition-opacity"
+                                      className="absolute top-1 right-1 bg-red-600 text-white rounded-full p-1 opacity-90 hover:opacity-100 shadow-xs transition-opacity disabled:opacity-30 disabled:cursor-not-allowed"
                                       title="刪除此照片"
                                     >
                                       <X className="w-3 h-3" />
@@ -6658,24 +6727,26 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
                               ))}
 
                               {!isSubmittingCheckIn && (
-                                isUploadingPhoto && uploadingSubIndex === sIdx ? (
+                                photoUpload?.subId === sub.id ? (
                                   <div className="aspect-square border-2 border-dashed border-emerald-400 bg-emerald-50/50 dark:bg-emerald-950/20 rounded-xl flex flex-col items-center justify-center p-2 text-center animate-pulse">
                                     <RefreshCw className="w-5 h-5 text-emerald-600 animate-spin mb-1" />
                                     <span className="text-[9px] font-bold text-emerald-700 dark:text-emerald-400 leading-tight">
-                                      {photoUploadStatus || '上傳 ImgBB...'}
+                                      {photoUploadStatus || '相片上載中…'}
                                     </span>
                                   </div>
                                 ) : (
-                                  <label className="aspect-square border-2 border-dashed border-gray-200 dark:border-dark-border hover:border-indigo-500 rounded-xl flex flex-col items-center justify-center cursor-pointer text-gray-400 hover:text-indigo-600 transition-colors p-2 text-center bg-white dark:bg-dark-card">
+                                  <label aria-disabled={isUploadingPhoto} className={`aspect-square border-2 border-dashed border-gray-200 dark:border-dark-border rounded-xl flex flex-col items-center justify-center transition-colors p-2 text-center bg-white dark:bg-dark-card focus-within:ring-2 focus-within:ring-brand-blue ${isUploadingPhoto ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer text-gray-600 dark:text-gray-300 hover:text-brand-blue hover:border-brand-blue'}`}>
                                     <Upload className="w-4 h-4 mb-1" />
-                                    <span className="text-[10px] font-bold">上傳照片</span>
+                                    <span className="text-[10px] font-bold">{isUploadingPhoto ? '其他課節上載中' : '選擇相片'}</span>
                                     <input
                                       type="file"
                                       accept="image/*"
                                       multiple
                                       disabled={isUploadingPhoto}
-                                      onChange={(e) => handleSubSessionPhotoUpload(sIdx, e)}
-                                      className="hidden"
+                                      aria-label={`上載 Session ${sIdx + 1} 相片`}
+                                      aria-describedby={`course-photo-sharing-${sIdx}`}
+                                      onChange={(e) => handleSubSessionPhotoUpload(sub.id, e)}
+                                      className="sr-only"
                                     />
                                   </label>
                                 )
@@ -6689,7 +6760,7 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
                     {/* Bottom Add Session Button */}
                     <button
                       type="button"
-                      disabled={isSubmittingCheckIn}
+                      disabled={isSubmittingCheckIn || isUploadingPhoto}
                       onClick={handleAddSubSession}
                       className="w-full py-2.5 border-2 border-dashed border-indigo-200 dark:border-indigo-800 hover:border-indigo-400 bg-indigo-50/30 dark:bg-indigo-950/20 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 rounded-2xl text-xs font-black transition-all flex items-center justify-center gap-2 cursor-pointer"
                     >
@@ -6757,8 +6828,8 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
             <div className="pt-4 border-t border-gray-100 dark:border-dark-border shrink-0 flex items-center justify-end gap-2 mt-auto">
               <button
                 type="button"
-                disabled={isSubmittingCheckIn}
-                onClick={() => setIsCheckInModalOpen(false)}
+                disabled={isSubmittingCheckIn || isUploadingPhoto}
+                onClick={closeCheckIn}
                 className="px-4 py-2 rounded-xl border border-gray-200 dark:border-dark-border text-gray-500 hover:bg-gray-50 text-xs font-black disabled:opacity-30"
               >
                 關閉
@@ -6766,7 +6837,7 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
               {checkInActiveTab === 'submit' && (
                 <button
                   type="button"
-                  disabled={isSubmittingCheckIn}
+                  disabled={isSubmittingCheckIn || isUploadingPhoto}
                   onClick={handleSaveCheckIn}
                   className="px-6 py-2.5 rounded-xl bg-green-600 hover:bg-green-700 disabled:bg-gray-400 text-white text-xs font-black tracking-wider shadow-sm flex items-center gap-1.5 transition-all cursor-pointer disabled:cursor-not-allowed"
                 >
@@ -6778,7 +6849,7 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
                   ) : (
                     <>
                       <CheckCircle2 className="w-4 h-4" />
-                      <span>作實簽到並儲存紀錄</span>
+                      <span>{isUploadingPhoto ? '等待相片上載完成…' : '作實簽到並儲存紀錄'}</span>
                     </>
                   )}
                 </button>
