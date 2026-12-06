@@ -82,7 +82,7 @@ function readImage(req: express.Request, signal: AbortSignal, timeoutMs: number)
     const timer = setTimeout(
       () => finish(new AgentApiError(408, 'IMAGE_READ_TIMEOUT', '圖片傳送逾時，尚未開始上傳。')),
       timeoutMs,
-    ).unref();
+    );
     req.on('data', data);
     req.once('end', end);
     req.once('error', error);
@@ -135,7 +135,7 @@ export function createPortalCoursePhotos(options: {
     active++;
     counts.set(ownerKey, (counts.get(ownerKey) ?? 0) + 1);
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), Math.min(options.timeoutMs ?? 75_000, 75_000)).unref();
+    const timer = setTimeout(() => controller.abort(), Math.min(options.timeoutMs ?? 75_000, 75_000));
     const abort = () => controller.abort();
     req.once('aborted', abort);
     res.once('close', abort);

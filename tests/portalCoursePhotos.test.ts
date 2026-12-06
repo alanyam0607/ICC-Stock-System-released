@@ -356,7 +356,7 @@ test('body deadline performs no database/provider work and provider deadline abo
   errorIs(await send(f.app, { autoEnd: false }), 408, 'IMAGE_READ_TIMEOUT');
   assert.equal(f.state.uploads, 0);
   assert.equal(f.state.calls.filter((c) => c[0] === 'auth').length, 0);
-  const slow = fixture({ timeoutMs: 50 });
+  const slow = fixture({ timeoutMs: 500 });
   let signal: AbortSignal | null = null;
   slow.state.provider = async (_url, init) => {
     signal = init?.signal as AbortSignal;
@@ -377,7 +377,16 @@ test('six global and two per signed owner are bounded, with released capacity af
   f.state.user.role = 'master';
   const bytes = await image();
   const releases: (() => void)[] = [];
-  f.state.provider = async () => new Promise<Response>((resolve) => releases.push(() => resolve(provider())));
+  // Wait for actual provider calls, independent of native image decoder scheduling.
+  const started = Array.from({ length: 7 }, () => {
+    let notify!: () => void;
+    const ready = new Promise<void>((resolve) => { notify = resolve; });
+    return { ready, notify };
+  });
+  f.state.provider = async () => new Promise<Response>((resolve) => {
+    releases.push(() => resolve(provider()));
+    started[releases.length - 1].notify();
+  });
   const begin = (i: number) =>
     send(f.app, {
       body: bytes,
@@ -386,13 +395,11 @@ test('six global and two per signed owner are bounded, with released capacity af
       headers: [['Idempotency-Key', 'fixture-photo-key-' + i.toString().padStart(4, '0')]],
     });
   const pending = [begin(0), begin(1)];
-  for (let tries = 0; releases.length < 2 && tries < 1000; tries++)
-    await new Promise<void>((resolve) => setImmediate(resolve));
+  await started[1].ready;
   assert.equal(releases.length, 2);
   errorIs(await send(f.app, { body: bytes, cookie: 'cookie-0' }), 429, 'UPLOAD_BUSY');
   pending.push(...[2, 3, 4, 5].map(begin));
-  for (let tries = 0; releases.length < 6 && tries < 1000; tries++)
-    await new Promise<void>((resolve) => setImmediate(resolve));
+  await started[5].ready;
   assert.equal(releases.length, 6);
   const busy = await send(f.app, { body: bytes, cookie: 'cookie-3' });
   errorIs(busy, 429, 'UPLOAD_BUSY');
@@ -402,8 +409,7 @@ test('six global and two per signed owner are bounded, with released capacity af
   const ownerBusy = await send(f.app, { body: bytes, cookie: 'cookie-1' });
   errorIs(ownerBusy, 429, 'UPLOAD_BUSY');
   const next = send(f.app, { body: bytes, cookie: 'cookie-3' });
-  for (let tries = 0; releases.length < 7 && tries < 1000; tries++)
-    await new Promise<void>((resolve) => setImmediate(resolve));
+  await started[6].ready;
   assert.equal(releases.length, 7);
   releases.slice(1).forEach((release) => release());
   const results = await Promise.all([...pending, next]);
