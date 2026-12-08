@@ -88,7 +88,9 @@ try {
   await db.exec(`GRANT SELECT,INSERT,UPDATE,DELETE ON ALL TABLES IN SCHEMA public TO service_role;
     INSERT INTO public.users(id,username,role,"branchId",full_name) VALUES
     ('m','m','master','home','m'),('a','a','admin','home','a'),('t1','t1','tutor','home','Tutor One'),
-    ('t2','t2','tutor','home','t2'),('tr','tr','trainee','home','tr'),('foreign','foreign','tutor','away','foreign'),('term','term','terminal','home','term');`);
+    ('t2','t2','tutor','home','t2'),('tr','tr','trainee','home','tr'),('foreign','foreign','tutor','away','foreign'),('term','term','terminal','home','term'),
+    ('main-admin','main-admin','admin','main','Main Admin'),('main-term','main-term','terminal','main','Main Terminal'),('main-tutor','main-tutor','tutor','main','Main Tutor'),
+    ('fh-admin','fh-admin','admin','fortress-hill','FH Admin'),('fh-term','fh-term','terminal','fortress-hill','FH Terminal'),('fh-tutor','fh-tutor','tutor','fortress-hill','FH Tutor');`);
   for (const table of tables)
     await db.exec(
       `ALTER TABLE public.${table} ENABLE ROW LEVEL SECURITY; GRANT SELECT,INSERT,UPDATE,DELETE ON public.${table} TO anon;`,
@@ -194,6 +196,36 @@ try {
     );
     await denied(
       "INSERT INTO public.attendance_logs(id,user_id,username,branch_id,type,timestamp) VALUES('55555555-5555-4555-8555-555555555555','foreign','foreign','home','IN',now())",
+    );
+  });
+  await check('Main and Fortress Hill share attendance staff pool in both directions without widening shifts or unrelated branches', async () => {
+    await actor('fh-term', 'terminal', 'fortress-hill');
+    await db.exec(`INSERT INTO public.attendance_logs(id,user_id,username,branch_id,type,timestamp,original_timestamp,lunch_minutes) VALUES
+      ('66666666-6666-4666-8666-666666666661','main-tutor','main-tutor','fortress-hill','IN','2026-12-08T01:00Z','2026-12-08T01:00Z',0)`);
+    await denied(
+      "INSERT INTO public.attendance_logs(id,user_id,username,branch_id,type,timestamp) VALUES('66666666-6666-4666-8666-666666666669','foreign','foreign','fortress-hill','IN',now())",
+    );
+    await actor('main-term', 'terminal', 'main');
+    assert.equal(
+      (await rows("SELECT id FROM public.attendance_logs WHERE id='66666666-6666-4666-8666-666666666661'")).length,
+      1,
+      'main terminal sees linked fortress-hill punch for clock-out continuity',
+    );
+    await db.exec(`INSERT INTO public.attendance_logs(id,user_id,username,branch_id,type,timestamp,original_timestamp,lunch_minutes) VALUES
+      ('66666666-6666-4666-8666-666666666662','fh-tutor','fh-tutor','main','IN','2026-12-08T02:00Z','2026-12-08T02:00Z',0)`);
+    await actor('main-tutor', 'tutor', 'main');
+    assert.equal(
+      (await rows("SELECT id FROM public.attendance_logs WHERE id='66666666-6666-4666-8666-666666666661'")).length,
+      1,
+      'main tutor reads own punch recorded at fortress-hill',
+    );
+    await actor('fh-admin', 'admin', 'fortress-hill');
+    await db.exec(
+      "UPDATE public.attendance_logs SET purpose='Admin',verified_by='FH Admin',verified_at='2026-12-08T03:00Z' WHERE id='66666666-6666-4666-8666-666666666662'",
+    );
+    // Shifts remain strictly single-branch (cannot submit shift for main-tutor from fortress-hill)
+    await denied(
+      "INSERT INTO public.tutor_shifts(id,tutor_id,tutor_name,branch_id,shift_date,status,updated_by) VALUES('cross-shift','main-tutor','main-tutor','fortress-hill','2026-12-09','pending','fh-admin')",
     );
   });
   await check('self pending shifts cannot forge approval, pay metadata, branch or another tutor', async () => {

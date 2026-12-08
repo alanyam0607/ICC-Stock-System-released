@@ -61,6 +61,28 @@ test('directory never returns passwords and limits private details to self, mast
   assert.deepEqual(await f.accounts.list('branches', null, params()), f.data.branches);
 });
 
+test('Main and Fortress Hill admin/terminal share safe attendance directory while keeping cross-branch private fields and edits blocked', async () => {
+  const f = fixture();
+  f.data.branches.push({ id: 'fortress-hill', name: 'Fortress Hill', type: 'branch' });
+  f.data.users.push(
+    row('fh-admin', 'admin', 'fortress-hill'),
+    row('fh-term', 'terminal', 'fortress-hill'),
+    row('fh-tutor', 'tutor', 'fortress-hill'),
+    row('main-term', 'terminal', 'main'),
+  );
+  for (const actorId of ['admin', 'main-term', 'fh-admin', 'fh-term']) {
+    const list = await f.accounts.list('users', f.actor(actorId), params());
+    assert.ok(list.some(r => r.id === 'self'), `${actorId} should see main staff`);
+    assert.ok(list.some(r => r.id === 'fh-tutor'), `${actorId} should see fortress-hill staff`);
+    assert.equal(list.some(r => r.id === 'other'), false, `${actorId} must not see unrelated branch staff`);
+  }
+  const mainAdminList = await f.accounts.list('users', f.actor('admin'), params());
+  const fhRowSeenByMain = mainAdminList.find(r => r.id === 'fh-tutor');
+  for (const key of ['email', 'scrc_url', 'teaching_rate', 'admin_rate']) assert.equal(key in fhRowSeenByMain, false);
+  await assert.rejects(f.accounts.mutate('users', 'PATCH', f.actor('admin'), params('id=eq.fh-tutor'), { email: 'x' }), code(403));
+  await assert.rejects(f.accounts.mutate('users', 'PATCH', f.actor('fh-admin'), params('id=eq.self'), { email: 'x' }), code(403));
+});
+
 test('query language is allowlisted; password, nested selection, OR filters, duplicate params and bulk mutations are rejected', async () => {
   const f = fixture(), master = f.actor('master');
   for (const query of ['select=password', 'select=users(*)', 'or=(role.eq.master)', 'order=password.asc', 'id=neq.self', 'role=eq.tutor&role=eq.master', 'limit=1001', 'offset=10001']) {

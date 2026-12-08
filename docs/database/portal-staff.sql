@@ -36,6 +36,12 @@ BEGIN
     AND coalesce(nullif(row_data->>'assistant_tutor_status',''),'assigned') IN ('assigned','leave_requested'),false);
 END $$;
 
+CREATE FUNCTION portal_guard.attendance_branch_allowed(actor_branch text, target_branch text) RETURNS boolean
+LANGUAGE sql IMMUTABLE SET search_path = pg_catalog AS $$
+  SELECT coalesce(actor_branch,'')<>'' AND coalesce(target_branch,'')<>''
+    AND (actor_branch=target_branch OR (actor_branch IN ('main','fortress-hill') AND target_branch IN ('main','fortress-hill')))
+$$;
+
 -- Private definer lookups expose no users rows. The actor is checked again;
 -- ordinary anon cannot directly SELECT the protected users table.
 CREATE FUNCTION portal_guard.staff_subject(a jsonb,subject_id text,target_branch text,display_name text DEFAULT NULL) RETURNS boolean
@@ -44,6 +50,15 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog AS $$
     AND (a->>'role'='master' OR (coalesce(a->>'branchId','')<>'' AND a->>'branchId'=target_branch))
     AND EXISTS(SELECT 1 FROM public.users u WHERE u.id=subject_id AND u.role IN ('master','admin','tutor','trainee')
       AND (a->>'role'='master' OR u."branchId"=target_branch)
+      AND (display_name IS NULL OR display_name=u.username OR display_name=u.full_name))
+$$;
+
+CREATE FUNCTION portal_guard.attendance_subject(a jsonb,subject_id text,target_branch text,display_name text DEFAULT NULL) RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog AS $$
+  SELECT a IS NOT DISTINCT FROM (select portal_guard.actor()) AND coalesce(portal_guard.staff_active(a),false)
+    AND (a->>'role'='master' OR portal_guard.attendance_branch_allowed(a->>'branchId',target_branch))
+    AND EXISTS(SELECT 1 FROM public.users u WHERE u.id=subject_id AND u.role IN ('master','admin','tutor','trainee')
+      AND (a->>'role'='master' OR portal_guard.attendance_branch_allowed(a->>'branchId',u."branchId"))
       AND (display_name IS NULL OR display_name=u.username OR display_name=u.full_name))
 $$;
 
@@ -107,8 +122,8 @@ BEGIN
 
   IF TG_TABLE_NAME='attendance_logs' THEN
     IF a->>'role' NOT IN ('admin','terminal') OR coalesce(a->>'branchId','')=''
-      OR coalesce(n->>'branch_id',o->>'branch_id') IS DISTINCT FROM a->>'branchId'
-      OR (o IS NOT NULL AND o->>'branch_id' IS DISTINCT FROM a->>'branchId') THEN
+      OR NOT portal_guard.attendance_branch_allowed(a->>'branchId', coalesce(n->>'branch_id',o->>'branch_id'))
+      OR (o IS NOT NULL AND NOT portal_guard.attendance_branch_allowed(a->>'branchId', o->>'branch_id')) THEN
       RAISE EXCEPTION 'Attendance scope denied' USING ERRCODE='42501';
     END IF;
     IF TG_OP='DELETE' THEN
@@ -120,7 +135,7 @@ BEGIN
       RAISE EXCEPTION 'Invalid attendance data' USING ERRCODE='42501';
     END IF;
     IF TG_OP='INSERT' THEN
-      IF NOT portal_guard.staff_subject(a,n->>'user_id',n->>'branch_id',n->>'username')
+      IF NOT portal_guard.attendance_subject(a,n->>'user_id',n->>'branch_id',n->>'username')
         OR nullif(n->>'verified_by','') IS NOT NULL OR n->>'verified_at' IS NOT NULL THEN
         RAISE EXCEPTION 'Attendance actor or verification denied' USING ERRCODE='42501';
       END IF;
@@ -280,23 +295,25 @@ BEGIN
 END $$;
 
 REVOKE ALL ON FUNCTION portal_guard.staff_active(jsonb),portal_guard.staff_assistants(jsonb),portal_guard.staff_lesson_owned(jsonb,jsonb),
-  portal_guard.staff_subject(jsonb,text,text,text),portal_guard.staff_actor_name(jsonb,text),portal_guard.staff_claim_meta(text),
+  portal_guard.attendance_branch_allowed(text,text),portal_guard.staff_subject(jsonb,text,text,text),portal_guard.attendance_subject(jsonb,text,text,text),
+  portal_guard.staff_actor_name(jsonb,text),portal_guard.staff_claim_meta(text),
   portal_guard.staff_claim_receipt(text),portal_guard.staff_claim_text(text),portal_guard.staff_empty_shift_admin(text),portal_guard.staff_write() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION portal_guard.staff_active(jsonb),portal_guard.staff_assistants(jsonb),portal_guard.staff_lesson_owned(jsonb,jsonb),
-  portal_guard.staff_subject(jsonb,text,text,text),portal_guard.staff_actor_name(jsonb,text),portal_guard.staff_claim_meta(text),
+  portal_guard.attendance_branch_allowed(text,text),portal_guard.staff_subject(jsonb,text,text,text),portal_guard.attendance_subject(jsonb,text,text,text),
+  portal_guard.staff_actor_name(jsonb,text),portal_guard.staff_claim_meta(text),
   portal_guard.staff_claim_receipt(text),portal_guard.staff_claim_text(text),portal_guard.staff_empty_shift_admin(text),portal_guard.staff_write() TO anon,service_role;
 
 CREATE POLICY portal_staff_attendance_read ON public.attendance_logs FOR SELECT TO anon USING (
-  (select portal_guard.actor())->>'role'='master' OR (branch_id=(select portal_guard.actor())->>'branchId'
+  (select portal_guard.actor())->>'role'='master' OR (portal_guard.attendance_branch_allowed((select portal_guard.actor())->>'branchId', branch_id)
     AND ((select portal_guard.actor())->>'role' IN ('admin','terminal')
       OR ((select portal_guard.actor())->>'role' IN ('tutor','trainee') AND user_id=(select portal_guard.actor())->>'id'))));
 CREATE POLICY portal_staff_attendance_insert ON public.attendance_logs FOR INSERT TO anon WITH CHECK (
-  (select portal_guard.actor())->>'role'='master' OR ((select portal_guard.actor())->>'role' IN ('admin','terminal') AND branch_id=(select portal_guard.actor())->>'branchId'));
+  (select portal_guard.actor())->>'role'='master' OR ((select portal_guard.actor())->>'role' IN ('admin','terminal') AND portal_guard.attendance_branch_allowed((select portal_guard.actor())->>'branchId', branch_id)));
 CREATE POLICY portal_staff_attendance_update ON public.attendance_logs FOR UPDATE TO anon USING (
-  (select portal_guard.actor())->>'role'='master' OR ((select portal_guard.actor())->>'role'='admin' AND branch_id=(select portal_guard.actor())->>'branchId')) WITH CHECK (
-  (select portal_guard.actor())->>'role'='master' OR ((select portal_guard.actor())->>'role'='admin' AND branch_id=(select portal_guard.actor())->>'branchId'));
+  (select portal_guard.actor())->>'role'='master' OR ((select portal_guard.actor())->>'role'='admin' AND portal_guard.attendance_branch_allowed((select portal_guard.actor())->>'branchId', branch_id))) WITH CHECK (
+  (select portal_guard.actor())->>'role'='master' OR ((select portal_guard.actor())->>'role'='admin' AND portal_guard.attendance_branch_allowed((select portal_guard.actor())->>'branchId', branch_id)));
 CREATE POLICY portal_staff_attendance_delete ON public.attendance_logs FOR DELETE TO anon USING (
-  (select portal_guard.actor())->>'role'='master' OR ((select portal_guard.actor())->>'role'='admin' AND branch_id=(select portal_guard.actor())->>'branchId'));
+  (select portal_guard.actor())->>'role'='master' OR ((select portal_guard.actor())->>'role'='admin' AND portal_guard.attendance_branch_allowed((select portal_guard.actor())->>'branchId', branch_id)));
 
 CREATE POLICY portal_staff_shifts_read ON public.tutor_shifts FOR SELECT TO anon USING (
   (select portal_guard.actor())->>'role'='master' OR (branch_id=(select portal_guard.actor())->>'branchId'

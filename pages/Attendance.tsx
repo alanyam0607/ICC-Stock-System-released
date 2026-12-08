@@ -322,8 +322,13 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
       }
       
       const staff = users.find(person => person.id === data.userId && person.username === data.username);
+      const linkedAttendanceBranches = ['main', 'fortress-hill'];
+      const branchAllowed = Boolean(staff && (
+        staff.branchId === user.branchId
+        || (linkedAttendanceBranches.includes(user.branchId) && linkedAttendanceBranches.includes(staff.branchId))
+      ));
       if (!staff || ![UserRole.MASTER, UserRole.ADMIN, UserRole.TUTOR, UserRole.TRAINEE].includes(staff.role)
-        || (!isMaster && staff.branchId !== user.branchId)) {
+        || (!isMaster && !branchAllowed)) {
         notify("找不到所屬分校的有效打卡帳戶，請重新整理或聯絡管理員。", "error");
         return;
       }

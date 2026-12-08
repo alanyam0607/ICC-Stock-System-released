@@ -9,6 +9,8 @@ const bad = () => fail(400, 'INVALID_ACCOUNT_REQUEST', '帳戶資料或查詢格
 const denied = () => fail(403, 'ACCOUNT_ACCESS_DENIED', '未獲授權執行這項帳戶操作。');
 const id = (v: unknown): v is string => typeof v === 'string' && v.length > 0 && v.length <= 200 && !/[\u0000-\u001f\u007f]/.test(v);
 const obj = (v: any) => v && typeof v === 'object' && !Array.isArray(v);
+const SHARED_ATTENDANCE_BRANCHES = ['main', 'fortress-hill'];
+const isSharedAttendanceBranch = (branchId?: string) => Boolean(branchId && SHARED_ATTENDANCE_BRANCHES.includes(branchId));
 const columns = {
   users: PORTAL_SAFE_USER_COLUMNS,
   branches: 'id,name,type',
@@ -75,7 +77,13 @@ export function createPortalAccounts(options: { database: Db; auth: ReturnType<t
     if (table === 'tutor_invites') administrator(actor!);
     checkSelect(table, params);
     let q = db.from(table).select(columns[table]);
-    if (table === 'users' && actor!.user.role !== 'master') q = q.eq('branchId', actor!.user.branchId);
+    if (table === 'users' && actor!.user.role !== 'master') {
+      if (['admin', 'terminal'].includes(actor!.user.role) && isSharedAttendanceBranch(actor!.user.branchId)) {
+        q = q.in('branchId', SHARED_ATTENDANCE_BRANCHES);
+      } else {
+        q = q.eq('branchId', actor!.user.branchId);
+      }
+    }
     if (table === 'tutor_invites' && actor!.user.role !== 'master') q = q.eq('branch_id', actor!.user.branchId);
     const allowedFilters = table === 'users' ? ['id','username','branchId','role','tutor_id'] : table === 'branches' ? ['id','type'] : ['id','status','branch_id'];
     let ordered = false;
