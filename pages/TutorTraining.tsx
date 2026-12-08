@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { 
   BookOpen, 
   Video, 
@@ -111,6 +111,16 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
   const [selectedProfileUser, setSelectedProfileUser] = useState<UserType | null>(null);
   const isMaster = user.role === UserRole.MASTER;
   const canManage = isMaster || user.role === UserRole.ADMIN;
+  const canGradeSubmission = useCallback(
+    (sub: Pick<TrainingSubmission, 'userId'> | null | undefined) => {
+      if (!sub) return false;
+      if (isMaster) return true;
+      if (user.role !== UserRole.ADMIN || sub.userId === user.id) return false;
+      const target = users.find((u) => u.id === sub.userId);
+      return Boolean(target && target.branchId === user.branchId && [UserRole.TUTOR, UserRole.TRAINEE].includes(target.role));
+    },
+    [isMaster, user.role, user.id, user.branchId, users],
+  );
 
   const [progressSearch, setProgressSearch] = useState('');
   const [progressBranchFilter, setProgressBranchFilter] = useState('');
@@ -987,15 +997,9 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
   };
 
   const getTraineeSubmissionsForGrading = useMemo(() => {
-    // Return all submissions matching trainee users
+    // Return all submissions gradable by the current manager (Master: all; Admin: branch tutors & trainees excluding self)
     return submissions
-      .filter(sub => {
-        const u = users.find(usr => usr.id === sub.userId);
-        if (!u) return false;
-        // Restrict to their own branch if not Master
-        if (!isMaster && u.branchId !== user.branchId) return false;
-        return true;
-      })
+      .filter(sub => canGradeSubmission(sub))
       .map(sub => {
         const u = users.find(usr => usr.id === sub.userId);
         const mod = modules.find(m => m.id === sub.moduleId);
@@ -2458,15 +2462,18 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
               </div>
 
               {/* Form to submit final custom score / view comments */}
+              {(() => {
+                const canGradeCurrent = canGradeSubmission(gradingSubmission);
+                return (
               <div className="p-4 bg-brand-pink/5 border border-brand-pink/10 rounded-2xl space-y-3">
                 <div className="flex items-center justify-between gap-4">
                   <div className="space-y-0.5">
                     <label className="text-[10px] font-black text-gray-400 uppercase block">綜合評估 最終得分數 (0 - 100 分)*</label>
                     <span className="text-[10px] text-gray-400 font-bold block leading-tight">
-                      {canManage ? "手動核查所有題目(包含簡答)後，給予學員該培訓最後的得分數。" : "主考校長或系統經人工批改審核後，所給予您的最終百分制考核實力分數。"}
+                      {canGradeCurrent ? "手動核查所有題目(包含簡答)後，給予學員該培訓最後的得分數。" : "主考校長或系統經人工批改審核後，所給予您的最終百分制考核實力分數。"}
                     </span>
                   </div>
-                  {canManage ? (
+                  {canGradeCurrent ? (
                     <input 
                       type="number"
                       min={0}
@@ -2484,7 +2491,7 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
 
                 <div>
                   <label className="text-[10px] font-black text-gray-400 uppercase tracking-wider block mb-1">對該學員回答的回饋/評語</label>
-                  {canManage ? (
+                  {canGradeCurrent ? (
                     <textarea 
                       rows={2}
                       value={gradingComment}
@@ -2499,6 +2506,8 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
                   )}
                 </div>
               </div>
+                );
+              })()}
 
             </div>
 
@@ -2510,7 +2519,7 @@ export const TutorTraining: React.FC<TutorTrainingProps> = ({ user, users, notif
               >
                 關閉
               </button>
-              {canManage && (
+              {canGradeSubmission(gradingSubmission) && (
                 <button
                   onClick={handleSaveGrading}
                   className="px-5 py-2 bg-brand-pink text-white rounded-xl text-xs font-black hover:bg-brand-pink/90 transition-all shadow-md shadow-brand-pink/15"

@@ -35,7 +35,7 @@ export function createPortalRouter(options: {
   router.use((req,res,next)=>{
     res.setHeader('Cache-Control','no-store');res.setHeader('X-Content-Type-Options','nosniff');res.locals.requestId=randomUUID();res.setHeader('X-Request-ID',res.locals.requestId);
     if(!['GET','HEAD'].includes(req.method)&&(!req.headers.origin||!origins.has(req.headers.origin)))return next(new AgentApiError(403,'PORTAL_ORIGIN_DENIED','請從 Portal 網站提交操作。'));
-    if(req.method==='POST'&&['/auth/login','/register'].includes(req.path)){
+    if(req.method==='POST'&&['/auth/login','/auth/verify-password','/register'].includes(req.path)){
       const now=Date.now(),key=apiRateLimitClientKey(req,options.rateLimitConfig.trustRailwayEdge);
       for(const [k,b]of attempts)if(now-b.start>=60_000)attempts.delete(k);
       const b=attempts.get(key)??{start:now,count:0};
@@ -84,6 +84,7 @@ export function createPortalRouter(options: {
   router.post('/auth/login',async(req,res)=>run(res,async()=>sessionReply(res,await options.auth.login(req.body))));
   router.get('/auth/session',async(req,res)=>run(res,async()=>{const verified=await actor(req,true);res.json({user:verified.user,requiresPasswordChange:verified.requiresPasswordChange});}));
   router.post('/auth/password',async(req,res)=>run(res,async()=>sessionReply(res,await options.auth.changePassword(readPortalCookie(req,production),req.body))));
+  router.post('/auth/verify-password',async(req,res)=>run(res,async()=>res.json(await options.auth.verifyCurrentPassword(readPortalCookie(req,production),req.body))));
   router.post('/auth/logout',(_req,res)=>{res.clearCookie(cookieName,{httpOnly:true,secure:production,sameSite:'strict',path:'/'});res.json({success:true});});
   router.get('/invite',async(req,res)=>run(res,async()=>{if(Object.keys(req.query).some(k=>k!=='token'))throw new AgentApiError(400,'INVALID_INVITE','邀請格式錯誤。');res.json(await options.accounts.invite(req.query.token));}));
   router.post('/register',async(req,res)=>run(res,async()=>res.status(201).json(await options.accounts.register(req.body))));

@@ -38,7 +38,7 @@ import {
 import { Stock, Branch, User, InventoryItem, UserRole, StockMovement } from '../types';
 import { supabase, handleSupabaseError } from '../supabase';
 import { StockReconciliationModal } from '../components/StockReconciliationModal';
-import { verifyPassword } from '../authSecurity';
+import { verifyPortalPassword } from '../lib/portalSessionClient';
 
 // 輔助函數：格式化顯示 SKU (隱藏唯一性後綴)
 const formatSku = (sku: string) => sku ? sku.split(':::')[0] : '';
@@ -226,7 +226,10 @@ const Inventory: React.FC<InventoryProps> = ({
       inputType: 'password',
       confirmLabel: '執行同步',
       onConfirm: async (password: string) => {
-        if (verifyPassword(password, user.password)) {
+        let verified = false;
+        try { verified = await verifyPortalPassword(password); }
+        catch (err: any) { notify(err?.message || '密碼驗證服務暫時無法連線，請稍後重試', 'error'); return false; }
+        if (verified) {
           setIsSaving(true);
           try {
             const stockUpdates: any[] = [];

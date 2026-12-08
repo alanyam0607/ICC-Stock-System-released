@@ -228,5 +228,15 @@ export function createPortalAuth(options: { database: AgentDatabase; signingSecr
     }
     return issue(await validateUser(confirmed, signal));
   }
-  return Object.freeze({ configured: Boolean(secret), login, authenticate, changePassword, getUser, rateIdentity });
+  async function verifyCurrentPassword(token: string, input: { password: string }): Promise<{ verified: true }> {
+    ready();
+    if (!object(input) || Object.keys(input).some(key => key !== 'password')
+      || typeof input.password !== 'string' || !input.password.trim() || input.password.length > 1024) {
+      return unauthorized();
+    }
+    const signal = AbortSignal.timeout(10_000), current = await authenticate(token, signal);
+    if (!await verifyPassword(input.password, current.rawUser.password)) return unauthorized();
+    return { verified: true };
+  }
+  return Object.freeze({ configured: Boolean(secret), login, authenticate, changePassword, verifyCurrentPassword, getUser, rateIdentity });
 }

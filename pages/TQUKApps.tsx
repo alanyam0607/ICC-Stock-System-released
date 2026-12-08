@@ -1269,7 +1269,7 @@ const TQUKApps: React.FC<TQUKAppsProps> = ({
     if (!app) return;
 
     // 更新權限：Master 或 該分校自己且狀態為 Pending
-    const canDelete = isMaster || (!isHeadOffice && app.fromBranchId === branch.id && app.status === 'Pending');
+    const canDelete = isMaster || (app.fromBranchId === branch.id && app.status === 'Pending');
     if (!canDelete) return;
 
     showModal({

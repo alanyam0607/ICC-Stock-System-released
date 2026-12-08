@@ -609,24 +609,36 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
   const [isDirectModalOpen, setIsDirectModalOpen] = useState<boolean>(false);
   const [directTutorId, setDirectTutorId] = useState<string>('');
   const [directDate, setDirectDate] = useState<string>(today);
-  const [directBranchId, setDirectBranchId] = useState<string>(branches[0]?.id || 'main');
+  const [directBranchId, setDirectBranchId] = useState<string>(user.branchId || branches[0]?.id || 'main');
   const [directStartTime, setDirectStartTime] = useState<string>('10:00');
   const [directEndTime, setDirectEndTime] = useState<string>('17:00');
   const [directWorkType, setDirectWorkType] = useState<'teaching' | 'misc' | 'both'>('teaching');
   const [directNote, setDirectNote] = useState<string>('');
 
-  // Sorted users list by full name, filtered by user's own branch
+  const allowedShiftBranches = useMemo(() => {
+    if (isMaster) return branches;
+    const sharedPool = ['main', 'fortress-hill'];
+    const filtered = branches.filter(
+      b => b.id === user.branchId || (sharedPool.includes(user.branchId) && sharedPool.includes(b.id)),
+    );
+    return filtered.length > 0 ? filtered : branches.filter(b => b.id === user.branchId);
+  }, [branches, isMaster, user.branchId]);
+
+  // Sorted users list by full name, filtered by user's own branch (or shared Main/Fortress-Hill staff pool)
   const sortedUsers = useMemo(() => {
     // Target branch: if MASTER/ADMIN explicitly selected a branch filter other than ALL, use it, otherwise use user's own branchId
     const targetBranchId = (isMasterOrAdmin && selectedBranchId !== 'ALL')
       ? selectedBranchId
       : user.branchId;
+    const sharedPool = ['main', 'fortress-hill'];
 
     return users.filter(u => {
       if (targetBranchId && targetBranchId !== 'ALL') {
         const uBranch = (u.branchId || '').toLowerCase().trim();
         const tBranch = (targetBranchId || '').toLowerCase().trim();
-        if (uBranch !== tBranch) {
+        const sameOrShared =
+          uBranch === tBranch || (sharedPool.includes(uBranch) && sharedPool.includes(tBranch));
+        if (!sameOrShared) {
           return false;
         }
       }
@@ -2367,7 +2379,7 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
                   onChange={(e) => setSubmitBranchId(e.target.value)}
                   className="w-full p-2.5 bg-gray-50 dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-xl font-bold"
                 >
-                  {branches.map(b => (
+                  {allowedShiftBranches.map(b => (
                     <option key={b.id} value={b.id}>{b.name}</option>
                   ))}
                 </select>
@@ -3075,7 +3087,7 @@ export default function TutorShifts({ user, users, branches, notify, showModal }
                     onChange={(e) => setDirectBranchId(e.target.value)}
                     className="w-full p-2.5 bg-gray-50 dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-xl font-bold"
                   >
-                    {branches.map(b => (
+                    {allowedShiftBranches.map(b => (
                       <option key={b.id} value={b.id}>{b.name}</option>
                     ))}
                   </select>

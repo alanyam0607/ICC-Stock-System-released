@@ -764,7 +764,7 @@ const PartsApps: React.FC<PartsAppsProps> = ({
                  <span>{showCatalog ? '隱藏零件清單' : '顯示零件圖鑑'}</span>
                </button>
              )}
-             {(isMaster || (isMain && isAdmin)) && (
+             {isMaster && (
                <button 
                 onClick={handleOpenAddPartModal} 
                 className="px-5 py-3 bg-brand-teal text-white rounded-xl text-[10px] font-black uppercase shadow-lg shadow-brand-teal/20 hover:brightness-110 transition-all flex items-center gap-2"
@@ -834,7 +834,7 @@ const PartsApps: React.FC<PartsAppsProps> = ({
                       {!isMain && (
                         <button onClick={() => addToBasket(part.id)} className="p-2.5 bg-brand-blue text-white rounded-xl hover:bg-gray-900 dark:hover:bg-gray-100 dark:hover:text-gray-900 transition-all active:scale-90 shadow-md" title="加入申請車"><Plus className="w-4 h-4" /></button>
                       )}
-                      {isMain && (isMaster || isAdmin) && (
+                      {isMaster && (
                         <div className="flex items-center gap-1.5">
                           <button 
                             onClick={() => handleOpenEditPartModal(part)} 

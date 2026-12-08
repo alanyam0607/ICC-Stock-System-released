@@ -97,6 +97,17 @@ export async function changePortalPassword(passwords: { oldPassword: string; new
   return sessionUser(await authRequest('password', passwords, signal));
 }
 
+export async function verifyPortalPassword(password: string, signal?: AbortSignal): Promise<boolean> {
+  if (!password || !password.trim()) return false;
+  try {
+    const response = await authRequest('verify-password', { password }, signal);
+    return Boolean(response && typeof response === 'object' && (response as any).verified === true);
+  } catch (error) {
+    if (error instanceof PortalSessionError && error.status === 401) return false;
+    throw error;
+  }
+}
+
 export async function logoutPortalSession(signal?: AbortSignal): Promise<void> {
   await authRequest('logout', {}, signal);
 }

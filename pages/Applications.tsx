@@ -425,7 +425,7 @@ const Applications: React.FC<ApplicationsProps> = ({
     if (!app) return;
 
     // 開放權限：Master 或 該分校自己且狀態為 Pending
-    const canDelete = isMaster || (!isMain && app.fromBranchId === branch.id && app.status === 'Pending');
+    const canDelete = isMaster || (app.fromBranchId === branch.id && app.status === 'Pending');
     if (!canDelete) return;
 
     showModal({

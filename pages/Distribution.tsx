@@ -382,7 +382,7 @@ const Distribution: React.FC<DistributionProps> = ({
       const actualDbItemId = matchedDbStock?.item_id || localStock?.itemId || targetItemId;
       const actualDbBranchId = matchedDbStock?.branch_id || localStock?.branchId || targetBranchId;
 
-      // 2. 寫入 Supabase stocks 表 (upsert)
+      // 2. 寫入 Supabase stocks 表（現存紀錄只更新 quantity，避免觸發非管理員門檻欄位保護）
       const stockPayload = {
         branch_id: actualDbBranchId,
         item_id: actualDbItemId,
@@ -391,9 +391,15 @@ const Distribution: React.FC<DistributionProps> = ({
         is_threshold_enabled: matchedDbStock?.is_threshold_enabled ?? localStock?.isThresholdEnabled ?? true
       };
 
-      const { error: stockError } = await supabase
-        .from('stocks')
-        .upsert([stockPayload], { onConflict: 'branch_id,item_id' });
+      const { error: stockError } = matchedDbStock
+        ? await supabase
+            .from('stocks')
+            .update({ quantity: finalQty })
+            .eq('branch_id', actualDbBranchId)
+            .eq('item_id', actualDbItemId)
+        : await supabase
+            .from('stocks')
+            .upsert([stockPayload], { onConflict: 'branch_id,item_id' });
 
       if (stockError && handleSupabaseError(stockError, notify)) {
         return false;

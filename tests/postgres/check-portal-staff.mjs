@@ -86,11 +86,11 @@ try {
   await db.exec(readFileSync(new URL('./portal-schema.sql', import.meta.url), 'utf8'));
   await db.exec(readFileSync(new URL('../../docs/database/portal-staff.sql', import.meta.url), 'utf8'));
   await db.exec(`GRANT SELECT,INSERT,UPDATE,DELETE ON ALL TABLES IN SCHEMA public TO service_role;
-    INSERT INTO public.users(id,username,role,"branchId",full_name) VALUES
-    ('m','m','master','home','m'),('a','a','admin','home','a'),('t1','t1','tutor','home','Tutor One'),
-    ('t2','t2','tutor','home','t2'),('tr','tr','trainee','home','tr'),('foreign','foreign','tutor','away','foreign'),('term','term','terminal','home','term'),
-    ('main-admin','main-admin','admin','main','Main Admin'),('main-term','main-term','terminal','main','Main Terminal'),('main-tutor','main-tutor','tutor','main','Main Tutor'),
-    ('fh-admin','fh-admin','admin','fortress-hill','FH Admin'),('fh-term','fh-term','terminal','fortress-hill','FH Terminal'),('fh-tutor','fh-tutor','tutor','fortress-hill','FH Tutor');`);
+    INSERT INTO public.users(id,username,role,"branchId",full_name,tutor_id) VALUES
+    ('m','m','master','home','m',NULL),('a','a','admin','home','a',NULL),('t1','t1','tutor','home','Tutor One','T001'),
+    ('t2','t2','tutor','home','t2','T002'),('tr','tr','trainee','home','tr',NULL),('foreign','foreign','tutor','away','foreign',NULL),('term','term','terminal','home','term',NULL),
+    ('main-admin','main-admin','admin','main','Main Admin',NULL),('main-term','main-term','terminal','main','Main Terminal',NULL),('main-tutor','main-tutor','tutor','main','Main Tutor','TM01'),
+    ('fh-admin','fh-admin','admin','fortress-hill','FH Admin',NULL),('fh-term','fh-term','terminal','fortress-hill','FH Terminal',NULL),('fh-tutor','fh-tutor','tutor','fortress-hill','FH Tutor','TF01');`);
   for (const table of tables)
     await db.exec(
       `ALTER TABLE public.${table} ENABLE ROW LEVEL SECURITY; GRANT SELECT,INSERT,UPDATE,DELETE ON public.${table} TO anon;`,
@@ -198,7 +198,7 @@ try {
       "INSERT INTO public.attendance_logs(id,user_id,username,branch_id,type,timestamp) VALUES('55555555-5555-4555-8555-555555555555','foreign','foreign','home','IN',now())",
     );
   });
-  await check('Main and Fortress Hill share attendance staff pool in both directions without widening shifts or unrelated branches', async () => {
+  await check('Main and Fortress Hill share attendance and shifts staff pool in both directions without widening unrelated branches', async () => {
     await actor('fh-term', 'terminal', 'fortress-hill');
     await db.exec(`INSERT INTO public.attendance_logs(id,user_id,username,branch_id,type,timestamp,original_timestamp,lunch_minutes) VALUES
       ('66666666-6666-4666-8666-666666666661','main-tutor','main-tutor','fortress-hill','IN','2026-12-08T01:00Z','2026-12-08T01:00Z',0)`);
@@ -223,10 +223,22 @@ try {
     await db.exec(
       "UPDATE public.attendance_logs SET purpose='Admin',verified_by='FH Admin',verified_at='2026-12-08T03:00Z' WHERE id='66666666-6666-4666-8666-666666666662'",
     );
-    // Shifts remain strictly single-branch (cannot submit shift for main-tutor from fortress-hill)
-    await denied(
-      "INSERT INTO public.tutor_shifts(id,tutor_id,tutor_name,branch_id,shift_date,status,updated_by) VALUES('cross-shift','main-tutor','main-tutor','fortress-hill','2026-12-09','pending','fh-admin')",
+    // Shared Main <-> Fortress Hill staff pool works for shifts too, while unrelated branches stay denied
+    await db.exec(
+      "INSERT INTO public.tutor_shifts(id,tutor_id,tutor_name,branch_id,shift_date,status,updated_by) VALUES('shared-fh-shift','main-tutor','main-tutor','fortress-hill','2026-12-09','approved','fh-admin')",
     );
+    await denied(
+      "INSERT INTO public.tutor_shifts(id,tutor_id,tutor_name,branch_id,shift_date,status,updated_by) VALUES('foreign-shift','foreign','foreign','fortress-hill','2026-12-09','pending','fh-admin')",
+    );
+    // Non-main branch tutor can submit, read, and edit own expense claim filed under HQ ('main'), while unrelated branches remain blocked
+    await actor('fh-tutor', 'tutor', 'fortress-hill');
+    await insert('expense_claims', claim('fh-hq-claim', 'fh-tutor', 'main'));
+    assert.equal((await rows("SELECT id FROM public.expense_claims WHERE id='fh-hq-claim'")).length, 1);
+    await denied("UPDATE public.expense_claims SET branch_id='away' WHERE id='fh-hq-claim'");
+    await actor('main-admin', 'admin', 'main');
+    assert.equal((await rows("SELECT id FROM public.expense_claims WHERE id='fh-hq-claim'")).length, 1);
+    await actor('a', 'admin', 'home');
+    assert.equal((await rows("SELECT id FROM public.expense_claims WHERE id='fh-hq-claim'")).length, 0);
   });
   await check('self pending shifts cannot forge approval, pay metadata, branch or another tutor', async () => {
     await actor('t1', 'tutor');
@@ -331,6 +343,77 @@ try {
           .assistant_tutors.length,
         0,
       );
+    },
+  );
+  await check(
+    'public pool vacancies are readable and safely claimable once without rewriting pay or progress',
+    async () => {
+      await actor('m', 'master');
+      await insert('school_course_sessions', {
+        ...session('own-main', 't1'),
+        main_tutor_status: 'assigned',
+        assistant_tutors: [],
+        assistant_tutor_id: null,
+      });
+      await insert('school_course_sessions', {
+        ...session('pool-open', null),
+        main_tutor_id: null,
+        main_tutor_status: 'vacant',
+        main_tutor_rate: 160,
+        assistant_tutor_id: null,
+        assistant_tutor_status: 'vacant',
+        assistant_tutors: [{ id: 'open-asst', tutor_id: null, status: 'vacant', rate: 90 }],
+        is_public_pool: true,
+      });
+      await insert('school_course_sessions', {
+        ...session('tutor-code-alias', 'T001'),
+        main_tutor_status: 'assigned',
+        assistant_tutors: [],
+        assistant_tutor_id: null,
+      });
+      await actor('t1', 'tutor');
+      await db.exec(
+        "UPDATE public.school_course_sessions SET main_tutor_status='leave_requested' WHERE id='own-main'",
+      );
+      assert.equal(
+        (await rows("SELECT main_tutor_status FROM public.school_course_sessions WHERE id='own-main'"))[0].main_tutor_status,
+        'leave_requested',
+      );
+      assert.equal((await rows("SELECT id FROM public.school_course_sessions WHERE id='pool-open'")).length, 1);
+      // Cannot write progress before claiming
+      await denied("UPDATE public.school_course_sessions SET progress_note='forged' WHERE id='pool-open'");
+      // Cannot inflate rate while claiming
+      await denied(
+        "UPDATE public.school_course_sessions SET main_tutor_id='t1',main_tutor_status='assigned',main_tutor_rate=999 WHERE id='pool-open'",
+      );
+      // Valid main claim keeps is_public_pool true because assistant slot is still vacant
+      await db.exec(
+        "UPDATE public.school_course_sessions SET main_tutor_id='t1',main_tutor_status='assigned',is_public_pool=false WHERE id='pool-open'",
+      );
+      const afterMain = (
+        await rows("SELECT main_tutor_id,main_tutor_status,is_public_pool FROM public.school_course_sessions WHERE id='pool-open'")
+      )[0];
+      assert.equal(afterMain.main_tutor_id, 't1');
+      assert.equal(afterMain.main_tutor_status, 'assigned');
+      assert.equal(afterMain.is_public_pool, true, 'server recomputes is_public_pool while assistant remains vacant');
+      // Unique tutor_id alias leave works (while full_name 'Tutor One' alias remains blocked above)
+      await db.exec(
+        "UPDATE public.school_course_sessions SET main_tutor_status='leave_requested' WHERE id='tutor-code-alias'",
+      );
+      // Second tutor cannot hijack already-claimed main slot, but can claim vacant assistant slot
+      await actor('t2', 'tutor');
+      await denied(
+        "UPDATE public.school_course_sessions SET main_tutor_id='t2',main_tutor_status='assigned' WHERE id='pool-open'",
+      );
+      await db.query(
+        "UPDATE public.school_course_sessions SET assistant_tutors=$1,assistant_tutor_id='t2',assistant_tutor_status='assigned',is_public_pool=false WHERE id='pool-open'",
+        [JSON.stringify([{ id: 'open-asst', tutor_id: 't2', status: 'assigned', rate: 90 }])],
+      );
+      const afterAsst = (
+        await rows("SELECT assistant_tutor_id,is_public_pool FROM public.school_course_sessions WHERE id='pool-open'")
+      )[0];
+      assert.equal(afterAsst.assistant_tutor_id, 't2');
+      assert.equal(afterAsst.is_public_pool, false);
     },
   );
   await check(

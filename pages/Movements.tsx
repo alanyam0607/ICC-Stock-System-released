@@ -8,7 +8,7 @@ import { StockMovement, InventoryItem, User, UserRole, Branch, Stock } from '../
 import { CustomSelect, CustomDatePicker } from '../components/UI';
 import { supabase, handleSupabaseError } from '../supabase';
 import { StockReconciliationModal } from '../components/StockReconciliationModal';
-import { verifyPassword } from '../authSecurity';
+import { verifyPortalPassword } from '../lib/portalSessionClient';
 import { canViewStockMovements } from '../lib/stockMovementAccess';
 
 interface MovementsProps {
@@ -208,7 +208,10 @@ const MovementsWorkspace: React.FC<MovementsProps> = ({
       inputType: 'password',
       confirmLabel: "徹底清空",
       onConfirm: async (password: string) => {
-        if (!verifyPassword(password, user.password)) {
+        let verified = false;
+        try { verified = await verifyPortalPassword(password); }
+        catch (err: any) { notify(err?.message || '密碼驗證服務暫時無法連線，請稍後重試', 'error'); return false; }
+        if (!verified) {
           notify("驗證失敗，操作已取消", "error");
           return;
         }

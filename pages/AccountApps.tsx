@@ -524,7 +524,7 @@ const AccountApps: React.FC<AccountAppsProps> = ({
     const app = applications.find(a => a.id === appId);
     if (!app) return;
 
-    const canDelete = isMaster || (!isMain && app.fromBranchId === branch.id && app.status === 'Pending');
+    const canDelete = isMaster || (app.fromBranchId === branch.id && app.status === 'Pending');
     if (!canDelete) return;
 
     showModal({

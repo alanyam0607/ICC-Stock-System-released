@@ -279,3 +279,11 @@ test('rate accounting uses only a verified session and separate logins share the
   assert.throws(()=>auth.rateIdentity(one.token+'bad'));
   assert.equal((await auth.authenticate(one.token)).sessionExpiry,Date.parse(one.expiresAt));
 });
+
+test('verifyCurrentPassword checks live bcrypt hash server-side without exposing credentials', async () => {
+  const { auth } = fixture();
+  const { token } = await signIn(auth);
+  assert.deepEqual(await auth.verifyCurrentPassword(token, { password: 'fictional password' }), { verified: true });
+  await assert.rejects(auth.verifyCurrentPassword(token, { password: 'wrong password' }), assertError(401));
+  await assert.rejects(auth.verifyCurrentPassword(token, { password: '' }), assertError(401));
+});

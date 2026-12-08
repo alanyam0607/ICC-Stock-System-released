@@ -3,10 +3,28 @@ export interface PortalStaffActor {
   role: string;
   branchId: string;
   username: string;
+  tutorId?: string | null;
 }
 type Row = Record<string, any>;
-const activeSlot = (status: unknown) =>
-  status == null || status === '' || status === 'assigned' || status === 'leave_requested';
+const normalizedStatus = (status: unknown) => (typeof status === 'string' ? status.trim().toLowerCase() : '');
+const activeSlot = (status: unknown) => {
+  const s = normalizedStatus(status);
+  return s === '' || s === 'assigned' || s === 'leave_requested';
+};
+const emptyId = (value: unknown) => value == null || String(value).trim() === '';
+const openPublicSlot = (isPublicPool: boolean, tutorId: unknown, status: unknown) => {
+  if (!isPublicPool || !emptyId(tutorId)) return false;
+  const s = normalizedStatus(status);
+  return s === '' || s === 'vacant';
+};
+const actorMatches = (candidate: unknown, user: PortalStaffActor) => {
+  if (candidate == null) return false;
+  const c = String(candidate).trim().toLowerCase();
+  if (!c) return false;
+  return [user.id, user.username, user.tutorId].some(
+    (identity) => typeof identity === 'string' && identity.trim().toLowerCase() === c,
+  );
+};
 const payFields = ['rate', 'hour_subsidy', 'rate_subsidy', 'extra_subsidy', 'subsidy_reason', 'rate_tiers'];
 
 /** RLS selects rows. This server-only projection protects other tutors' pay in a shared lesson. */
@@ -20,8 +38,10 @@ export function redactStaffRow(table: string, row: Row, user: PortalStaffActor):
     delete result.master_payment_proof_url;
   }
   if (table !== 'school_courses' && table !== 'school_course_sessions') return result;
-  const mainOwned = row.main_tutor_id === user.id && activeSlot(row.main_tutor_status);
-  if (!mainOwned) for (const field of payFields) delete result[`main_tutor_${field}`];
+  const isPublicPool = table === 'school_course_sessions' && row.is_public_pool === true;
+  const mainOwned = actorMatches(row.main_tutor_id, user) && activeSlot(row.main_tutor_status);
+  const mainPublicOpen = openPublicSlot(isPublicPool, row.main_tutor_id, row.main_tutor_status);
+  if (!mainOwned && !mainPublicOpen) for (const field of payFields) delete result[`main_tutor_${field}`];
   let assistants: unknown = row.assistant_tutors;
   let parseFailed = false;
   if (typeof assistants === 'string') {
@@ -36,18 +56,27 @@ export function redactStaffRow(table: string, row: Row, user: PortalStaffActor):
     Array.isArray(assistants) &&
     assistants.every((slot) => slot && typeof slot === 'object' && !Array.isArray(slot));
   const slots: Row[] = valid ? (assistants as Row[]) : [];
+  const legacyId = typeof row.assistant_tutor_id === 'string' ? row.assistant_tutor_id.trim() : '';
   const firstOwned = slots.length
-    ? slots[0].tutor_id === user.id &&
+    ? actorMatches(slots[0].tutor_id, user) &&
       activeSlot(slots[0].status) &&
-      (!row.assistant_tutor_id || row.assistant_tutor_id === user.id)
+      (!legacyId || legacyId.toLowerCase() === 'none' || actorMatches(legacyId, user))
     : !parseFailed &&
       (assistants == null || valid) &&
-      row.assistant_tutor_id === user.id &&
+      actorMatches(row.assistant_tutor_id, user) &&
       activeSlot(row.assistant_tutor_status);
-  if (!firstOwned) for (const field of payFields) delete result[`assistant_tutor_${field}`];
+  const firstPublicOpen = slots.length
+    ? openPublicSlot(isPublicPool, slots[0].tutor_id, slots[0].status)
+    : !parseFailed &&
+      (assistants == null || valid) &&
+      isPublicPool &&
+      emptyId(row.assistant_tutor_id) &&
+      normalizedStatus(row.assistant_tutor_status) === 'vacant';
+  if (!firstOwned && !firstPublicOpen) for (const field of payFields) delete result[`assistant_tutor_${field}`];
   if (slots.length) {
     result.assistant_tutors = slots.map((slot) =>
-      slot.tutor_id === user.id && activeSlot(slot.status)
+      (actorMatches(slot.tutor_id, user) && activeSlot(slot.status)) ||
+      openPublicSlot(isPublicPool, slot.tutor_id, slot.status)
         ? { ...slot }
         : Object.fromEntries(
             ['id', 'tutor_id', 'status'].filter((key) => Object.hasOwn(slot, key)).map((key) => [key, slot[key]]),

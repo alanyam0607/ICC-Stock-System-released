@@ -215,7 +215,7 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
     if (['fortress-hill', 'fortress_hill'].includes(currentNorm)) return 'fortress-hill';
     if (['main'].includes(currentNorm)) return 'main';
     if (['kwai-chung', 'kwai_chung', 'kwai-chung-wh', 'kwai-chung-wh-warehouse'].includes(currentNorm)) return 'kwai-chung';
-    return 'fortress-hill'; // Default to fortress-hill
+    return branch.id || 'main';
   });
 
   const currentBranchName = useMemo(() => {
@@ -1897,30 +1897,37 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
           </p>
         </div>
 
-        {/* Segmented Selector for the requested 3 branches */}
-        <div className="flex flex-col sm:flex-row bg-gray-100/80 dark:bg-dark-bg p-1 rounded-2xl border dark:border-dark-border gap-1 max-w-full">
-          {ASSETS_BRANCHES.map((b) => {
-            const isActive = selectedViewBranchId === b.id;
-            return (
-              <button
-                key={b.id}
-                id={`db_switch_btn_${b.id}`}
-                onClick={() => {
-                  setSelectedViewBranchId(b.id);
-                  notify(`已切換至 ${b.name} 資料庫`, 'success');
-                }}
-                className={`flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl text-xs font-black transition-all whitespace-nowrap ${
-                  isActive
-                    ? 'bg-brand-blue text-white shadow-md shadow-brand-blue/15 scale-102 font-bold'
-                    : 'text-gray-500 hover:text-gray-800 dark:hover:text-gray-300'
-                }`}
-              >
-                <div className={`w-2 h-2 rounded-full ${isActive ? 'bg-white animate-pulse' : 'bg-gray-300 dark:bg-gray-600'}`}></div>
-                <span>{b.name}</span>
-              </button>
-            );
-          })}
-        </div>
+        {/* Segmented Selector for Master; non-Master stays scoped to own branch */}
+        {isMaster ? (
+          <div className="flex flex-col sm:flex-row bg-gray-100/80 dark:bg-dark-bg p-1 rounded-2xl border dark:border-dark-border gap-1 max-w-full">
+            {ASSETS_BRANCHES.map((b) => {
+              const isActive = selectedViewBranchId === b.id;
+              return (
+                <button
+                  key={b.id}
+                  id={`db_switch_btn_${b.id}`}
+                  onClick={() => {
+                    setSelectedViewBranchId(b.id);
+                    notify(`已切換至 ${b.name} 資料庫`, 'success');
+                  }}
+                  className={`flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl text-xs font-black transition-all whitespace-nowrap ${
+                    isActive
+                      ? 'bg-brand-blue text-white shadow-md shadow-brand-blue/15 scale-102 font-bold'
+                      : 'text-gray-500 hover:text-gray-800 dark:hover:text-gray-300'
+                  }`}
+                >
+                  <div className={`w-2 h-2 rounded-full ${isActive ? 'bg-white animate-pulse' : 'bg-gray-300 dark:bg-gray-600'}`}></div>
+                  <span>{b.name}</span>
+                </button>
+              );
+            })}
+          </div>
+        ) : (
+          <div className="inline-flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-brand-blue/10 text-brand-blue text-xs font-black border border-brand-blue/20">
+            <div className="w-2 h-2 rounded-full bg-brand-blue animate-pulse"></div>
+            <span>{branch.name}</span>
+          </div>
+        )}
       </div>
       {/* ---------------------------------------------------------------------- */}
       {/* TOP STATS CARDS (Bento Style) */}

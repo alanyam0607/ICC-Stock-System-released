@@ -102,3 +102,21 @@ test('same-branch expense review omits another person payment credentials withou
     applicant_id: 'self',
   });
 });
+
+test('public-pool vacant slots show offered pay while still hiding other assigned tutors pay', () => {
+  const poolRow = {
+    ...row(),
+    is_public_pool: true,
+    main_tutor_id: null,
+    main_tutor_status: 'vacant',
+    main_tutor_rate: 160,
+    assistant_tutors: [
+      { id: 'slot-other', tutor_id: 'other', status: 'assigned', rate: 800 },
+      { id: 'slot-open', tutor_id: null, status: 'vacant', rate: 95 },
+    ],
+  };
+  const result = redactStaffRow('school_course_sessions', poolRow, actor());
+  assert.equal(result.main_tutor_rate, 160);
+  assert.deepEqual(result.assistant_tutors[0], { id: 'slot-other', tutor_id: 'other', status: 'assigned' });
+  assert.equal(result.assistant_tutors[1].rate, 95);
+});

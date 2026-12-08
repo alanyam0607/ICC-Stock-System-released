@@ -160,7 +160,7 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
   // New Claim Form Fields
   const [formTitle, setFormTitle] = useState<string>('');
   const [formCategory, setFormCategory] = useState<string>('教材雜費');
-  const [formBranchId, setFormBranchId] = useState<string>('main');
+  const [formBranchId, setFormBranchId] = useState<string>(currentUser.branchId || 'main');
   const [formAmount, setFormAmount] = useState<string>('');
   const [formNotes, setFormNotes] = useState<string>('');
   const [formIsPhysical, setFormIsPhysical] = useState<boolean>(false); // 是否為實體單
@@ -2422,19 +2422,31 @@ export const ExpenseClaims: React.FC<ExpenseClaimsProps> = ({
 
                 <div className="space-y-1">
                   <label className="font-black text-gray-700 dark:text-gray-300">
-                    歸屬分校 <span className="text-rose-500">* (只限總校)</span>
+                    歸屬分校 <span className="text-rose-500">*</span>
                   </label>
                   <select
                     value={formBranchId}
                     onChange={(e) => setFormBranchId(e.target.value)}
                     className="w-full p-2.5 bg-gray-50 dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-xl font-bold focus:ring-2 focus:ring-emerald-500 outline-none"
                   >
-                    {branches.filter(b => b.id === 'main' || b.type === 'main').map((b, idx) => (
-                      <option key={`form-branch-${b.id || idx}-${idx}`} value={b.id}>{b.name}</option>
-                    ))}
-                    {branches.filter(b => b.id === 'main' || b.type === 'main').length === 0 && (
-                      <option value="main">總校 (HQ)</option>
-                    )}
+                    {(() => {
+                      const sharedPool = ['main', 'fortress-hill'];
+                      const selectable = isMaster
+                        ? branches
+                        : branches.filter(
+                            (b) =>
+                              b.id === currentUser.branchId ||
+                              b.id === 'main' ||
+                              b.type === 'main' ||
+                              (sharedPool.includes(currentUser.branchId) && sharedPool.includes(b.id)),
+                          );
+                      if (selectable.length > 0) {
+                        return selectable.map((b, idx) => (
+                          <option key={`form-branch-${b.id || idx}-${idx}`} value={b.id}>{b.name}</option>
+                        ));
+                      }
+                      return <option value={currentUser.branchId || 'main'}>{currentUser.branchId || '總校 (HQ)'}</option>;
+                    })()}
                   </select>
                 </div>
 

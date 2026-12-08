@@ -116,13 +116,29 @@ BEGIN
       IF admin_actor AND old_status='Pending' AND new_status='Pending' AND portal_guard.operation_pending_items(new_row->'items', old_row->>'type')
         AND old_row-ARRAY['items','delivery_date','delivery_time','delivery_contact','delivery_phone','delivery_method','recipient_name','recipient_phone','tracking_number']
           IS NOT DISTINCT FROM new_row-ARRAY['items','delivery_date','delivery_time','delivery_contact','delivery_phone','delivery_method','recipient_name','recipient_phone','tracking_number'] THEN RETURN NEW; END IF;
-      -- Head-office Admin (branchId='main') may approve and confirm payment for
-      -- main's own applications; non-main branch Admins remain forbidden from self-approval.
+      -- Head-office Admin (branchId='main') may manage the full lifecycle of
+      -- main's own applications (including TQUK, Part, and self-branch Material);
+      -- non-main branch Admins remain forbidden from self-approval.
       IF admin_actor AND home='main' AND old_status='Pending' AND new_status='Pending Payment'
         AND old_row-ARRAY['status','referenceId','reference_id','items'] IS NOT DISTINCT FROM new_row-ARRAY['status','referenceId','reference_id','items']
         AND jsonb_typeof(new_row->'items')='array' AND jsonb_array_length(new_row->'items')>0 THEN RETURN NEW; END IF;
       IF admin_actor AND home='main' AND old_status='Pending Payment' AND new_status='Partially Confirmed'
         AND old_row-'status' IS NOT DISTINCT FROM new_row-'status' THEN RETURN NEW; END IF;
+      IF admin_actor AND home='main' AND old_row->>'type'='TQUK' AND old_status='Pending' AND new_status='Completed'
+        AND old_row-ARRAY['status','items'] IS NOT DISTINCT FROM new_row-ARRAY['status','items']
+        AND portal_guard.operation_items_match(old_row->'items',new_row->'items',ARRAY['expectedCompletionDate','courseNumber']) THEN RETURN NEW; END IF;
+      IF admin_actor AND home='main' AND old_row->>'type'='TQUK' AND old_status='Partially Confirmed' AND new_status='Pending Payment'
+        AND old_row-ARRAY['status','referenceId','reference_id'] IS NOT DISTINCT FROM new_row-ARRAY['status','referenceId','reference_id'] THEN RETURN NEW; END IF;
+      IF admin_actor AND home='main' AND old_row->>'type'='TQUK' AND old_status='Pending Payment' AND new_status='Confirmed'
+        AND old_row-'status' IS NOT DISTINCT FROM new_row-'status' THEN RETURN NEW; END IF;
+      IF admin_actor AND home='main' AND old_row->>'type'='TQUK' AND old_status='Confirmed' AND new_status='Shipped'
+        AND old_row-ARRAY['status','shippedAt'] IS NOT DISTINCT FROM new_row-ARRAY['status','shippedAt'] THEN RETURN NEW; END IF;
+      IF admin_actor AND home='main' AND old_row->>'type'='Part' AND old_status='Partially Confirmed' AND new_status='Shipped'
+        AND old_row-ARRAY['status','shippedAt'] IS NOT DISTINCT FROM new_row-ARRAY['status','shippedAt'] THEN RETURN NEW; END IF;
+      IF admin_actor AND home='main' AND old_row->>'type'='Material' AND old_row->>'toBranchId'='main'
+        AND old_status='Partially Confirmed' AND new_status='Shipped'
+        AND old_row-ARRAY['status','shippedAt','tracking_number','items'] IS NOT DISTINCT FROM new_row-ARRAY['status','shippedAt','tracking_number','items']
+        AND jsonb_typeof(new_row->'items')='array' AND jsonb_array_length(new_row->'items')>0 THEN RETURN NEW; END IF;
       -- Fulfillment is not approval: only an already-paid own request can be
       -- dispatched. Preserve its student/item/quantity facts and approval fields.
       IF admin_actor AND old_status='Partially Confirmed' AND new_status='Shipped' AND old_row->>'type' IN ('Account','Certificate','Exam')

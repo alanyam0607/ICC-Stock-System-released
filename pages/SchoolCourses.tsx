@@ -1,4 +1,4 @@
-import { firstCheckIn, lessonLeaveEdit } from '../lib/portalLessonEdits';
+import { firstCheckIn, lessonClaimEdit, lessonLeaveEdit } from '../lib/portalLessonEdits';
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { 
   Calendar as CalendarIcon, 
@@ -761,6 +761,7 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
   });
 
   useEffect(() => {
+    if (!isMaster) return;
     fetch('/api/auto-reminder-settings')
       .then(res => res.json())
       .then(data => {
@@ -774,7 +775,7 @@ export default function SchoolCourses({ user, users, branches, notify, showModal
         }
       })
       .catch(err => console.warn('Failed to load auto reminder settings from server:', err));
-  }, []);
+  }, [isMaster]);
 
   const [isTestingAutoPayrollSend, setIsTestingAutoPayrollSend] = useState<boolean>(false);
 
@@ -2013,8 +2014,8 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
       }
       updatedSession.assistant_tutors = assts;
       if (assts[0]) {
-        updatedSession.assistant_tutor_id = null;
-        updatedSession.assistant_tutor_status = 'vacant';
+        updatedSession.assistant_tutor_id = assts[0].tutor_id || null;
+        updatedSession.assistant_tutor_status = assts[0].status;
       }
     }
     updatedSession.is_public_pool = true;
@@ -2056,41 +2057,18 @@ ${rolesText}👉 有意認領之導師請回覆訊息或於系統「公共代課
         if (!allowSchoolWrite()) return false;
         readVersionRef.current += 1; // Earlier reads cannot undo this write/review state.
         setLoading(true);
-        const updatedSession = { ...session };
-        if (roleType === 'main') {
-          updatedSession.main_tutor_id = user.id;
-          updatedSession.main_tutor_status = 'assigned';
-        } else {
-          let currentAssts = [...getAssistantTutors(session)];
-          if (asstIndex < currentAssts.length) {
-            currentAssts[asstIndex].tutor_id = user.id;
-            currentAssts[asstIndex].status = 'assigned';
-          }
-          updatedSession.assistant_tutors = currentAssts;
-          if (currentAssts[0]) {
-            updatedSession.assistant_tutor_id = currentAssts[0].tutor_id;
-            updatedSession.assistant_tutor_status = currentAssts[0].status;
-          }
-        }
-
-        const mainStillVacant = updatedSession.main_tutor_status === 'vacant' || !updatedSession.main_tutor_id;
-        const currentAssts = getAssistantTutors(updatedSession);
-        const asstStillVacant = currentAssts.some(a => (a.status === 'vacant' || !a.tutor_id) && a.status !== 'not_needed');
-        updatedSession.is_public_pool = mainStillVacant || asstStillVacant;
-
-        {
-          try {
-            const { error } = await safeSupabaseUpdate('school_course_sessions', updatedSession, 'id', session.id);
-            if (error) throw error;
-            notify('搶單成功！此堂代課已加入您的日程表中！', 'success');
-            setSelectedSession(null);
-            loadData();
-          } catch (err) {
-            handleSupabaseError(err, notify);
-            return false;
-          } finally {
-            setLoading(false);
-          }
+        try {
+          const edit = lessonClaimEdit(session, roleType === 'main', asstIndex, user.id);
+          const { error } = await safeSupabaseUpdate('school_course_sessions', edit, 'id', session.id);
+          if (error) throw error;
+          notify('搶單成功！此堂代課已加入您的日程表中！', 'success');
+          setSelectedSession(null);
+          loadData();
+        } catch (err) {
+          handleSupabaseError(err, notify);
+          return false;
+        } finally {
+          setLoading(false);
         }
       }
     });

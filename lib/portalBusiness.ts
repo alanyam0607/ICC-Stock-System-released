@@ -5,7 +5,7 @@ import { portalBusinessColumns } from './portalBusinessColumns';
 import { redactStaffRow } from './portalStaffRedaction';
 import type { PortalAuthentication, SafePortalUser } from './portalAuth';
 
-type Viewer = Pick<SafePortalUser, 'role' | 'branchId' | 'id' | 'username'>;
+type Viewer = Pick<SafePortalUser, 'role' | 'branchId' | 'id' | 'username'> & { tutorId?: string | null };
 type Ticket = { token: string; user: Viewer; expires: number };
 const hash = (text: string) => createHash('sha256').update(text, 'utf8').digest('hex');
 const invalid = (): never => {
@@ -114,7 +114,7 @@ export function createPortalBusiness(options: {
     const auth = await options.authenticate(cookie);
     if (auth.requiresPasswordChange)
       throw new AgentApiError(403, 'PASSWORD_CHANGE_REQUIRED', '請先更改預設密碼。');
-    const { id, role, branchId, username } = auth.user;
+    const { id, role, branchId, username, tutor_id } = auth.user;
     const expires = Math.min(Date.now() + 45000, auth.sessionExpiry ?? 0);
     if (expires <= Date.now()) return forbidden();
     const result = await options.db
@@ -128,7 +128,7 @@ export function createPortalBusiness(options: {
       .abortSignal(AbortSignal.timeout(7000));
     if (!result || result.error || typeof result.data !== 'string' || !/^[a-f0-9]{64}$/.test(result.data))
       return unavailable();
-    return { user: { id, role, branchId, username }, token: result.data, expires };
+    return { user: { id, role, branchId, username, tutorId: tutor_id ?? null }, token: result.data, expires };
   }
   async function ticket(cookie: string) {
     const digest = hash(cookie),
@@ -201,6 +201,19 @@ export function createPortalBusiness(options: {
     if (!upstream.ok) {
       const err = (await upstream.json().catch(() => null)) as any;
       if (err?.code === '42501' || [401, 403].includes(upstream.status)) {
+        // Safe, PII-free diagnostic log for server operators; never returned to the browser.
+        console.warn(
+          '[portal-data-denied]',
+          JSON.stringify({
+            table,
+            method: req.method,
+            role: user.role,
+            branchId: user.branchId,
+            status: upstream.status,
+            pgCode: typeof err?.code === 'string' ? err.code : null,
+            pgMessage: typeof err?.message === 'string' ? err.message.slice(0, 140) : null,
+          }),
+        );
         invalidate(cookie);
         return forbidden();
       }

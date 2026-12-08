@@ -740,10 +740,23 @@ const Stocktake: React.FC<StocktakeProps> = ({ stocks, setStocks, branch, user, 
         }
         const now = new Date();
         const timestamp = getNowTimestamp();
-        const distRecordPayload = {
+        const distRecordForDB = {
           id: `DIST-REC-${Date.now()}`,
           studentName: studentName.trim(),
           orderId: orderId.trim(),
+          item_id: item.id,
+          branch_id: branch.id,
+          qty: recoveryQty,
+          status: 'Distributed',
+          created_at: timestamp,
+          distributed_at: timestamp,
+          operator: user.username,
+          expected_date: '未定'
+        };
+        const distRecordPayload: DistributionRecord = {
+          id: distRecordForDB.id,
+          studentName: distRecordForDB.studentName,
+          orderId: distRecordForDB.orderId,
           itemId: item.id,
           branchId: branch.id,
           qty: recoveryQty,
@@ -751,9 +764,9 @@ const Stocktake: React.FC<StocktakeProps> = ({ stocks, setStocks, branch, user, 
           createdAt: timestamp,
           distributedAt: timestamp,
           operator: user.username,
-          expected_date: '未定'
+          expectedDate: '未定'
         };
-        const { error: distError } = await supabase.from('distribution_records').insert([toDBRecord(distRecordPayload)]);
+        const { error: distError } = await supabase.from('distribution_records').insert([toDBRecord(distRecordForDB)]);
         if (handleSupabaseError(distError, notify)) return;
         
         const updatedRecord = { 
@@ -768,7 +781,7 @@ const Stocktake: React.FC<StocktakeProps> = ({ stocks, setStocks, branch, user, 
         
         if (!handleSupabaseError(recError, notify)) {
           setRecords(prev => prev.map(r => r.id === record.id ? updatedRecord : r));
-          setDistributionRecords(prev => [{ ...distRecordPayload, expectedDate: distRecordPayload.expected_date } as DistributionRecord, ...prev]);
+          setDistributionRecords(prev => [distRecordPayload, ...prev]);
           notify(`成功補錄，「${studentName}」差異已抵銷 ${recoveryQty} 份。`, "success");
         }
       }

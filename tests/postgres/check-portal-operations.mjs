@@ -254,6 +254,43 @@ await rows("UPDATE public.applications SET status='Partially Confirmed' WHERE id
 await rows(
   `UPDATE public.applications SET status='Shipped',"shippedAt"='2026-12-08T07:00:00Z',items=jsonb_set(jsonb_set(items,'{0,accountUser}','"ca_hq_user"'),'{0,accountPass}','"Robo1234!"') WHERE id='hq-ca-account' RETURNING id`,
 );
+// HQ Admin can also manage main's own TQUK and Part lifecycle
+await actor('mainAdmin', 'POST');
+await insert(
+  'applications',
+  application('hq-tquk', 'Pending', {
+    fromBranchId: 'main',
+    toBranchId: 'main',
+    type: 'TQUK',
+    items: [{ itemId: 'TQUK-REG', requestedQty: 1, confirmedQty: 0, studentName: 'HQ TQUK Student' }],
+  }),
+);
+await insert(
+  'applications',
+  application('hq-part', 'Pending', {
+    fromBranchId: 'main',
+    toBranchId: 'main',
+    type: 'Part',
+    items: [{ itemId: 'part-1', requestedQty: 2, confirmedQty: 0 }],
+  }),
+);
+await actor('mainAdmin', 'PATCH');
+await rows(
+  `UPDATE public.applications SET status='Completed',items=jsonb_set(jsonb_set(items,'{0,expectedCompletionDate}','"2026-12-20"'),'{0,courseNumber}','"TQUK-01"') WHERE id='hq-tquk' RETURNING id`,
+);
+await rows(
+  `UPDATE public.applications SET status='Partially Confirmed',items=jsonb_set(jsonb_set(items,'{0,examDate}','"2026-12-25"'),'{0,examTime}','"14:00"') WHERE id='hq-tquk' RETURNING id`,
+);
+await rows(
+  `UPDATE public.applications SET status='Pending Payment',"referenceId"='TQUK-INV-1',reference_id='TQUK-INV-1' WHERE id='hq-tquk' RETURNING id`,
+);
+await rows(`UPDATE public.applications SET status='Confirmed' WHERE id='hq-tquk' RETURNING id`);
+await rows(`UPDATE public.applications SET status='Shipped',"shippedAt"='2026-12-25T16:00:00Z' WHERE id='hq-tquk' RETURNING id`);
+await rows(
+  `UPDATE public.applications SET status='Pending Payment',"referenceId"='PART-INV-1',reference_id='PART-INV-1',items=jsonb_set(items,'{0,confirmedQty}','2'::jsonb) WHERE id='hq-part' RETURNING id`,
+);
+await rows(`UPDATE public.applications SET status='Partially Confirmed' WHERE id='hq-part' RETURNING id`);
+await rows(`UPDATE public.applications SET status='Shipped',"shippedAt"='2026-12-08T08:00:00Z' WHERE id='hq-part' RETURNING id`);
 assert.equal(
   (await rows("UPDATE public.applications SET status='Pending Payment' WHERE id='new-pending' RETURNING id")).length,
   0,
