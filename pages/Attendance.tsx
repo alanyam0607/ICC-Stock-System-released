@@ -51,6 +51,16 @@ import {
 } from 'lucide-react';
 import { Html5QrcodeScanner } from 'html5-qrcode';
 import { QRCodeSVG } from 'qrcode.react';
+import {
+  attendanceBranchExportTag,
+  countLinkedBranchSessions,
+  defaultAttendanceHistoryBranchTab,
+  filterSessionsByHistoryBranchTab,
+  isLinkedAttendanceBranch,
+  normalizeAttendanceBranchId,
+  resolveManualAttendanceBranchId,
+  type AttendanceHistoryBranchTab,
+} from '../lib/attendanceReconciliation';
 import { User, UserRole, Branch } from '../types';
 import { APP_LOGO } from '../constants';
 import { supabase, handleSupabaseError, executeWithServerResubmit } from '../supabase';
@@ -98,13 +108,31 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
   const isAdmin = user.role === UserRole.ADMIN;
   const isManagement = isMaster || isAdmin;
   const canSeeSummary = isManagement || isTerminal;
+  const isLinkedBranch = isLinkedAttendanceBranch(branch.id);
 
   const [activeTab, setActiveTab] = useState<'scanner' | 'qr' | 'history'>(
     (isTerminal || isManagement) ? 'scanner' : 'qr'
   );
   
   const [viewMode, setViewMode] = useState<'daily' | 'monthly'>(isTerminal ? 'daily' : 'monthly');
+  const [historyBranchTab, setHistoryBranchTab] = useState<AttendanceHistoryBranchTab>(() =>
+    defaultAttendanceHistoryBranchTab(branch.id, !canSeeSummary)
+  );
   const [selectedTutorId, setSelectedTutorId] = useState<string | 'all'>('all');
+
+  const mainBranchLabel = useMemo(
+    () => branches.find(b => b.id === 'main')?.name || '總校',
+    [branches]
+  );
+  const fortressHillBranchLabel = useMemo(
+    () => branches.find(b => b.id === 'fortress-hill')?.name || '炮台山分校',
+    [branches]
+  );
+
+  useEffect(() => {
+    setHistoryBranchTab(defaultAttendanceHistoryBranchTab(branch.id, !canSeeSummary));
+    setSelectedTutorId('all');
+  }, [branch.id, canSeeSummary]);
   
   const [selectedDate, setSelectedDate] = useState(new Date().toISOString().split('T')[0]);
   const [selectedMonth, setSelectedMonth] = useState(new Date().toISOString().slice(0, 7));
@@ -638,6 +666,8 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
   const handleManualInsertRecord = () => {
     if (!isManagement) return;
 
+    const targetBranchId = resolveManualAttendanceBranchId(branch.id, historyBranchTab);
+    const targetBranchName = branches.find(b => b.id === targetBranchId)?.name || branch.name;
     const tzOffset = currentTime.getTimezoneOffset() * 60000;
     const nowLocal = new Date(currentTime.getTime() - tzOffset).toISOString().slice(0, 16);
     
@@ -645,8 +675,8 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
     const startLocal = new Date(currentTime.getTime() - tzOffset - 3 * 3600000).toISOString().slice(0, 16);
 
     showModal({
-      title: "手動加插考勤時段 (ADMIN)",
-      message: "請選擇導師及設定簽到/簽退時間。系統將自動建立一對完整的考勤紀錄。",
+      title: `手動加插考勤時段（${targetBranchName}）`,
+      message: `請選擇導師及設定簽到/簽退時間。系統將自動於「${targetBranchName}」建立一對完整的考勤紀錄。`,
       fields: [
         { 
           id: 'userId', 
@@ -684,7 +714,7 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
         const inLog = {
           user_id: userId,
           username: tutor?.username || '未知',
-          branch_id: branch.id,
+          branch_id: targetBranchId,
           type: 'IN',
           purpose: purpose,
           timestamp: inTimestamp.toISOString(),
@@ -694,7 +724,7 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
         const outLog = {
           user_id: userId,
           username: tutor?.username || '未知',
-          branch_id: branch.id,
+          branch_id: targetBranchId,
           type: 'OUT',
           purpose: `簽退 (${purpose})`,
           timestamp: outTimestamp.toISOString(),
@@ -848,7 +878,7 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
     isProcessingRef.current = false;
   };
 
-  const allSessions = useMemo(() => {
+  const pairedSessions = useMemo(() => {
     const sessions: WorkSession[] = [];
     const userMap: Record<string, AttendanceLog[]> = {};
 
@@ -918,6 +948,16 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
 
     return sessions.sort((a, b) => new Date(b.in.timestamp).getTime() - new Date(a.in.timestamp).getTime());
   }, [filteredLogs]);
+
+  const linkedBranchCounts = useMemo(
+    () => countLinkedBranchSessions(pairedSessions),
+    [pairedSessions]
+  );
+
+  const allSessions = useMemo(
+    () => filterSessionsByHistoryBranchTab(pairedSessions, branch.id, historyBranchTab),
+    [pairedSessions, branch.id, historyBranchTab]
+  );
 
   const tutorList = useMemo(() => {
     const map: Record<string, any> = {};
@@ -993,6 +1033,7 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
   };
 
   const handleExportCSV = () => {
+    const branchExportTag = attendanceBranchExportTag(branch.id, historyBranchTab);
     if (viewMode === 'monthly' && selectedTutorId === 'all' && canSeeSummary) {
       // Excel Export with multiple sheets
       const wb = XLSX.utils.book_new();
@@ -1230,14 +1271,14 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
         }
       });
 
-      XLSX.writeFile(wb, `Monthly_Report_${selectedMonth}.xlsx`);
+      XLSX.writeFile(wb, `Monthly_Report${branchExportTag}_${selectedMonth}.xlsx`);
       notify("對帳表導出成功 (Excel)", "success");
       return;
     }
 
-    let headers: string[] = []; let rows: string[][] = []; let filename = `Attendance_${new Date().getTime()}.csv`;
+    let headers: string[] = []; let rows: string[][] = []; let filename = `Attendance${branchExportTag}_${new Date().getTime()}.csv`;
     if (viewMode === 'daily') {
-      filename = `Daily_Attendance_${selectedDate}.csv`;
+      filename = `Daily_Attendance${branchExportTag}_${selectedDate}.csv`;
       headers = ["導師編號", "導師全名", "帳號", "工作目的", "結算簽到時間", "簽到時間", "結算簽退時間", "簽退時間", "狀態", "工作時長", "分校", "確認狀態", "確認者", "確認時間"];
       rows = allSessions.map(s => {
         const u = users.find(user => user.id === s.user_id);
@@ -1264,7 +1305,7 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
       const targetUser = tutorList.find(t => t.id === targetId);
       if (!targetUser) return notify("無可匯出數據", "error");
       
-      filename = `Attendance_Detail_${targetUser.username}_${selectedMonth}.csv`;
+      filename = `Attendance_Detail_${targetUser.username}${branchExportTag}_${selectedMonth}.csv`;
       headers = ["導師編號", "導師全名", "帳號", "日期", "目的", "時薪類別", "時薪 ($/h)", "估算薪金 (HK$)", "結算簽到時間", "簽到時間", "結算簽退時間", "簽退時間", "午餐扣除", "淨工時", "分校", "確認狀態", "確認者", "確認時間"];
       rows = tutorSessions.map(s => {
         const u = users.find(user => user.id === s.user_id);
@@ -1718,6 +1759,54 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
 
       {activeTab === 'history' && (
         <div className="max-w-6xl mx-auto space-y-6">
+          {isLinkedBranch && (
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div role="tablist" aria-label="對帳表分校分頁" className="inline-flex flex-wrap items-center gap-1.5 bg-white dark:bg-dark-card p-1.5 rounded-2xl border-2 dark:border-dark-border shadow-lg">
+                {([
+                  { id: 'main', label: mainBranchLabel, count: linkedBranchCounts.main, activeClass: 'bg-brand-blue text-white shadow-md' },
+                  { id: 'fortress-hill', label: fortressHillBranchLabel, count: linkedBranchCounts['fortress-hill'], activeClass: 'bg-brand-teal text-white shadow-md' },
+                  { id: 'all', label: '全部合併', count: linkedBranchCounts.all, activeClass: 'bg-brand-pink text-white shadow-md' },
+                ] as const).map(tab => {
+                  const active = historyBranchTab === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      onClick={() => {
+                        setHistoryBranchTab(tab.id);
+                        setSelectedTutorId('all');
+                      }}
+                      className={`px-4 py-2 rounded-xl text-xs font-black flex items-center gap-2 transition-all ${
+                        active
+                          ? tab.activeClass
+                          : 'text-gray-500 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-dark-bg'
+                      }`}
+                    >
+                      <MapPin className="w-3.5 h-3.5 shrink-0" />
+                      <span>{tab.label}</span>
+                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-black tabular-nums ${
+                        active
+                          ? 'bg-white/25 text-white'
+                          : 'bg-gray-100 dark:bg-dark-bg text-gray-500 dark:text-gray-400'
+                      }`}>
+                        {tab.count}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="text-[11px] font-bold text-gray-500 dark:text-gray-400 px-1">
+                {historyBranchTab === 'main'
+                  ? `目前只顯示「${mainBranchLabel}」打卡紀錄`
+                  : historyBranchTab === 'fortress-hill'
+                    ? `目前只顯示「${fortressHillBranchLabel}」打卡紀錄`
+                    : `目前合併顯示「${mainBranchLabel}」及「${fortressHillBranchLabel}」全部打卡紀錄`}
+              </p>
+            </div>
+          )}
+
           <div className="bg-white dark:bg-dark-card p-6 rounded-[2.5rem] border-2 dark:border-dark-border shadow-xl flex flex-col md:flex-row md:items-center justify-between gap-6">
             <div className="flex flex-wrap items-center gap-4">
                <div className="flex bg-gray-100 dark:bg-dark-bg p-1.5 rounded-2xl">
@@ -1807,7 +1896,7 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
                       </tr>
                     </thead>
                     <tbody className="divide-y-2 divide-gray-100 dark:divide-dark-border">
-                      {tutorList.map(t => (
+                      {tutorList.length > 0 ? tutorList.map(t => (
                         <tr key={t.id} className="group hover:bg-gray-50/50 transition-colors">
                           <td className="px-6 py-6"><span className="font-mono text-xs font-black text-brand-blue">{t.tutorId || '---'}</span></td>
                           <td className="px-6 py-6">
@@ -1859,7 +1948,11 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
                             </button>
                           </td>
                         </tr>
-                      ))}
+                      )) : (
+                        <tr>
+                          <td colSpan={8} className="py-20 text-center text-gray-400 dark:text-gray-500 italic font-black">本月此分頁目前尚無打卡紀錄</td>
+                        </tr>
+                      )}
                     </tbody>
                   </table>
                 </div>
@@ -1928,7 +2021,16 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
                       </tr>
                     </thead>
                     <tbody className="divide-y-2 divide-gray-100 dark:divide-dark-border">
-                      {allSessions.filter(s => s.user_id === (isTutor ? user.id : selectedTutorId)).map((session, idx) => {
+                      {(() => {
+                        const detailSessions = allSessions.filter(s => s.user_id === (isTutor ? user.id : selectedTutorId));
+                        if (detailSessions.length === 0) {
+                          return (
+                            <tr>
+                              <td colSpan={isManagement ? 10 : 9} className="py-20 text-center text-gray-400 dark:text-gray-500 italic font-black">本月此分頁目前尚無個人打卡紀錄</td>
+                            </tr>
+                          );
+                        }
+                        return detailSessions.map((session, idx) => {
                         const isVerified = !!session.in.verified_by;
                         const targetId = isTutor ? user.id : selectedTutorId;
                         const tutorObj = tutorList.find(t => t.id === targetId);
@@ -1949,7 +2051,19 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
 
                         return (
                           <tr key={session.in.id || `my-att-sess-${session.in.timestamp}-${idx}`} className={`hover:bg-gray-50/30 transition-colors animate-in fade-in duration-500 ${isVerified ? 'bg-brand-teal/5' : ''}`}>
-                            <td className="px-8 py-5 font-black text-gray-900 dark:text-white">{new Date(session.in.timestamp).toLocaleDateString('zh-HK')}</td>
+                            <td className="px-8 py-5 font-black text-gray-900 dark:text-white">
+                              <div className="flex flex-col gap-1">
+                                <span>{new Date(session.in.timestamp).toLocaleDateString('zh-HK')}</span>
+                                {isLinkedBranch && (historyBranchTab === 'all' || (session.out && normalizeAttendanceBranchId(session.out.branch_id) !== normalizeAttendanceBranchId(session.in.branch_id))) && (
+                                  <span className="inline-flex w-fit items-center gap-1 px-2 py-0.5 rounded-md text-[9px] font-black bg-brand-blue/10 text-brand-blue">
+                                    {normalizeAttendanceBranchId(session.in.branch_id) === 'fortress-hill' ? fortressHillBranchLabel : mainBranchLabel}
+                                    {session.out && normalizeAttendanceBranchId(session.out.branch_id) !== normalizeAttendanceBranchId(session.in.branch_id)
+                                      ? ` → ${normalizeAttendanceBranchId(session.out.branch_id) === 'fortress-hill' ? fortressHillBranchLabel : mainBranchLabel}簽退`
+                                      : ''}
+                                  </span>
+                                )}
+                              </div>
+                            </td>
                             <td className="px-8 py-5"><span className="px-3 py-1 bg-gray-100 dark:bg-dark-bg border rounded-lg text-[10px] font-black uppercase text-gray-400">{session.in.purpose}</span></td>
                             <td className="px-8 py-5 text-center">
                               <div className="flex flex-col items-center">
@@ -2012,7 +2126,8 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
                           )}
                         </tr>
                         );
-                      })}
+                      });
+                      })()}
                     </tbody>
                   </table>
                 </div>
@@ -2049,7 +2164,19 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
                               {u?.fullName && <span className="text-[9px] text-gray-400 font-bold">@{session.username}</span>}
                             </div>
                           </td>
-                          <td className="px-10 py-5"><span className="px-2 py-0.5 rounded-lg text-[10px] font-black uppercase bg-gray-100 dark:bg-dark-bg text-gray-400 border dark:border-dark-border">{session.in.purpose}</span></td>
+                          <td className="px-10 py-5">
+                            <div className="flex flex-col items-start gap-1">
+                              <span className="px-2 py-0.5 rounded-lg text-[10px] font-black uppercase bg-gray-100 dark:bg-dark-bg text-gray-400 border dark:border-dark-border">{session.in.purpose}</span>
+                              {isLinkedBranch && (historyBranchTab === 'all' || (session.out && normalizeAttendanceBranchId(session.out.branch_id) !== normalizeAttendanceBranchId(session.in.branch_id))) && (
+                                <span className="px-2 py-0.5 rounded-md text-[9px] font-black bg-brand-blue/10 text-brand-blue">
+                                  {normalizeAttendanceBranchId(session.in.branch_id) === 'fortress-hill' ? fortressHillBranchLabel : mainBranchLabel}
+                                  {session.out && normalizeAttendanceBranchId(session.out.branch_id) !== normalizeAttendanceBranchId(session.in.branch_id)
+                                    ? ` → ${normalizeAttendanceBranchId(session.out.branch_id) === 'fortress-hill' ? fortressHillBranchLabel : mainBranchLabel}簽退`
+                                    : ''}
+                                </span>
+                              )}
+                            </div>
+                          </td>
                           <td className="px-10 py-5 text-center font-black text-brand-blue tabular-nums">
                             <span>{new Date(session.in.timestamp).toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit' })}</span>
                           </td>
@@ -2116,7 +2243,7 @@ const Attendance: React.FC<AttendanceProps> = ({ user, branch, notify, showModal
                       );
                     }) : (
                       <tr>
-                        <td colSpan={isManagement ? 7 : 6} className="py-24 text-center text-gray-300 italic font-black uppercase">本日目前尚無數據</td>
+                        <td colSpan={isManagement ? 11 : 10} className="py-24 text-center text-gray-300 italic font-black uppercase">本日目前尚無數據</td>
                       </tr>
                     )}
                   </tbody>
