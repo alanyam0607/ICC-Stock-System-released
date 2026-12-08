@@ -18,12 +18,15 @@ const tables = [
 ];
 const rows = async (sql, args = []) => (await db.query(sql, args)).rows;
 const deny = async (sql, args = []) => assert.rejects(rows(sql, args), (error) => error.code === '42501');
-const actors = Object.fromEntries(
-  ['master', 'admin', 'tutor', 'terminal', 'trainee'].map((role) => [
-    role,
-    { id: role, role, username: role, branchId: 'home' },
-  ]),
-);
+const actors = {
+  ...Object.fromEntries(
+    ['master', 'admin', 'tutor', 'terminal', 'trainee'].map((role) => [
+      role,
+      { id: role, role, username: role, branchId: 'home' },
+    ]),
+  ),
+  mainAdmin: { id: 'mainAdmin', role: 'admin', username: 'mainAdmin', branchId: 'main' },
+};
 const actor = async (role, method = 'GET') => {
   await db.exec('RESET ROLE');
   await rows("SELECT set_config('test.actor',$1,false),set_config('request.method',$2,false)", [
@@ -70,7 +73,7 @@ for (const value of Object.values(actors))
     username: value.username,
     full_name: 'Name ' + value.id,
     role: value.role,
-    branchId: 'home',
+    branchId: value.branchId,
   });
 await insert('inventory_items', item);
 for (const branch of ['home', 'other']) {
@@ -180,6 +183,44 @@ await deny(
 
 await actor('admin', 'POST');
 await insert('applications', application('new-pending'));
+await insert(
+  'applications',
+  application('exam-pending-zero', 'Pending', {
+    type: 'Exam',
+    items: [{ itemId: 'book', requestedQty: 1, confirmedQty: 0, accountUser: 'ca_student_01', studentName: 'CHAN TAI MAN', metaDate: '2026-12-20' }],
+  }),
+);
+await insert(
+  'applications',
+  application('exam-pending-legacy-one', 'Pending', {
+    type: 'Exam',
+    items: [{ itemId: 'book', requestedQty: 1, confirmedQty: 1, accountUser: 'ca_student_02', studentName: 'LEE SIU MING', metaDate: '2026-12-20' }],
+  }),
+);
+await deny('INSERT INTO public.applications SELECT * FROM jsonb_populate_record(NULL::public.applications,$1)', [
+  JSON.stringify(
+    application('exam-bad-pass', 'Pending', {
+      type: 'Exam',
+      items: [{ itemId: 'book', requestedQty: 1, confirmedQty: 0, accountUser: 'ca_student', accountPass: 'secret' }],
+    }),
+  ),
+]);
+await deny('INSERT INTO public.applications SELECT * FROM jsonb_populate_record(NULL::public.applications,$1)', [
+  JSON.stringify(
+    application('exam-bad-qty', 'Pending', {
+      type: 'Exam',
+      items: [{ itemId: 'book', requestedQty: 2, confirmedQty: 2, accountUser: 'ca_student' }],
+    }),
+  ),
+]);
+await deny('INSERT INTO public.applications SELECT * FROM jsonb_populate_record(NULL::public.applications,$1)', [
+  JSON.stringify(
+    application('account-bad-user', 'Pending', {
+      type: 'Account',
+      items: [{ itemId: 'book', requestedQty: 1, confirmedQty: 0, accountUser: 'prefilled_user' }],
+    }),
+  ),
+]);
 await deny('INSERT INTO public.applications SELECT * FROM jsonb_populate_record(NULL::public.applications,$1)', [
   JSON.stringify(application('bad-approved', 'Pending Payment')),
 ]);
@@ -192,6 +233,32 @@ await rows("UPDATE public.applications SET delivery_contact='Fixture recipient' 
 await deny("UPDATE public.applications SET status='Pending Payment' WHERE id='new-pending'");
 await deny("UPDATE public.applications SET \"referenceId\"='invoice' WHERE id='new-pending'");
 await deny("UPDATE public.applications SET \"fromBranchId\"='other' WHERE id='new-pending'");
+
+// Head-office Admin (branchId='main') can submit, approve, confirm payment & ship main's own requests,
+// while still remaining strictly blocked from touching non-main branches.
+await actor('mainAdmin', 'POST');
+await insert(
+  'applications',
+  application('hq-ca-account', 'Pending', {
+    fromBranchId: 'main',
+    toBranchId: 'main',
+    type: 'Account',
+    items: [{ itemId: 'book', requestedQty: 1, confirmedQty: 0, studentName: 'HQ Student' }],
+  }),
+);
+await actor('mainAdmin', 'PATCH');
+await rows(
+  `UPDATE public.applications SET status='Pending Payment',"referenceId"='INV-HQ-1',reference_id='INV-HQ-1',items=jsonb_set(items,'{0,confirmedQty}','1'::jsonb) WHERE id='hq-ca-account' RETURNING id`,
+);
+await rows("UPDATE public.applications SET status='Partially Confirmed' WHERE id='hq-ca-account' RETURNING id");
+await rows(
+  `UPDATE public.applications SET status='Shipped',"shippedAt"='2026-12-08T07:00:00Z',items=jsonb_set(jsonb_set(items,'{0,accountUser}','"ca_hq_user"'),'{0,accountPass}','"Robo1234!"') WHERE id='hq-ca-account' RETURNING id`,
+);
+assert.equal(
+  (await rows("UPDATE public.applications SET status='Pending Payment' WHERE id='new-pending' RETURNING id")).length,
+  0,
+  'mainAdmin must not update another branch application',
+);
 await actor('master', 'POST');
 await rows("UPDATE public.applications SET status='Pending Payment' WHERE id='new-pending'");
 await insert('applications', application('account', 'Partially Confirmed', { type: 'Account' }));

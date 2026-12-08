@@ -251,7 +251,7 @@ const AccountApps: React.FC<AccountAppsProps> = ({
       newItem = {
         itemId: examItem.id, 
         requestedQty: 1,
-        confirmedQty: 1,
+        confirmedQty: 0,
         studentName: studentEnName.trim(), 
         courseName: examItem.name,
         accountUser: adventureAccount.trim(),
@@ -386,6 +386,11 @@ const AccountApps: React.FC<AccountAppsProps> = ({
     const { error: distError } = await supabase.from('distribution_records').insert(distRecordsForDB.map(toDBRecord));
     if (handleSupabaseError(distError, notify)) return;
 
+    if (app.status === 'Shipped') {
+      notify(app.type === 'Exam' ? "已將考試學員名單發送至派發中心" : "已成功發送到派發中心", "success");
+      return;
+    }
+
     // 修復：將 shipped_at 改為 shippedAt
     const { error: appError } = await supabase.from('applications').update(toDBApplication({ 
       status: 'Shipped',
@@ -459,7 +464,11 @@ const AccountApps: React.FC<AccountAppsProps> = ({
     });
     if (confirmedItems.length === 0) { notify("請至少選取一個項目進行核准", "error"); return; }
     const updatedApp = { ...app, items: confirmedItems, status: 'Pending Payment' as const, referenceId: currentRefId || undefined };
-    const { error } = await supabase.from('applications').update(toDBApplication(updatedApp)).eq('id', appId);
+    const { error } = await supabase.from('applications').update(toDBApplication({
+      items: confirmedItems,
+      status: 'Pending Payment',
+      ...(currentRefId ? { referenceId: currentRefId } : {})
+    })).eq('id', appId);
     if (!handleSupabaseError(error, notify)) {
       setApplications(prev => {
         const updatedList = prev.map(a => a.id === appId ? updatedApp : a);
@@ -634,7 +643,11 @@ const AccountApps: React.FC<AccountAppsProps> = ({
               referenceId: refInput[app.id]?.trim() || undefined
             };
             
-            const { error } = await supabase.from('applications').update(toDBApplication(updatedApp)).eq('id', app.id);
+            const { error } = await supabase.from('applications').update(toDBApplication({
+              items: confirmedItems,
+              status: 'Pending Payment',
+              ...(refInput[app.id]?.trim() ? { referenceId: refInput[app.id]?.trim() } : {})
+            })).eq('id', app.id);
             if (error) {
               console.warn(`[Batch Approve Cert] Failed to update app #${app.id}:`, error);
             } else {
@@ -1132,9 +1145,9 @@ const AccountApps: React.FC<AccountAppsProps> = ({
   return (
     <div className="space-y-6 animate-in fade-in duration-700">
       <div className="flex bg-white dark:bg-dark-card rounded-2xl border-2 dark:border-dark-border shadow-md p-1.5 transition-all">
-        <button onClick={() => { setActiveSubTab('Certificate'); setSelectedItemId(''); }} className={`flex-1 py-3 font-black text-xs flex items-center justify-center space-x-2 rounded-xl transition-all ${activeSubTab === 'Certificate' ? 'bg-brand-pink text-white shadow-lg' : 'text-gray-400 hover:bg-gray-50'}`}><Award className="w-4 h-4" /><span>證書申請</span></button>
-        <button onClick={() => { setActiveSubTab('Account'); setSelectedItemId(''); }} className={`flex-1 py-3 font-black text-xs flex items-center justify-center space-x-2 rounded-xl transition-all ${activeSubTab === 'Account' ? 'bg-brand-blue text-white shadow-lg' : 'text-gray-400 hover:bg-gray-50'}`}><Smartphone className="w-4 h-4" /><span>帳戶申請</span></button>
-        <button onClick={() => { setActiveSubTab('Exam'); setSelectedItemId(''); }} className={`flex-1 py-3 font-black text-xs flex items-center justify-center space-x-2 rounded-xl transition-all ${activeSubTab === 'Exam' ? 'bg-brand-teal text-white shadow-lg' : 'text-gray-400 hover:bg-gray-50'}`}><PenTool className="w-4 h-4" /><span>考試報名</span></button>
+        <button onClick={() => { if (activeSubTab !== 'Certificate') { setActiveSubTab('Certificate'); setSelectedItemId(''); setRequestBasket([]); } }} className={`flex-1 py-3 font-black text-xs flex items-center justify-center space-x-2 rounded-xl transition-all ${activeSubTab === 'Certificate' ? 'bg-brand-pink text-white shadow-lg' : 'text-gray-400 hover:bg-gray-50'}`}><Award className="w-4 h-4" /><span>證書申請</span></button>
+        <button onClick={() => { if (activeSubTab !== 'Account') { setActiveSubTab('Account'); setSelectedItemId(''); setRequestBasket([]); } }} className={`flex-1 py-3 font-black text-xs flex items-center justify-center space-x-2 rounded-xl transition-all ${activeSubTab === 'Account' ? 'bg-brand-blue text-white shadow-lg' : 'text-gray-400 hover:bg-gray-50'}`}><Smartphone className="w-4 h-4" /><span>帳戶申請</span></button>
+        <button onClick={() => { if (activeSubTab !== 'Exam') { setActiveSubTab('Exam'); setSelectedItemId(''); setRequestBasket([]); } }} className={`flex-1 py-3 font-black text-xs flex items-center justify-center space-x-2 rounded-xl transition-all ${activeSubTab === 'Exam' ? 'bg-brand-teal text-white shadow-lg' : 'text-gray-400 hover:bg-gray-50'}`}><PenTool className="w-4 h-4" /><span>考試報名</span></button>
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">

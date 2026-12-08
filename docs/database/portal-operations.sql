@@ -25,14 +25,22 @@ BEGIN
     WHERE jsonb_typeof(b.item) IS DISTINCT FROM 'object' OR jsonb_typeof(a.item) IS DISTINCT FROM 'object'
       OR b.item-editable IS DISTINCT FROM a.item-editable);
 END $$;
-CREATE FUNCTION portal_guard.operation_pending_items(items jsonb) RETURNS boolean
+CREATE FUNCTION portal_guard.operation_pending_items(items jsonb, app_type text) RETURNS boolean
 LANGUAGE plpgsql IMMUTABLE SET search_path='' AS $$
 BEGIN
   IF jsonb_typeof(items) IS DISTINCT FROM 'array' OR jsonb_array_length(items)=0 THEN RETURN false; END IF;
   RETURN NOT EXISTS(SELECT 1 FROM jsonb_array_elements(items) item WHERE jsonb_typeof(item) IS DISTINCT FROM 'object'
-    OR coalesce(item->'confirmedQty','0'::jsonb) NOT IN ('0'::jsonb,'null'::jsonb)
-    OR nullif(item->>'accountUser','') IS NOT NULL OR nullif(item->>'accountPass','') IS NOT NULL);
+    OR (
+      coalesce(item->'confirmedQty','0'::jsonb) NOT IN ('0'::jsonb,'null'::jsonb)
+      AND NOT (app_type='Exam' AND item->'requestedQty'='1'::jsonb AND item->'confirmedQty'='1'::jsonb)
+    )
+    OR (app_type IS DISTINCT FROM 'Exam' AND nullif(item->>'accountUser','') IS NOT NULL)
+    OR nullif(item->>'accountPass','') IS NOT NULL);
 END $$;
+CREATE FUNCTION portal_guard.operation_pending_items(items jsonb) RETURNS boolean
+LANGUAGE sql IMMUTABLE SET search_path='' AS $$
+  SELECT portal_guard.operation_pending_items(items, NULL::text)
+$$;
 
 -- A bounded internal lookup verifies the whole class of dispatch rows, including
 -- legacy rows which caller RLS might hide. The actor and application's origin
@@ -95,7 +103,7 @@ BEGIN
     home := a->>'branchId'; old_status := old_row->>'status'; new_status := new_row->>'status';
     IF changed_row->>'fromBranchId' IS DISTINCT FROM home THEN RAISE EXCEPTION 'Application origin denied' USING ERRCODE='42501'; END IF;
     IF TG_OP='INSERT' THEN
-      IF NOT admin_actor OR new_status IS DISTINCT FROM 'Pending' OR NOT portal_guard.operation_pending_items(new_row->'items')
+      IF NOT admin_actor OR new_status IS DISTINCT FROM 'Pending' OR NOT portal_guard.operation_pending_items(new_row->'items', new_row->>'type')
         OR nullif(new_row->>'referenceId','') IS NOT NULL OR nullif(new_row->>'reference_id','') IS NOT NULL
         OR nullif(new_row->>'shippedAt','') IS NOT NULL THEN RAISE EXCEPTION 'Only unapproved home requests may be created' USING ERRCODE='42501'; END IF;
     ELSIF TG_OP='DELETE' THEN
@@ -105,9 +113,16 @@ BEGIN
         OR old_row->'type' IS DISTINCT FROM new_row->'type' OR old_row->'createdAt' IS DISTINCT FROM new_row->'createdAt' THEN
         RAISE EXCEPTION 'Application identity is immutable' USING ERRCODE='42501';
       END IF;
-      IF admin_actor AND old_status='Pending' AND new_status='Pending' AND portal_guard.operation_pending_items(new_row->'items')
+      IF admin_actor AND old_status='Pending' AND new_status='Pending' AND portal_guard.operation_pending_items(new_row->'items', old_row->>'type')
         AND old_row-ARRAY['items','delivery_date','delivery_time','delivery_contact','delivery_phone','delivery_method','recipient_name','recipient_phone','tracking_number']
           IS NOT DISTINCT FROM new_row-ARRAY['items','delivery_date','delivery_time','delivery_contact','delivery_phone','delivery_method','recipient_name','recipient_phone','tracking_number'] THEN RETURN NEW; END IF;
+      -- Head-office Admin (branchId='main') may approve and confirm payment for
+      -- main's own applications; non-main branch Admins remain forbidden from self-approval.
+      IF admin_actor AND home='main' AND old_status='Pending' AND new_status='Pending Payment'
+        AND old_row-ARRAY['status','referenceId','reference_id','items'] IS NOT DISTINCT FROM new_row-ARRAY['status','referenceId','reference_id','items']
+        AND jsonb_typeof(new_row->'items')='array' AND jsonb_array_length(new_row->'items')>0 THEN RETURN NEW; END IF;
+      IF admin_actor AND home='main' AND old_status='Pending Payment' AND new_status='Partially Confirmed'
+        AND old_row-'status' IS NOT DISTINCT FROM new_row-'status' THEN RETURN NEW; END IF;
       -- Fulfillment is not approval: only an already-paid own request can be
       -- dispatched. Preserve its student/item/quantity facts and approval fields.
       IF admin_actor AND old_status='Partially Confirmed' AND new_status='Shipped' AND old_row->>'type' IN ('Account','Certificate','Exam')
@@ -175,10 +190,10 @@ BEGIN
 END $$;
 
 REVOKE ALL ON FUNCTION portal_guard.operation_role(jsonb,text[]),portal_guard.operation_branch(jsonb,text,text[]),
-  portal_guard.operation_items_match(jsonb,jsonb,text[]),portal_guard.operation_pending_items(jsonb),
+  portal_guard.operation_items_match(jsonb,jsonb,text[]),portal_guard.operation_pending_items(jsonb),portal_guard.operation_pending_items(jsonb,text),
   portal_guard.operation_dispatch_state(text,text,boolean),portal_guard.operation_write_guard() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION portal_guard.operation_role(jsonb,text[]),portal_guard.operation_branch(jsonb,text,text[]),
-  portal_guard.operation_items_match(jsonb,jsonb,text[]),portal_guard.operation_pending_items(jsonb),
+  portal_guard.operation_items_match(jsonb,jsonb,text[]),portal_guard.operation_pending_items(jsonb),portal_guard.operation_pending_items(jsonb,text),
   portal_guard.operation_dispatch_state(text,text,boolean),portal_guard.operation_write_guard() TO anon;
 
 CREATE POLICY portal_items_read ON public.inventory_items FOR SELECT TO anon USING
