@@ -845,7 +845,7 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
                           </div>
 
                           <div className="pt-5 mt-5 border-t dark:border-dark-border flex justify-end space-x-3">
-                            {(isMaster || (user.role === UserRole.ADMIN && u.branchId === user.branchId)) && (
+                            {(isMaster || (user.role === UserRole.ADMIN && u.branchId === user.branchId && u.role !== UserRole.MASTER)) && (
                               <button 
                                 onClick={() => handleEditUser(u)}
                                 className="p-2.5 bg-gray-50 dark:bg-dark-bg text-gray-400 dark:text-gray-500 hover:text-brand-blue hover:bg-brand-blue/10 rounded-xl transition-all"
@@ -871,14 +871,16 @@ const UserManagement: React.FC<UserManagementProps> = ({ user, users, setUsers, 
                             >
                               <Copy className="w-4 h-4" />
                             </button>
-                            <button 
-                              onClick={() => handleResetUserPassword(u)}
-                              className="p-2.5 bg-gray-50 dark:bg-dark-bg text-gray-400 dark:text-gray-500 hover:text-brand-blue hover:bg-brand-blue/10 rounded-xl transition-all"
-                              title="重置成員密碼"
-                            >
-                              <Key className="w-4 h-4" />
-                            </button>
-                            {(isMaster || (user.role === UserRole.ADMIN && u.branchId === user.branchId)) && (
+                            {u.id !== user.id && (isMaster || (user.role === UserRole.ADMIN && u.branchId === user.branchId && u.role !== UserRole.MASTER)) && (
+                              <button 
+                                onClick={() => handleResetUserPassword(u)}
+                                className="p-2.5 bg-gray-50 dark:bg-dark-bg text-gray-400 dark:text-gray-500 hover:text-brand-blue hover:bg-brand-blue/10 rounded-xl transition-all"
+                                title="重置成員密碼"
+                              >
+                                <Key className="w-4 h-4" />
+                              </button>
+                            )}
+                            {u.id !== user.id && (isMaster || (user.role === UserRole.ADMIN && u.branchId === user.branchId && u.role !== UserRole.MASTER)) && (
                               <button 
                                 onClick={() => { 
                                   if (u.id === user.id) return notify("不可停用自己", "error");

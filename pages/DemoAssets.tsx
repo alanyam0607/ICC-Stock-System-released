@@ -207,14 +207,14 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
   const ASSETS_BRANCHES = useMemo(() => [
     { id: 'fortress-hill', name: '炮台山分校（FORTRESS-HILL）', shortName: '炮台山分校' },
     { id: 'main', name: '總校（MAIN）', shortName: '總校/總部' },
-    { id: 'kwai-chung', name: '葵涌中央倉庫（KWAI-CHUNG-WH WAREHOUSE）', shortName: '葵涌中央倉庫' }
+    { id: 'kwai-chung-wh', name: '葵涌中央倉庫（KWAI-CHUNG-WH WAREHOUSE）', shortName: '葵涌中央倉庫' }
   ], []);
 
   const [selectedViewBranchId, setSelectedViewBranchId] = useState<string>(() => {
     const currentNorm = (branch.id || '').toLowerCase();
     if (['fortress-hill', 'fortress_hill'].includes(currentNorm)) return 'fortress-hill';
     if (['main'].includes(currentNorm)) return 'main';
-    if (['kwai-chung', 'kwai_chung', 'kwai-chung-wh', 'kwai-chung-wh-warehouse'].includes(currentNorm)) return 'kwai-chung';
+    if (['kwai-chung', 'kwai_chung', 'kwai-chung-wh', 'kwai-chung-wh-warehouse'].includes(currentNorm)) return 'kwai-chung-wh';
     return branch.id || 'main';
   });
 
@@ -233,7 +233,7 @@ export default function DemoAssets({ branch, user, items, notify, showModal, sto
     if (v === 'main') {
       return a === 'main';
     }
-    if (v === 'kwai-chung') {
+    if (v === 'kwai-chung-wh' || v === 'kwai-chung') {
       return a === 'kwai-chung' || a === 'kwai_chung' || a === 'kwai-chung-wh' || a === 'kwai-chung-wh-warehouse';
     }
     return a === v;
