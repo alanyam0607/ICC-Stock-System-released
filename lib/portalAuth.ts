@@ -7,6 +7,8 @@ const AUTH_COLUMNS = `${PORTAL_SAFE_USER_COLUMNS},password`;
 const DIRECTORY_COLUMNS = 'id,username,full_name';
 const TOKEN_PREFIX = 'icc_portal_';
 const SESSION_SECONDS = 12 * 60 * 60;
+const ACCESS_TOKEN_SECONDS = 15 * 60;
+const SESSION_KEY_RE = /^ses_[A-Za-z0-9_-]{22}$/;
 const MAX_DIRECTORY_ROWS = 10_000;
 const MAX_CANDIDATES = 8;
 const DUMMY_HASH = '$2b$10$QMakIcruyTJKf64M3gDO5OZRVWpDqCSvfnmmtdGatBqIzSrmDHbB6';
@@ -19,7 +21,14 @@ export interface SafePortalUser {
 }
 /** Internal server row. Never spread or serialize this value in an HTTP response. */
 export interface RawPortalUser extends SafePortalUser { password: string }
-export interface PortalAuthentication { sessionExpiry?: number; user: SafePortalUser; rawUser: RawPortalUser; requiresPasswordChange: boolean }
+export interface PortalAuthentication {
+  sessionExpiry?: number;
+  sessionKey?: string;
+  authMethod?: 'password' | 'passkey';
+  user: SafePortalUser;
+  rawUser: RawPortalUser;
+  requiresPasswordChange: boolean;
+}
 export interface PortalLoginResult { token: string; expiresAt: string; user: SafePortalUser; requiresPasswordChange: boolean }
 
 const fail = (status: number, code: string, message: string): never => { throw new AgentApiError(status, code, message); };
@@ -82,7 +91,12 @@ function secretBytes(value: unknown): Buffer | null {
 }
 
 /** Server-only account/session service. Login is read-only; password changes use one confirmed CAS write. */
-export function createPortalAuth(options: { database: AgentDatabase; signingSecret?: string; clock?: () => number }) {
+export function createPortalAuth(options: {
+  database: AgentDatabase;
+  signingSecret?: string;
+  clock?: () => number;
+  isSessionActive?: (sessionKey: string, signal: AbortSignal) => Promise<boolean>;
+}) {
   const db = options.database, secret = secretBytes(options.signingSecret), clock = options.clock ?? Date.now;
   function ready(): Buffer {
     if (!secret) return fail(503, 'PORTAL_AUTH_NOT_CONFIGURED', 'Portal sign-in is not configured.');
@@ -130,6 +144,34 @@ export function createPortalAuth(options: { database: AgentDatabase; signingSecr
     return { token: `${TOKEN_PREFIX}${encoded}.${mac('icc-portal-session-v1', encoded).toString('base64url')}`,
       expiresAt: new Date(exp * 1000).toISOString(), user: auth.user, requiresPasswordChange: auth.requiresPasswordChange };
   }
+  function issueAccessToken(
+    auth: PortalAuthentication,
+    sessionKey: string,
+    authMethod: 'password' | 'passkey' = 'password',
+    ttlSeconds = ACCESS_TOKEN_SECONDS,
+  ): PortalLoginResult {
+    ready();
+    if (!SESSION_KEY_RE.test(sessionKey)) return unavailable();
+    const boundedTtl = Math.max(60, Math.min(ACCESS_TOKEN_SECONDS, Math.floor(ttlSeconds)));
+    const iat = nowSeconds(), exp = iat + boundedTtl;
+    const payload = {
+      v: 2,
+      userId: auth.user.id,
+      pwFingerprint: fingerprint(auth.rawUser),
+      sid: sessionKey,
+      amr: authMethod,
+      iat,
+      exp,
+      nonce: randomBytes(16).toString('base64url'),
+    };
+    const encoded = Buffer.from(JSON.stringify(payload)).toString('base64url');
+    return {
+      token: `${TOKEN_PREFIX}${encoded}.${mac('icc-portal-session-v1', encoded).toString('base64url')}`,
+      expiresAt: new Date(exp * 1000).toISOString(),
+      user: auth.user,
+      requiresPasswordChange: auth.requiresPasswordChange,
+    };
+  }
   function verifiedEnvelope(token: string) {
     ready();
     if (typeof token !== 'string' || token.length > 4096 || !token.startsWith(TOKEN_PREFIX)) return unauthorized();
@@ -140,12 +182,23 @@ export function createPortalAuth(options: { database: AgentDatabase; signingSecr
     let payload: any;
     try { payload = JSON.parse(bytes.toString('utf8')); } catch { return unauthorized(); }
     const now = nowSeconds();
-    if (!object(payload) || Object.keys(payload).length !== 6 || Object.keys(payload).some(key => !['v', 'userId', 'pwFingerprint', 'iat', 'exp', 'nonce'].includes(key))
-      || payload.v !== 1 || !validId(payload.userId) || !Number.isSafeInteger(payload.iat) || payload.iat < 0 || payload.iat > now
-      || payload.exp !== payload.iat + SESSION_SECONDS || now >= payload.exp
+    if (!object(payload) || !validId(payload.userId) || !Number.isSafeInteger(payload.iat) || payload.iat < 0 || payload.iat > now
+      || !Number.isSafeInteger(payload.exp) || now >= payload.exp
       || typeof payload.pwFingerprint !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(payload.pwFingerprint)
       || typeof payload.nonce !== 'string' || !/^[A-Za-z0-9_-]{22}$/.test(payload.nonce)) return unauthorized();
-    return payload;
+    if (payload.v === 1) {
+      if (Object.keys(payload).length !== 6 || Object.keys(payload).some(key => !['v', 'userId', 'pwFingerprint', 'iat', 'exp', 'nonce'].includes(key))
+        || payload.exp !== payload.iat + SESSION_SECONDS) return unauthorized();
+      return payload;
+    }
+    if (payload.v === 2) {
+      const ttl = payload.exp - payload.iat;
+      if (Object.keys(payload).length !== 8 || Object.keys(payload).some(key => !['v', 'userId', 'pwFingerprint', 'sid', 'amr', 'iat', 'exp', 'nonce'].includes(key))
+        || !SESSION_KEY_RE.test(payload.sid) || !['password', 'passkey'].includes(payload.amr)
+        || ttl < 60 || ttl > ACCESS_TOKEN_SECONDS) return unauthorized();
+      return payload;
+    }
+    return unauthorized();
   }
   // For rate accounting only. Never use the envelope alone to authorize data.
   function rateIdentity(token: string): string {
@@ -153,16 +206,29 @@ export function createPortalAuth(options: { database: AgentDatabase; signingSecr
   }
   async function authenticate(token: string, signal = AbortSignal.timeout(10_000)): Promise<PortalAuthentication> {
     const payload = verifiedEnvelope(token);
+    if (payload.v === 2 && options.isSessionActive) {
+      const active = await options.isSessionActive(payload.sid, signal);
+      if (!active) return unauthorized();
+    }
     const user = await getUser(payload.userId, signal);
     if (!user || !equal(payload.pwFingerprint, fingerprint(user))) return unauthorized();
-    return { ...await validateUser(user, signal), sessionExpiry: payload.exp * 1000 };
+    return {
+      ...await validateUser(user, signal),
+      sessionExpiry: payload.exp * 1000,
+      ...(payload.v === 2 ? { sessionKey: payload.sid, authMethod: payload.amr } : {}),
+    };
   }
-  async function login(input: { username: string; password: string }): Promise<PortalLoginResult> {
+  async function validateUserById(userId: string, signal = AbortSignal.timeout(10_000)): Promise<PortalAuthentication> {
+    const user = await getUser(userId, signal);
+    if (!user) return unauthorized();
+    return validateUser(user, signal);
+  }
+  async function verifyCredentials(input: { username: string; password: string }, signal = AbortSignal.timeout(10_000)): Promise<PortalAuthentication> {
     ready();
-    if (!object(input) || Object.keys(input).some(key => !['username', 'password'].includes(key))
+    if (!object(input) || Object.keys(input).some(key => !['username', 'password', 'rememberMe'].includes(key))
       || typeof input.username !== 'string' || input.username.length > 256 || !normalize(input.username)
       || typeof input.password !== 'string' || !input.password.trim() || input.password.length > 1024) return unauthorized();
-    const target = normalize(input.username), signal = AbortSignal.timeout(10_000);
+    const target = normalize(input.username);
     const seen = new Set<string>(), candidates: string[] = [];
     // Preserve legacy aliases without a broad read of password hashes. Read until empty even under API row caps.
     let complete = false;
@@ -191,7 +257,11 @@ export function createPortalAuth(options: { database: AgentDatabase; signingSecr
       }
     }
     if (!matched) return unauthorized();
-    return issue(await validateUser(matched, signal));
+    return validateUser(matched, signal);
+  }
+  async function login(input: { username: string; password: string }): Promise<PortalLoginResult> {
+    if (!object(input) || Object.keys(input).some(key => !['username', 'password'].includes(key))) return unauthorized();
+    return issue(await verifyCredentials(input));
   }
   async function changePassword(token: string, input: { oldPassword: string; newPassword: string }): Promise<PortalLoginResult> {
     ready();
@@ -238,5 +308,17 @@ export function createPortalAuth(options: { database: AgentDatabase; signingSecr
     if (!await verifyPassword(input.password, current.rawUser.password)) return unauthorized();
     return { verified: true };
   }
-  return Object.freeze({ configured: Boolean(secret), login, authenticate, changePassword, verifyCurrentPassword, getUser, rateIdentity });
+  return Object.freeze({
+    configured: Boolean(secret),
+    login,
+    verifyCredentials,
+    validateUserById,
+    issueAccessToken,
+    passwordFingerprint: fingerprint,
+    authenticate,
+    changePassword,
+    verifyCurrentPassword,
+    getUser,
+    rateIdentity,
+  });
 }

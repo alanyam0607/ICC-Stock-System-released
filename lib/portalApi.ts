@@ -7,19 +7,31 @@ import { randomUUID } from 'node:crypto';
 import { AgentApiError } from './agentTypes';
 import { createPortalAuth } from './portalAuth';
 import { createPortalAccounts } from './portalAccounts';
+import { parseRefreshToken, type createPortalSessionStore, type IssuedPortalSession } from './portalSessions';
+import type { createPortalWebAuthn } from './portalWebAuthn';
 import { apiRateLimitClientKey, type ApiRateLimitConfig } from './apiRateLimit';
 
 const COOKIE = '__Host-icc_portal';
+const REFRESH_COOKIE = '__Secure-icc_portal_rt';
+const REFRESH_COOKIE_PATH = '/api/portal/v1/auth';
 export function readPortalCookie(req: express.Request, production = true): string {
   const name = production ? COOKIE : 'icc_portal_dev';
   const values = (req.headers.cookie ?? '').split(';').map(v=>v.trim()).filter(v=>v.startsWith(`${name}=`));
   if(values.length!==1)throw new AgentApiError(401,'PORTAL_LOGIN_REQUIRED','請重新登入 Portal。');
   return values[0].slice(name.length+1);
 }
+export function readPortalRefreshCookie(req: express.Request, production = true): string | null {
+  const name = production ? REFRESH_COOKIE : 'icc_portal_rt_dev';
+  const values = (req.headers.cookie ?? '').split(';').map(v=>v.trim()).filter(v=>v.startsWith(`${name}=`));
+  if(values.length!==1)return null;
+  return values[0].slice(name.length+1) || null;
+}
 export function createPortalRouter(options: {
   auth: ReturnType<typeof createPortalAuth>;
   accounts: ReturnType<typeof createPortalAccounts>;
-  business?: ReturnType<typeof createPortalBusiness>;
+  sessions?: ReturnType<typeof createPortalSessionStore>;
+  passkeys?: ReturnType<typeof createPortalWebAuthn>;
+  business?: Pick<ReturnType<typeof createPortalBusiness>, 'handle' | 'invalidate'> & { invalidateUser?: (userId: string) => void };
   publicCourse?: ReturnType<typeof createPortalPublicCourse>;
   coursePhotos?: Omit<Parameters<typeof createPortalCoursePhotos>[0], 'auth'>;
   rateLimitConfig: ApiRateLimitConfig;
@@ -31,11 +43,31 @@ export function createPortalRouter(options: {
   if(!production){origins.add('http://localhost:5173');origins.add('http://127.0.0.1:5173');}
   const attempts=new Map<string,{start:number,count:number}>();let active=0;
   const cookieName=production?COOKIE:'icc_portal_dev';
+  const refreshCookieName=production?REFRESH_COOKIE:'icc_portal_rt_dev';
   const cookieOptions={httpOnly:true,secure:production,sameSite:'strict' as const,path:'/',maxAge:12*60*60*1000};
+  const resolveOrigin=(req:express.Request):string|undefined=>{
+    if(typeof req.headers.origin==='string'&&origins.has(req.headers.origin))return req.headers.origin;
+    if(['GET','HEAD'].includes(req.method)){
+      if(typeof req.headers.referer==='string'){
+        try{const refOrigin=new URL(req.headers.referer).origin;if(origins.has(refOrigin))return refOrigin;}catch{}
+      }
+      if(typeof req.headers.host==='string'){
+        const hostOrigin=`${production?'https':'http'}://${req.headers.host}`;
+        if(origins.has(hostOrigin))return hostOrigin;
+      }
+    }
+    return undefined;
+  };
+  const readClientIp=(req:express.Request):string|null=>{
+    const key=apiRateLimitClientKey(req,options.rateLimitConfig.trustRailwayEdge);
+    return key.startsWith('ip:')?key.slice(3):null;
+  };
+  const readUserAgent=(req:express.Request):string|null=>
+    typeof req.headers['user-agent']==='string'?req.headers['user-agent'].slice(0,512):null;
   router.use((req,res,next)=>{
     res.setHeader('Cache-Control','no-store');res.setHeader('X-Content-Type-Options','nosniff');res.locals.requestId=randomUUID();res.setHeader('X-Request-ID',res.locals.requestId);
     if(!['GET','HEAD'].includes(req.method)&&(!req.headers.origin||!origins.has(req.headers.origin)))return next(new AgentApiError(403,'PORTAL_ORIGIN_DENIED','請從 Portal 網站提交操作。'));
-    if(req.method==='POST'&&['/auth/login','/auth/verify-password','/register'].includes(req.path)){
+    if(req.method==='POST'&&['/auth/login','/auth/verify-password','/register','/auth/passkeys/login/options','/auth/passkeys/login/verify'].includes(req.path)){
       const now=Date.now(),key=apiRateLimitClientKey(req,options.rateLimitConfig.trustRailwayEdge);
       for(const [k,b]of attempts)if(now-b.start>=60_000)attempts.delete(k);
       const b=attempts.get(key)??{start:now,count:0};
@@ -77,15 +109,226 @@ export function createPortalRouter(options: {
     const result=await options.auth.authenticate(readPortalCookie(req,production));
     if(result.requiresPasswordChange&&!allowDefault)throw new AgentApiError(403,'PASSWORD_CHANGE_REQUIRED','請先更改預設密碼。');return result;
   };
+  const clearSessionCookies=(res:express.Response)=>{
+    res.clearCookie(cookieName,{httpOnly:true,secure:production,sameSite:'strict',path:'/'});
+    if(options.sessions){
+      res.clearCookie(refreshCookieName,{httpOnly:true,secure:production,sameSite:'strict',path:REFRESH_COOKIE_PATH});
+    }
+  };
+  const setIssuedSessionCookies=(res:express.Response,issued:IssuedPortalSession)=>{
+    const accessOpts:express.CookieOptions={httpOnly:true,secure:production,sameSite:'strict',path:'/'};
+    if(issued.isPersistent&&issued.accessMaxAgeMs)accessOpts.maxAge=issued.accessMaxAgeMs;
+    res.cookie(cookieName,issued.accessToken,accessOpts);
+    if(issued.refreshToken){
+      const refreshOpts:express.CookieOptions={httpOnly:true,secure:production,sameSite:'strict',path:REFRESH_COOKIE_PATH};
+      if(issued.isPersistent&&issued.refreshMaxAgeMs)refreshOpts.maxAge=issued.refreshMaxAgeMs;
+      res.cookie(refreshCookieName,issued.refreshToken,refreshOpts);
+    }
+  };
+  const issuedSessionReply=(res:express.Response,issued:IssuedPortalSession)=>{
+    setIssuedSessionCookies(res,issued);
+    res.json({
+      user:issued.user,
+      requiresPasswordChange:issued.requiresPasswordChange,
+      expiresAt:issued.expiresAt,
+      sessionKey:issued.sessionKey,
+      isPersistent:issued.isPersistent,
+      authMethod:issued.authMethod,
+      idleExpiresAt:issued.idleExpiresAt,
+      absoluteExpiresAt:issued.absoluteExpiresAt,
+    });
+  };
   const sessionReply=(res:express.Response,result:any)=>{
     res.cookie(cookieName,result.token,cookieOptions);
     res.json({user:result.user,requiresPasswordChange:result.requiresPasswordChange,expiresAt:result.expiresAt});
   };
-  router.post('/auth/login',async(req,res)=>run(res,async()=>sessionReply(res,await options.auth.login(req.body))));
-  router.get('/auth/session',async(req,res)=>run(res,async()=>{const verified=await actor(req,true);res.json({user:verified.user,requiresPasswordChange:verified.requiresPasswordChange});}));
-  router.post('/auth/password',async(req,res)=>run(res,async()=>sessionReply(res,await options.auth.changePassword(readPortalCookie(req,production),req.body))));
+  router.post('/auth/login',async(req,res)=>run(res,async()=>{
+    const body=req.body&&typeof req.body==='object'&&!Array.isArray(req.body)?req.body:{};
+    // Legacy clients (e.g. Production frontend without auto-refresh) omit `rememberMe`; preserve 12h v:1 cookie so they are never logged out after 15m.
+    if(!options.sessions||body.rememberMe===undefined){
+      sessionReply(res,await options.auth.login(req.body));
+      return;
+    }
+    if(typeof body.rememberMe!=='boolean'||Object.keys(body).some(k=>!['username','password','rememberMe'].includes(k))){
+      throw new AgentApiError(400,'INVALID_LOGIN_INPUT','請輸入帳號與密碼。');
+    }
+    const authenticated=await options.auth.verifyCredentials({username:body.username,password:body.password});
+    const issued=await options.sessions.createSession(authenticated,{
+      rememberMe:body.rememberMe,
+      authMethod:'password',
+      userAgent:readUserAgent(req),
+      clientIp:readClientIp(req),
+    });
+    issuedSessionReply(res,issued);
+  }));
+  router.get('/auth/session',async(req,res)=>run(res,async()=>{
+    try{
+      const verified=await actor(req,true);
+      res.json({
+        user:verified.user,
+        requiresPasswordChange:verified.requiresPasswordChange,
+        ...(verified.sessionKey?{sessionKey:verified.sessionKey,authMethod:verified.authMethod}:{}),
+      });
+      return;
+    }catch(err){
+      if(!options.sessions||!(err instanceof AgentApiError)||err.status!==401)throw err;
+      const rt=readPortalRefreshCookie(req,production);
+      if(!rt)throw err;
+      try{
+        const issued=await options.sessions.refreshSession(rt,{clientIp:readClientIp(req)});
+        issuedSessionReply(res,issued);
+      }catch(refreshErr){
+        if(refreshErr instanceof AgentApiError&&refreshErr.status===401)clearSessionCookies(res);
+        throw refreshErr;
+      }
+    }
+  }));
+  router.post('/auth/refresh',async(req,res)=>run(res,async()=>{
+    if(!options.sessions)throw new AgentApiError(404,'PORTAL_ENDPOINT_NOT_FOUND','找不到端點。');
+    const rt=readPortalRefreshCookie(req,production);
+    if(!rt){clearSessionCookies(res);throw new AgentApiError(401,'PORTAL_LOGIN_REQUIRED','請重新登入 Portal。');}
+    try{
+      const issued=await options.sessions.refreshSession(rt,{clientIp:readClientIp(req)});
+      issuedSessionReply(res,issued);
+    }catch(err){
+      if(err instanceof AgentApiError&&err.status===401)clearSessionCookies(res);
+      throw err;
+    }
+  }));
+  router.post('/auth/password',async(req,res)=>run(res,async()=>{
+    const rawCookie=readPortalCookie(req,production);
+    const hadRefreshCookie=Boolean(readPortalRefreshCookie(req,production));
+    const changed=await options.auth.changePassword(rawCookie,req.body);
+    if(!options.sessions){
+      sessionReply(res,changed);
+      return;
+    }
+    await options.sessions.revokeAllSessions(changed.user.id,{reason:'password_changed'});
+    if(!hadRefreshCookie){
+      sessionReply(res,changed);
+      return;
+    }
+    const validated=await options.auth.validateUserById(changed.user.id);
+    const issued=await options.sessions.createSession(validated,{
+      rememberMe:true,
+      authMethod:'password',
+      userAgent:readUserAgent(req),
+      clientIp:readClientIp(req),
+    });
+    issuedSessionReply(res,issued);
+  }));
   router.post('/auth/verify-password',async(req,res)=>run(res,async()=>res.json(await options.auth.verifyCurrentPassword(readPortalCookie(req,production),req.body))));
-  router.post('/auth/logout',(_req,res)=>{res.clearCookie(cookieName,{httpOnly:true,secure:production,sameSite:'strict',path:'/'});res.json({success:true});});
+  router.post('/auth/logout',async(req,res)=>run(res,async()=>{
+    if(options.sessions){
+      let revokedKey:string|null=null;
+      try{
+        const verified=await actor(req,true);
+        if(verified.sessionKey){
+          revokedKey=verified.sessionKey;
+          await options.sessions.revokeSession({userId:verified.user.id,role:verified.user.role},verified.sessionKey,'logout');
+        }
+      }catch{}
+      if(!revokedKey){
+        const rt=readPortalRefreshCookie(req,production);
+        const parsed=rt?parseRefreshToken(rt):null;
+        if(parsed){
+          try{
+            const validated=await options.sessions.refreshSession(rt!,{clientIp:readClientIp(req)});
+            await options.sessions.revokeSession({userId:validated.user.id,role:validated.user.role},parsed.sessionKey,'logout');
+          }catch{}
+        }
+      }
+    }
+    clearSessionCookies(res);
+    res.json({success:true});
+  }));
+  router.get('/auth/sessions',async(req,res)=>run(res,async()=>{
+    if(!options.sessions)throw new AgentApiError(404,'PORTAL_ENDPOINT_NOT_FOUND','找不到端點。');
+    const verified=await actor(req,true);
+    const list=await options.sessions.listUserSessions(verified.user.id,verified.sessionKey);
+    res.json({sessions:list});
+  }));
+  router.delete('/auth/sessions/:sessionKey',async(req,res)=>run(res,async()=>{
+    if(!options.sessions)throw new AgentApiError(404,'PORTAL_ENDPOINT_NOT_FOUND','找不到端點。');
+    const verified=await actor(req,true);
+    const targetKey=String(req.params.sessionKey||'');
+    const result=await options.sessions.revokeSession({userId:verified.user.id,role:verified.user.role},targetKey,'user_revoked');
+    if(verified.sessionKey&&verified.sessionKey===targetKey)clearSessionCookies(res);
+    res.json(result);
+  }));
+  router.post('/auth/logout-all',async(req,res)=>run(res,async()=>{
+    if(!options.sessions)throw new AgentApiError(404,'PORTAL_ENDPOINT_NOT_FOUND','找不到端點。');
+    const verified=await actor(req,true);
+    const includeCurrent=Boolean(req.body&&typeof req.body==='object'&&req.body.includeCurrent===true);
+    const result=await options.sessions.revokeAllSessions(verified.user.id,{
+      exceptSessionKey:includeCurrent?null:verified.sessionKey,
+      reason:'logout_all',
+    });
+    if(includeCurrent)clearSessionCookies(res);
+    res.json({success:true,revokedCount:result.revokedCount});
+  }));
+  router.post('/auth/users/:userId/revoke-sessions',async(req,res)=>run(res,async()=>{
+    if(!options.sessions)throw new AgentApiError(404,'PORTAL_ENDPOINT_NOT_FOUND','找不到端點。');
+    const verified=await actor(req);
+    if(verified.user.role!=='master')throw new AgentApiError(403,'MASTER_REQUIRED','只限總部 Master 強制登出其他員工裝置。');
+    const targetUserId=String(req.params.userId||'').trim();
+    if(!targetUserId||targetUserId.length>128)throw new AgentApiError(400,'INVALID_USER_ID','無效的員工識別碼。');
+    const result=await options.sessions.revokeAllSessions(targetUserId,{
+      exceptSessionKey:targetUserId===verified.user.id?verified.sessionKey:null,
+      reason:'master_revoked',
+    });
+    res.json({success:true,revokedCount:result.revokedCount});
+  }));
+  router.get('/auth/passkeys',async(req,res)=>run(res,async()=>{
+    if(!options.passkeys)throw new AgentApiError(404,'PORTAL_ENDPOINT_NOT_FOUND','找不到端點。');
+    const verified=await actor(req,true);
+    const passkeys=await options.passkeys.listPasskeys(verified.user.id,resolveOrigin(req));
+    res.json({passkeys});
+  }));
+  router.post('/auth/passkeys/register/options',async(req,res)=>run(res,async()=>{
+    if(!options.passkeys)throw new AgentApiError(404,'PORTAL_ENDPOINT_NOT_FOUND','找不到端點。');
+    const verified=await actor(req);
+    res.json(await options.passkeys.beginRegistration(verified,resolveOrigin(req)));
+  }));
+  router.post('/auth/passkeys/register/verify',async(req,res)=>run(res,async()=>{
+    if(!options.passkeys)throw new AgentApiError(404,'PORTAL_ENDPOINT_NOT_FOUND','找不到端點。');
+    const verified=await actor(req);
+    const created=await options.passkeys.finishRegistration(verified,resolveOrigin(req),req.body,{userAgent:readUserAgent(req)});
+    res.status(201).json({passkey:created});
+  }));
+  router.patch('/auth/passkeys/:publicId',async(req,res)=>run(res,async()=>{
+    if(!options.passkeys)throw new AgentApiError(404,'PORTAL_ENDPOINT_NOT_FOUND','找不到端點。');
+    const verified=await actor(req);
+    const updated=await options.passkeys.renamePasskey(verified.user.id,String(req.params.publicId||''),req.body?.label);
+    res.json({passkey:updated});
+  }));
+  router.delete('/auth/passkeys/:publicId',async(req,res)=>run(res,async()=>{
+    if(!options.passkeys)throw new AgentApiError(404,'PORTAL_ENDPOINT_NOT_FOUND','找不到端點。');
+    const verified=await actor(req);
+    res.json(await options.passkeys.deletePasskey(verified.user.id,String(req.params.publicId||'')));
+  }));
+  router.post('/auth/passkeys/login/options',async(req,res)=>run(res,async()=>{
+    if(!options.passkeys)throw new AgentApiError(404,'PORTAL_ENDPOINT_NOT_FOUND','找不到端點。');
+    res.json(await options.passkeys.beginLogin(resolveOrigin(req),req.body));
+  }));
+  router.post('/auth/passkeys/login/verify',async(req,res)=>run(res,async()=>{
+    if(!options.passkeys)throw new AgentApiError(404,'PORTAL_ENDPOINT_NOT_FOUND','找不到端點。');
+    const issued=await options.passkeys.finishLogin(resolveOrigin(req),req.body,{
+      userAgent:readUserAgent(req),
+      clientIp:readClientIp(req),
+    });
+    issuedSessionReply(res,issued);
+  }));
+  router.post('/auth/passkeys/stepup/options',async(req,res)=>run(res,async()=>{
+    if(!options.passkeys)throw new AgentApiError(404,'PORTAL_ENDPOINT_NOT_FOUND','找不到端點。');
+    const verified=await actor(req);
+    res.json(await options.passkeys.beginStepUp(verified,resolveOrigin(req)));
+  }));
+  router.post('/auth/passkeys/stepup/verify',async(req,res)=>run(res,async()=>{
+    if(!options.passkeys)throw new AgentApiError(404,'PORTAL_ENDPOINT_NOT_FOUND','找不到端點。');
+    const verified=await actor(req);
+    res.json(await options.passkeys.finishStepUp(verified,resolveOrigin(req),req.body));
+  }));
   router.get('/invite',async(req,res)=>run(res,async()=>{if(Object.keys(req.query).some(k=>k!=='token'))throw new AgentApiError(400,'INVALID_INVITE','邀請格式錯誤。');res.json(await options.accounts.invite(req.query.token));}));
   router.post('/register',async(req,res)=>run(res,async()=>res.status(201).json(await options.accounts.register(req.body))));
   router.get('/public-course-scrc',async(req,res)=>run(res,async()=>{

@@ -150,6 +150,11 @@ export function createPortalBusiness(options: {
   function invalidate(cookie: string) {
     cache.delete(hash(cookie));
   }
+  function invalidateUser(userId: string) {
+    for (const [key, entry] of cache) {
+      if (entry.user.id === userId) cache.delete(key);
+    }
+  }
   async function handle(req: Request, res: Response, table: string, cookie: string): Promise<void> {
     if (!options.publicKey.startsWith('sb_publishable_')) {
       const jwt = options.publicKey.split('.');
@@ -260,5 +265,5 @@ export function createPortalBusiness(options: {
     }
     res.status(upstream.status).json(output);
   }
-  return { handle, invalidate };
+  return { handle, invalidate, invalidateUser };
 }

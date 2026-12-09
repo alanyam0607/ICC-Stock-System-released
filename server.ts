@@ -17,6 +17,8 @@ import { createPortalPublicCourse } from './lib/portalPublicCourse';
 import { createScheduleMailHandler } from "./lib/scheduleMailHandler";
 import { createPortalAuth } from "./lib/portalAuth";
 import { createPortalAccounts } from "./lib/portalAccounts";
+import { createPortalSessionStore } from "./lib/portalSessions";
+import { createPortalWebAuthn } from "./lib/portalWebAuthn";
 import { createPortalRouter, portalMasterMiddleware, portalScheduleMiddleware, readPortalCookie } from "./lib/portalApi";
 
 dotenv.config();
@@ -653,17 +655,41 @@ async function startServer() {
       auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
     }) : null;
   const disabledAgentDatabase = { from() { throw new Error('Agent database is not configured.'); }, rpc() { throw new Error('Agent database is not configured.'); } };
-  const portalAuth = createPortalAuth({ database: agentDatabase ?? disabledAgentDatabase, signingSecret: process.env.ICC_AGENT_SESSION_SECRET });
+  const sessionCheckRef: { fn?: (sessionKey: string, signal: AbortSignal) => Promise<boolean> } = {};
+  const portalAuth = createPortalAuth({
+    database: agentDatabase ?? disabledAgentDatabase,
+    signingSecret: process.env.ICC_AGENT_SESSION_SECRET,
+    isSessionActive: (sid, signal) => sessionCheckRef.fn ? sessionCheckRef.fn(sid, signal) : Promise.resolve(true),
+  });
   const portalAccounts = createPortalAccounts({ database: agentDatabase ?? disabledAgentDatabase, auth: portalAuth, signingSecret: process.env.ICC_AGENT_SESSION_SECRET ?? '' });
   const securePortalCookies = Boolean(process.env.RAILWAY_SERVICE_ID) || !['development', 'test'].includes(process.env.NODE_ENV ?? '');
   const allowedOrigins = (process.env.PORTAL_ALLOWED_ORIGINS ?? '').split(',').map(value => value.trim()).filter(Boolean);
+  const resolvedPortalOrigins = new Set(allowedOrigins.length ? allowedOrigins : ['https://portal.icancode.app', 'https://icc-stock-system-production.up.railway.app']);
+  if (!securePortalCookies) {
+    resolvedPortalOrigins.add('http://localhost:5173');
+    resolvedPortalOrigins.add('http://127.0.0.1:5173');
+  }
+  const portalBusiness = createPortalBusiness({ db: agentDatabase ?? disabledAgentDatabase, url: SUPABASE_URL, publicKey: SUPABASE_KEY, authenticate: portalAuth.authenticate });
+  const portalSessions = createPortalSessionStore({
+    database: agentDatabase ?? disabledAgentDatabase,
+    auth: portalAuth,
+    onUserRevoked: (userId) => portalBusiness.invalidateUser(userId),
+  });
+  sessionCheckRef.fn = portalSessions.isSessionActive;
+  const portalPasskeys = createPortalWebAuthn({
+    database: agentDatabase ?? disabledAgentDatabase,
+    auth: portalAuth,
+    sessions: portalSessions,
+    allowedOrigins: resolvedPortalOrigins,
+  });
   app.use('/api', createApiRateLimiter(apiRateLimitConfig, undefined, request => {
     if (!request.path.startsWith('/portal/v1/data/')) return undefined;
     try { return portalAuth.rateIdentity(readPortalCookie(request, securePortalCookies)); }
     catch { return undefined; }
   }));
   app.use('/api/portal/v1', createPortalRouter({ auth: portalAuth, accounts: portalAccounts,
-    business: createPortalBusiness({db: agentDatabase ?? disabledAgentDatabase, url: SUPABASE_URL, publicKey: SUPABASE_KEY, authenticate: portalAuth.authenticate}),
+    sessions: portalSessions, passkeys: portalPasskeys,
+    business: portalBusiness,
     publicCourse: createPortalPublicCourse(agentDatabase ?? disabledAgentDatabase, process.env.ICC_AGENT_SESSION_SECRET),
     coursePhotos: { database: agentDatabase ?? disabledAgentDatabase, imgBBKey: process.env.IMGBB_API_KEY || process.env.VITE_IMGBB_API_KEY,
       diagnostic: event => console.warn('[Portal photo upload]', event) },
