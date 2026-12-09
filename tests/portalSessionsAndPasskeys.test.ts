@@ -452,6 +452,7 @@ test('Scheme C WebAuthn RP-ID isolation, single-use challenges, and default-pass
   assert.equal(loginOpts.json.options.rpId, 'portal-icancode-preview.up.railway.app');
   assert.equal(loginOpts.json.options.userVerification, 'required');
   assert.equal(f.tables.portal_webauthn_challenges.length, 1);
+  assert.equal(loginOpts.json.options.challenge, f.tables.portal_webauthn_challenges[0].challenge);
 
   // Default-password account cannot register a Passkey until password is changed
   f.tables.users[0].password = 'icancode';
@@ -493,6 +494,7 @@ test('Scheme C WebAuthn RP-ID isolation, single-use challenges, and default-pass
   assert.equal(regOpts.status, 200);
   assert.equal(regOpts.json.options.rp.id, 'portal-icancode-preview.up.railway.app');
   assert.equal(regOpts.json.options.authenticatorSelection.residentKey, 'required');
+  assert.equal(regOpts.json.options.challenge, f.tables.portal_webauthn_challenges[1].challenge);
 
   const listPk = await sendReq(f.app, {
     path: '/auth/passkeys',

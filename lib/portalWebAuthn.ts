@@ -100,13 +100,15 @@ export function createPortalWebAuthn(options: {
   const clock = options.clock ?? Date.now;
 
   async function saveChallenge(entry: {
+    challenge: string;
     purpose: 'register' | 'login' | 'stepup';
     rpId: string;
     userId: string | null;
     rememberMe: boolean;
     signal: AbortSignal;
   }): Promise<string> {
-    const challenge = randomBytes(32).toString('base64url');
+    const challenge = entry.challenge;
+    if (!/^[A-Za-z0-9_-]{32,128}$/.test(challenge)) return unavailable();
     const nowMs = clock();
     const expiresIso = new Date(nowMs + CHALLENGE_TTL_MS).toISOString();
     const createdIso = new Date(nowMs).toISOString();
@@ -221,20 +223,12 @@ export function createPortalWebAuthn(options: {
       fail(400, 'PASSKEY_LIMIT_REACHED', `每個帳戶最多只可綁定 ${MAX_PASSKEYS_PER_USER_RP} 組 Passkey，請先移除舊裝置。`);
     }
 
-    const challenge = await saveChallenge({
-      purpose: 'register',
-      rpId,
-      userId: authenticated.user.id,
-      rememberMe: true,
-      signal,
-    });
     const opts = await generateRegistrationOptions({
       rpName: RP_NAME,
       rpID: rpId,
       userName: authenticated.user.username,
       userID: new TextEncoder().encode(authenticated.user.id),
       userDisplayName: authenticated.user.full_name || authenticated.user.username,
-      challenge,
       timeout: 60_000,
       attestationType: 'none',
       excludeCredentials: existingRes.data.map((row: any) => ({
@@ -245,6 +239,14 @@ export function createPortalWebAuthn(options: {
         residentKey: 'required',
         userVerification: 'required',
       },
+    });
+    await saveChallenge({
+      challenge: opts.challenge,
+      purpose: 'register',
+      rpId,
+      userId: authenticated.user.id,
+      rememberMe: true,
+      signal,
     });
     return { options: opts };
   }
@@ -284,7 +286,8 @@ export function createPortalWebAuthn(options: {
         expectedRPID: rpId,
         requireUserVerification: true,
       });
-    } catch {
+    } catch (err) {
+      console.warn('[portal-passkey-register-verify]', { rpId, reason: err instanceof Error ? err.message.slice(0, 140) : 'unknown' });
       return unauthorized('無法驗證裝置 Passkey，請確認已通過 Face ID / Touch ID 驗證。');
     }
     if (!verified.verified || !verified.registrationInfo) {
@@ -401,18 +404,18 @@ export function createPortalWebAuthn(options: {
       body && typeof body === 'object' && !Array.isArray(body) && typeof (body as any).rememberMe === 'boolean'
         ? (body as any).rememberMe
         : true;
-    const challenge = await saveChallenge({
+    const opts = await generateAuthenticationOptions({
+      rpID: rpId,
+      timeout: 60_000,
+      userVerification: 'required',
+    });
+    await saveChallenge({
+      challenge: opts.challenge,
       purpose: 'login',
       rpId,
       userId: null,
       rememberMe,
       signal,
-    });
-    const opts = await generateAuthenticationOptions({
-      rpID: rpId,
-      challenge,
-      timeout: 60_000,
-      userVerification: 'required',
     });
     return { options: opts };
   }
@@ -467,7 +470,8 @@ export function createPortalWebAuthn(options: {
         },
         requireUserVerification: true,
       });
-    } catch {
+    } catch (err) {
+      console.warn('[portal-passkey-login-verify]', { rpId, reason: err instanceof Error ? err.message.slice(0, 140) : 'unknown' });
       return unauthorized();
     }
     if (!verified.verified) return unauthorized();
@@ -523,22 +527,22 @@ export function createPortalWebAuthn(options: {
     if (!keysRes.data.length) {
       fail(404, 'NO_PASSKEY_REGISTERED', '目前帳戶尚未於本網站綁定 Passkey。');
     }
-    const challenge = await saveChallenge({
-      purpose: 'stepup',
-      rpId,
-      userId: authenticated.user.id,
-      rememberMe: false,
-      signal,
-    });
     const opts = await generateAuthenticationOptions({
       rpID: rpId,
-      challenge,
       timeout: 60_000,
       userVerification: 'required',
       allowCredentials: keysRes.data.map((row: any) => ({
         id: row.credential_id,
         transports: Array.isArray(row.transports) ? row.transports : undefined,
       })),
+    });
+    await saveChallenge({
+      challenge: opts.challenge,
+      purpose: 'stepup',
+      rpId,
+      userId: authenticated.user.id,
+      rememberMe: false,
+      signal,
     });
     return { options: opts };
   }
@@ -594,7 +598,8 @@ export function createPortalWebAuthn(options: {
         },
         requireUserVerification: true,
       });
-    } catch {
+    } catch (err) {
+      console.warn('[portal-passkey-stepup-verify]', { rpId, reason: err instanceof Error ? err.message.slice(0, 140) : 'unknown' });
       return unauthorized();
     }
     if (!verified.verified) return unauthorized();
