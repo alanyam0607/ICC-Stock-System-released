@@ -1,6 +1,8 @@
 import { renderAgentVoucher } from './agentVoucher';
 import { checkMcpTransport, readMcp, dispatchMcp, mcpResult, mcpVoucher } from './agentMcp';
-import { readStockLedger } from './agentStockLedger';
+import { reply as mcpReply } from './agentMcpProtocol';
+import { buildMasterReport } from './agentDailyReports';
+import { readMasterStockLedger, readStockLedger } from './agentStockLedger';
 import { createAgentMasterStock } from './agentMasterStock';
 import { requestCourseLeave } from './agentCourseLeave';
 import { AGENT_COMMENT, agentRoleSummary } from './agentGuide';
@@ -14,7 +16,7 @@ import { createAgentData } from './agentData';
 import { createAgentWrites } from './agentWrites';
 import { createAgentImages, imageLimit, formats } from './agentImages';
 import { AgentApiError, requireAgentScope, type AgentDatabase, type AgentPrincipal } from './agentTypes';
-import { agentDiscovery } from './agentOpenApi';
+import { agentDiscovery, dailyReportPaths } from './agentOpenApi';
 import { createAgentSelfSchedule } from './agentSelfSchedule';
 import { createAgentAttendance } from './agentAttendance';
 import { createAgentExpenses } from './agentExpenses';
@@ -22,6 +24,10 @@ import { createAgentAccounts } from './agentAccounts';
 import { createAgentCertificates } from './agentCertificates';
 import { createAgentExams } from './agentExams';
 import { listCatalogue, submitPartRequest } from './agentApplications';
+import { createAgentStaffWorkflows } from './agentStaffWorkflows';
+import { createAgentLogistics } from './agentLogistics';
+import { createAgentCompetitions } from './agentCompetitions';
+import { createAgentDemoAssets } from './agentDemoAssets';
 
 interface AgentAuditEvent {
   event: 'agent_api'; requestId: string; agentId: string | null;
@@ -262,7 +268,29 @@ export function createAgentRouter(options: Options) {
     });
   }
   const db = options.database;
+  for (const [path, { get }] of Object.entries(dailyReportPaths)) {
+    router.get(path, async (req, res) => {
+      const owner = principal(res);
+      const data = createAgentData(db, owner);
+      res.locals.inFlight = true;
+      try {
+        let pages = 0;
+        const report = await buildMasterReport(get.operationId, owner, req.query, (name, params) => {
+          if (res.destroyed) throw new AgentApiError(408, 'REPORT_CANCELLED', 'The client disconnected.');
+          if (pages++ > 0) res.locals.chargeMcp?.('GET');
+          const query = Object.fromEntries(Object.entries(params).map(([k, v]) => [k, String(v)]));
+          return name === 'listInventory' ? data.inventory(query) : data.shifts(query);
+        });
+        if (res.locals.mcp) mcpReply(res, report);
+        else res.status(200).json({ requestId: res.locals.requestId, ...report });
+      } finally {
+        res.locals.inFlight = false;
+        res.locals.release();
+      }
+    });
+  }
   router.get('/me/stock-ledger', (req, res) => perform(res, () => readStockLedger(db, principal(res), req.query)));
+  router.get('/master/stock-ledger', (req, res) => perform(res, () => readMasterStockLedger(db, principal(res), req.query)));
   router.post('/master/stock/plan', (req, res) => {
     if (Object.keys(req.query).length) throw new AgentApiError(400, 'INVALID_QUERY', 'Supply the stock plan in the request body.');
     return perform(res, () => createAgentMasterStock(db, principal(res)).plan(req.body));
@@ -270,6 +298,19 @@ export function createAgentRouter(options: Options) {
   router.post('/master/stock/apply', (req, res) => {
     if (Object.keys(req.query).length) throw new AgentApiError(400, 'INVALID_QUERY', 'Supply the confirmed stock change in the request body.');
     return perform(res, () => createAgentMasterStock(db, principal(res)).apply(req.body, key(req)));
+  });
+  router.post('/master/stock/transfer-plan', (req, res) => {
+    if (Object.keys(req.query).length) throw new AgentApiError(400, 'INVALID_QUERY', 'Supply the stock transfer plan in the request body.');
+    return perform(res, () => createAgentLogistics(db, principal(res)).previewStockTransfer(req.body));
+  });
+  router.post('/master/stock/transfer-apply', (req, res) => {
+    if (Object.keys(req.query).length) throw new AgentApiError(400, 'INVALID_QUERY', 'Supply the confirmed stock transfer in the request body.');
+    return perform(res, () => createAgentLogistics(db, principal(res)).applyStockTransfer(req.body, key(req)));
+  });
+  router.get('/master/competitions', (req, res) => perform(res, () => createAgentCompetitions(db, principal(res)).masterListRegistrations(req.query)));
+  router.put('/master/competitions/decision', (req, res) => {
+    if (Object.keys(req.query).length) throw new AgentApiError(400, 'INVALID_QUERY', 'Specify the exact decision in the request body.');
+    return perform(res, () => createAgentCompetitions(db, principal(res)).masterDecideRegistration(req.body, key(req)));
   });
   const courseManagement = (res: express.Response) =>
     createAgentCourseManagement(db, principal(res), options.signingSecret, clock);
@@ -311,6 +352,11 @@ export function createAgentRouter(options: Options) {
     '/exams/tquk-courses': (owner: AgentPrincipal) => createAgentExams(db, owner).tqukCourses,
     '/exams/dates': (owner: AgentPrincipal) => createAgentExams(db, owner).dates,
     '/exams/applications': (owner: AgentPrincipal) => createAgentExams(db, owner).applications,
+    '/distributions': (owner: AgentPrincipal) => createAgentLogistics(db, owner).listDistributions,
+    '/competitions': (owner: AgentPrincipal) => createAgentCompetitions(db, owner).listCompetitions,
+    '/competition-registrations': (owner: AgentPrincipal) => createAgentCompetitions(db, owner).listRegistrations,
+    '/demo-assets': (owner: AgentPrincipal) => createAgentDemoAssets(db, owner).listAssets,
+    '/demo-assets/logs': (owner: AgentPrincipal) => createAgentDemoAssets(db, owner).listLogs,
   };
   for (const [path, read] of Object.entries(personalReads)) {
     router.get(path, async (req, res) => perform(res, () => read(principal(res))(req.query)));
@@ -342,10 +388,40 @@ export function createAgentRouter(options: Options) {
     '/account-requests': (owner: AgentPrincipal) => createAgentAccounts(db, owner).submitAccountRequest,
     '/certificate-applications': (owner: AgentPrincipal) => createAgentCertificates(db, owner).submit,
     '/exams/applications': (owner: AgentPrincipal) => createAgentExams(db, owner).submit,
+    '/sales': (owner: AgentPrincipal) => createAgentLogistics(db, owner).recordMaterialSale,
+    '/competition-registrations': (owner: AgentPrincipal) => createAgentCompetitions(db, owner).submitRegistration,
   };
   for (const [path, submit] of Object.entries(submissions)) {
     router.post(path, async (req, res) => perform(res, () => submit(principal(res))(req.body, key(req)), true));
   }
+  router.post('/me/course-sessions/:id/leave', async (req, res) => {
+    if (Object.keys(req.query).length) throw new AgentApiError(400, 'INVALID_QUERY', 'No query parameters are accepted.');
+    await perform(res, () => createAgentStaffWorkflows(db, principal(res)).requestMyLessonLeave(String(req.params.id), req.body, key(req)));
+  });
+  router.post('/me/shifts/:id/withdraw', async (req, res) => {
+    if (Object.keys(req.query).length) throw new AgentApiError(400, 'INVALID_QUERY', 'No query parameters are accepted.');
+    await perform(res, () => createAgentStaffWorkflows(db, principal(res)).withdrawMyPendingShift(String(req.params.id), req.body, key(req)));
+  });
+  router.put('/shifts/:id/review', async (req, res) => {
+    if (Object.keys(req.query).length) throw new AgentApiError(400, 'INVALID_QUERY', 'No query parameters are accepted.');
+    await perform(res, () => createAgentStaffWorkflows(db, principal(res)).reviewBranchShift(String(req.params.id), req.body, key(req)));
+  });
+  router.put('/hq/applications/:id/decision', async (req, res) => {
+    if (Object.keys(req.query).length) throw new AgentApiError(400, 'INVALID_QUERY', 'No query parameters are accepted.');
+    await perform(res, () => createAgentStaffWorkflows(db, principal(res)).reviewHeadOfficeApplication(String(req.params.id), req.body, key(req)));
+  });
+  router.post('/distributions/:id/confirm', async (req, res) => {
+    if (Object.keys(req.query).length) throw new AgentApiError(400, 'INVALID_QUERY', 'No query parameters are accepted.');
+    await perform(res, () => createAgentLogistics(db, principal(res)).confirmDistributionHandover(String(req.params.id), req.body, key(req)));
+  });
+  router.post('/demo-assets/:id/checkout', async (req, res) => {
+    if (Object.keys(req.query).length) throw new AgentApiError(400, 'INVALID_QUERY', 'No query parameters are accepted.');
+    await perform(res, () => createAgentDemoAssets(db, principal(res)).checkoutAsset(String(req.params.id), req.body, key(req)));
+  });
+  router.post('/demo-assets/:id/return', async (req, res) => {
+    if (Object.keys(req.query).length) throw new AgentApiError(400, 'INVALID_QUERY', 'No query parameters are accepted.');
+    await perform(res, () => createAgentDemoAssets(db, principal(res)).returnAsset(String(req.params.id), req.body, key(req)));
+  });
   router.put('/me/course-sessions/:id/check-in', async (req, res) => {
     await perform(res, () => createAgentAttendance(db, principal(res)).checkInLesson(String(req.params.id), req.body));
   });

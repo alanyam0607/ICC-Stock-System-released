@@ -28,7 +28,7 @@ const accountItems = (row: Row) =>
   );
 
 /** These extra actions require a currently verified head-office Master in the caller and SQL. */
-export const applicationCompletionActions = ['confirm_payment', 'fill_credentials'] as const;
+export const applicationCompletionActions = ['confirm_payment', 'fill_credentials', 'distribute', 'ship'] as const;
 export const isApplicationCompletionAction = (
   action: unknown,
 ): action is (typeof applicationCompletionActions)[number] =>
@@ -139,13 +139,30 @@ export function branchActions(row: Row): string[] {
     row.items.every(plain)
   )
     return ['confirm_payment'];
+  if (row.type === 'Account' && row.status === 'Partially Confirmed' && accountItems(row)) {
+    const complete = row.items.every(
+      (item: Row) => credentialPresent(item.accountUser) && credentialPresent(item.accountPass),
+    );
+    return complete ? ['distribute'] : ['fill_credentials'];
+  }
   if (
-    row.type === 'Account' &&
+    (row.type === 'Certificate' || row.type === 'Exam') &&
     row.status === 'Partially Confirmed' &&
-    accountItems(row) &&
-    row.items.some((item: Row) => !credentialPresent(item.accountUser) || !credentialPresent(item.accountPass))
-  )
-    return ['fill_credentials'];
+    Array.isArray(row.items) &&
+    row.items.length > 0 &&
+    row.items.every((item: unknown) => plain(item) && validId(item.itemId))
+  ) {
+    return ['distribute'];
+  }
+  if (
+    (row.type === 'Material' || row.type === 'Part') &&
+    row.status === 'Partially Confirmed' &&
+    Array.isArray(row.items) &&
+    row.items.length > 0 &&
+    row.items.every((item: unknown) => plain(item) && validId(item.itemId))
+  ) {
+    return ['ship'];
+  }
   return [];
 }
 
@@ -154,6 +171,44 @@ export function branchActions(row: Row): string[] {
  * No split, stock, shipment or distribution. Never return patches as public DTOs. */
 export function branchPatch(row: Row, body: unknown): Row {
   if (plain(body) && isApplicationCompletionAction(body.action)) {
+    if (body.action === 'distribute') {
+      if (Object.keys(body).length !== 1)
+        return fail(400, 'INVALID_DECISION', 'Distribution accepts only the action field.');
+      if (!['Account', 'Certificate', 'Exam'].includes(row.type) || row.status !== 'Partially Confirmed')
+        return fail(
+          409,
+          'ACCOUNT_DISTRIBUTION_UNAVAILABLE',
+          'Distribution requires a Partially Confirmed Account, Certificate or Exam application.',
+        );
+      if (!branchActions(row).includes('distribute'))
+        return fail(
+          422,
+          'ACCOUNT_CREDENTIALS_INCOMPLETE',
+          'Every account item must have a stored username and password before distribution.',
+        );
+      return { status: 'Shipped' };
+    }
+    if (body.action === 'ship') {
+      if (Object.keys(body).some((key) => !['action', 'trackingNumber'].includes(key)))
+        return fail(400, 'INVALID_DECISION', 'Shipment accepts only action and optional trackingNumber.');
+      if (!['Material', 'Part'].includes(row.type) || !branchActions(row).includes('ship'))
+        return fail(409, 'SHIP_UNAVAILABLE', 'Shipment requires a Partially Confirmed Material or Part application.');
+      let trackingNumber: string | undefined;
+      if (body.trackingNumber !== undefined) {
+        if (
+          typeof body.trackingNumber !== 'string' ||
+          !body.trackingNumber.trim() ||
+          body.trackingNumber.trim().length > 100 ||
+          /[\u0000-\u001f\u007f]/.test(body.trackingNumber)
+        )
+          return fail(400, 'INVALID_TRACKING', 'trackingNumber must be 1 to 100 printable characters.');
+        trackingNumber = body.trackingNumber.trim();
+      }
+      return {
+        status: 'Shipped',
+        ...(trackingNumber === undefined ? {} : { trackingNumber }),
+      };
+    }
     if (!branchActions(row).includes(body.action))
       return fail(409, 'APPROVAL_NOT_AVAILABLE', 'The requested action is no longer available for this record.');
     if (body.action === 'fill_credentials') return credentialPatch(row, body);
@@ -333,5 +388,24 @@ export const branchDecisions = [
     },
     description:
       'Head-office Master only. Account applications at Partially Confirmed. Choose any subset of zero-based item indices. Each entry must fill at least one currently missing field and leave a complete pair. Omit all already-filled fields. Supplying an existing field is rejected without comparing its value, even when it matches. No leading/trailing whitespace or control characters. Stores only supplied missing credentials, without sending or distributing accounts, generating defaults, or changing status. Passwords never appear in list responses or receipts, and submitted credentials never appear in decision receipts.',
+  },
+  {
+    type: 'object',
+    additionalProperties: false,
+    required: ['action'],
+    properties: { action: { type: 'string', enum: ['distribute'] } },
+    description:
+      'Head-office Master only. Dispatches a Partially Confirmed Account (requires credentialsComplete on every item), Certificate or Exam application into Pending distribution_records for the requesting branch and marks the application Shipped in one audited transaction. Branch handover to students is separate.',
+  },
+  {
+    type: 'object',
+    additionalProperties: false,
+    required: ['action'],
+    properties: {
+      action: { type: 'string', enum: ['ship'] },
+      trackingNumber: { type: 'string', minLength: 1, maxLength: 100 },
+    },
+    description:
+      'Head-office Master only. Ships a Partially Confirmed Material or Part application (marking status Shipped with optional trackingNumber). For Material applications, physical stock items are atomically transferred from the supplier branch to the requesting branch with Transfer Out / Transfer In ledger movements.',
   },
 ];

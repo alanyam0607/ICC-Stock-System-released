@@ -3,12 +3,16 @@ import { masterStockActions, masterStockOperation } from './agentMasterStock';
 import { AGENT_COMMENT } from './agentGuide';
 import { courseChangeSchemas } from './agentCoursePlan';
 import { reviewPaths } from './agentMasterReview';
-import { reviewReadScope, type AgentPrincipal, type AgentScope } from './agentTypes';
+import { agentAllows, reviewReadScope, type AgentPrincipal, type AgentScope } from './agentTypes';
 import { accountPaths } from './agentAccountsSpec';
 import { certificatePaths } from './agentCertificatesSpec';
 import { examPaths } from './agentExamsSpec';
 import { mediaPaths, progressBodySchema, progressResponseSchema } from './agentMediaSpec';
 import { expensePdfPaths, expenseSubmissionSuccessResponses } from './agentExpensePdfSpec';
+import { staffWorkflowPaths } from './agentStaffWorkflows';
+import { logisticsPaths } from './agentLogistics';
+import { competitionPaths } from './agentCompetitions';
+import { demoAssetPaths } from './agentDemoAssets';
 
 const text = { type: 'string' };
 const id = { type: 'string', minLength: 1, maxLength: 100 };
@@ -25,6 +29,18 @@ const query = (name: string) => ({ name, in: 'query', required: false, schema:
 const read = (operationId: string, summary: string, keys: string[], scope: AgentScope) => ({
   get: { operationId, summary, 'x-required-scope': scope, parameters: [...keys, 'limit', 'offset'].map(query), responses },
 });
+export const dailyReportPaths = {
+  '/master/reports/stocktake': { get: {
+    operationId: 'exportMasterStocktakeSheet', 'x-required-scope': 'inventory:read',
+    summary: 'Master only. Prepare a private stocktake CSV for one branch or warehouse from existing stock rows. Actual counts stay blank. Decode resource.blob; continue with nextOffset when present. Live pages, no stock changes.',
+    parameters: [{ ...query('branchId'), required: true }, query('offset')], responses,
+  } },
+  '/master/reports/shifts': { get: {
+    operationId: 'exportMasterShiftRoster', 'x-required-scope': 'shifts:read',
+    summary: 'Master only. Export approved shifts for one branch, 1–31 inclusive Hong Kong dates. Decode resource.blob, deliver the CSV privately and continue with nextOffset when present. No email or shift changes.',
+    parameters: [...['branchId', 'fromDate', 'toDate'].map(name => ({ ...query(name), required: true })), query('offset')], responses,
+  } },
+};
 const object = (properties: Record<string, object>, required: string[]) => ({ type: 'object', additionalProperties: false, properties, required });
 const idempotency = { name: 'Idempotency-Key', in: 'header', required: true,
   description: 'Generate once per new submission. Reuse the same key and identical body when reconciling an uncertain result.',
@@ -83,8 +99,19 @@ export const agentOpenApi = {
     '/part-requests': { post: submission('submitPartRequest', 'parts:write', 'Request parts from HQ. Track with GET /requests?type=Part.',
       object({ branchId: id, items: requestedItems }, ['items'])) },
     ...reviewPaths,
+    ...dailyReportPaths,
+    '/master/stock-ledger': read(
+      'listMasterStockLedger',
+      'Master only. Read inventory movements across all school branches and warehouses, or filter by an exact branchId. Supply a Hong Kong date range (up to 93 inclusive days) or an exact movementId. Optional type: Distribution, Recovery, Restock, Sale, Stocktake, Transfer In or Transfer Out. Follow nextOffset until null, even after a short or empty page. resultQty is a historical balance. Notes and operator details are excluded.',
+      ['branchId', 'movementId', 'itemId', 'type', 'fromDate', 'toDate'],
+      'stock-ledger-all:read',
+    ),
     '/master/stock/plan': { post: masterStockOperation('plan') },
     '/master/stock/apply': { post: masterStockOperation('apply') },
+    ...staffWorkflowPaths,
+    ...logisticsPaths,
+    ...competitionPaths,
+    ...demoAssetPaths,
     '/master/course-tutors': read('findAssignableTutors', 'Current eligible staff. Search and verify exact account IDs before assigning anyone.', ['search'], 'courses-manage:read'),
     '/master/courses': read('manageSchoolCourseLookup', 'List school course templates, optionally search by title or inclusive date overlap. Use courseId alone for exact lesson IDs, assignments, pay and protected history.', ['courseId', 'search', 'fromDate', 'toDate'], 'courses-manage:read'),
     '/master/courses/plan': { post: {
@@ -200,6 +227,21 @@ type Operation = { operationId: string; 'x-required-scope'?: string;
   'x-required-scopes'?: string[]; 'x-required-any-scope'?: string[]; 'x-allowed-actions'?: string[] };
 const sharedPaths = new Set(['/me', '/openapi.json', '/branches', '/users', '/inventory', '/attendance',
   '/course-sessions', '/course-sessions/{id}/progress', '/shifts', '/requests', '/material-requests']);
+const adminOnlyPaths = new Set([
+  '/shifts/{id}/review',
+  '/hq/applications/{id}/decision',
+  '/sales',
+  '/competitions',
+  '/competition-registrations',
+]);
+const nonTraineePaths = new Set([
+  '/distributions',
+  '/distributions/{id}/confirm',
+  '/demo-assets',
+  '/demo-assets/logs',
+  '/demo-assets/{id}/checkout',
+  '/demo-assets/{id}/return',
+]);
 
 /** Discovery mirrors effective key scopes. Handlers still authorize each individual resource. */
 export function agentDiscovery(principal: AgentPrincipal) {
@@ -209,6 +251,13 @@ export function agentDiscovery(principal: AgentPrincipal) {
   for (const [path, methods] of Object.entries(agentOpenApi.paths)) {
     if (path.startsWith('/master/') && principal.ownerRole !== 'master') continue;
     if (path === '/me/stock-ledger' && principal.ownerRole !== 'master' && principal.ownerRole !== 'admin') continue;
+    if (adminOnlyPaths.has(path) && principal.ownerRole !== 'master' && principal.ownerRole !== 'admin') continue;
+    if (
+      path === '/hq/applications/{id}/decision' &&
+      !agentAllows(principal.scopeGrants?.['hq-applications:write']?.branchIds ?? principal.branchIds, 'main')
+    )
+      continue;
+    if (nonTraineePaths.has(path) && !['master', 'admin', 'tutor'].includes(principal.ownerRole ?? '')) continue;
     if (!principal.ownerId && !sharedPaths.has(path)) continue;
     for (const [method, originalOperation] of Object.entries(methods) as [string, Operation][]) {
       let operation = originalOperation;
@@ -219,7 +268,11 @@ export function agentDiscovery(principal: AgentPrincipal) {
         operation = masterStockOperation(path.endsWith('/apply') ? 'apply' : 'plan', allowed);
       }
       const scope = operation['x-required-scope'];
-      if (scope && !principal.scopes.includes(scope as AgentScope)) continue;
+      if (scope) {
+        const required = scope as AgentScope;
+        const pairedRead = reviewReadScope(required);
+        if (!principal.scopes.includes(required) || (pairedRead && !principal.scopes.includes(pairedRead))) continue;
+      }
       if (path.startsWith('/master/')) {
         if (!scope) continue;
         const required = scope as AgentScope;

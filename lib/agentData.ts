@@ -1,3 +1,4 @@
+import { sessionAssignments as agentSessionAssignments } from './sessionAssignments';
 import { AgentApiError, agentAllows, agentScopePrincipal, requireAgentScope, type AgentDatabase, type AgentPrincipal } from './agentTypes';
 import { decodeShiftTutorNote, decodeAdminNoteAndWorkType } from './tutorShiftNotes';
 
@@ -151,21 +152,7 @@ export async function applicationDatePage(makeQuery: () => any, range: ReturnTyp
   return {data:selected,nextOffset:cursor};
 }
 
-/** Session overrides are authoritative. Do not restore an obsolete legacy assistant or historical submitter. */
-export function agentSessionAssignments(row: Record<string, any>): { userId: string; role: 'main' | 'assistant'; status: 'assigned' | 'leave_requested' }[] {
-  const active = (value: unknown) => value == null || value === '' || value === 'assigned' || value === 'leave_requested';
-  const result: { userId: string; role: 'main' | 'assistant'; status: 'assigned' | 'leave_requested' }[] = [];
-  const add = (userId: unknown, role: 'main' | 'assistant', status: unknown) => {
-    if (typeof userId === 'string' && userId && active(status)) result.push({ userId, role, status: status === 'leave_requested' ? status : 'assigned' });
-  };
-  add(row.main_tutor_id, 'main', row.main_tutor_status);
-  let assistants = row.assistant_tutors;
-  if (typeof assistants === 'string') { try { assistants = JSON.parse(assistants); } catch { return result; } }
-  if (Array.isArray(assistants) && assistants.length) {
-    for (const assistant of assistants) if (assistant && typeof assistant === 'object') add(assistant.tutor_id, 'assistant', assistant.status);
-  } else if (assistants == null || Array.isArray(assistants)) add(row.assistant_tutor_id, 'assistant', row.assistant_tutor_status);
-  return result;
-}
+export { agentSessionAssignments };
 
 const assignmentColumns = 'id,course_id,session_date,start_time,end_time,main_tutor_id,main_tutor_status,assistant_tutor_id,assistant_tutor_status,assistant_tutors';
 async function assignedSessionPage(db: AgentDatabase, allowed: string[], input: Query, limit: number, offset: number, range: ReturnType<typeof dates>): Promise<{ data: any[]; nextOffset: number | null }> {
@@ -346,17 +333,27 @@ function createAgentDataCore(db: AgentDatabase, principal: AgentPrincipal) {
       if (!principal.userIds.includes('*')) denied();
       const requestId = text(input, 'requestId'), range = dates(input, requestId), allowed = ids(principal.branchIds, text(input, 'branchId'));
       const configuredOrigins = principal.requestFromBranchIds === undefined ? null : ids(principal.requestFromBranchIds);
-      const allowedOrigins = allowed === null ? configuredOrigins : configuredOrigins === null ? allowed : allowed.filter(id => configuredOrigins.includes(id));
-      if (allowedOrigins?.length === 0) denied();
+      // Warehouse Admin grants have narrow branchIds (e.g. ['kwai-chung-wh']) and wildcard fromBranchIds (['*']):
+      // they may read Material/Part requests originating from OR addressed to their warehouse branch only.
+      const warehouseInvolved = allowed !== null && configuredOrigins === null && Array.isArray(principal.requestFromBranchIds) && principal.requestFromBranchIds.includes('*');
+      const allowedOrigins = warehouseInvolved ? null : allowed === null ? configuredOrigins : configuredOrigins === null ? allowed : allowed.filter(id => configuredOrigins.includes(id));
+      if (!warehouseInvolved && allowedOrigins?.length === 0) denied();
+      if (warehouseInvolved && allowed.some(id => /[(),\\"\s]/.test(id))) denied();
       const type = choices(input, 'type', ['Material', 'Account', 'TQUK', 'Exam', 'Part', 'Certificate']);
+      if (warehouseInvolved && type !== undefined && !['Material', 'Part'].includes(type)) denied();
       const status = choices(input, 'status', ['Pending', 'Pending Payment', 'Partially Confirmed', 'Confirmed', 'Shipped', 'Completed']);
       const result = await applicationDatePage(() => {
-        let query = constrain(db.from('applications').select(fields.requests), 'fromBranchId', allowedOrigins);
+        let query = warehouseInvolved
+          ? db.from('applications').select(fields.requests).in('type', ['Material', 'Part'])
+              .or(`fromBranchId.in.(${allowed.join(',')}),toBranchId.in.(${allowed.join(',')})`)
+          : constrain(db.from('applications').select(fields.requests), 'fromBranchId', allowedOrigins);
         if (requestId !== undefined) query = query.eq('id', requestId);
         if (type !== undefined) query = query.eq('type', type);
         if (status !== undefined) query = query.eq('status', status);
         return query;
-      }, range, limit, offset, row => (!allowedOrigins || allowedOrigins.includes(row.fromBranchId))
+      }, range, limit, offset, row => (warehouseInvolved
+          ? ['Material', 'Part'].includes(row.type) && (allowed.includes(row.fromBranchId) || allowed.includes(row.toBranchId))
+          : (!allowedOrigins || allowedOrigins.includes(row.fromBranchId)))
         && (!requestId || row.id === requestId) && (!type || row.type === type) && (!status || row.status === status)
         && Array.isArray(row.items) && row.items.every(item => item && typeof item === 'object' && !Array.isArray(item)));
       return { ...result, asOf, data: result.data.map(row => ({ ...pick(row, fields.requests), items: row.items.map((item: Record<string, any>) =>

@@ -190,9 +190,9 @@ test('domain policies follow Portal roles and restrict branch-visible data to th
   assert.deepEqual(admin.branchIds, ['main']); assert.deepEqual(admin.userIds, [baseOwner.id]);
   assert.deepEqual(admin.scopeGrants['courses:read'], { branchIds: ['main'], userIds: [baseOwner.id] });
   assert.deepEqual(admin.scopeGrants['progress:write'], { branchIds: ['main'], userIds: [baseOwner.id] });
-  assert.deepEqual(admin.scopeGrants['attendance:read'], { branchIds: ['main'], userIds: ['*'] });
-  assert.deepEqual(admin.scopeGrants['shifts:read'], { branchIds: ['main'], userIds: ['*'] });
-  assert.deepEqual(admin.scopeGrants['directory:read'], { branchIds: ['main'], userIds: ['*'] });
+  assert.deepEqual(admin.scopeGrants['attendance:read'], { branchIds: ['main', 'fortress-hill'], userIds: ['*'] });
+  assert.deepEqual(admin.scopeGrants['shifts:read'], { branchIds: ['main', 'fortress-hill'], userIds: ['*'] });
+  assert.deepEqual(admin.scopeGrants['directory:read'], { branchIds: ['main', 'fortress-hill'], userIds: ['*'] });
   assert.deepEqual(admin.scopeGrants['requests:read'], { branchIds: ['main'], userIds: ['*'], fromBranchIds: ['main'] });
   assert.deepEqual(admin.scopeGrants['requests:write'], { branchIds: ['*'], userIds: [baseOwner.id], fromBranchIds: ['main'] });
   const normalAdmin = deriveAgentUserPolicy(profile('admin', 'branch-2'), policyBranch('branch-2', 'branch'));
@@ -203,7 +203,9 @@ test('domain policies follow Portal roles and restrict branch-visible data to th
   const customHQ = deriveAgentUserPolicy(profile('admin', 'other-hq'), policyBranch('other-hq', 'main'));
   assert.deepEqual(customHQ.scopeGrants['requests:read']?.fromBranchIds, ['other-hq']);
   const warehouseAdmin = deriveAgentUserPolicy(profile('admin', 'store'), policyBranch('store', 'warehouse'));
-  assert.equal(warehouseAdmin.scopes.includes('requests:read'), false);
+  assert.equal(warehouseAdmin.scopes.includes('requests:read'), true);
+  assert.deepEqual(warehouseAdmin.scopeGrants['requests:read'], { branchIds: ['store'], userIds: ['*'], fromBranchIds: ['*'] });
+  assert.equal(warehouseAdmin.scopes.includes('requests:write'), false);
   for (const scope of ['accounts:write', 'certificates:write', 'exams:write', 'parts:write'] as const) {
     assert.equal(warehouseAdmin.scopes.includes(scope), false);
     assert.deepEqual(normalAdmin.scopeGrants[scope], { branchIds: ['branch-2'], userIds: [baseOwner.id] });
@@ -216,9 +218,9 @@ test('domain policies follow Portal roles and restrict branch-visible data to th
       assert.deepEqual(own.scopeGrants[scope], { branchIds: ['main'], userIds: [baseOwner.id] });
     }
     assert.equal(own.scopes.includes('inventory:read'), role === 'tutor');
-    assert.deepEqual(own.scopeGrants['attendance:read'], { branchIds: ['main'], userIds: [baseOwner.id] });
-    assert.deepEqual(own.scopeGrants['shifts:write'], { branchIds: ['main'], userIds: [baseOwner.id] });
-    assert.deepEqual(own.scopeGrants['directory:read'], { branchIds: ['main'], userIds: [baseOwner.id] });
+    assert.deepEqual(own.scopeGrants['attendance:read'], { branchIds: ['main', 'fortress-hill'], userIds: [baseOwner.id] });
+    assert.deepEqual(own.scopeGrants['shifts:write'], { branchIds: ['main', 'fortress-hill'], userIds: [baseOwner.id] });
+    assert.deepEqual(own.scopeGrants['directory:read'], { branchIds: ['main', 'fortress-hill'], userIds: [baseOwner.id] });
   }
   for (const id of ['fortress-hill', 'fortress_hill', 'fh']) {
     assert.equal(deriveAgentUserPolicy(profile('tutor', id), policyBranch(id, 'branch')).scopes.includes('courses:read'), true);
@@ -283,7 +285,7 @@ test('an existing wildcard grant is narrowed to the current branch and never gai
   const prior = grant({ scopes: ['shifts:read','attendance:read','directory:read'] });
   const current = await access.resolvePrincipal(prior);
   assert.deepEqual(current.scopes, prior.scopes);
-  for (const scope of current.scopes) assert.deepEqual(current.scopeGrants[scope], { branchIds:['main'], userIds:[baseOwner.id] });
+  for (const scope of current.scopes) assert.deepEqual(current.scopeGrants[scope], { branchIds:['main', 'fortress-hill'], userIds:[baseOwner.id] });
 });
 
 test('bad injected clock is sanitized and password fingerprints cannot be reused under another signing secret', async () => {

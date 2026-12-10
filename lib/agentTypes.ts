@@ -2,15 +2,26 @@ export const AGENT_SCOPES = [
   'directory:read',
   'inventory:read',
   'stock-ledger:read',
+  'stock-ledger-all:read',
   'stock-restock:write',
   'stock-adjust:write',
+  'stock-transfer:write',
+  'sales:write',
   'courses:read',
   'attendance:read',
   'shifts:read',
   'requests:read',
+  'distributions:read',
+  'distributions:write',
+  'competitions:read',
+  'competitions:write',
+  'demo-assets:read',
+  'demo-assets:write',
   'progress:write',
   'shifts:write',
+  'branch-shifts:write',
   'requests:write',
+  'hq-applications:write',
   'accounts:read',
   'accounts:write',
   'certificates:read',
@@ -21,12 +32,15 @@ export const AGENT_SCOPES = [
   'expenses:read',
   'expenses:write',
   'course-checkin:write',
+  'my-course-leave:write',
   'applications-review:read',
   'applications-review:write',
   'expenses-review:read',
   'expenses-review:write',
   'shifts-review:read',
   'shifts-review:write',
+  'competitions-review:read',
+  'competitions-review:write',
   'courses-manage:read',
   'courses-manage:write',
   'course-leave:write',
@@ -68,8 +82,19 @@ export interface AgentDatabase {
 }
 
 export function reviewReadScope(scope: AgentScope): AgentScope | undefined {
-  if (scope === 'stock-restock:write' || scope === 'stock-adjust:write') return 'inventory:read';
+  if (
+    scope === 'stock-restock:write' ||
+    scope === 'stock-adjust:write' ||
+    scope === 'stock-transfer:write' ||
+    scope === 'sales:write'
+  )
+    return 'inventory:read';
   if (scope === 'course-leave:write') return 'courses-manage:read';
+  if (scope === 'branch-shifts:write') return 'shifts:read';
+  if (scope === 'hq-applications:write') return 'requests:read';
+  if (scope === 'distributions:write') return 'distributions:read';
+  if (scope === 'competitions:write') return 'competitions:read';
+  if (scope === 'demo-assets:write') return 'demo-assets:read';
   return scope.endsWith('-review:write') || scope === 'courses-manage:write'
     ? (scope.replace(':write', ':read') as AgentScope)
     : undefined;

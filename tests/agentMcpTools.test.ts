@@ -73,6 +73,16 @@ test('dynamic stock action schemas and nested business contracts remain intact a
 
 test('all GET tools remain usable including original-key PDF retrieval and safe encoded path/query values', () => {
   for (const operation of agentDiscovery(master).operations.filter((operation) => operation.method === 'GET')) {
+    if (operation.path.startsWith('/master/reports/')) {
+      const query =
+        operation.operationId === 'exportMasterShiftRoster'
+          ? { branchId: 'hq', fromDate: '2027-01-01', toDate: '2027-01-31' }
+          : { branchId: 'hq' };
+      const report = plan(operation.operationId, { query });
+      assert.equal(report.method, 'GET');
+      assert.ok(report.url.startsWith(operation.path + '?branchId=hq'));
+      continue;
+    }
     const args =
       operation.operationId === 'downloadMySubmittedExpensePdf'
         ? { path: { id: 'claim-1' }, idempotencyKey: key }
@@ -219,6 +229,104 @@ test('every mutation workflow has a bounded static request plan without changing
         confirmPublicSharing: true,
       },
       confirm: true,
+    },
+    requestMyLessonLeave: {
+      path: { id: 'session-1' },
+      body: { role: 'main', confirmLeave: true },
+      confirm: true,
+      idempotencyKey: key,
+    },
+    withdrawMyPendingShift: {
+      path: { id: 'shift-1' },
+      body: { confirmWithdraw: true },
+      confirm: true,
+      idempotencyKey: key,
+    },
+    reviewBranchShift: {
+      path: { id: 'shift-1' },
+      body: {
+        confirm: true,
+        decision: {
+          action: 'approve',
+          approvedStartTime: '10:00',
+          approvedEndTime: '12:00',
+          approvedWorkType: 'teaching',
+        },
+      },
+      idempotencyKey: key,
+    },
+    reviewHeadOfficeApplication: {
+      path: { id: 'app-1' },
+      body: { confirm: true, decision: { action: 'approve', referenceId: 'INV-HQ-1' } },
+      idempotencyKey: key,
+    },
+    confirmDistributionHandover: {
+      path: { id: 'dist-1' },
+      body: { confirmHandover: true },
+      confirm: true,
+      idempotencyKey: key,
+    },
+    previewMasterStockTransfer: {
+      body: {
+        fromBranchId: 'kwai-chung-wh',
+        toBranchId: 'main',
+        items: [{ itemId: 'book', quantity: 2 }],
+        reason: 'Restock branch',
+      },
+    },
+    applyMasterStockTransfer: {
+      body: {
+        fromBranchId: 'kwai-chung-wh',
+        toBranchId: 'main',
+        items: [{ itemId: 'book', quantity: 2 }],
+        reason: 'Restock branch',
+        version: hash,
+        confirm: true,
+      },
+      idempotencyKey: key,
+    },
+    recordMaterialSale: {
+      body: {
+        branchId: 'main',
+        studentName: 'Student',
+        orderId: 'INV-001',
+        items: [{ itemId: 'book', quantity: 1 }],
+        confirmSale: true,
+      },
+      confirm: true,
+      idempotencyKey: key,
+    },
+    submitCompetitionRegistration: {
+      body: {
+        competitionId: 'comp-1',
+        branchId: 'main',
+        studentName: 'Student',
+        confirmRegistration: true,
+      },
+      confirm: true,
+      idempotencyKey: key,
+    },
+    masterDecide_competitions: {
+      body: {
+        recordId: 'reg-1',
+        branchId: 'main',
+        version: hash,
+        confirm: true,
+        decision: { action: 'confirm_payment' },
+      },
+      idempotencyKey: key,
+    },
+    checkoutDemoAsset: {
+      path: { id: '00000000-0000-4000-8000-000000000001' },
+      body: { toLocation: 'St. Mary School', confirmCheckout: true },
+      confirm: true,
+      idempotencyKey: key,
+    },
+    returnDemoAsset: {
+      path: { id: '00000000-0000-4000-8000-000000000001' },
+      body: { confirmReturn: true },
+      confirm: true,
+      idempotencyKey: key,
     },
   };
   const operations = agentDiscovery(master).operations.filter((operation) => operation.method !== 'GET');

@@ -170,8 +170,10 @@ function createAgentWritesCore(db: AgentDatabase, principal: AgentPrincipal) {
     const note = input.note === undefined ? '' : text(input.note, 'note', 5000, true);
     const workTypes: ('teaching' | 'misc')[] = input.workType === 'both' ? ['teaching', 'misc'] : [input.workType];
     const user = await staff(tutorId); await branch(branchId);
-    if ((!principal.userIds.includes('*') || !principal.branchIds.includes('*')) && user.branchId !== branchId) {
-      return fail(403, 'STAFF_BRANCH_MISMATCH', 'Scoped shift submissions must use the staff account home branch.');
+    const samePool = user.branchId === branchId
+      || (['main', 'fortress-hill'].includes(user.branchId) && ['main', 'fortress-hill'].includes(branchId));
+    if ((!principal.userIds.includes('*') || !principal.branchIds.includes('*')) && !samePool) {
+      return fail(403, 'STAFF_BRANCH_MISMATCH', 'Scoped shift submissions must use the staff account home or shared-pool branch.');
     }
     const now = new Date().toISOString();
     const payload = { id: operationId(principal, 'SHIFT', requestKey), tutor_id: tutorId,

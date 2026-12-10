@@ -70,30 +70,53 @@ export function deriveAgentUserPolicy(user: AgentOwnerProfile, branch: AgentOwne
   };
   if (user.role === 'master') {
     for (const scope of AGENT_SCOPES) set(scope, ['*'], ['*'], scope.startsWith('requests:') ? ['*'] : undefined);
-    for (const scope of ['expenses:read', 'expenses:write', 'course-checkin:write', 'stock-ledger:read'] as const) set(scope, [user.branchId], [user.id]);
+    for (const scope of ['expenses:read', 'expenses:write', 'course-checkin:write', 'my-course-leave:write', 'stock-ledger:read'] as const) set(scope, [user.branchId], [user.id]);
     return { scopes: [...AGENT_SCOPES], branchIds: [user.branchId], userIds: [user.id], scopeGrants };
   }
   const home = [user.branchId], self = [user.id];
+  const branchId = user.branchId.toLowerCase();
+  const schoolAccess = branch.type === 'main' || ['main', 'fortress-hill', 'fortress_hill', 'fh'].includes(branchId)
+    || branch.name.includes('炮台山');
+  const sharedStaffBranches = schoolAccess ? Array.from(new Set([user.branchId, 'main', 'fortress-hill'])) : home;
   const isAdmin = user.role === 'admin';
   const visiblePeople = isAdmin ? ['*'] : self;
   const scopes: AgentScope[] = ['directory:read', 'attendance:read', 'shifts:read', 'shifts:write',
-    'courses:read', 'expenses:read', 'expenses:write', 'course-checkin:write'];
+    'courses:read', 'expenses:read', 'expenses:write', 'course-checkin:write', 'my-course-leave:write'];
   for (const scope of ['directory:read', 'attendance:read', 'shifts:read', 'shifts:write'] as const) {
-    set(scope, home, visiblePeople);
+    set(scope, sharedStaffBranches, visiblePeople);
   }
-  for (const scope of ['courses:read', 'expenses:read', 'expenses:write', 'course-checkin:write'] as const) {
+  for (const scope of ['courses:read', 'expenses:read', 'expenses:write', 'course-checkin:write', 'my-course-leave:write'] as const) {
     set(scope, home, self);
   }
   if (isAdmin) {
     scopes.push('stock-ledger:read');
     set('stock-ledger:read', home, self);
+    if (branch.type === 'warehouse') {
+      scopes.push('requests:read');
+      set('requests:read', home, ['*'], ['*']);
+    }
   }
   if (user.role !== 'trainee') {
     scopes.push('inventory:read');
     set('inventory:read', home, self);
+    if (branch.type !== 'warehouse') {
+      for (const scope of ['distributions:read', 'distributions:write', 'demo-assets:read', 'demo-assets:write'] as const) {
+        scopes.push(scope);
+        set(scope, home, self);
+      }
+    }
   }
   if (isAdmin && branch.type !== 'warehouse') {
-    for (const scope of ['accounts:read', 'accounts:write', 'certificates:read', 'certificates:write', 'exams:read', 'exams:write', 'parts:write'] as const) {
+    scopes.push('branch-shifts:write');
+    set('branch-shifts:write', sharedStaffBranches, ['*']);
+    for (const scope of [
+      'accounts:read', 'accounts:write',
+      'certificates:read', 'certificates:write',
+      'exams:read', 'exams:write',
+      'parts:write',
+      'sales:write',
+      'competitions:read', 'competitions:write',
+    ] as const) {
       scopes.push(scope);
       set(scope, home, self);
     }
@@ -101,10 +124,11 @@ export function deriveAgentUserPolicy(user: AgentOwnerProfile, branch: AgentOwne
     set('requests:read', home, ['*'], home);
     // Supplies can come from another branch. Only the owner's branch can originate a request.
     set('requests:write', ['*'], self, home);
+    if (branch.type === 'main') {
+      scopes.push('hq-applications:write');
+      set('hq-applications:write', home, ['*']);
+    }
   }
-  const branchId = user.branchId.toLowerCase();
-  const schoolAccess = branch.type === 'main' || ['main', 'fortress-hill', 'fortress_hill', 'fh'].includes(branchId)
-    || branch.name.includes('炮台山');
   if (schoolAccess) {
     scopes.push('progress:write');
     set('progress:write', home, self);

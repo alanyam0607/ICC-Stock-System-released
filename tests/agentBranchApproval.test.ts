@@ -101,7 +101,12 @@ test('never split, drop or reorder students/non-stock rows, and preserve zero/de
 });
 
 test('non-pending states, unsupported types, malformed quantities and mixed partial rows have no automatic action', () => {
-  for (const status of ['Partially Confirmed', 'Confirmed', 'Shipped', 'Completed', 'pending', null]) {
+  assert.deepEqual(branchActions(row('Material', { status: 'Partially Confirmed' })), ['ship']);
+  assert.throws(
+    () => branchPatch(row('Material', { status: 'Partially Confirmed' }), { action: 'approve', referenceId: 'INV' }),
+    code('APPROVAL_NOT_AVAILABLE'),
+  );
+  for (const status of ['Confirmed', 'Shipped', 'Completed', 'pending', null]) {
     const source = row('Material', { status });
     assert.deepEqual(branchActions(source), []);
     assert.throws(
@@ -131,7 +136,8 @@ test('body cannot provide quantities, action aliases, payment, credentials, stat
     [],
     {},
     { action: 'paid' },
-    { action: 'ship' },
+    { action: 'cancel' },
+    { action: 'ship', extra: true },
     { action: 'approve', items: [] },
     { action: 'approve', confirmedQty: 1 },
     { action: 'approve', status: 'Completed' },
@@ -142,6 +148,7 @@ test('body cannot provide quantities, action aliases, payment, credentials, stat
     assert.throws(() => branchPatch(row(), body), code('INVALID_DECISION'));
   for (const referenceId of ['', ' ', null, 123, 'line\nbreak', 'x'.repeat(201)])
     assert.throws(() => branchPatch(row(), { action: 'approve', referenceId }), code('INVALID_REFERENCE'));
+  assert.throws(() => branchPatch(row(), { action: 'ship' }), code('SHIP_UNAVAILABLE'));
 });
 
 test('queue projection includes type-specific safe scalars and accountLoginId without leaking passwords, contacts or arbitrary nested data', () => {
@@ -196,7 +203,7 @@ test('queue projection includes type-specific safe scalars and accountLoginId wi
 });
 
 test('OpenAPI initial approve remains strict and separate from the payment and credential actions', () => {
-  assert.equal(branchDecisions.length, 3);
+  assert.equal(branchDecisions.length, 5);
   const spec = branchDecisions[0];
   assert.equal(spec.additionalProperties, false);
   assert.deepEqual(spec.required, ['action']);

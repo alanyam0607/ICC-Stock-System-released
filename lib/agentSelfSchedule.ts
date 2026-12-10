@@ -103,12 +103,17 @@ export function createAgentSelfSchedule(db: AgentDatabase, principal: AgentPrinc
       return fail(403, 'OWNER_ACCESS_DISABLED', 'This account cannot use a personal schedule.');
     if (!agentAllows(scoped.branchIds, user.branchId))
       return fail(403, 'HOME_BRANCH_FORBIDDEN', 'The current home branch is outside this key grant.');
+    const sharedCandidateBranches = ['main', 'fortress-hill'].includes(user.branchId)
+      ? ['main', 'fortress-hill'].filter((b) => agentAllows(scoped.branchIds, b))
+      : [user.branchId];
+    const allowedShiftBranches = sharedCandidateBranches.length ? sharedCandidateBranches : [user.branchId];
     const grant = {
-      branchIds: scope === 'courses:read' ? scoped.branchIds : [user.branchId],
+      branchIds: scope === 'courses:read' ? scoped.branchIds : allowedShiftBranches,
       userIds: [principal.ownerId],
     };
     return {
       user,
+      allowedShiftBranches,
       scoped: { ...scoped, ...grant, scopeGrants: { ...scoped.scopeGrants, [scope]: grant } } as AgentPrincipal,
     };
   }
@@ -144,7 +149,7 @@ export function createAgentSelfSchedule(db: AgentDatabase, principal: AgentPrinc
       };
     },
     async shifts(input: Query = {}): Promise<AgentPage> {
-      query(input, ['shiftId', 'status', 'fromDate', 'toDate', 'limit', 'offset']);
+      query(input, ['shiftId', 'branchId', 'status', 'fromDate', 'toDate', 'limit', 'offset']);
       const { scoped } = await own('shifts:read');
       return createAgentData(db, scoped).shifts(input);
     },
@@ -160,11 +165,12 @@ export function createAgentSelfSchedule(db: AgentDatabase, principal: AgentPrinc
           'INVALID_BODY',
           'Supply your availability only; the account identity is taken from the verified key.',
         );
-      const { user, scoped } = await own('shifts:write');
-      if (body.branchId !== undefined && body.branchId !== user.branchId)
-        return fail(403, 'HOME_BRANCH_FORBIDDEN', 'Submit availability to your current home branch only.');
+      const { user, allowedShiftBranches, scoped } = await own('shifts:write');
+      const targetBranch = body.branchId === undefined ? user.branchId : body.branchId;
+      if (typeof targetBranch !== 'string' || !allowedShiftBranches.includes(targetBranch))
+        return fail(403, 'HOME_BRANCH_FORBIDDEN', 'Submit availability to your permitted home/shared branch only.');
       return createAgentWrites(db, scoped).submitShift(
-        { ...body, tutorId: user.id, branchId: user.branchId },
+        { ...body, tutorId: user.id, branchId: targetBranch },
         idempotencyKey,
       );
     },

@@ -225,3 +225,163 @@ export async function readStockLedger(
     asOf,
   };
 }
+
+const MASTER_SCOPE = 'stock-ledger-all:read';
+
+/** Master-only all-branch & warehouse stock ledger read. Excludes operator and free-text customer notes. */
+export async function readMasterStockLedger(
+  db: AgentDatabase,
+  principal: AgentPrincipal,
+  input: Query = {},
+): Promise<AgentPage> {
+  requireAgentScope(principal, MASTER_SCOPE);
+  if (!plain(input)) return fail(400, 'INVALID_QUERY', 'Query must contain only supported stock ledger filters.');
+  const { limit, offset } = params(input, ['movementId', 'itemId', 'branchId', 'type', 'fromDate', 'toDate']);
+  const movementId = text(input, 'movementId'),
+    itemId = text(input, 'itemId'),
+    requestedBranch = text(input, 'branchId');
+  for (const value of [movementId, itemId, requestedBranch])
+    if (value !== undefined && !validId(value))
+      return fail(400, 'INVALID_QUERY', 'Identifiers must be exact record IDs.');
+  const range = dates(input, movementId),
+    type = choices(input, 'type', TYPES);
+  const grant = principal.scopeGrants?.[MASTER_SCOPE];
+  if (
+    !validId(principal.ownerId) ||
+    principal.ownerRole !== 'master' ||
+    !grant ||
+    !Array.isArray(grant.branchIds) ||
+    !grant.branchIds.includes('*') ||
+    !Array.isArray(grant.userIds) ||
+    !grant.userIds.includes('*')
+  ) {
+    return fail(
+      403,
+      'MASTER_REQUIRED',
+      'An active personal Master key with the global stock-ledger-all:read grant is required.',
+    );
+  }
+  const signal = AbortSignal.timeout(10_000);
+  async function verifyMaster() {
+    const found = await rows(
+      db.from('users').select('id,role,branchId').eq('id', principal.ownerId).limit(2),
+      signal,
+    );
+    if (found.length !== 1 || !plain(found[0]) || found[0].id !== principal.ownerId || found[0].role !== 'master') {
+      return fail(403, 'MASTER_REQUIRED', 'Current Master account verification is required.');
+    }
+    return found[0];
+  }
+  await verifyMaster();
+  const asOf = new Date().toISOString(),
+    selected: Row[] = [],
+    seen = new Set<string>();
+  const filter = range ? dateFilter(range) : null;
+  let cursor = offset,
+    ended = false;
+  while (selected.length < limit) {
+    if (cursor >= MAX_CURSOR)
+      return fail(
+        400,
+        'STOCK_LEDGER_WINDOW_EXCEEDED',
+        'Narrow the branch, movement, item or date range; the ledger was not truncated.',
+      );
+    const count = Math.min(100, MAX_CURSOR - cursor);
+    let query = db.from('stock_movements').select(COLUMNS);
+    if (requestedBranch !== undefined) query = query.eq('branch_id', requestedBranch);
+    if (movementId !== undefined) query = query.eq('id', movementId);
+    if (itemId !== undefined) query = query.eq('item_id', itemId);
+    if (type !== undefined) query = query.eq('type', type);
+    if (filter) query = query.or(filter);
+    const batch = await rows(
+      query
+        .order('date', { ascending: true })
+        .order('id', { ascending: true })
+        .range(cursor, cursor + count - 1),
+      signal,
+    );
+    if (batch.length > count) return unavailable();
+    if (!batch.length) {
+      ended = true;
+      break;
+    }
+    const times = new Map<string, number>();
+    for (const row of batch) {
+      if (
+        !plain(row) ||
+        !validId(row.id) ||
+        !validId(row.branch_id) ||
+        !validId(row.item_id) ||
+        seen.has(row.id) ||
+        times.has(row.id) ||
+        (requestedBranch !== undefined && row.branch_id !== requestedBranch) ||
+        (movementId !== undefined && row.id !== movementId) ||
+        (itemId !== undefined && row.item_id !== itemId) ||
+        (type !== undefined && row.type !== type) ||
+        !TYPES.includes(row.type) ||
+        !Number.isSafeInteger(row.change) ||
+        !Number.isSafeInteger(row.result_qty)
+      )
+        return unavailable();
+      const time = applicationCreatedAt(row.date);
+      if (!Number.isFinite(time)) return unavailable();
+      times.set(row.id, time);
+    }
+    for (const row of batch) {
+      const time = times.get(row.id)!;
+      seen.add(row.id);
+      cursor++;
+      if (range && (time < Date.parse(range.start) || time >= Date.parse(range.end))) continue;
+      selected.push({
+        id: row.id,
+        date: new Date(time).toISOString(),
+        branchId: row.branch_id,
+        itemId: row.item_id,
+        type: row.type,
+        change: row.change,
+        resultQty: row.result_qty,
+      });
+      if (selected.length === limit) break;
+    }
+  }
+  const wanted = [...new Set(selected.map((row) => row.itemId))],
+    catalogue = new Map<string, Row>();
+  let itemOffset = 0;
+  while (wanted.length && catalogue.size < wanted.length) {
+    const found = await rows(
+      db
+        .from('inventory_items')
+        .select(ITEM_COLUMNS)
+        .in('id', wanted)
+        .order('id', { ascending: true })
+        .range(itemOffset, itemOffset + wanted.length - 1),
+      signal,
+    );
+    if (found.length > wanted.length) return unavailable();
+    if (!found.length) break;
+    for (const item of found) {
+      if (
+        !plain(item) ||
+        !wanted.includes(item.id) ||
+        catalogue.has(item.id) ||
+        (item.name != null && typeof item.name !== 'string') ||
+        (item.sku != null && typeof item.sku !== 'string') ||
+        (item.category != null && typeof item.category !== 'string')
+      )
+        return unavailable();
+      catalogue.set(item.id, {
+        id: item.id,
+        name: item.name ?? null,
+        sku: item.sku?.split(':::')[0] ?? null,
+        category: item.category ?? null,
+      });
+    }
+    itemOffset += found.length;
+  }
+  await verifyMaster();
+  return {
+    data: selected.map((row) => ({ ...row, item: catalogue.get(row.itemId) ?? null })),
+    nextOffset: ended ? null : cursor,
+    asOf,
+  };
+}

@@ -52,11 +52,15 @@ const domains = {
             })),
     }),
     patch: (row: Row, decision: Row) => {
-      const changes = row.type === 'TQUK' ? tqukPatch(row, decision) : branchPatch(row, decision);
+      const changes =
+        row.type === 'TQUK' && !['distribute', 'ship'].includes(decision.action)
+          ? tqukPatch(row, decision)
+          : branchPatch(row, decision);
       // PostgreSQL preserves the original items. Only explicitly supplied NEW credentials may cross this boundary.
       return {
         status: changes.status,
         ...(changes.referenceId === undefined ? {} : { referenceId: changes.referenceId }),
+        ...(changes.trackingNumber === undefined ? {} : { trackingNumber: changes.trackingNumber }),
         ...(decision.action === 'fill_credentials' ? { items: changes.items } : {}),
         ...(decision.action === 'complete_registration'
           ? {
@@ -70,7 +74,7 @@ const domains = {
     },
     decisions: [...branchDecisions, ...tqukDecisions],
     effect:
-      'Initial approval covers the full batch and moves to Pending Payment. Head-office Master may confirm payment only for requests addressed to their head office. This moves TQUK to Confirmed and other types to Partially Confirmed. Account credentials may then fill selected missing fields without overwriting existing values or changing status. No stock, shipment or distribution side effects. TQUK registration completion and exam order confirmation remain separate actions.',
+      'Initial approval covers the full batch and moves to Pending Payment. Head-office Master may confirm payment only for requests addressed to their head office. This moves TQUK to Confirmed and other types to Partially Confirmed. Account credentials may then fill selected missing fields without overwriting existing values or changing status. Complete Account, Certificate and Exam applications at Partially Confirmed can be dispatched (distribute) to the requesting branch distribution queue (status Shipped); Material and Part applications at Partially Confirmed can be shipped (ship, moving physical stock for Material). TQUK registration completion and exam order confirmation remain separate actions.',
   },
   expenses: {
     statuses: ['pending', 'approved', 'rejected', 'claimed'],
@@ -148,7 +152,10 @@ export function createMasterReview(db: AgentDatabase, principal: AgentPrincipal,
     result.isHeadOfficeMaster === true &&
     typeof result.reviewerBranchId === 'string' &&
     Boolean(result.reviewerBranchId) &&
-    record.toBranchId === result.reviewerBranchId;
+    (record.toBranchId === result.reviewerBranchId ||
+      (record.type === 'Material' &&
+        Array.isArray(result.warehouseBranchIds) &&
+        result.warehouseBranchIds.includes(record.toBranchId)));
   async function call(query: Row, args: Row = {}) {
     if (!db.rpc) return unavailable();
     const completionRpc = kind === 'applications' && (!args.p_version || isCompletion(args.p_action));
@@ -167,6 +174,30 @@ export function createMasterReview(db: AgentDatabase, principal: AgentPrincipal,
       throw new AgentApiError(409, 'SHIFT_OVERLAP', 'An approved shift overlaps these hours. Review the roster.');
     if (data.error === 'conflict' || (completionRpc && data.error === 'missing')) return conflict();
     if (completionRpc && data.error === 'busy') return unavailable();
+    if (completionRpc && data.error === 'already_distributed')
+      throw new AgentApiError(
+        409,
+        'ACCOUNT_ALREADY_DISTRIBUTED',
+        'This application has already been dispatched to the branch distribution queue.',
+      );
+    if (completionRpc && data.error === 'distribution_unavailable')
+      throw new AgentApiError(
+        409,
+        'ACCOUNT_DISTRIBUTION_UNAVAILABLE',
+        'Distribution is not available for this application or linked catalogue item.',
+      );
+    if (completionRpc && data.error === 'credentials_incomplete')
+      throw new AgentApiError(
+        422,
+        'ACCOUNT_CREDENTIALS_INCOMPLETE',
+        'Every account item must have a stored username and password before distribution.',
+      );
+    if (completionRpc && data.error === 'ship_unavailable')
+      throw new AgentApiError(
+        409,
+        'SHIP_UNAVAILABLE',
+        'Shipment is not available for this application or physical stock item.',
+      );
     if (completionRpc && data.error === 'invalid')
       throw new AgentApiError(400, 'INVALID_REVIEW', 'The application decision contains invalid fields.');
     if (data.error) throw new AgentApiError(422, 'INVALID_REVIEW', 'The review is not available for this record.');
@@ -206,18 +237,26 @@ export function createMasterReview(db: AgentDatabase, principal: AgentPrincipal,
         limit: limit + 1,
         offset,
       });
-      const data = result.rows.slice(0, limit).map(({ record, version, branchName, itemNames }: Row) => ({
-        ...domain.project(record, itemNames),
-        recordId: record.id,
-        status: record.status,
-        branchId: branchOf(record),
-        branchName,
-        version,
-        allowedActions:
-          branchName && hasMasterScope(principal, write)
-            ? domain.actions(record).filter((action) => !isCompletion(action) || completionAllowed(result, record))
-            : [],
-      }));
+      const data = result.rows
+        .slice(0, limit)
+        .map(({ record, version, branchName, itemNames, distributionBlocked }: Row) => ({
+          ...domain.project(record, itemNames),
+          recordId: record.id,
+          status: record.status,
+          branchId: branchOf(record),
+          branchName,
+          version,
+          allowedActions:
+            branchName && hasMasterScope(principal, write)
+              ? domain
+                  .actions(record)
+                  .filter(
+                    (action) =>
+                      (!isCompletion(action) || completionAllowed(result, record)) &&
+                      !(action === 'distribute' && distributionBlocked === true),
+                  )
+              : [],
+        }));
       const nextOffset = result.rows.length > limit ? offset + limit : null;
       if (nextOffset && nextOffset > 10000)
         throw new AgentApiError(400, 'INVALID_QUERY', 'Narrow by branch or status.');
@@ -267,6 +306,13 @@ export function createMasterReview(db: AgentDatabase, principal: AgentPrincipal,
       // A stale version may be a lost reply. With no patch SQL can only return a previous receipt.
       let patch: Row | null = null;
       if (current.version === version) {
+        if (decision.action === 'distribute' && current.distributionBlocked === true) {
+          throw new AgentApiError(
+            409,
+            'ACCOUNT_ALREADY_DISTRIBUTED',
+            'This application has already been dispatched to the branch distribution queue.',
+          );
+        }
         if (!current.branchName || !domain.actions(current.record).includes(decision.action)) return conflict();
         patch = domain.patch(current.record, decision, { name: result.reviewer, at: result.asOf });
       }
@@ -295,6 +341,17 @@ export function createMasterReview(db: AgentDatabase, principal: AgentPrincipal,
           decidedAt: value.decidedAt,
           version,
           ...(completion ? { idempotencyKey } : {}),
+          ...(decision.action === 'distribute' && Array.isArray(value.distributionIds)
+            ? { distributionCount: value.distributionIds.length, distributionIds: value.distributionIds }
+            : {}),
+          ...(decision.action === 'ship'
+            ? {
+                ...(Array.isArray(value.movementIds) ? { movementIds: value.movementIds } : {}),
+                ...(typeof value.trackingNumber === 'string' && value.trackingNumber
+                  ? { trackingNumber: value.trackingNumber }
+                  : {}),
+              }
+            : {}),
         };
       };
       try {
@@ -363,6 +420,8 @@ export const reviewPaths = Object.fromEntries(
       'confirm_exam_order',
       'confirm_payment',
       'fill_credentials',
+      'distribute',
+      'ship',
     ];
     const listResponses =
       kind !== 'applications'
@@ -479,7 +538,7 @@ export const reviewPaths = Object.fromEntries(
               'Requires matching read scope. Show the Master the branch, record, items, amounts or times and intended effect. Obtain explicit confirmation for this record and version. Use allowedActions. ' +
               domain.effect +
               (kind === 'applications'
-                ? ' confirm_payment and fill_credentials require a single Idempotency-Key header, retained with the exact intent and original version for reconciliation. Other actions retain their existing version-bound receipt behavior. Credentials must never be quoted into messages, logs or downloaded audit records.'
+                ? ' confirm_payment, fill_credentials, distribute and ship require a single Idempotency-Key header, retained with the exact intent and original version for reconciliation. Other actions retain their existing version-bound receipt behavior. Credentials must never be quoted into messages, logs or downloaded audit records.'
                 : ''),
             ...(kind === 'applications'
               ? {
@@ -489,7 +548,7 @@ export const reviewPaths = Object.fromEntries(
                       name: 'Idempotency-Key',
                       required: false,
                       description:
-                        'Required for confirm_payment and fill_credentials only. A new random key for each confirmed intent. Preserve it for reconciliation after an unknown result.',
+                        'Required for confirm_payment, fill_credentials, distribute and ship only. A new random key for each confirmed intent. Preserve it for reconciliation after an unknown result.',
                       schema: {
                         type: 'string',
                         minLength: 16,
