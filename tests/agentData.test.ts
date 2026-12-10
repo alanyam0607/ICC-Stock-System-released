@@ -192,6 +192,107 @@ test('requests require home origin and redact student details, credentials and a
   await rejectsCode(createAgentData(malformed.db, principal()).requests({ requestId: 'r3' }), 'DATA_UNAVAILABLE');
 });
 
+test('requests expose studentName and accountLoginId for student application types without leaking passwords or PII', async () => {
+  const f = fixture({
+    applications: [
+      {
+        id: 'EXAM-848794',
+        fromBranchId: 'tseung-kwan-o',
+        toBranchId: 'main',
+        type: 'Exam',
+        status: 'Partially Confirmed',
+        createdAt: '2026-11-04T02:00:00.000Z',
+        items: [
+          {
+            itemId: 'item-exam',
+            requestedQty: 1,
+            confirmedQty: 1,
+            studentName: 'LEUNG MING YUET',
+            courseName: 'Elite Coder - Basic',
+            expectedDate: 'N/A',
+            accountUser: 'CA-leungmingyuet-tko',
+            accountPass: 'secret-pass',
+          },
+        ],
+      },
+      {
+        id: 'ACC-986119',
+        fromBranchId: 'shek-mun',
+        toBranchId: 'main',
+        type: 'Account',
+        status: 'Completed',
+        createdAt: '2026-11-04T02:00:00.000Z',
+        items: [
+          {
+            itemId: 'item-acc',
+            requestedQty: 1,
+            confirmedQty: 1,
+            studentName: 'Lee Yan Ho',
+            expectedDate: '29/01/2026',
+            accountUser: 'CA-leeyanho-sm',
+            accountPass: 'secret-pass',
+          },
+          {
+            itemId: 'item-acc-2',
+            requestedQty: 1,
+            confirmedQty: 0,
+            studentName: 'Pending Student',
+            expectedDate: '30/01/2026',
+          },
+        ],
+      },
+      {
+        id: 'CERT-1',
+        fromBranchId: 'shek-mun',
+        toBranchId: 'main',
+        type: 'Certificate',
+        status: 'Pending',
+        createdAt: '2026-11-04T02:00:00.000Z',
+        items: [
+          { itemId: 'item-cert', requestedQty: 1, confirmedQty: 0, studentName: 'Cert Student', expectedDate: '2026-12-20' },
+          { itemId: 'item-cert-2', requestedQty: 1, confirmedQty: 0, studentName: 'Cert With ID', accountUser: 'CA-cert-01', accountPass: 'secret-pass' },
+        ],
+      },
+      {
+        id: 'TQUK-1',
+        fromBranchId: 'shek-mun',
+        toBranchId: 'main',
+        type: 'TQUK',
+        status: 'Pending',
+        createdAt: '2026-11-04T02:00:00.000Z',
+        items: [
+          { itemId: 'TQUK-REG', requestedQty: 1, confirmedQty: 0, studentName: 'TQUK Student', courseName: 'Course', dob: '2016-01-01', parentPhone: '99999999', accountUser: 'CA-tquk-01', accountPass: 'secret-pass' },
+        ],
+      },
+    ],
+  }, { rawRows: true });
+  const api = createAgentData(f.db, principal());
+  const exam = await api.requests({ requestId: 'EXAM-848794', type: 'Exam' });
+  assert.deepEqual(exam.data[0].items, [{
+    itemId: 'item-exam',
+    requestedQty: 1,
+    confirmedQty: 1,
+    studentName: 'LEUNG MING YUET',
+    courseName: 'Elite Coder - Basic',
+    expectedDate: 'N/A',
+    accountLoginId: 'CA-leungmingyuet-tko',
+  }]);
+  const acc = await api.requests({ requestId: 'ACC-986119', type: 'Account' });
+  assert.equal(acc.data[0].items[0].studentName, 'Lee Yan Ho');
+  assert.equal(acc.data[0].items[0].accountLoginId, 'CA-leeyanho-sm');
+  assert.equal(acc.data[0].items[1].accountLoginId, null);
+  const cert = await api.requests({ requestId: 'CERT-1', type: 'Certificate' });
+  assert.equal(cert.data[0].items[0].studentName, 'Cert Student');
+  assert.equal('accountLoginId' in cert.data[0].items[0], false);
+  assert.equal(cert.data[0].items[1].accountLoginId, 'CA-cert-01');
+  const tquk = await api.requests({ requestId: 'TQUK-1', type: 'TQUK' });
+  assert.equal(tquk.data[0].items[0].studentName, 'TQUK Student');
+  assert.equal(tquk.data[0].items[0].accountLoginId, 'CA-tquk-01');
+  assert.doesNotMatch(JSON.stringify([exam, acc, cert, tquk]), /secret-pass|accountPass|accountUser|parentPhone|dob|99999999/);
+  const bad = fixture({ applications: [{ id: 'bad-login', fromBranchId: 'A', type: 'Exam', items: [{ itemId: 'i1', accountUser: { secret: 1 } }] }] }, { rawRows: true });
+  await rejectsCode(createAgentData(bad.db, principal()).requests({ requestId: 'bad-login' }), 'DATA_UNAVAILABLE');
+});
+
 test('unknown filters and invalid pagination/date intervals reject before any query', async () => {
   const f = fixture({}), api = createAgentData(f.db, principal());
   for (const query of [{ select: '*' }, { limit: 101 }, { offset: 10001 }, { limit: 0 }, { offset: -1 }, { limit: 1.5 }, { branchId: ['A'] }, { offset: '1e2' }]) await rejectsCode(api.inventory(query), 'INVALID_QUERY');

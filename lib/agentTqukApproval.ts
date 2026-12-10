@@ -156,6 +156,14 @@ export function projectTqukItems(row: unknown): Row[] {
       }
       result[field] = value;
     }
+    if (Object.hasOwn(item, 'accountUser') && item.accountUser !== undefined) {
+      const raw = item.accountUser;
+      if (raw !== null && typeof raw !== 'string') {
+        return fail(503, 'TQUK_DATA_UNAVAILABLE', 'The TQUK student list has an invalid field.');
+      }
+      const trimmed = typeof raw === 'string' ? raw.trim() : '';
+      result.accountLoginId = trimmed ? trimmed : null;
+    }
     return result;
   });
 }

@@ -2366,7 +2366,7 @@
       },
       "post": {
         "operationId": "submitMyExpense",
-        "summary": "Submit my HKD reimbursement for review. Use an existing HTTPS receipt link. Physical originals still require handover.",
+        "summary": "Submit my HKD reimbursement for review. Use an existing HTTPS receipt link, or first upload a redacted image with explicit consent via /me/expenses/receipt-upload. Uploading alone does not submit a claim. Use a separate submission Idempotency-Key. After confirmed success or replay, immediately GET the returned pdf.path and return the actual PDF file privately to the same user. If the PDF fails, retry GET only. Physical claims require the printed Portal handover form plus original receipt.",
         "x-required-scope": "expenses:write",
         "parameters": [
           {
@@ -2447,10 +2447,158 @@
         },
         "responses": {
           "200": {
-            "description": "Confirmed result or bounded query page."
+            "description": "Confirmed existing claim replay, including its protected PDF retrieval descriptor. Immediately GET the PDF and return the actual file privately to the same user. A PDF failure must never trigger a new submission.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "requestId",
+                    "id",
+                    "claimNumber",
+                    "status",
+                    "confirmed",
+                    "replayed",
+                    "pdf"
+                  ],
+                  "properties": {
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "id": {
+                      "type": "string"
+                    },
+                    "claimNumber": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "pending",
+                        "approved",
+                        "claimed",
+                        "rejected"
+                      ],
+                      "description": "Current stored status. A replay may have advanced since the original submission."
+                    },
+                    "confirmed": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "replayed": {
+                      "type": "boolean"
+                    },
+                    "pdf": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "method",
+                        "path",
+                        "fileName",
+                        "contentType"
+                      ],
+                      "properties": {
+                        "method": {
+                          "type": "string",
+                          "const": "GET"
+                        },
+                        "path": {
+                          "type": "string",
+                          "pattern": "^/me/expenses/[A-Za-z0-9_-]{1,100}/pdf$",
+                          "description": "Append this path to the trusted configured API baseUrl, preserving its /api/agent/v1 prefix. This is not a public URL and must not replace the base pathname."
+                        },
+                        "fileName": {
+                          "type": "string",
+                          "minLength": 1,
+                          "description": "Server-sanitized official Portal voucher filename, such as ICanCode_實體單交收表_CLM-YYMM-XXXX_Name_Title.pdf or ICanCode_電子單會計憑證_CLM-YYMM-XXXX_Name_Title.pdf. Treat it only as a safe filename in private storage, never as a shell expression or destination path. The HTTP download header may use an ASCII ICanCode_CLM-YYMM-XXXX.pdf fallback."
+                        },
+                        "contentType": {
+                          "type": "string",
+                          "const": "application/pdf"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
           },
           "201": {
-            "description": "Confirmed pending submission."
+            "description": "Confirmed new pending claim, including its protected PDF retrieval descriptor. Immediately GET the PDF and return the actual file privately to the same user. A PDF failure must never trigger a new submission.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "requestId",
+                    "id",
+                    "claimNumber",
+                    "status",
+                    "confirmed",
+                    "replayed",
+                    "pdf"
+                  ],
+                  "properties": {
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "id": {
+                      "type": "string"
+                    },
+                    "claimNumber": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "pending",
+                        "approved",
+                        "claimed",
+                        "rejected"
+                      ],
+                      "description": "Current stored status. A replay may have advanced since the original submission."
+                    },
+                    "confirmed": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "replayed": {
+                      "type": "boolean"
+                    },
+                    "pdf": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "method",
+                        "path",
+                        "fileName",
+                        "contentType"
+                      ],
+                      "properties": {
+                        "method": {
+                          "type": "string",
+                          "const": "GET"
+                        },
+                        "path": {
+                          "type": "string",
+                          "pattern": "^/me/expenses/[A-Za-z0-9_-]{1,100}/pdf$",
+                          "description": "Append this path to the trusted configured API baseUrl, preserving its /api/agent/v1 prefix. This is not a public URL and must not replace the base pathname."
+                        },
+                        "fileName": {
+                          "type": "string",
+                          "minLength": 1,
+                          "description": "Server-sanitized official Portal voucher filename, such as ICanCode_實體單交收表_CLM-YYMM-XXXX_Name_Title.pdf or ICanCode_電子單會計憑證_CLM-YYMM-XXXX_Name_Title.pdf. Treat it only as a safe filename in private storage, never as a shell expression or destination path. The HTTP download header may use an ASCII ICanCode_CLM-YYMM-XXXX.pdf fallback."
+                        },
+                        "contentType": {
+                          "type": "string",
+                          "const": "application/pdf"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
           },
           "400": {
             "description": "No confirmed operation. Inspect error.code and requestId.",
@@ -2685,6 +2833,491 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "/me/expenses/receipt-upload": {
+      "post": {
+        "operationId": "uploadMyExpenseReceipt",
+        "summary": "Upload one redacted image for my own home-branch reimbursement. Then POST /me/expenses with receiptUrl and a separate submission Idempotency-Key.",
+        "x-required-scope": "expenses:write",
+        "x-personal-key-only": true,
+        "x-max-body-bytes": 5242880,
+        "x-max-image-pixels": 25000000,
+        "x-replay-ttl-seconds": 600,
+        "security": [
+          {
+            "AgentBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "description": "One key for this exact file, purpose and target. Only best-effort replay for 10 minutes on the same server instance. No automatic retries, durable deduplication or cross-instance guarantee.",
+            "schema": {
+              "type": "string",
+              "minLength": 16,
+              "maxLength": 128,
+              "pattern": "^[A-Za-z0-9_-]+$"
+            }
+          },
+          {
+            "name": "X-Confirm-ImgBB",
+            "in": "header",
+            "required": true,
+            "description": "Send public only after the owner explicitly consents to sending this image to public third-party ImgBB. Course images can also appear on public course links.",
+            "schema": {
+              "type": "string",
+              "const": "public"
+            }
+          }
+        ],
+        "description": "Requires a personal key and the same ownership/assignment checks as the corresponding expense or progress operation. Ask for explicit public-upload consent first. Uploading does not create an expense, save lesson progress, publish a lesson photo or check anyone in. Save the returned URL, then submit separately. If that submission fails, keep and reuse the URL rather than uploading again. No automatic retry after an uncertain upload. The 10-minute cache is in-memory, per instance, best effort and may disappear on restart.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "image/jpeg": {
+              "schema": {
+                "type": "string",
+                "format": "binary",
+                "description": "Raw static image bytes, at most 5 MiB (5242880 bytes) and 25 megapixels. No multipart, base64 JSON, GIF, animated images or PDF. The server re-encodes the image and strips EXIF. Redact sensitive content before sending."
+              }
+            },
+            "image/png": {
+              "schema": {
+                "type": "string",
+                "format": "binary",
+                "description": "Raw static image bytes, at most 5 MiB (5242880 bytes) and 25 megapixels. No multipart, base64 JSON, GIF, animated images or PDF. The server re-encodes the image and strips EXIF. Redact sensitive content before sending."
+              }
+            },
+            "image/webp": {
+              "schema": {
+                "type": "string",
+                "format": "binary",
+                "description": "Raw static image bytes, at most 5 MiB (5242880 bytes) and 25 megapixels. No multipart, base64 JSON, GIF, animated images or PDF. The server re-encodes the image and strips EXIF. Redact sensitive content before sending."
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Matching recent upload replayed. Business submission is still incomplete.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "requestId",
+                    "uploaded",
+                    "url",
+                    "submitted",
+                    "replayed"
+                  ],
+                  "properties": {
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "uploaded": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "url": {
+                      "type": "string",
+                      "format": "uri",
+                      "maxLength": 2048,
+                      "description": "Direct public HTTPS ImgBB image URL. Keep this URL for the separate submission. Never treat it as private."
+                    },
+                    "submitted": {
+                      "type": "boolean",
+                      "const": false
+                    },
+                    "replayed": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "Image uploaded. Business submission is still incomplete.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "requestId",
+                    "uploaded",
+                    "url",
+                    "submitted",
+                    "replayed"
+                  ],
+                  "properties": {
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "uploaded": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "url": {
+                      "type": "string",
+                      "format": "uri",
+                      "maxLength": 2048,
+                      "description": "Direct public HTTPS ImgBB image URL. Keep this URL for the separate submission. Never treat it as private."
+                    },
+                    "submitted": {
+                      "type": "boolean",
+                      "const": false
+                    },
+                    "replayed": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "No confirmed upload. Inspect error.code and requestId. Do not automatically retry."
+          },
+          "401": {
+            "description": "No confirmed upload. Inspect error.code and requestId. Do not automatically retry."
+          },
+          "403": {
+            "description": "No confirmed upload. Inspect error.code and requestId. Do not automatically retry."
+          },
+          "404": {
+            "description": "No confirmed upload. Inspect error.code and requestId. Do not automatically retry."
+          },
+          "409": {
+            "description": "No confirmed upload. Inspect error.code and requestId. Do not automatically retry."
+          },
+          "413": {
+            "description": "No confirmed upload. Inspect error.code and requestId. Do not automatically retry."
+          },
+          "415": {
+            "description": "No confirmed upload. Inspect error.code and requestId. Do not automatically retry."
+          },
+          "422": {
+            "description": "No confirmed upload. Inspect error.code and requestId. Do not automatically retry."
+          },
+          "429": {
+            "description": "No confirmed upload. Inspect error.code and requestId. Do not automatically retry."
+          },
+          "502": {
+            "description": "No confirmed upload. Inspect error.code and requestId. Do not automatically retry."
+          },
+          "503": {
+            "description": "No confirmed upload. Inspect error.code and requestId. Do not automatically retry."
+          },
+          "504": {
+            "description": "No confirmed upload. Inspect error.code and requestId. Do not automatically retry."
+          }
+        }
+      }
+    },
+    "/course-sessions/{id}/photo-upload": {
+      "post": {
+        "operationId": "uploadCoursePhoto",
+        "summary": "Upload one image for an assigned lesson. Then PUT /course-sessions/{id}/progress with appendPhotos and explicit public-sharing confirmation.",
+        "x-required-scope": "progress:write",
+        "x-personal-key-only": true,
+        "x-max-body-bytes": 5242880,
+        "x-max-image-pixels": 25000000,
+        "x-replay-ttl-seconds": 600,
+        "security": [
+          {
+            "AgentBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            }
+          },
+          {
+            "name": "tutorId",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            },
+            "description": "Exact currently assigned tutor account ID, within this personal key’s effective progress grant."
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "description": "One key for this exact file, purpose and target. Only best-effort replay for 10 minutes on the same server instance. No automatic retries, durable deduplication or cross-instance guarantee.",
+            "schema": {
+              "type": "string",
+              "minLength": 16,
+              "maxLength": 128,
+              "pattern": "^[A-Za-z0-9_-]+$"
+            }
+          },
+          {
+            "name": "X-Confirm-ImgBB",
+            "in": "header",
+            "required": true,
+            "description": "Send public only after the owner explicitly consents to sending this image to public third-party ImgBB. Course images can also appear on public course links.",
+            "schema": {
+              "type": "string",
+              "const": "public"
+            }
+          }
+        ],
+        "description": "Requires a personal key and the same ownership/assignment checks as the corresponding expense or progress operation. Ask for explicit public-upload consent first. Uploading does not create an expense, save lesson progress, publish a lesson photo or check anyone in. Save the returned URL, then submit separately. If that submission fails, keep and reuse the URL rather than uploading again. No automatic retry after an uncertain upload. The 10-minute cache is in-memory, per instance, best effort and may disappear on restart.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "image/jpeg": {
+              "schema": {
+                "type": "string",
+                "format": "binary",
+                "description": "Raw static image bytes, at most 5 MiB (5242880 bytes) and 25 megapixels. No multipart, base64 JSON, GIF, animated images or PDF. The server re-encodes the image and strips EXIF. Redact sensitive content before sending."
+              }
+            },
+            "image/png": {
+              "schema": {
+                "type": "string",
+                "format": "binary",
+                "description": "Raw static image bytes, at most 5 MiB (5242880 bytes) and 25 megapixels. No multipart, base64 JSON, GIF, animated images or PDF. The server re-encodes the image and strips EXIF. Redact sensitive content before sending."
+              }
+            },
+            "image/webp": {
+              "schema": {
+                "type": "string",
+                "format": "binary",
+                "description": "Raw static image bytes, at most 5 MiB (5242880 bytes) and 25 megapixels. No multipart, base64 JSON, GIF, animated images or PDF. The server re-encodes the image and strips EXIF. Redact sensitive content before sending."
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Matching recent upload replayed. Business submission is still incomplete.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "requestId",
+                    "uploaded",
+                    "url",
+                    "submitted",
+                    "replayed"
+                  ],
+                  "properties": {
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "uploaded": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "url": {
+                      "type": "string",
+                      "format": "uri",
+                      "maxLength": 2048,
+                      "description": "Direct public HTTPS ImgBB image URL. Keep this URL for the separate submission. Never treat it as private."
+                    },
+                    "submitted": {
+                      "type": "boolean",
+                      "const": false
+                    },
+                    "replayed": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "Image uploaded. Business submission is still incomplete.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "requestId",
+                    "uploaded",
+                    "url",
+                    "submitted",
+                    "replayed"
+                  ],
+                  "properties": {
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "uploaded": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "url": {
+                      "type": "string",
+                      "format": "uri",
+                      "maxLength": 2048,
+                      "description": "Direct public HTTPS ImgBB image URL. Keep this URL for the separate submission. Never treat it as private."
+                    },
+                    "submitted": {
+                      "type": "boolean",
+                      "const": false
+                    },
+                    "replayed": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "No confirmed upload. Inspect error.code and requestId. Do not automatically retry."
+          },
+          "401": {
+            "description": "No confirmed upload. Inspect error.code and requestId. Do not automatically retry."
+          },
+          "403": {
+            "description": "No confirmed upload. Inspect error.code and requestId. Do not automatically retry."
+          },
+          "404": {
+            "description": "No confirmed upload. Inspect error.code and requestId. Do not automatically retry."
+          },
+          "409": {
+            "description": "No confirmed upload. Inspect error.code and requestId. Do not automatically retry."
+          },
+          "413": {
+            "description": "No confirmed upload. Inspect error.code and requestId. Do not automatically retry."
+          },
+          "415": {
+            "description": "No confirmed upload. Inspect error.code and requestId. Do not automatically retry."
+          },
+          "422": {
+            "description": "No confirmed upload. Inspect error.code and requestId. Do not automatically retry."
+          },
+          "429": {
+            "description": "No confirmed upload. Inspect error.code and requestId. Do not automatically retry."
+          },
+          "502": {
+            "description": "No confirmed upload. Inspect error.code and requestId. Do not automatically retry."
+          },
+          "503": {
+            "description": "No confirmed upload. Inspect error.code and requestId. Do not automatically retry."
+          },
+          "504": {
+            "description": "No confirmed upload. Inspect error.code and requestId. Do not automatically retry."
+          }
+        }
+      }
+    },
+    "/me/expenses/{id}/pdf": {
+      "get": {
+        "operationId": "downloadMySubmittedExpensePdf",
+        "x-required-scope": "expenses:write",
+        "x-personal-key-only": true,
+        "security": [
+          {
+            "AgentBearer": []
+          }
+        ],
+        "summary": "Get the actual printable PDF for my confirmed Agent reimbursement. Return the binary file privately to the same user, never upload it publicly or substitute a text link.",
+        "description": "Use the same personal Bearer token and the original POST /me/expenses Idempotency-Key, not the image-upload key. The key, claim ID, owner and current home branch must match. Append the response pdf.path to the trusted API baseUrl, keeping /api/agent/v1. The PDF reflects the current stored claim status. Only ImgBB receipt images are automatically embedded. Inspect X-Receipt-Image; if unavailable, tell the user and attach their original receipt copy separately. Physical claims require the printed Portal handover form plus the original receipt. Do not claim an applicant has signed it. If retrieval fails, keep the confirmed claim and retry GET only; never resubmit POST /me/expenses or re-upload the image. Do not follow redirects or expose credentials.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            },
+            "description": "Exact id from the confirmed submission result."
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 16,
+              "maxLength": 128,
+              "pattern": "^[A-Za-z0-9_-]+$"
+            },
+            "description": "The original claim-submission key. Do not generate a new key and do not use the receipt-upload key."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Binary printable PDF for the existing claim. Deliver as a private file attachment, not as a public upload or plain link.",
+            "content": {
+              "application/pdf": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              },
+              "X-Receipt-Image": {
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "embedded",
+                    "unavailable"
+                  ]
+                },
+                "description": "embedded means the receipt image is in the PDF. unavailable means it was not embedded, including non-ImgBB links or failed downloads. Inform the user and attach their original receipt copy separately."
+              }
+            }
+          },
+          "400": {
+            "description": "PDF retrieval was not confirmed. The existing claim is not resubmitted or changed. Inspect requestId and error.code, then retry only GET when appropriate."
+          },
+          "401": {
+            "description": "PDF retrieval was not confirmed. The existing claim is not resubmitted or changed. Inspect requestId and error.code, then retry only GET when appropriate."
+          },
+          "403": {
+            "description": "PDF retrieval was not confirmed. The existing claim is not resubmitted or changed. Inspect requestId and error.code, then retry only GET when appropriate."
+          },
+          "404": {
+            "description": "PDF retrieval was not confirmed. The existing claim is not resubmitted or changed. Inspect requestId and error.code, then retry only GET when appropriate."
+          },
+          "409": {
+            "description": "PDF retrieval was not confirmed. The existing claim is not resubmitted or changed. Inspect requestId and error.code, then retry only GET when appropriate."
+          },
+          "422": {
+            "description": "PDF retrieval was not confirmed. The existing claim is not resubmitted or changed. Inspect requestId and error.code, then retry only GET when appropriate."
+          },
+          "429": {
+            "description": "PDF retrieval was not confirmed. The existing claim is not resubmitted or changed. Inspect requestId and error.code, then retry only GET when appropriate."
+          },
+          "503": {
+            "description": "PDF retrieval was not confirmed. The existing claim is not resubmitted or changed. Inspect requestId and error.code, then retry only GET when appropriate."
           }
         }
       }
@@ -3292,7 +3925,7 @@
       "get": {
         "operationId": "masterList_applications",
         "x-required-scope": "applications-review:read",
-        "description": "Pending across all schools by default. Filter by branch or request a recordId in any state. Follow nextOffset to null. Initial approval covers the full batch and moves to Pending Payment. Head-office Master may confirm payment only for requests addressed to their head office. This moves TQUK to Confirmed and other types to Partially Confirmed. Account credentials may then fill selected missing fields without overwriting existing values or changing status. No stock, shipment or distribution side effects. TQUK registration completion and exam order confirmation remain separate actions.",
+        "description": "Pending across all schools by default. Filter by branch or request a recordId in any state. Follow nextOffset to null. Student application items (Exam, Account, Certificate, TQUK) include accountLoginId directly from the application form when filled (never inferred, never passwords). Initial approval covers the full batch and moves to Pending Payment. Head-office Master may confirm payment only for requests addressed to their head office. This moves TQUK to Confirmed and other types to Partially Confirmed. Account credentials may then fill selected missing fields without overwriting existing values or changing status. No stock, shipment or distribution side effects. TQUK registration completion and exam order confirmation remain separate actions.",
         "parameters": [
           {
             "in": "query",
@@ -3364,7 +3997,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Server-confirmed page. Credentials are never returned. New actions appear only for the currently verified head-office Master and requests addressed to that head office.",
+            "description": "Server-confirmed page. Passwords are never returned. Student accountLoginId is included directly from the application form when filled (never inferred). New actions appear only for the currently verified head-office Master and requests addressed to that head office.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3482,7 +4115,7 @@
                             "type": "array",
                             "items": {
                               "type": "object",
-                              "description": "Type-specific safe item fields. Account rows include index and credential-presence booleans only. Never contain usernames or passwords.",
+                              "description": "Type-specific safe item fields. Student applications (Exam, Account, Certificate, TQUK) include accountLoginId sourced directly from the application form when filled (never inferred). Account rows also include index and credential-presence booleans. Passwords are never returned.",
                               "properties": {
                                 "index": {
                                   "type": "integer",
@@ -3498,6 +4131,13 @@
                                     "string",
                                     "null"
                                   ]
+                                },
+                                "accountLoginId": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ],
+                                  "description": "Student account login ID exactly as entered on the application form (e.g. CA-xxxx-tko); never inferred and never includes passwords."
                                 },
                                 "catalogName": {
                                   "type": [
@@ -3708,7 +4348,7 @@
                             }
                           }
                         },
-                        "description": "Head-office Master only. Account applications at Partially Confirmed. Choose any subset of zero-based item indices. Each entry must fill at least one currently missing field and leave a complete pair. Omit all already-filled fields. Supplying an existing field is rejected without comparing its value, even when it matches. No leading/trailing whitespace or control characters. Stores only supplied missing credentials, without sending or distributing accounts, generating defaults, or changing status. Values never appear in list responses or receipts."
+                        "description": "Head-office Master only. Account applications at Partially Confirmed. Choose any subset of zero-based item indices. Each entry must fill at least one currently missing field and leave a complete pair. Omit all already-filled fields. Supplying an existing field is rejected without comparing its value, even when it matches. No leading/trailing whitespace or control characters. Stores only supplied missing credentials, without sending or distributing accounts, generating defaults, or changing status. Passwords never appear in list responses or receipts, and submitted credentials never appear in decision receipts."
                       },
                       {
                         "type": "object",
@@ -7610,7 +8250,7 @@
       "get": {
         "operationId": "listAccountRequests",
         "x-required-scope": "accounts:read",
-        "summary": "Programming-account request status in the selected permitted branch. Excludes provisioned account credentials.",
+        "summary": "Programming-account request status in the selected permitted branch. Items include studentName and accountLoginId when filled; never returns account passwords.",
         "description": "Master/admin only; warehouse branches are excluded. Admin uses their home branch. Master may select an allowed branch. Supply requestId or an inclusive Hong Kong fromDate/toDate range of at most 93 days.",
         "parameters": [
           {
@@ -7930,7 +8570,7 @@
         "operationId": "listCertificateApplications",
         "x-required-scope": "certificates:read",
         "summary": "Read certificate application status for a permitted school branch.",
-        "description": "Admin home branch only; master may explicitly select another permitted non-warehouse branch. Supply requestId or an inclusive Hong Kong fromDate/toDate range of at most 93 days. Returns safe student/request fields only.",
+        "description": "Admin home branch only; master may explicitly select another permitted non-warehouse branch. Supply requestId or an inclusive Hong Kong fromDate/toDate range of at most 93 days. Returns safe student/request fields only, including studentName and accountLoginId when filled on the application form (never passwords).",
         "parameters": [
           {
             "name": "branchId",
@@ -8346,7 +8986,7 @@
     "/exams/applications": {
       "get": {
         "operationId": "listExamApplications",
-        "description": "Own originating-branch Exam/TQUK status and safe student fields, including itemsHash for conditional exam-date signup. Supply requestId or an inclusive HK date range. Never returns account passwords or login usernames.",
+        "description": "Own originating-branch Exam/TQUK status and safe student fields, including studentName, accountLoginId (sourced directly from the application form when filled; never inferred), and itemsHash for conditional exam-date signup. Supply requestId or an inclusive HK date range. Never returns account passwords or sensitive personal data.",
         "x-required-scope": "exams:read",
         "parameters": [
           {
@@ -10799,7 +11439,7 @@
     "/requests": {
       "get": {
         "operationId": "listMaterialRequests",
-        "summary": "Application records with a safe item projection (requests:read).",
+        "summary": "Application records with a safe item projection (requests:read). Student applications (Exam, Account, Certificate, TQUK) include studentName and accountLoginId sourced directly from the application form when filled (never inferred, never passwords).",
         "x-required-scope": "requests:read",
         "parameters": [
           {
@@ -10885,7 +11525,147 @@
         ],
         "responses": {
           "200": {
-            "description": "Confirmed result or bounded query page."
+            "description": "Confirmed bounded page of application records with type-safe item fields. Student applications (Exam, Account, Certificate, TQUK) include studentName and accountLoginId when filled on the application form. Passwords and sensitive personal details are never returned.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "requestId",
+                    "data",
+                    "nextOffset",
+                    "asOf"
+                  ],
+                  "properties": {
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "asOf": {
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    "nextOffset": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ],
+                      "minimum": 0
+                    },
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 100
+                          },
+                          "type": {
+                            "type": "string",
+                            "enum": [
+                              "Material",
+                              "Account",
+                              "TQUK",
+                              "Exam",
+                              "Part",
+                              "Certificate"
+                            ]
+                          },
+                          "status": {
+                            "type": "string"
+                          },
+                          "fromBranchId": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 100
+                          },
+                          "toBranchId": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 100
+                          },
+                          "createdAt": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "shippedAt": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "referenceId": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "items": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "itemId": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 100
+                                },
+                                "requestedQty": {
+                                  "type": "number"
+                                },
+                                "confirmedQty": {
+                                  "type": "number"
+                                },
+                                "customName": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "isNonStock": {
+                                  "type": [
+                                    "boolean",
+                                    "null"
+                                  ]
+                                },
+                                "studentName": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "courseName": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "expectedDate": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "accountLoginId": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ],
+                                  "description": "Student account login ID exactly as entered on the application form (Exam, Account, Certificate, TQUK when filled); never inferred and never includes passwords."
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
           },
           "400": {
             "description": "No confirmed operation. Inspect error.code and requestId.",
@@ -11466,7 +12246,7 @@
       "put": {
         "operationId": "updateCourseProgress",
         "x-required-scope": "progress:write",
-        "summary": "Replace progress for an assigned tutor, conditional on the exact previous note (progress:write). For multi_session_v1, edit only section note fields and preserve the complete original structure.",
+        "summary": "Update an assigned lesson with the exact previous note. Optional photo append needs a personal key and explicit public-sharing consent. Preserve all existing photos and structured metadata. The server compares notes, photos and assignments before saving. No automatic check-in.",
         "parameters": [
           {
             "name": "id",
@@ -11486,6 +12266,12 @@
               "schema": {
                 "type": "object",
                 "additionalProperties": false,
+                "required": [
+                  "tutorId",
+                  "expectedProgressNote",
+                  "progressNote"
+                ],
+                "description": "JSON request and merged patch are limited to 64 KiB, final note to 20000 characters, and the exact conditional-update query to 16 KiB. Large legacy inline images may cause 413 PROGRESS_CAS_TOO_LARGE. Keep existing evidence and use the Portal, never delete or truncate it to force a write.",
                 "properties": {
                   "tutorId": {
                     "type": "string",
@@ -11498,17 +12284,71 @@
                       "null"
                     ],
                     "maxLength": 20000,
-                    "description": "Use progress_note from a fresh GET. Null and empty string are different."
+                    "description": "Use progress_note exactly as returned by a fresh GET. Null and empty string are different."
                   },
                   "progressNote": {
-                    "type": "string",
-                    "maxLength": 20000
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "maxLength": 20000,
+                    "description": "Full desired note. Null is allowed only when expectedProgressNote is also null, so a photo-only update can preserve no note. For multi_session_v1 preserve the entire structure and existing photos, changing only note text."
+                  },
+                  "appendPhotos": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 8,
+                    "description": "Personal keys only. Append direct public ImgBB image URLs. Existing global and per-section photos are preserved. Structured attachments update the chosen section and the global photo list. The server deduplicates appended URLs. Keep uploaded URLs if this submission fails.",
+                    "items": {
+                      "type": "string",
+                      "format": "uri",
+                      "maxLength": 2048,
+                      "description": "A direct HTTPS i.ibb.co or i.ibb.co.com JPEG, PNG or WebP image URL."
+                    }
+                  },
+                  "confirmPublicSharing": {
+                    "type": "boolean",
+                    "const": true,
+                    "description": "Required with appendPhotos, only after explicit consent that these images may appear on a public course link."
+                  },
+                  "sectionIndex": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Zero-based section index. Required when appending photos to existing multi_session_v1 notes. Not accepted for plain notes. The section must exist."
                   }
                 },
-                "required": [
-                  "tutorId",
-                  "expectedProgressNote",
-                  "progressNote"
+                "allOf": [
+                  {
+                    "if": {
+                      "required": [
+                        "appendPhotos"
+                      ]
+                    },
+                    "then": {
+                      "required": [
+                        "confirmPublicSharing"
+                      ]
+                    }
+                  },
+                  {
+                    "if": {
+                      "properties": {
+                        "progressNote": {
+                          "type": "null"
+                        }
+                      },
+                      "required": [
+                        "progressNote"
+                      ]
+                    },
+                    "then": {
+                      "properties": {
+                        "expectedProgressNote": {
+                          "type": "null"
+                        }
+                      }
+                    }
+                  }
                 ]
               }
             }
@@ -11516,7 +12356,44 @@
         },
         "responses": {
           "200": {
-            "description": "Confirmed result or bounded query page."
+            "description": "Confirmed progress and photo result. No attendance fields were changed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "requestId",
+                    "confirmed",
+                    "progressNote",
+                    "photoCount",
+                    "replayed"
+                  ],
+                  "properties": {
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "confirmed": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "progressNote": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "photoCount": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "description": "Distinct images in the final global progress_photos list."
+                    },
+                    "replayed": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
           },
           "400": {
             "description": "No confirmed operation. Inspect error.code and requestId.",

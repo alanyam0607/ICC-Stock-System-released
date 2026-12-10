@@ -66,7 +66,9 @@ test('existing Exam baseline requested=1 confirmed=1 remains approvable without 
   const patch = branchPatch(source, { action: 'approve', referenceId: 'EXAM-INV' });
   assert.equal(patch.items[0].confirmedQty, 1);
   assert.equal(patch.items[0].accountUser, 'private-adventure-login', 'stored login survives internal patch');
-  assert.equal('accountUser' in projectBranchItems({ ...source, ...patch })[0], false, 'queue never exposes it');
+  const projectedExam = projectBranchItems({ ...source, ...patch })[0];
+  assert.equal(projectedExam.accountLoginId, 'private-adventure-login', 'queue exposes form login ID as accountLoginId');
+  assert.equal('accountUser' in projectedExam, false, 'queue does not expose raw accountUser key');
   for (const type of ['Material', 'Part', 'Certificate', 'Account', 'Exam'])
     assert.deepEqual(branchActions(row(type, { items: [item({ confirmedQty: 2 })] })), []);
 });
@@ -142,7 +144,7 @@ test('body cannot provide quantities, action aliases, payment, credentials, stat
     assert.throws(() => branchPatch(row(), { action: 'approve', referenceId }), code('INVALID_REFERENCE'));
 });
 
-test('queue projection includes only type-specific safe scalars and never credentials, contacts or arbitrary nested data', () => {
+test('queue projection includes type-specific safe scalars and accountLoginId without leaking passwords, contacts or arbitrary nested data', () => {
   for (const type of ['Material', 'Part', 'Certificate', 'Account', 'Exam']) {
     const source = row(type, {
       items: [
@@ -152,7 +154,7 @@ test('queue projection includes only type-specific safe scalars and never creden
           metaDate: '2026-12-02',
           isPhysical: false,
           isNonStock: false,
-          accountUser: 'private-user',
+          accountUser: ' CA-student-tko ',
           accountPass: 'private-pass',
           password: 'private',
           dob: 'private-date',
@@ -168,9 +170,21 @@ test('queue projection includes only type-specific safe scalars and never creden
       JSON.stringify(result),
       /private|accountUser|accountPass|password|dob|parentPhone|nested|enFirstName/,
     );
+    if (type === 'Exam' || type === 'Account' || type === 'Certificate') {
+      assert.equal(result[0].accountLoginId, 'CA-student-tko');
+    } else {
+      assert.equal('accountLoginId' in result[0], false);
+    }
     if (type === 'Material') assert.equal(result[0].isNonStock, false);
     if (type === 'Certificate') assert.equal(result[0].isPhysical, false);
   }
+  assert.equal(projectBranchItems(row('Exam', { items: [item({ studentName: 'No ID' })] }))[0].accountLoginId, null);
+  assert.equal(projectBranchItems(row('Account', { items: [item({ studentName: 'Pending' })] }))[0].accountLoginId, null);
+  assert.equal('accountLoginId' in projectBranchItems(row('Certificate', { items: [item({ studentName: 'Cert' })] }))[0], false);
+  assert.throws(
+    () => projectBranchItems(row('Exam', { items: [item({ accountUser: { secret: 'nested' } })] })),
+    code('APPLICATION_DATA_INVALID'),
+  );
   assert.throws(
     () => projectBranchItems(row('Certificate', { items: [item({ studentName: { accountPass: 'private' } })] })),
     code('APPLICATION_DATA_INVALID'),

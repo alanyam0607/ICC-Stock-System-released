@@ -333,16 +333,17 @@ test('TQUK validates choices and duplicate students without blocking the origina
   assert.equal(db.writes.length, 1);
 });
 
-test('status lookup is originating-branch only and strips account credentials/arbitrary nested data', async () => {
+test('status lookup is originating-branch only, exposes accountLoginId, and strips passwords/PII/nested data', async () => {
   const db = new FakeDB();
   const row = registered(db);
   row.items[0].accountPass = 'must-not-return';
-  row.items[0].accountUser = 'must-not-return-either';
+  row.items[0].accountUser = 'CA-exam-student';
   db.data.applications.push({ ...structuredClone(row), id: 'foreign', fromBranchId: 'other', toBranchId: 'home' });
   const api = createAgentExams(db, principal());
   const own = await api.applications({ requestId: row.id });
   assert.equal(own.data[0].itemsHash, examItemsHash(row.items));
-  assert.doesNotMatch(JSON.stringify(own), /must-not-return|preservedLegacy|parentPhone|dob|00000000/);
+  assert.equal(own.data[0].items[0].accountLoginId, 'CA-exam-student');
+  assert.doesNotMatch(JSON.stringify(own), /must-not-return|accountPass|accountUser|preservedLegacy|parentPhone|dob|00000000/);
   assert.deepEqual((await api.applications({ requestId: 'foreign' })).data, []);
   assert.equal(examItemsHash([{ a: 1, b: 2 }]), examItemsHash([{ b: 2, a: 1 }]));
 });

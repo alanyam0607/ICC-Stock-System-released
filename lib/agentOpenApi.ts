@@ -117,7 +117,69 @@ export const agentOpenApi = {
         }, ['tutorId', 'branchId', 'date', 'startTime', 'endTime', 'workType'])) },
         responses: { ...responses, '201': { description: 'Confirmed pending submission. Record ID is stable for the same key.' } } },
     },
-    '/requests': read('listMaterialRequests', 'Application records with a safe item projection (requests:read).', ['requestId', 'branchId', 'type', 'status', 'fromDate', 'toDate'], 'requests:read'),
+    '/requests': {
+      get: {
+        ...read(
+          'listMaterialRequests',
+          'Application records with a safe item projection (requests:read). Student applications (Exam, Account, Certificate, TQUK) include studentName and accountLoginId sourced directly from the application form when filled (never inferred, never passwords).',
+          ['requestId', 'branchId', 'type', 'status', 'fromDate', 'toDate'],
+          'requests:read',
+        ).get,
+        responses: {
+          ...responses,
+          '200': {
+            description:
+              'Confirmed bounded page of application records with type-safe item fields. Student applications (Exam, Account, Certificate, TQUK) include studentName and accountLoginId when filled on the application form. Passwords and sensitive personal details are never returned.',
+            content: json({
+              type: 'object',
+              required: ['requestId', 'data', 'nextOffset', 'asOf'],
+              properties: {
+                requestId: text,
+                asOf: { type: 'string', format: 'date-time' },
+                nextOffset: { type: ['integer', 'null'], minimum: 0 },
+                data: {
+                  type: 'array',
+                  items: {
+                    type: 'object',
+                    properties: {
+                      id,
+                      type: { type: 'string', enum: ['Material', 'Account', 'TQUK', 'Exam', 'Part', 'Certificate'] },
+                      status: text,
+                      fromBranchId: id,
+                      toBranchId: id,
+                      createdAt: { type: ['string', 'null'] },
+                      shippedAt: { type: ['string', 'null'] },
+                      referenceId: { type: ['string', 'null'] },
+                      items: {
+                        type: 'array',
+                        items: {
+                          type: 'object',
+                          properties: {
+                            itemId: id,
+                            requestedQty: { type: 'number' },
+                            confirmedQty: { type: 'number' },
+                            customName: { type: ['string', 'null'] },
+                            isNonStock: { type: ['boolean', 'null'] },
+                            studentName: { type: ['string', 'null'] },
+                            courseName: { type: ['string', 'null'] },
+                            expectedDate: { type: ['string', 'null'] },
+                            accountLoginId: {
+                              type: ['string', 'null'],
+                              description:
+                                'Student account login ID exactly as entered on the application form (Exam, Account, Certificate, TQUK when filled); never inferred and never includes passwords.',
+                            },
+                          },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            }),
+          },
+        },
+      },
+    },
     '/material-requests': { post: { operationId: 'createMaterialRequest', 'x-required-scope': 'requests:write', summary: 'Create a pending material request, without moving stock (requests:write).',
       parameters: [idempotency], requestBody: { required: true, content: json(object({ userId: id, fromBranchId: id, toBranchId: id,
         items: requestedItems,

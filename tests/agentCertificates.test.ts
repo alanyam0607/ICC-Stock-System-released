@@ -326,12 +326,12 @@ test('lost insert response is read back once; same key retries later status with
   assert.equal(unknown.writes.length, 1);
 });
 
-test('catalogue and status reads scope by branch/type and expose no provisioned account credentials', async () => {
+test('catalogue and status reads scope by branch/type, project accountLoginId if filled, and never expose passwords or nested data', async () => {
   const f = fixture();
   await f.api().submit({ items: [entry()] }, requestKey);
   const row = f.data.applications[0];
   Object.assign(row.items[0], {
-    accountUser: 'credential-user',
+    accountUser: 'CA-cert-student',
     accountPass: 'credential-pass',
     arbitrary: { secret: 'nested' },
   });
@@ -339,7 +339,8 @@ test('catalogue and status reads scope by branch/type and expose no provisioned 
   const result = await f.api().list({ requestId: row.id });
   assert.equal(result.data.length, 1);
   assert.equal(result.data[0].items[0].completionDate, '2026-12-01');
-  assert.doesNotMatch(JSON.stringify(result), /credential|arbitrary|secret/);
+  assert.equal(result.data[0].items[0].accountLoginId, 'CA-cert-student');
+  assert.doesNotMatch(JSON.stringify(result), /credential-pass|accountPass|accountUser|arbitrary|secret/);
   const catalog = await f.api().catalog();
   assert.deepEqual(
     catalog.data.map((x) => x.id),

@@ -29,7 +29,7 @@ function projection(row: Row) {
         typeof item !== 'object' ||
         Array.isArray(item) ||
         typeof item.itemId !== 'string' ||
-        !['studentName', 'metaDate', 'expectedDate'].every(
+        !['studentName', 'metaDate', 'expectedDate', 'accountUser'].every(
           (key) => item[key] == null || typeof item[key] === 'string',
         ) ||
         !['requestedQty', 'confirmedQty'].every(
@@ -52,6 +52,8 @@ function projection(row: Row) {
     items: row.items.map((item: Row) => ({
       itemId: item.itemId,
       studentName: item.studentName ?? null,
+      accountLoginId:
+        typeof item.accountUser === 'string' && item.accountUser.trim() ? item.accountUser.trim() : null,
       requestedQty: item.requestedQty,
       confirmedQty: item.confirmedQty ?? null,
       effectiveDate: item.metaDate ?? null,

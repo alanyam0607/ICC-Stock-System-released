@@ -50,7 +50,7 @@ export const examPaths = {
   '/exams/applications': {
     ...read(
       'listExamApplications',
-      'Own originating-branch Exam/TQUK status and safe student fields, including itemsHash for conditional exam-date signup. Supply requestId or an inclusive HK date range. Never returns account passwords or login usernames.',
+      'Own originating-branch Exam/TQUK status and safe student fields, including studentName, accountLoginId (sourced directly from the application form when filled; never inferred), and itemsHash for conditional exam-date signup. Supply requestId or an inclusive HK date range. Never returns account passwords or sensitive personal data.',
       ['branchId', 'requestId', 'fromDate', 'toDate', 'status', 'type', 'limit', 'offset'],
     ),
     post: {

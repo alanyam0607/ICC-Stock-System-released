@@ -218,6 +218,24 @@ function safeScalars(row: any, columns: string) {
   if (Object.values(out).some(value => value !== null && !['string', 'number', 'boolean'].includes(typeof value))) return unavailable();
   return out;
 }
+const STUDENT_APPLICATION_TYPES = new Set(['Exam', 'Account', 'Certificate', 'TQUK']);
+function projectRequestItem(type: string, item: Record<string, any>) {
+  const baseFields = 'itemId,requestedQty,confirmedQty,customName,isNonStock,courseName,expectedDate';
+  const isStudentApp = STUDENT_APPLICATION_TYPES.has(type);
+  const out = safeScalars(item, isStudentApp ? `${baseFields},studentName` : baseFields);
+  if (isStudentApp) {
+    const hasAccountUser = Object.hasOwn(item, 'accountUser') && item.accountUser !== undefined;
+    if (hasAccountUser) {
+      const raw = item.accountUser;
+      if (raw !== null && typeof raw !== 'string') return unavailable();
+      const trimmed = typeof raw === 'string' ? raw.trim() : '';
+      out.accountLoginId = trimmed ? trimmed : null;
+    } else if (type === 'Exam' || type === 'Account') {
+      out.accountLoginId = null;
+    }
+  }
+  return out;
+}
 
 /** Bounded domain reads only. This module has no mutation method or live singleton. */
 function createAgentDataCore(db: AgentDatabase, principal: AgentPrincipal) {
@@ -341,8 +359,8 @@ function createAgentDataCore(db: AgentDatabase, principal: AgentPrincipal) {
       }, range, limit, offset, row => (!allowedOrigins || allowedOrigins.includes(row.fromBranchId))
         && (!requestId || row.id === requestId) && (!type || row.type === type) && (!status || row.status === status)
         && Array.isArray(row.items) && row.items.every(item => item && typeof item === 'object' && !Array.isArray(item)));
-      return { ...result, asOf, data: result.data.map(row => ({ ...pick(row, fields.requests), items: row.items.map(item =>
-        safeScalars(item, 'itemId,requestedQty,confirmedQty,customName,isNonStock,courseName,expectedDate')) })) };
+      return { ...result, asOf, data: result.data.map(row => ({ ...pick(row, fields.requests), items: row.items.map((item: Record<string, any>) =>
+        projectRequestItem(row.type, item)) })) };
     },
   };
 }

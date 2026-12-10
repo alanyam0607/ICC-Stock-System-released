@@ -95,13 +95,19 @@ test('credential subsets fill only missing fields and preserve indices, existing
   assert.deepEqual(source, original);
   const projected = projectBranchItems(source);
   assert.deepEqual(
-    projected.map((item) => [item.index, item.hasAccountUser, item.hasAccountPass, item.credentialsComplete]),
+    projected.map((item) => [
+      item.index,
+      item.accountLoginId,
+      item.hasAccountUser,
+      item.hasAccountPass,
+      item.credentialsComplete,
+    ]),
     [
-      [0, true, false, false],
-      [1, false, false, false],
+      [0, 'existing-private-login', true, false, false],
+      [1, null, false, false, false],
     ],
   );
-  assert.doesNotMatch(JSON.stringify(projected), /existing-private|accountUser|accountPass|legacy/);
+  assert.doesNotMatch(JSON.stringify(projected), /accountUser|accountPass|legacy/);
 });
 
 test('credential writes reject value probes, overwrites, incomplete pairs, extra fields, duplicate/out-of-range indices and whitespace', () => {
@@ -334,6 +340,8 @@ test('application discovery documents the conditional header, safe flags, action
   assert.ok(record.allowedActions.items.enum.includes('confirm_payment'));
   assert.ok(record.allowedActions.items.enum.includes('fill_credentials'));
   assert.equal(record.items.items.properties.hasAccountPass.type, 'boolean');
+  assert.deepEqual(record.items.items.properties.accountLoginId.type, ['string', 'null']);
+  assert.match(path.get.description, /accountLoginId/);
   const put: any = reviewPaths['/master/applications/decision'].put;
   assert.equal(put.parameters[0].name, 'Idempotency-Key');
   assert.equal(put.parameters[0].required, false);

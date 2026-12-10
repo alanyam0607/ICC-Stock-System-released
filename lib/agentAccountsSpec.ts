@@ -60,7 +60,7 @@ export const accountPaths = {
       operationId: 'listAccountRequests',
       'x-required-scope': 'accounts:read',
       summary:
-        'Programming-account request status in the selected permitted branch. Excludes provisioned account credentials.',
+        'Programming-account request status in the selected permitted branch. Items include studentName and accountLoginId when filled; never returns account passwords.',
       description:
         'Master/admin only; warehouse branches are excluded. Admin uses their home branch. Master may select an allowed branch. Supply requestId or an inclusive Hong Kong fromDate/toDate range of at most 93 days.',
       parameters: ['branchId', 'requestId', 'fromDate', 'toDate', 'status', 'type', 'limit', 'offset'].map(query),

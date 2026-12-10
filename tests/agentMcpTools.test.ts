@@ -374,3 +374,19 @@ test('image plans require separate public consent, canonical base64 and permitte
     code('BODY_TOO_LARGE'),
   );
 });
+
+test('MCP tool descriptions document accountLoginId and studentName across application read tools', () => {
+  const tools = new Map(listAgentTools(master).map((tool) => [tool.name, tool]));
+  for (const name of [
+    'masterList_applications',
+    'listMaterialRequests',
+    'listExamApplications',
+    'listAccountRequests',
+    'listCertificateApplications',
+  ]) {
+    const tool = tools.get(name);
+    assert.ok(tool, `expected tool ${name}`);
+    assert.match(tool.description, /accountLoginId/, `${name} description should document accountLoginId`);
+  }
+  assert.match(tools.get('listMaterialRequests')!.description, /studentName/);
+});

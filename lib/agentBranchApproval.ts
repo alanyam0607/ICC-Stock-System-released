@@ -230,7 +230,21 @@ const ITEM_FIELDS: Record<string, readonly string[]> = {
   ],
 };
 
-/** Queue DTO: omit login identifiers/passwords, birth dates, contact details and
+const readAccountLoginId = (item: Row): { present: boolean; value: string | null } => {
+  if (!Object.hasOwn(item, 'accountUser') || item.accountUser === undefined) {
+    return { present: false, value: null };
+  }
+  const raw = item.accountUser;
+  if (raw === null) return { present: true, value: null };
+  if (typeof raw !== 'string') {
+    return fail(503, 'APPLICATION_DATA_INVALID', 'An application field has an unexpected format.');
+  }
+  const trimmed = raw.trim();
+  return { present: true, value: trimmed ? trimmed : null };
+};
+
+/** Queue DTO: project type-specific safe fields including accountLoginId from
+ * the application form. Never expose passwords, birth dates, contact details or
  * arbitrary nested data even when a legacy application contains those fields. */
 export function projectBranchItems(row: Row): Row[] {
   if (!plain(row) || !TYPES.includes(row.type) || !Array.isArray(row.items))
@@ -247,6 +261,12 @@ export function projectBranchItems(row: Row): Row[] {
       )
         return fail(503, 'APPLICATION_DATA_INVALID', 'An application field has an unexpected format.');
       safe[field] = value;
+    }
+    if (row.type === 'Exam' || row.type === 'Account' || row.type === 'Certificate') {
+      const login = readAccountLoginId(item);
+      if (row.type === 'Exam' || row.type === 'Account' || login.present) {
+        safe.accountLoginId = login.value;
+      }
     }
     if (row.type === 'Account') {
       safe.index = index;
@@ -312,6 +332,6 @@ export const branchDecisions = [
       },
     },
     description:
-      'Head-office Master only. Account applications at Partially Confirmed. Choose any subset of zero-based item indices. Each entry must fill at least one currently missing field and leave a complete pair. Omit all already-filled fields. Supplying an existing field is rejected without comparing its value, even when it matches. No leading/trailing whitespace or control characters. Stores only supplied missing credentials, without sending or distributing accounts, generating defaults, or changing status. Values never appear in list responses or receipts.',
+      'Head-office Master only. Account applications at Partially Confirmed. Choose any subset of zero-based item indices. Each entry must fill at least one currently missing field and leave a complete pair. Omit all already-filled fields. Supplying an existing field is rejected without comparing its value, even when it matches. No leading/trailing whitespace or control characters. Stores only supplied missing credentials, without sending or distributing accounts, generating defaults, or changing status. Passwords never appear in list responses or receipts, and submitted credentials never appear in decision receipts.',
   },
 ];

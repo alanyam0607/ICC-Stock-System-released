@@ -371,7 +371,7 @@ export const reviewPaths = Object.fromEntries(
             ...responses,
             '200': {
               description:
-                'Server-confirmed page. Credentials are never returned. New actions appear only for the currently verified head-office Master and requests addressed to that head office.',
+                'Server-confirmed page. Passwords are never returned. Student accountLoginId is included directly from the application form when filled (never inferred). New actions appear only for the currently verified head-office Master and requests addressed to that head office.',
               content: {
                 'application/json': {
                   schema: {
@@ -415,11 +415,16 @@ export const reviewPaths = Object.fromEntries(
                               items: {
                                 type: 'object',
                                 description:
-                                  'Type-specific safe item fields. Account rows include index and credential-presence booleans only. Never contain usernames or passwords.',
+                                  'Type-specific safe item fields. Student applications (Exam, Account, Certificate, TQUK) include accountLoginId sourced directly from the application form when filled (never inferred). Account rows also include index and credential-presence booleans. Passwords are never returned.',
                                 properties: {
                                   index: { type: 'integer', minimum: 0 },
                                   itemId: id,
                                   studentName: { type: ['string', 'null'] },
+                                  accountLoginId: {
+                                    type: ['string', 'null'],
+                                    description:
+                                      'Student account login ID exactly as entered on the application form (e.g. CA-xxxx-tko); never inferred and never includes passwords.',
+                                  },
                                   catalogName: { type: ['string', 'null'] },
                                   requestedQty: { type: 'number' },
                                   confirmedQty: { type: 'number' },
@@ -455,6 +460,9 @@ export const reviewPaths = Object.fromEntries(
             'x-required-scope': kind + '-review:read',
             description:
               'Pending across all schools by default. Filter by branch or request a recordId in any state. Follow nextOffset to null. ' +
+              (kind === 'applications'
+                ? 'Student application items (Exam, Account, Certificate, TQUK) include accountLoginId directly from the application form when filled (never inferred, never passwords). '
+                : '') +
               domain.effect,
             parameters: Object.entries(fields).map(([name, schema]) => ({ in: 'query', name, schema })),
             responses: listResponses,

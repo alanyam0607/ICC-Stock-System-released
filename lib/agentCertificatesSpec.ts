@@ -60,7 +60,7 @@ export const certificatePaths = {
       'x-required-scope': 'certificates:read',
       summary: 'Read certificate application status for a permitted school branch.',
       description:
-        'Admin home branch only; master may explicitly select another permitted non-warehouse branch. Supply requestId or an inclusive Hong Kong fromDate/toDate range of at most 93 days. Returns safe student/request fields only.',
+        'Admin home branch only; master may explicitly select another permitted non-warehouse branch. Supply requestId or an inclusive Hong Kong fromDate/toDate range of at most 93 days. Returns safe student/request fields only, including studentName and accountLoginId when filled on the application form (never passwords).',
       parameters: ['branchId', 'requestId', 'fromDate', 'toDate', 'status', 'type', 'limit', 'offset'].map(query),
       responses,
     },

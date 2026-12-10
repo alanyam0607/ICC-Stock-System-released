@@ -22,7 +22,7 @@ function requested(item: Row) {
   };
 }
 function safeItem(item: Row) {
-  const result = {
+  const result: Row = {
     itemId: item.itemId,
     studentName: item.studentName ?? null,
     requestedQty: item.requestedQty,
@@ -31,6 +31,14 @@ function safeItem(item: Row) {
     expectedDate: item.expectedDate ?? null,
     isPhysical: item.isPhysical ?? false,
   };
+  if (Object.hasOwn(item, 'accountUser') && item.accountUser !== undefined) {
+    const raw = item.accountUser;
+    if (raw !== null && typeof raw !== 'string') {
+      return fail(503, 'DATA_UNAVAILABLE', 'Certificate application fields could not be confirmed.');
+    }
+    const trimmed = typeof raw === 'string' ? raw.trim() : '';
+    result.accountLoginId = trimmed ? trimmed : null;
+  }
   if (
     Object.values(result).some(
       (value) => value !== null && !['string', 'number', 'boolean'].includes(typeof value),

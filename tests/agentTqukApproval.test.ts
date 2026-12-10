@@ -185,11 +185,15 @@ test('stale or non-TQUK stages cannot be approved by either action', () => {
   );
 });
 
-test('safe draft items expose stable indices and exact existing values but no personal identifiers, credentials or arbitrary fields', () => {
+test('safe draft items expose stable indices and exact existing values (plus accountLoginId if filled) without leaking personal identifiers, passwords or arbitrary fields', () => {
   const row = application({
     items: [
-      item({ privateNested: { password: 'hidden' }, note: 'private note' }),
-      item({ studentName: 'Second', expectedCompletionDate: null }),
+      item({ accountUser: 'CA-tquk-01', privateNested: { password: 'hidden' }, note: 'private note' }),
+      (() => {
+        const second = item({ studentName: 'Second', expectedCompletionDate: null });
+        delete second.accountUser;
+        return second;
+      })(),
     ],
   });
   const result = projectTqukItems(row);
@@ -198,10 +202,16 @@ test('safe draft items expose stable indices and exact existing values but no pe
     [0, 1],
   );
   assert.equal(result[0].confirmedQty, 0);
+  assert.equal(result[0].accountLoginId, 'CA-tquk-01');
+  assert.equal('accountLoginId' in result[1], false);
   assert.equal(result[1].expectedCompletionDate, null);
   assert.doesNotMatch(JSON.stringify(result), /dob|parentPhone|accountUser|accountPass|private|password|note/);
   assert.equal(result[0].studentName, 'Mock student');
   assert.equal(result[0].expectedCompletionDate, '20/12/2026');
+  assert.throws(
+    () => projectTqukItems(application({ items: [item({ accountUser: { secret: 'nested' } })] })),
+    code('TQUK_DATA_UNAVAILABLE'),
+  );
   assert.throws(
     () => projectTqukItems(application({ items: [item({ courseNumber: { password: 'hidden' } })] })),
     code('TQUK_DATA_UNAVAILABLE'),

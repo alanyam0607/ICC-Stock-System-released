@@ -124,6 +124,15 @@ function project(row: Row) {
         )
       )
         return unavailable();
+      const hasAccountUser = Object.hasOwn(item, 'accountUser') && item.accountUser !== undefined;
+      if (hasAccountUser) {
+        const raw = item.accountUser;
+        if (raw !== null && typeof raw !== 'string') return unavailable();
+        const trimmed = typeof raw === 'string' ? raw.trim() : '';
+        result.accountLoginId = trimmed ? trimmed : null;
+      } else if (row.type === 'Exam') {
+        result.accountLoginId = null;
+      }
       return result;
     }),
   };

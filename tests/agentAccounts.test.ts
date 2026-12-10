@@ -292,7 +292,7 @@ for (const mode of ['lost', 'failed'] as const)
     assert.equal(db.writes.length, 1);
   });
 
-test('account status read selects exact origin/type and never returns provisioned credentials', async () => {
+test('account status read selects exact origin/type, returns accountLoginId, and never returns account passwords', async () => {
   const db = new Database();
   db.data.applications = [
     record('own'),
@@ -300,7 +300,7 @@ test('account status read selects exact origin/type and never returns provisione
     record('cert', { type: 'Certificate' }),
   ];
   db.data.applications[0].items[0].accountPass = 'private-pass';
-  db.data.applications[0].items[0].accountUser = 'private-user';
+  db.data.applications[0].items[0].accountUser = 'CA-student-fh';
   const response = await createAgentAccounts(db, principal).accounts({
     fromDate: '2026-12-02',
     toDate: '2026-12-02',
@@ -309,7 +309,8 @@ test('account status read selects exact origin/type and never returns provisione
     response.data.map((row: Row) => row.id),
     ['own'],
   );
-  assert.equal(JSON.stringify(response).includes('private-'), false);
+  assert.equal(response.data[0].items[0].accountLoginId, 'CA-student-fh');
+  assert.doesNotMatch(JSON.stringify(response), /private-pass|accountPass|accountUser/);
   await assert.rejects(
     createAgentAccounts(db, principal).accounts({ requestId: 'other', branchId: 'main' }),
     code('APPLICATION_FORBIDDEN'),
